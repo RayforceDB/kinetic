@@ -209,8 +209,12 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
   }
   if(strict&&deps.size>5)throw new ItemsError('unavailable','Cannot verify all dependencies for self-merge');
   const depends_on:PrStatus['depends_on']=[];
-  // The first five named, and the one under its base always.
-  for(const [n,why] of [...deps].filter(([,why],i)=>i<5||why==='stacked')){
+  // The first five named other than the one under its base, and that one always. Those it names beyond them are
+  // not looked up (nor any dependsOn left out past ten): what this selection leaves out blocks, never passes unread.
+  let named=0;
+  const listed=[...deps],checked=listed.filter(([,why])=>why==='stacked'||++named<=5);
+  const unchecked=listed.filter(x=>!checked.includes(x)).map(([n])=>n);
+  for(const [n,why] of checked){
    const d=record(await get(repo,`/pulls/${n}`))??record(await get(repo,`/issues/${n}`));
    const merged=d?.merged===true||!!d?.merged_at||!!d?.pull_request?.merged_at;
    depends_on.push({number:n,why,state:merged?'merged':d?.state==='closed'?'closed':d?'open':'unknown',merged,url:`https://github.com/${repo}/pull/${n}`});
@@ -356,6 +360,7 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
   if(notStarted.length&&state==='open')blockers.push({kind:'missing-role',detail:`the project's rules want ${notStarted.join(', ')} at this head, not done yet`});
   const open=depends_on.filter(d=>!d.merged);
   if(open.length)blockers.push({kind:'dependency',detail:`depends on ${open.map(d=>`#${d.number} (${d.why==='stacked'?'its base branch':'named'}, ${d.state})`).join(', ')}, not merged`});
+  if(unchecked.length)blockers.push({kind:'dependency',detail:`its description names more than five pull requests it depends on, and Kinetic checks only the first five (and the one under its base branch); those not checked include ${unchecked.slice(0,3).map(n=>`#${n}`).join(', ')}, so whether they are merged is unknown: edit its description to name at most five`});
   // Merged into a kinetic/task-N branch that is merged itself, its change would go no further: blocked until it has another base.
   const landed=baseRef&&taskBranch.test(baseRef)?depends_on.find(d=>d.why==='stacked'&&d.merged):undefined;
   if(landed)blockers.push({kind:'dependency',detail:`its base branch ${baseRef} was merged already (#${landed.number}), so a merge into it would go no further: change its base on GitHub to the branch it is meant for`});

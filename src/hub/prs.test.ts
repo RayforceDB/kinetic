@@ -981,6 +981,80 @@ test('pr_status: a stacked base is read beside five named dependencies (#236)',(
   expect((await w.h.hub.prs.get(repo,8,true)).blockers).toEqual([{kind:'dependency',detail:expect.stringContaining('was merged already (#7)')}]);
  }));
 
+// ---- More named dependencies than are checked (#241) ----
+
+const range=(from:number,to:number)=>Array.from({length:to-from+1},(_,i)=>from+i);
+const names=(ns:number[])=>`Depends on ${ns.map(x=>`#${x}`).join(', ')}`;
+const prereqs=(ns:number[])=>ns.map(x=>({n:x}));
+const merge=(w:Awaited<ReturnType<typeof make>>,ns:number[])=>{for(const x of ns){w.item(x).state='closed';w.item(x).pr!.merged=true}};
+// The dependencies one status read of #8 looked up, in order: each is read as a pull request, and as nothing else.
+async function looked(w:Awaited<ReturnType<typeof make>>){
+ const from=w.gh.calls.length,s=await w.h.hub.prs.get(repo,8,true);
+ const nums=w.gh.calls.slice(from).map(c=>c.match(new RegExp(`^GET /repos/${repo}/pulls/(\\d+)$`))?.[1]).filter(Boolean).map(Number).filter(x=>x!==8);
+ return {s,nums};
+}
+const overflow=(...shown:number[])=>({kind:'dependency' as const,detail:expect.stringMatching(new RegExp(`checks only the first five.*not checked include ${shown.map(x=>`#${x}`).join(', ')},.*edit its description to name at most five$`))});
+
+for(const [what,named,shown] of [['a sixth named dependency',range(21,26),[26]],['more than ten named dependencies',range(21,33),[26,27,28]]] as const)
+ test(`pr_status: ${what}, past the five checked, blocks and says to edit the description (#241)`,()=>
+  dependents([{n:8,body:names([...named])},...prereqs([...named])],async w=>{
+   merge(w,range(21,25));
+   const {s,nums}=await looked(w);
+   expect(nums).toEqual(range(21,25));
+   expect(s).toMatchObject({ready_to_merge:false,depends_on:range(21,25).map(x=>({number:x,why:'body',merged:true}))});
+   expect(s.blockers).toEqual([overflow(...shown)]);
+   // The detail names some of those left out, never as all of them.
+   expect(s.blockers[0]!.detail).not.toMatch(/#29/);
+   // Recorded so, it waits for no merge: only an edit of its description clears it.
+   await w.h.hub.prs.check(repo,8);
+   expect(w.row(8)).toEqual({ready_to_merge:false,blockers:['dependency'],head:sha(8),waits_on:[]});
+   w.item(8).body=names(range(21,25));
+   expect(await w.reads(8,()=>w.sends('edited',8,{changes:{body:{from:names([...named])}}}))).toBe(1);
+   expect(w.row(8)).toEqual({ready_to_merge:true,blockers:[],head:sha(8),waits_on:[]});
+  },[]));
+
+test('pr_status: repeated names and its own number do not count toward the five (#241)',()=>
+ dependents([{n:8,body:'Depends on #21, #21, #8, #22 and #23. Requires #8, #24, #22. Blocked by #25, #21, #8'},...prereqs(range(21,25))],async w=>{
+  merge(w,range(21,25));
+  const {s,nums}=await looked(w);
+  expect(nums).toEqual(range(21,25));
+  expect(s).toMatchObject({ready_to_merge:true,blockers:[]});
+ },[]));
+
+test('pr_status: five named and a sixth taken for no more than its base, or a separate base, are all checked (#241)',()=>
+ dependents([{n:8,base:'branch-7'},{n:7},...prereqs(range(21,25))],async w=>{
+  merge(w,range(21,25));
+  const base=[{kind:'dependency',detail:'depends on #7 (its base branch, open), not merged'}];
+  for(const body of [names(range(21,25)),names([...range(21,25),7]),names([7,...range(21,25)])]){
+   w.item(8).body=body;
+   const {s,nums}=await looked(w);
+   expect(nums.sort((a,b)=>a-b)).toEqual([7,...range(21,25)]);
+   expect(s).toMatchObject({ready_to_merge:false,blockers:base});
+  }
+  // Merged, an ordinary base is no blocker.
+  merge(w,[7]);
+  for(const body of [names(range(21,25)),names([...range(21,25),7])]){
+   w.item(8).body=body;
+   expect(await w.h.hub.prs.get(repo,8,true)).toMatchObject({ready_to_merge:true,blockers:[]});
+  }
+  // A seventh, beside its base, is not.
+  w.item(8).body=names([...range(21,25),7,26]);
+  w.gh.items.get(repo)!.push({number:26,title:'Change 26',labels:[],user,pr:{head:sha(26),headRef:'branch-26'}});
+  const {s,nums}=await looked(w);
+  expect(nums.sort((a,b)=>a-b)).toEqual([7,...range(21,25)]);
+  expect(s).toMatchObject({ready_to_merge:false,blockers:[overflow(26)]});
+ },[]));
+
+test('pr_status: up to five named are each read once, with no overflow blocker (#241)',()=>
+ dependents([{n:8},...prereqs(range(21,25))],async w=>{
+  for(const k of [0,1,5]){
+   w.item(8).body=k?names(range(21,20+k)):'';
+   const {s,nums}=await looked(w);
+   expect(nums).toEqual(range(21,20+k));
+   expect(s.blockers.every(b=>!/checks only the first five/.test(b.detail))).toBe(true);
+  }
+ },[]));
+
 test('pr.status: a row from an older hub that shows a dependency is read once at the next merge (#236)',()=>
  dependents([{n:5,body:'Depends on #7'},{n:6,body:'Depends on #20'},{n:7},{n:9},{n:12},{n:20},{n:13,body:'Depends on #20'}],async w=>{
   w.item(13).state='closed';

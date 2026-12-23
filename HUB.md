@@ -4348,7 +4348,7 @@ current head, read through the App and kept for 15 seconds:
 | `mergeable`, `mergeable_state` | GitHub's, through REST |
 | `review_decision`, `merge_state_status` | GitHub's verdict through GraphQL (`REVIEW_REQUIRED`, `APPROVED`, `CHANGES_REQUESTED`; `CLEAN`, `BLOCKED`, `BEHIND`, ...), when the installation's token can ask it; otherwise null |
 | `linked_issues` | "Fixes #N", "closes #N", "resolves #N", and the issue a Kinetic fix came from (not one its partial work leaves open, `task.scope`) |
-| `depends_on [{number, why: body\|stacked, state, merged, url}]` | "Depends on #N", "follow-up to #N", "stacked on #N", "based on #N", "blocked by #N", "requires #N"; or stacked: its base branch is another pull request's head branch. The first five named, and the stacked one always |
+| `depends_on [{number, why: body\|stacked, state, merged, url}]` | "Depends on #N", "follow-up to #N", "stacked on #N", "based on #N", "blocked by #N", "requires #N"; or stacked: its base branch is another pull request's head branch. The first five named other than the stacked one, and the stacked one always; any named beyond them are not looked up and block (`dependency`) |
 | `blockers [{kind, detail, tasks?}]`, `ready_to_merge` | What stands between it and a merge; ready when nothing does and GitHub's merge state is `clean`, `has_hooks` or `unstable` (only checks that are not required fail): REST's `mergeable_state`, or GraphQL's when REST has not worked it out. When REST allows the merge, a GraphQL answer that is missing or `UNKNOWN` changes nothing |
 
 Blocker kinds: `closed`, `draft`, `held` (held on the hub: `pr_hold`, with
@@ -4414,7 +4414,16 @@ rules want ended at this head with `VERDICT: comment`: it cannot tell),
 line at all, so whether it approves is unknown), `running` (Kinetic's work at
 this head is queued or running), `missing-role` (the rules want a role not
 yet run), `dependency` (a pull request it depends on is not merged; or its
-base branch is not one to merge into, or cannot be told to be, see below).
+description names more than five, see below; or its base branch is not one to
+merge into, or cannot be told to be, see below).
+
+**More than five named.** A status read looks up at most five pull requests
+its description names (and the one under its base branch, which is never one
+of the five; repeats and its own number are not counted). Any it names beyond
+them are not checked, so it is not ready and auto-merge leaves it: the
+blocker gives a few of those left out, not necessarily all. Edit its
+description on GitHub to name at most five; the edit is read again and, once
+those are merged, clears the blocker.
 
 **Its base branch.** A base other than the default branch is looked up: the
 pull request whose head it is, if any, is a dependency. Only a list from
