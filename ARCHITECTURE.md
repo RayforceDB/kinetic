@@ -117,7 +117,12 @@ send requests and notifications. Types and validators are in
 
 The node writes everything to a local outbox before sending it. After a
 reconnect it resends whatever the hub has not acknowledged, so a dropped
-connection loses nothing the node produced.
+connection loses nothing the node produced. It sends those rows right after
+`auth` and before `ready`, without waiting for their answers: the hub handles
+a socket's frames in order, so a task it hands straight back to the same node
+is assigned with the journal and checkpoint the lost attempt left. What an
+earlier attempt sends after the next one is assigned is kept in the history,
+not in that assignment.
 
 ### Hub → node
 
