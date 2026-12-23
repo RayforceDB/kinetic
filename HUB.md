@@ -1377,7 +1377,8 @@ repository, and nobody else can fetch the commit a gitlink would name. So:
   entry, a gitlink in the place of a file, and a submodule's removal with the
   files that took its place (`git rm lib`, then files in `lib/`). The node
   does not fetch or check out submodules, so it restores those commits and
-  removals in the index alone (the rest of the patch stays unstaged), and the
+  removals in the index alone (the rest of the patch stays unstaged, but for
+  files Git ignores: ARCHITECTURE.md, *Losing an agent*), and the
   journal and the prompt name each path with its old and new commit. A change
   made from another commit than the one the task's ref has there is a
   conflict: the attempt fails before the agent starts, naming both, as it does

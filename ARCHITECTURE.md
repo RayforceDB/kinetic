@@ -361,9 +361,15 @@ socket that misses two pings is closed. A closed socket is the event
   patch to a fresh clone and writes the delivered events, one per line in order,
   to `.kinetic/journal.jsonl`; the patch stays unstaged but for its submodule
   changes (new commits and removals), which only the index holds as submodules
-  are not checked out (HUB.md, Nested repositories). An attempt that fails or
-  is stopped before its workspace is ready, on a conflicting patch say, sends
-  no checkpoint: the hub keeps the last good one. Events can be cut. To fit the
+  are not checked out (HUB.md, Nested repositories), and the files it adds that
+  Git ignores in the new checkout (`git add -f`, a rule added in the same patch,
+  the node's global ignore file). Only those are staged again, as the patch has
+  them, never another ignored file or one under `.kinetic/`; the journal and the
+  prompt name them, and `rm` or `git rm --cached` removes one for good. If one
+  cannot be restored, the attempt fails before the agent starts. An attempt that
+  fails or is stopped before its workspace is ready, on a conflicting patch say,
+  sends no checkpoint: the hub keeps the last good one. An attempt that undoes
+  the whole patch sends an empty one. Events can be cut. To fit the
   assignment frame the hub may omit a reviewer’s workspace patch and trim the
   oldest events (`kinetic.truncated`). Failures count toward abandoning (3); yields and losses do not.
 

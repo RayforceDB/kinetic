@@ -32,6 +32,19 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   before the agent starts. An attempt that fails or is stopped while its
   workspace is prepared, on a conflicting patch say, no longer sends a
   checkpoint of that half-made workspace over the last good one.
+- **An ignored file the work adds on purpose is no longer lost when another
+  attempt continues it (#232).** The node unstaged the whole delivered patch,
+  and a file added with `git add -f`, renamed to an ignored name or matched by
+  a rule of the same patch or the node's global ignore file was then one
+  ignored file among others: it vanished from the next checkpoint and the
+  result without a word. Now exactly the files the patch adds stay staged if
+  Git ignores them, with their content and mode, and the journal and the
+  prompt name them; other ignored files and `.kinetic/` stay out. Editing or
+  removing one works as in the first attempt. If one cannot be restored, the
+  attempt fails before the agent starts, and the hub keeps the last good
+  checkpoint. An attempt that undoes everything the patch did and then yields
+  now sends that empty checkpoint, so the next one does not get the removed
+  files back.
 - **Migration: update the hub before the nodes.** An older hub ignores what a
   newer node says it left out, and takes the next attempt's incomplete
   result. A run that leaves an untracked Git repository in its checkout now
