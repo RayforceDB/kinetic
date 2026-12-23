@@ -291,7 +291,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
    {room:itemRoom(repo,number),type:'room.message',ts,person:'person'},{nulls:['login']});
   return m?{ts:m.ts,who:m.login??'a person',what:'wrote in its room'}:null;
  }
- const turns=makeTurns(store,{personAfter});
+ const turns=makeTurns(store,{personAfter,headRead:(repo,number)=>{const s=peek(repo,number)?.s;return s?.head.sha?{sha:s.head.sha,at:s.head_at,seen:s.updated_at,changed:pullsDirty.has(pk(repo,number))}:null}});
  const hasRole=(role:string,repo:string)=>!!coord.role(role,repo);
  function requires(role:string,repo:string):string[]{
   const own=coord.needs({requires:null,role,repo});
@@ -521,13 +521,18 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
  }
  // Whether a pull request is Kinetic's to look at through its pr_status: a task's result, or an app's.
  const taskPull=(repo:string,n:number)=>db.exists('task',{pull_url:ci(`https://github.com/${repo}/pull/${n}`)});
- // When a pull request's head came to be the head as far as the hub saw: its commit's own date (head_at) may
- // be older than the push, so also the time a push made the results at older heads stale. A lead's decision
+ // When the head of one of Kinetic's pull requests came to be the head as far as the hub saw: its commit's own date
+ // (head_at) may be older than the push, so also the time a push made the results at older heads stale. A lead's decision
  // made before that is over (turns.ts, stands: e.since).
  const headSince=(repo:string,n:number,headAt:number|null)=>{
   const pushed=db.find<{stale_at:number|null}>('task',{repo:ci(repo),number:n,kind:'pr',stale_at:notNull},{cols:['stale_at']}).reduce((m,t)=>Math.max(m,t.stale_at??0),0);
   return pushed||headAt!==null?Math.max(pushed,headAt??0):null;
  };
+ // When Kinetic last finished reading a person's pull request (as pr_status counts a review), null if it never did. A
+ // person's pull request without a review at its head waits for one since then, else since it opened: never since a push,
+ // nor since a head's commit date. So a push does not start the lead's time to answer again and a deferral stands,
+ // whatever Kinetic did on it before; a skip ends at another head by itself (turns.ts, headMoved).
+ const lastRead=(tasks:T[])=>tasks.reduce<number|null>((m,t)=>t.state!=='done'||t.ended_at===null||isWriter(t.role)||t.role===RETRO?m:Math.max(m??0,t.ended_at),null);
  const draftOf=(repo:string,n:number)=>db.get<{number:number}>('draft',{state:ne('closed'),pull_url:ci(`https://github.com/${repo}/pull/${n}`)},{cols:['number']})?.number??null;
  // The pull requests whose pr_status a pass needs: Kinetic's (a task's result, an app's), people's that Kinetic
  // worked on (is there a review at their head?), and the published drafts' of the open issues.
@@ -592,7 +597,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
     {order:[['id','desc']],cols:['id','role','state']}).find(t=>!isWriter(t.role)&&t.role!==RETRO);
    if(ended)return [acc('lead-decides',`${by}: its ${ended.role} (task ${ended.id}) at this head ended ${ended.state} without a result: the lead decides whether to try again`,undefined,s)];
    const last=reads.at(-1);
-   return [{entry:{...base,next_role:role,step:'review',people,courtesy:true,since:headSince(repo,i.number,s.head_at)??i.created??seen(repo,i.number),
+   return [{entry:{...base,next_role:role,step:'review',people,courtesy:true,since:lastRead(tasks)??i.created??tasks[0]!.created_at,
     why:`${by}: ${last?`Kinetic's last ${last.role} (task ${last.task}) was at ${sha12(last.ref)}, its head is ${sha12(s.head.sha)} now`:`no Kinetic review at its head ${sha12(s.head.sha)}`}`}}];
   }
   const rl=relook(base,tasks,people,r=>r);
@@ -963,7 +968,10 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
  }
  return {list,match,still,stillWaits,drafted,report,decide,turns,peek,
   // Whether the lead's skip or defer of this role on a pull request stands (turns.ts), as for its entry in the list.
-  decidedOn:(repo:string,number:number,role:string)=>!!turns.standing({repo,number,next_role:role,since:headSince(repo,number,peek(repo,number)?.s?.head_at??null)??0}),
+  decidedOn:(repo:string,number:number,role:string)=>{
+   const s=peek(repo,number)?.s,ours=s?.kinetic||taskPull(repo,number);
+   return !!turns.standing({repo,number,next_role:role,since:(ours?headSince(repo,number,s?.head_at??null):lastRead(tasksOn(repo,[number])))??0});
+  },
   // Forget the snapshots (tests; a project's list read again at once).
   reset(){snaps.clear();dirty.clear();firstSeen.clear();draftReads.clear()}};
 }

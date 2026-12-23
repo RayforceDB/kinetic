@@ -5,6 +5,24 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+- **A skipped review of a person's pull request comes back after a push
+  (#249).** The lead's skip was kept against the time the entry began waiting,
+  which for a pull request without tasks is when it opened, and for one with a
+  stale review could be a commit date older than the skip: a new head stayed
+  hidden from the backlog and from free agents. Now a skip keeps the head it
+  was made at (the one the backlog showed, also when only a read of GitHub
+  said it and the push's webhook is late or lost) and ends at any other head,
+  with `was`, for good (a push back or a late older head does not hide it
+  again); it stands through labels, redeliveries and late webhooks at that
+  head, and a new skip at the new head stands. An `opened` delivered late or
+  again no longer counts as a person's word and ends no skip or deferral; a
+  person's comment, edit, review or reopening still does. A skip made before
+  the hub knew a head takes the first head it learns, unless that head came
+  with a push GitHub timed after the skip. On a person's pull request a push
+  alone no longer starts the lead's waiting time again, nor ends a deferral,
+  whatever Kinetic did on it before: the entry's `since` is when its last
+  finished review ended, or when the pull request opened. `pr_status` also
+  gives GitHub's `updated_at`. See HUB.md, *The lead's turn*.
 - **Auto-fill no longer reviews a pull request that was just turned into a
   draft (#251).** The backlog took the draft flag from its cached list, so a
   pull request converted within the last minutes, or while the hub was looking
