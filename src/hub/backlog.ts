@@ -147,6 +147,40 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
    if(t&&m)mark(pk(t.repo,Number(m[1])));
   }
  });
+ // Whether a pull request is a draft on GitHub, as last dated by GitHub: its list entry (updated_at), what the webhooks
+ // said (pr_observation) or the read right before a review opens (draftReads). On a tie the webhooks go before the list,
+ // and a read before both until another webhook comes. The hub's own clock dates none of them: checks and comments move
+ // the item's updated_at. Webhooks with no date say nothing against the list.
+ const draftReads=new Map<string,number>();   // the pull requests such a read found to be drafts, by its updated_at
+ type DraftRow={draft:number,pr_observation:string|null};
+ const dated=(s:unknown)=>{const t=typeof s==='string'?Date.parse(s):NaN;return Number.isFinite(t)?t:null};
+ const observedAt=(r:DraftRow|null|undefined):number|null=>r?.pr_observation?JSON.parse(r.pr_observation).at??null:null;
+ const draftRow=(repo:string,number:number)=>db.get<DraftRow>('item',{repo:ci(repo),number},{cols:['draft','pr_observation']});
+ function draftNow(repo:string,number:number,listed:Item|undefined,row:DraftRow|null|undefined):{draft:boolean,at:number|null}{
+  let draft=listed?listed.draft:row?.draft===1,at=listed?dated(listed.updated_at):null;
+  const hook=observedAt(row),read=draftReads.get(pk(repo,number));
+  if(hook!==null&&(at===null||hook>=at)){draft=row!.draft===1;at=hook}
+  if(read!==undefined&&(at===null||read>=at)){draft=true;at=read}
+  return {draft,at};
+ }
+ store.listen(e=>{
+  const d=e.data??{};
+  if(!['item.opened','item.updated','item.reviewed','item.closed'].includes(e.type)||d.kind!=='pr'||typeof d.repo!=='string')return;
+  const read=draftReads.get(pk(d.repo,d.number));
+  if(read!==undefined&&(observedAt(draftRow(d.repo,d.number))??-Infinity)>=read)draftReads.delete(pk(d.repo,d.number));
+ });
+ // The same as things are now, asked before work opens by itself (autofill.ts). pr: GitHub's answer for it, just read: it
+ // decides unless something later-dated is known; with the same date or none, either one saying draft is enough.
+ function drafted(repo:string,number:number,pr?:Record<string,any>):boolean{
+  const known=draftNow(repo,number,snaps.get(repo.toLowerCase())?.items.find(i=>i.number===number),draftRow(repo,number));
+  if(!pr)return known.draft;
+  const at=dated(pr.updated_at),draft=pr.draft===true;
+  if(at!==null&&known.at!==null&&at<known.at)return known.draft;
+  const still=draft||(known.draft&&(at===null||at===known.at));
+  if(draft&&at!==null)draftReads.set(pk(repo,number),at);
+  else if(!still)draftReads.delete(pk(repo,number));   // ready since that read
+  return still;
+ }
  // The hub's tasks on these items that ended (id, state, stale), by number: what a pr_status read sees of them.
  // Tasks still queued or running are left out: one starting or moving between those states asks no new read.
  function tasksMark(repo:string,numbers:number[]){
@@ -696,11 +730,12 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
  async function known(repo:string){
   const snap=await openItems(repo);
   const out=new Map<number,Known>();
-  const ts=(s:string|null|undefined)=>{const t=s?Date.parse(s):NaN;return Number.isFinite(t)?t:null};
-  for(const i of snap?.items??[])if(i.state==='open')out.set(i.number,{number:i.number,kind:i.kind,title:i.title,url:i.url,author:i.author,created:ts(i.created_at),draft:i.kind==='pr'&&i.draft});
   const since=snap&&snap.items.length?snap.at:0;
-  const rows=db.find<{number:number,kind:'pr'|'issue',title:string,author:string|null,url:string,state:string,draft:number,updated_at:number}>('item',{repo:ci(repo)},
-   {order:[['number','desc']],limit:2000,cols:['number','kind','title','author','url','state','draft','updated_at']});
+  const rows=db.find<{number:number,kind:'pr'|'issue',title:string,author:string|null,url:string,state:string,draft:number,pr_observation:string|null,updated_at:number}>('item',{repo:ci(repo)},
+   {order:[['number','desc']],limit:2000,cols:['number','kind','title','author','url','state','draft','pr_observation','updated_at']});
+  const byNumber=new Map(rows.map(r=>[r.number,r]));
+  for(const i of snap?.items??[])if(i.state==='open')out.set(i.number,{number:i.number,kind:i.kind,title:i.title,url:i.url,author:i.author,created:dated(i.created_at),
+   draft:i.kind==='pr'&&draftNow(repo,i.number,i,byNumber.get(i.number)).draft});
   // When the hub first heard of the open ones the list lacks (item.opened).
   const subjects=rows.filter(r=>r.state==='open'&&!out.has(r.number)).map(r=>`${repo}#${r.number}`);
   const openedAt=new Map(subjects.length?db.all<{subject_:string,ts:number}>('(select {from: $event where: (and (== type @type) (in subject @subjects)) by: {subject_: subject} ts: (min ts)})',
@@ -709,7 +744,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
    if(r.state!=='open'){if(r.updated_at>=since)out.delete(r.number);continue}
    if(!out.has(r.number)){
     const opened=openedAt.get(`${repo}#${r.number}`)??null;
-    out.set(r.number,{number:r.number,kind:r.kind,title:r.title,url:r.url,author:r.author,created:opened,draft:r.draft===1});
+    out.set(r.number,{number:r.number,kind:r.kind,title:r.title,url:r.url,author:r.author,created:opened,draft:r.kind==='pr'&&draftNow(repo,r.number,undefined,r).draft});
    }
   }
   // A live draft's issue is open (closing the issue closes the draft), whatever list missed it.
@@ -854,6 +889,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   return entries.filter(e=>{
    const {repo,number}=e,ref=itemRef(repo,number);
    if(!active.has(repo.toLowerCase())||blocked.get(ref)?.length||planned.has(ref)||turns.standing(e))return false;
+   if(e.kind==='pr'&&drafted(repo,number))return false;
    const u=under(repo,number,e.kind,e.kind==='pr'&&!!e.kinetic);
    return u.draft?.id===e.draft?.id&&!takenUp(repo,u,since);
   }).map(({takers:_t,assign:_a,waits_for:_w,...e})=>e);
@@ -919,11 +955,11 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   }
   return {decisions:out};
  }
- return {list,match,still,stillWaits,report,decide,turns,peek,
+ return {list,match,still,stillWaits,drafted,report,decide,turns,peek,
   // Whether the lead's skip or defer of this role on a pull request stands (turns.ts), as for its entry in the list.
   decidedOn:(repo:string,number:number,role:string)=>!!turns.standing({repo,number,next_role:role,since:headSince(repo,number,peek(repo,number)?.s?.head_at??null)??0}),
   // Forget the snapshots (tests; a project's list read again at once).
-  reset(){snaps.clear();dirty.clear();firstSeen.clear()}};
+  reset(){snaps.clear();dirty.clear();firstSeen.clear();draftReads.clear()}};
 }
 export type Backlog=ReturnType<typeof backlog>;
 export const backlogKey=(e:{repo:string,number:number,next_role:string})=>`${e.repo.toLowerCase()}#${e.number}:${e.next_role}`;

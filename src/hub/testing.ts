@@ -337,7 +337,7 @@ export function fakeGitHub(){
    const label=url.searchParams.get('labels'),state=url.searchParams.get('state')??'open';
    const found=list.filter(i=>(state==='all'||(i.state??'open')===state)&&(!label||i.labels.includes(label)));
    return json(page(found.map(i=>({number:i.number,title:i.title,body:i.body??null,state:i.state??'open',labels:i.labels.map(n=>({name:n})),user:i.user,...i.pr?{pull_request:{},draft:!!i.pr.draft}:{},
-    html_url:`https://github.com/${name}/${i.pr?'pull':'issues'}/${i.number}`,updated_at:'2026-12-01T00:00:00Z',comments:(comments.get(`${name}#${i.number}`)??[]).length})),url));
+    html_url:`https://github.com/${name}/${i.pr?'pull':'issues'}/${i.number}`,updated_at:i.pr?.updatedAt??'2026-12-01T00:00:00Z',comments:(comments.get(`${name}#${i.number}`)??[]).length})),url));
   }
   // An item's labels: read, add, remove.
   if((m=/^\/issues\/(\d+)(\/labels(?:\/(.+))?)?$/.exec(rest))){

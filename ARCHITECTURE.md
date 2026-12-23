@@ -364,9 +364,15 @@ socket that misses two pings is closed. A closed socket is the event
   patch to a fresh clone and writes the delivered events, one per line in order,
   to `.kinetic/journal.jsonl`; the patch stays unstaged but for its submodule
   changes (new commits and removals), which only the index holds as submodules
-  are not checked out (HUB.md, Nested repositories). An attempt that fails or
-  is stopped before its workspace is ready, on a conflicting patch say, sends
-  no checkpoint: the hub keeps the last good one. Events can be cut. To fit the
+  are not checked out (HUB.md, Nested repositories), and the files it adds that
+  Git ignores in the new checkout (`git add -f`, a rule added in the same patch,
+  the node's global ignore file). Only those are staged again, as the patch has
+  them, never another ignored file or one under `.kinetic/`; the journal and the
+  prompt name them, and `rm` or `git rm --cached` removes one for good. If one
+  cannot be restored, the attempt fails before the agent starts. An attempt that
+  fails or is stopped before its workspace is ready, on a conflicting patch say,
+  sends no checkpoint: the hub keeps the last good one. An attempt that undoes
+  the whole patch sends an empty one. Events can be cut. To fit the
   assignment frame the hub may omit a reviewer’s workspace patch and trim the
   oldest events (`kinetic.truncated`). Failures count toward abandoning (3); yields and losses do not.
 
@@ -478,6 +484,19 @@ socket that misses two pings is closed. A closed socket is the event
   `task.journal`, send `task.checkpoint` after every turn that changed files,
   and finish with `task.done`. Everything runs inside the container, which
   is the isolation boundary.
+- **Launch receipt.** The journal of a run starts with `kinetic.start` (the
+  agent, model and effort), written before the CLI is spawned. Once the spawn
+  returns, the node writes `kinetic.launch {agent, attempt, recovery}`:
+  `recovery` is `null` when the prompt has no Continuation section, else
+  `{events, patch}`, the delivered event count and whether a task patch was
+  applied, the values that section states. It has no text, path, command,
+  size or hash. It proves only that the node built that prompt and launched
+  the CLI with it on stdin, not that the CLI read stdin or that a model used
+  it. A failed preparation or spawn writes none (the `task.fail` reason says
+  why), and a run from an older node has none either: there, what the
+  CLI was given is unknown. The node's own entries are `kinetic.*`; a line of
+  the CLI's output with such a type is journaled as `kinetic.output` with the
+  line as its text, so a CLI cannot write a receipt or a start.
 
 ## Agents arrange work among themselves
 

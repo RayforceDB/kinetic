@@ -141,7 +141,13 @@ chosen level makes the CLI refuse the run. Each run's journal starts with
 what it was given (`kinetic.start` with `model` and `effort`; a level its CLI
 does not take shows as `effort_unsupported`), `kinetic status` shows the
 choice next to each agent, and `kinetic status --json` lists `effort` (null:
-the CLI's own) and `efforts` (the levels its CLI takes; empty: none). The model a task actually ran on is
+the CLI's own) and `efforts` (the levels its CLI takes; empty: none). Once
+the CLI is running, the journal gets `kinetic.launch`: the attempt, and
+`recovery`, `null` when the prompt on its stdin had no Continuation section,
+else the number of earlier events and whether saved work was applied, as that
+section said. It proves the prompt was built and the CLI launched with it,
+not that the CLI read it or a model used it. A failed start has none, nor does
+a run on an older node: what its CLI was given is then unknown. The model a task actually ran on is
 reported as it runs: Claude Code and Gemini CLI name it in their output
 (several, with the tokens of each, when a subagent or a router used
 another); Codex and OpenCode do not, so the chosen model counts, else the one
