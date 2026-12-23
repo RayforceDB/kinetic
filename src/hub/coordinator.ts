@@ -130,6 +130,9 @@ export type Opening={repo:string,kind:Kind,number:number,ref:string,base?:string
 // Why a paused project refuses new work.
 export const pausedText=(repo:string)=>`${repo} is paused on this hub: Kinetic takes in no new work there until an operator turns it on`;
 export class Refused extends Error{constructor(readonly code:'denied'|'stale'|'invalid'|'not-found',message:string){super(message)}}
+// Refused for a hold (draft_hold) of the draft being published: nothing was written after it (publish.ts, heldRefusal). The
+// hub's own publication (pipeline.ts, autopublish) takes it for the hold, not a failure (#218).
+export class HeldRefused extends Refused{}
 
 export const hashToken=(token:string)=>createHash('sha256').update(token).digest('hex');
 const sha=(text:string)=>createHash('sha256').update(text).digest('hex');
