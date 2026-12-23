@@ -23,7 +23,7 @@ async function finish(h:StartedHub,c:BusClient,output:string,patch=''){
 type Answer={status:number,body?:unknown}|'lost';
 
 // Issue #6's draft, revision 1 approved and held (the hub publishes it by itself once it is released).
-async function world(o:{delays?:number[]}={}){
+async function world(o:{delays?:number[],autopublish?:boolean}={}){
  const gh=fakeGitHub();
  gh.addRepo(9,{id:100,full_name:repo,default_branch:'main',files:{'src/a.ts':'export const a=0;\n'}});
  gh.push(repo,'main',{'src/a.ts':'export const a=1;\n'});
@@ -41,7 +41,7 @@ async function world(o:{delays?:number[]}={}){
   if(a){gh.calls.push(call);return new Response(JSON.stringify(a.body??{message:'Server Error'}),{status:a.status,headers:{'content-type':'application/json'}})}
   return gh.fetch(input,init);
  }) as typeof globalThis.fetch;
- const start=(db?:StartedHub['db'],app=true)=>startHub({githubApp:app?githubApp({appId:1,privateKey:gh.key,fetch}):undefined,operators:['boss'],catalog:true,rules:true,autopublish:true,prStatus:{delayMs:0},publish:{delays:o.delays??[]},...db?{db}:{}});
+ const start=(db?:StartedHub['db'],app=true)=>startHub({githubApp:app?githubApp({appId:1,privateKey:gh.key,fetch}):undefined,operators:['boss'],catalog:true,rules:true,autopublish:o.autopublish??true,prStatus:{delayMs:0},publish:{delays:o.delays??[]},...db?{db}:{}});
  let h=await start();
  await h.hub.start();
  const lead=createToken(h.db,'morsel',Date.now(),'lead','morsel-ray');
@@ -66,6 +66,7 @@ async function world(o:{delays?:number[]}={}){
   release:async()=>{await h.tool(lead,'draft_release',{repo,number:6});await settle(h)},
   hold:()=>h.tool(lead,'draft_hold',{repo,number:6,why:'Wait.'}),
   republish:()=>h.tool(lead,'task_republish',{task:String(task)}),
+  publish:()=>h.tool(lead,'draft_publish',{repo,number:6,why:'Reviewed.'}),
   republished:()=>events(h,'task.republish').filter(e=>e.subject===String(task)).length,
   // Pauses the next call c (exact "METHOD /path"): reached once it is made, go lets it through.
   pause(c:string){
@@ -260,3 +261,143 @@ run('the release does not retry a first publication GitHub denied before the hol
  expect(w.gh.pulls).toHaveLength(0);
  expect(events(w.h,'draft.publish_denied')).toHaveLength(1);
 });
+
+// What an explicit request (draft_publish, task_republish) answers is its own try's outcome (#218), never inferred from the hold
+// seen afterwards: held when the try stopped on the hold before its next write, else what its write got (a new error, a pull
+// request). With an earlier error stored or none (autopublish off: the release publishes nothing by itself).
+type Caller='draft_publish'|'task_republish';
+const ask=(w:World,via:Caller)=>(via==='draft_publish'?w.publish():w.republish()).then(a=>({a:a as Record<string,unknown>,e:null}),(e:Error)=>({a:null,e}));
+// The draft's first publication left with an earlier error (old) or with nothing stored, its draft released and publishing.
+async function before(w:World,old:boolean){
+ if(old){
+  // A 500, so the answer below shows whose error it is.
+  w.answer(`POST /repos/${repo}/pulls`,{status:500});
+  await w.release();
+  expect(w.row().publish_error).toBe(`GitHub response 500 for /repos/${repo}/pulls`);
+  return;
+ }
+ await w.release();
+ expect(w.draft()).toMatchObject({state:'open',pull_url:null});
+ // Nothing stored yet: draft_publish's try held while it reads makes the task the draft's publishing one, its error none.
+ const q=w.pause(`GET /repos/${repo}/pulls`);
+ const asked=ask(w,'draft_publish');
+ await q.there;
+ await w.hold();
+ q.go();
+ expect((await asked).e?.message).toContain('since this try started');
+ await w.release();
+ expect(w.row()).toMatchObject({publish_tries:0,publish_error:null,pull_url:null});
+}
+
+for(const old of [true,false])run(`draft_publish held while it reads GitHub is refused as held${old?', not answered with the earlier 502':''}`,async w=>{
+ if(old){
+  w.answer(`POST /repos/${repo}/pulls`,{status:502});
+  await w.release();
+  expect(w.row().publish_error).toBe(`GitHub response 502 for /repos/${repo}/pulls`);
+ }else{
+  await w.release();
+  expect(w.draft()).toMatchObject({state:'open',pull_url:null});
+ }
+ const was=w.row(),failed=w.failed(),n=w.gh.calls.length;
+ expect(was.publish_tries).toBe(old?1:0);
+ const q=w.pause(`GET /repos/${repo}/pulls`);
+ const asked=ask(w,'draft_publish');
+ await q.there;
+ await w.hold();
+ q.go();
+ const {a,e}=await asked;
+ expect(a).toBeNull();
+ expect(e?.message).toContain(`The draft of ${repo}#6 is held by morsel (Wait.) since this try started: it stopped before its next write`);
+ expect(e?.message).not.toContain('502');
+ await settle(w.h);
+ expect(w.pullReads(n)).toBe(1);
+ expect(w.writes(n)).toEqual([]);
+ // No try counted (draft_publish starts its tries over, as before), the earlier error kept as it was.
+ expect(w.row()).toEqual({...was,publish_tries:0});
+ expect(w.failed()).toBe(failed);
+ expect(w.gh.pulls).toHaveLength(0);
+},{delays:[60_000],autopublish:old});
+
+for(const via of ['draft_publish','task_republish'] as const)for(const old of [true,false]){
+ run(`${via}: a POST pulls in flight when the hold comes, answered with a new 502, is answered with that error${old?' (after an earlier 500)':''}`,async w=>{
+  await before(w,old);
+  const failed=w.failed(),n=w.gh.calls.length;
+  const q=w.pause(`POST /repos/${repo}/pulls`);
+  w.answer(`POST /repos/${repo}/pulls`,{status:502});
+  const asked=ask(w,via);
+  await q.there;
+  await w.hold();
+  q.go();
+  const {a,e}=await asked;
+  expect(e).toBeNull();
+  expect(a).toMatchObject({published:false,retrying:true});
+  expect(a!.error).toBe(`GitHub response 502 for /repos/${repo}/pulls`);
+  await settle(w.h);
+  expect(w.count(`POST /repos/${repo}/pulls`,n)).toBe(1);
+  expect(w.failed()).toBe(failed+1);
+  expect(events(w.h,'task.publish_failed').at(-1)).toMatchObject({tries:1,error:`GitHub response 502 for /repos/${repo}/pulls`});
+  expect(w.row()).toMatchObject({publish_tries:1,pull_url:null,publish_error:`GitHub response 502 for /repos/${repo}/pulls`});
+ },{delays:[60_000],autopublish:old});
+
+ run(`${via}: a POST pulls in flight when the hold comes, answered with its pull request, is published${old?' (after an earlier 500)':''}`,async w=>{
+  await before(w,old);
+  const q=w.pause(`POST /repos/${repo}/pulls`);
+  const asked=ask(w,via);
+  await q.there;
+  await w.hold();
+  q.go();
+  const {a,e}=await asked;
+  expect(e).toBeNull();
+  expect(w.gh.pulls).toHaveLength(1);
+  expect(a).toMatchObject({published:true,pull_url:w.gh.pulls[0]!.html_url});
+  expect(a!.error).toBeUndefined();
+  expect(w.row()).toMatchObject({pull_url:w.gh.pulls[0]!.html_url,publish_error:null});
+ },{delays:[60_000],autopublish:old});
+
+ // A pull request an earlier try opened, its answer lost: the explicit try held while it reads records it, writing nothing.
+ run(`${via}: a pull request left by an earlier lost answer is recovered when the hold comes during the read, with no write`,async w=>{
+  w.answer(`POST /repos/${repo}/pulls`,'lost');
+  await w.release();
+  expect(w.gh.pulls).toHaveLength(1);
+  expect(w.row()).toMatchObject({pull_url:null});
+  const n=w.gh.calls.length;
+  const q=w.pause(`GET /repos/${repo}/pulls`);
+  const asked=ask(w,via);
+  await q.there;
+  await w.hold();
+  q.go();
+  const {a,e}=await asked;
+  expect(e).toBeNull();
+  expect(a).toMatchObject({published:true,pull_url:w.gh.pulls[0]!.html_url});
+  await settle(w.h);
+  expect(w.writes(n)).toEqual([]);
+  expect(w.gh.pulls).toHaveLength(1);
+  expect(w.row().pull_url).toBe(w.gh.pulls[0]!.html_url);
+ },{delays:[60_000]});
+}
+
+// The hub's own publication on release (pipeline.ts autopublish) held while it reads GitHub (#218): it stops before its next write
+// as an explicit try does, and the pipeline takes the stop for the hold it is, not a failure: no write, no error recorded, no note
+// telling the lead it could not publish or tries again.
+run('autopublish on release held while it reads GitHub writes nothing and records or says no failure',async w=>{
+ const room=`${repo}#6`,notes=()=>w.h.db.find<{data:string}>('event',{type:'room.message'},{cols:['data']}).map(e=>String(JSON.parse(e.data).text??'')).filter(t=>t.includes('could not publish'));
+ const n=w.gh.calls.length,said=notes().length;
+ const q=w.pause(`GET /repos/${repo}/pulls`);
+ await w.h.tool(w.lead,'draft_release',{repo,number:6});
+ await q.there;
+ await w.hold();
+ q.go();
+ await settle(w.h);
+ expect(w.pullReads(n)).toBe(1);
+ expect(w.writes(n)).toEqual([]);
+ expect(w.gh.pulls).toHaveLength(0);
+ expect(w.row()).toMatchObject({publish_tries:0,publish_error:null,pull_url:null});
+ expect(w.failed()).toBe(0);
+ expect(events(w.h,'action.autopublish').filter(e=>e.subject===room&&(e.error||e.published===false))).toEqual([]);
+ expect(notes().length).toBe(said);
+ // Released again, it publishes once.
+ await w.release();
+ await Bun.sleep(50);await settle(w.h);
+ expect(w.gh.pulls).toHaveLength(1);
+ expect(w.draft()).toMatchObject({state:'published'});
+},{delays:[60_000]});

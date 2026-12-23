@@ -3286,7 +3286,15 @@ tries are reset or a `task.republish` is recorded: its tries, its earlier
 error (history, not the answer to this request), a denial and its timer stay
 as they were. One held while its try reads GitHub stops before its next
 write and is refused the same way ("since this try started"); its tries
-were already reset. On `draft_release`, a first publication that failed
+were already reset. So is a `draft_publish` held so, with an earlier error
+stored or none. The try itself says so, not the hold seen afterwards: a
+write already sent when the hold came is answered with what it got, a new
+error (`published: false`, `error`, `retrying` where a timer is set; the
+try counted) or its pull request, and a pull request an earlier try's lost
+answer left is recorded without a write and answered as published. The
+hub's own publication of a released draft, held so, records no
+`action.autopublish` and tells the lead nothing: the next release
+publishes it. On `draft_release`, a first publication that failed
 before is tried again once, as its timer would have, with the tries and
 refusals it had, unless its timer has yet to fire. A publication GitHub
 refused for the App's permissions (a denial) is not retried by the release:

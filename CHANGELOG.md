@@ -15,7 +15,13 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   publishes the draft once (not one GitHub denied for the App's permissions,
   which waits for `draft_publish`). `task_republish` of a held draft's
   publication is now refused as held, as `draft_publish` is, before its tries
-  are reset; before, it published through the hold. See HUB.md, The pipeline.
+  are reset; before, it published through the hold. A `draft_publish` or
+  `task_republish` whose try stopped on the hold is refused as held ("since
+  this try started"), not answered with an error an earlier try stored
+  (#218). A write already sent when the hold came is still answered with what
+  it got: a new error (counted as a try) or its pull request. The hub's own
+  publication on release, stopped so, records and says no failure. See
+  HUB.md, The pipeline.
 
 - **A restart no longer repeats a publication GitHub refused (#198).** A write
   GitHub denies the App ("Resource not accessible by integration", such as a

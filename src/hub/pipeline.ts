@@ -1,6 +1,6 @@
 import {graph} from './graph';
 import {workHeld} from './plans';
-import {draftBrief,Refused,type Coordinator,type Task} from './coordinator';
+import {draftBrief,HeldRefused,Refused,type Coordinator,type Task} from './coordinator';
 import {LEAD_WIRE,limits} from '../shared/bus';
 import type {ContextEntry} from '../shared/context';
 import {resolveContext} from './context';
@@ -354,6 +354,8 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
    const error=String((e as Error)?.message??e).slice(0,300);
    // Refused because something changed since draft.ready (a hold, a new task, a consolidation mark): nothing to report.
    if(e instanceof Refused&&/is not ready at revision|is marked as a consolidation/.test(error))return;
+   // Held while its try read GitHub (publish.ts): it stopped before its next write, which the release publishes (#218).
+   if(e instanceof HeldRefused)return;
    // What failed (drafts.ts, Failure): refused by GitHub's own word, GitHub not answering, or of no known kind.
    const x=e as {failure?:string|null,head?:string},failure=x.failure??null,head=typeof x.head==='string'?x.head:null;
    // Refused for a commit on its branch the hub was refused for before: read, and nothing more to record or say.

@@ -5,7 +5,7 @@ import {ci,gt,like,oneOf} from './rdb';
 import {LEAD_WIRE} from '../shared/bus';
 import {createHash} from 'node:crypto';
 import {answerWhy,GitHubError,isTransient,isUnanswered,messageOf,type GitHubApp} from './github-app';
-import {clip,Refused,type Coordinator,type Task} from './coordinator';
+import {clip,HeldRefused,Refused,type Coordinator,type Task} from './coordinator';
 import {applyPatch,blobId,patchContained,PatchError} from './patch';
 import {references,scopeKey,scopeStored,scopeOf,type Scope} from './scope';
 import {describeFixing,fixingPulls,listFixing,reopenWaiver} from './fixed-elsewhere';
@@ -62,6 +62,8 @@ class Unwritten extends Error{}
 // The draft a first publication opens was held (draft_hold) before its next write: nothing more is written, and no try is
 // counted (#199). Its release publishes it (released, or pipeline.ts autopublish); a start meanwhile looks for what was left.
 class Held extends Error{}
+// What a try tells the request that started it (run): 'held' when it stopped on the hold before its next write (#218).
+type Outcome='held'|void;
 // first: the moment the task is done; auto: a retry after a failure, or the resumption at start;
 // explicit: task_republish (force: also publish a patch the target branch seems to have already).
 type Mode='first'|'auto'|'explicit';
@@ -103,7 +105,7 @@ const headsOf=(c:Pick<Consolidation|CreditSources,'sources'>)=>new Map(c.sources
 export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line:Record<string,unknown>)=>void=()=>{},
  options:{delays?:number[],drafts?:Drafts}={}){
  const drafts=options.drafts??null;
- const {db}=store,running=new Map<number,{p:Promise<void>,mode:Mode,force:boolean,attempt:number|undefined}>(),retries=new Map<number,ReturnType<typeof setTimeout>>();
+ const {db}=store,running=new Map<number,{p:Promise<Outcome>,mode:Mode,force:boolean,attempt:number|undefined}>(),retries=new Map<number,ReturnType<typeof setTimeout>>();
  const delays=options.delays??retryDelays;
  let stopped=false;
  // One retry per failure, scheduled when it fails: nothing polls.
@@ -1414,7 +1416,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  }
  // o.start: the resumption at start (pending), which alone tries again a draft's first publication that failed only for a while
  // past its tries (#198). o.look: only the pull request an earlier try left is looked for (leftBehind).
- async function run(id:number,mode:Mode,force:boolean,o:{start?:boolean,look?:boolean}={}){
+ async function run(id:number,mode:Mode,force:boolean,o:{start?:boolean,look?:boolean}={}):Promise<Outcome>{
   const t=coord.task(id);
   // Subtasks return to their parent; only the top-level result goes to GitHub.
   if(!t||t.parent!==null||t.state!=='done')return;
@@ -1582,8 +1584,9 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
       log({level:'warn',job:'publish',task:id,residual:'partial work, but its pull request or commit from an earlier attempt still closes the issue'});
      }
     }catch(e){
-     // Held while it was being published: nothing more written, no try counted, no timer (#199).
-     if(e instanceof Held){log({level:'info',job:'publish',task:id,held:'the draft was held before its next write'});return}
+     // Held while it was being published: nothing more written, no try counted, no timer (#199). Said to the explicit request
+     // that started this try (draft_publish, task_republish; #218), whose answer is this try's, not the hold seen afterwards.
+     if(e instanceof Held){log({level:'info',job:'publish',task:id,held:'the draft was held before its next write'});return 'held'}
      if(e instanceof Skipped)return skip(t,e,mode!=='explicit');
      if(!(e instanceof PatchError))throw e;
      if(!currentResult(t))return;
@@ -1647,7 +1650,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  // task_republish of a held draft's first publication (#199): nothing was written by this request, after the hold.
  const heldRefusal=(t:Task,during=false)=>{
   const h=db.get<{by:string,why:string}>('pr_hold',{repo:t.repo.toLowerCase(),number:t.number},{cols:['by','why']});
-  return new Refused('invalid',`The draft of ${t.repo}#${t.number} is held${h?` by ${h.by} (${h.why})`:''}${during?' since this try started: it stopped before its next write':''}: `+
+  return new HeldRefused('invalid',`The draft of ${t.repo}#${t.number} is held${h?` by ${h.by} (${h.why})`:''}${during?' since this try started: it stopped before its next write':''}: `+
    `draft_release it first. Nothing was written${during?' after the hold':''}`);
  };
  // The draft whose first publication task t is, not held, or null. A held draft's keeps the limits it had (#199).
@@ -1999,8 +2002,11 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    clearTimeout(retries.get(id));retries.delete(id);
    store.write(()=>db.update('task',{id},{publish_tries:o.own?used(d,coord.task(id)!):0}));
    for(let r=running.get(id);r;r=running.get(id))await r.p;
-   await publish(id,'explicit');
+   const outcome=await publish(id,'explicit');
    const n=coord.task(id)!;
+   // This try stopped on the hold before its next write (#218): refused as held, not answered with an error a try before it left.
+   // A write already in flight when the hold came is answered with what it got (its error, or its pull request).
+   if(outcome==='held')throw heldRefusal(n,true);
    if(!n.pull_url)return {repo:d.repo,number,revision:last.n,published:false,task:String(id),...n.publish_error?{error:n.publish_error}:{},...retries.has(id)?{retrying:true}:{}};
    // The replaced pull requests closed after it opened (retire), each with a word pointing at the consolidation.
    const sup=replaced.length?supersession(d.id):null,closed:number[]=sup?.closed??[],failed:{number:number,error:string}[]=sup?.failed??[];
@@ -2134,7 +2140,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
     }
     return t;
    };
-   let t=check(),joined:Promise<void>|undefined;
+   let t=check(),joined:Promise<Outcome>|undefined;
    // Recheck after each wait: another waiter may have started a try. A
    // stronger request must not inherit a non-forced already-applied skip.
    for(let r=running.get(id);r;r=running.get(id)){
@@ -2151,12 +2157,13 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
     });
     joined=publish(id,'explicit',force);
    }
-   await joined;
+   const outcome=await joined;
    if(!currentResult(t))throw new Refused('invalid',`Task ${id} changed during publication`);
    const n=coord.task(id)!;
-   // Held while this try read GitHub: it stopped before its next write (openPull, unheld). The error a try before it left is not
-   // this request's result.
-   if(heldFirst(n))throw heldRefusal(n,true);
+   // Held while this try read GitHub: it stopped before its next write (openPull, unheld; #218). The error a try before it left is
+   // not this request's result. Told by the try itself, never by the hold now: a write in flight when the hold came is answered
+   // with its own error or pull request.
+   if(outcome==='held')throw heldRefusal(n,true);
    return {task:String(id),published:reported(n)&&!n.publish_error,already:was,pull_url:n.pull_url,comment_url:n.comment_url,...n.publish_error?{error:n.publish_error}:{},
     ...n.publish_error?.startsWith(rejectedPrefix)?{rejected:n.publish_error.slice(rejectedPrefix.length)}:{},
     ...n.publish_error?.startsWith('Skipped (')?{skipped:/^Skipped \(([^)]+)\)/.exec(n.publish_error)![1]}:{},
