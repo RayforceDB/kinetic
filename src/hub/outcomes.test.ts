@@ -253,7 +253,7 @@ test('a review after the merge keeps merge evidence: wrong base, missing evidenc
   await plan(4,10);
   expect(h.hub.coord.liveTasks(repo,4)).toHaveLength(0);
 
-  // Reordered: the later review arrives first, the merge webhook after it is stale and changes nothing.
+  // Reordered: the later review arrives first, the merge webhook after it leaves the evidence as it is.
   await review(11,3,{merged_at:at(2)});
   await close(11,2,true);
   expect(await status(5)).toMatchObject({status:'satisfied'});
