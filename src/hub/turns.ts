@@ -162,12 +162,13 @@ export function turns(store:Store,o:{
   // No agent is free: the lead could give nothing, so its time to answer starts again with the next
   // question. How often it was asked stays, so that an agent that comes and goes is not a question each time.
   ended(){db.update('backlog_turn',{first_asked_at:notNull},r=>undecided(r as Row)?{first_asked_at:null}:null)},
-  // When the next deferral ends by its time or its week, whatever else happens; null without one.
-  nextEnd():number|null{
+  // When the next deferral ends by its time or its week, whatever else happens; null without one. since: when the
+  // backlog gone by was read (computed_at), so that one that ended during the read, and only then, is in the past.
+  nextEnd(since=store.now()):number|null{
    let at:number|null=null;
    for(const r of db.find<Row>('backlog_turn',{decision:'defer',decided_at:notNull}).filter(r=>r.waiting_since<=r.decided_at!)){
     const u:Until|null=r.until?JSON.parse(r.until):null,end=Math.min(u?.at??Infinity,r.decided_at!+longestDeferMs);
-    if(end>store.now()&&(at===null||end<at))at=end;
+    if(end>since&&(at===null||end<at))at=end;
    }
    return at;
   }};

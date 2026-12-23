@@ -354,7 +354,7 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
     r=report();
     if(b)b=current(b,r);
     // What only the lead may take further, asked about while agents are free (nudges.ts).
-    try{o.nudges?.backlog(r.free,b?.accounted??[])}catch{/* asked again on the next check */}
+    try{o.nudges?.backlog(r.free,b?.accounted??[],b?{at:b.computed_at,still:a=>o.backlog!.stillWaits(a,b!.computed_at)}:undefined)}catch{/* asked again on the next check */}
    }
    const listens=!!o.lead?.(),lead=leadThere(),fill=o.autofill,turns=o.backlog?.turns;
    if(r.free===0)turns?.ended();
@@ -401,8 +401,9 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
    const ask=!!turns&&soonest<=now;
    const top=ask?left.map((e,i)=>({e,i,n:turnOf(e)?.asked??0})).sort((a,b)=>a.n-b.n||a.i-b.i).slice(0,askMost).map(x=>x.e):left.filter(e=>e.assign).slice(0,10);
    // Nothing else may happen until then: look again when the next question is due, the lead's time is over, a
-   // deferral ends by its time, or a lead that went away has been gone for good.
-   const next=Math.min(ask?Infinity:soonest,...lead?open.filter(e=>fill?.routine(e)).map(opensAt).filter(at=>at>now):[],turns?.nextEnd()??Infinity);
+   // deferral ends by its time (one that ended while the backlog was read was still left out of it: read it once
+   // more), or a lead that went away has been gone for good.
+   const next=Math.min(ask?Infinity:soonest,...lead?open.filter(e=>fill?.routine(e)).map(opensAt).filter(at=>at>now):[],turns?.nextEnd(b?.computed_at)??Infinity);
    if(Number.isFinite(next))schedule(Math.min(Math.max(next-now,delayMs),86_400_000));
    if(lead&&!listens&&open.length)schedule(Math.max(goneSince!+graceMs-now,delayMs));
    const underused=!!b&&r.free>0&&r.queue.takeable===0&&top.length>0;
@@ -474,8 +475,9 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
   });
   // Whatever the log last said may be stale after a restart: look once.
   schedule(delayMs);
-  // look: something the log does not say may have changed (the lead came or went).
-  return {check,look:()=>schedule(delayMs),stop(){stopped=true;off();if(timer)clearTimeout(timer);timer=null}};
+  // look: something the log does not say may have changed (the lead came or went). pending: when the watch checks
+  // next by itself (Date.now()'s time, Infinity for never) and whether a check runs now (tests: that it stopped).
+  return {check,look:()=>schedule(delayMs),pending:()=>({due,checking}),stop(){stopped=true;off();if(timer)clearTimeout(timer);timer=null}};
  }
  return {report,watch,full,backlog:backlogFor};
 }

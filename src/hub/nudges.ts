@@ -2,7 +2,7 @@ import {isLeadKind} from '../shared/bus';
 import {latestRevision,liveDraft} from './drafts';
 import {correctScope,draftWaive,fixingPulls,scopeCorrectable,waivable,type FixingPull} from './fixed-elsewhere';
 import {plainQuestion,type PlainChoice} from './plain';
-import {ci} from './rdb';
+import {ci,ge} from './rdb';
 import {createRoom,itemRoom,leadFirst} from './rooms';
 import type {Store} from './store';
 
@@ -84,18 +84,31 @@ export function nudges(store:Store,o:{
  }
 
  // When each item was first seen waiting on the lead, for this process (a restart waits once more).
- const firstSeen=new Map<string,{key:string,at:number}>();
- /** From a backlog pass while agents are free: ask about what only the lead may take further and has left. */
- function backlog(free:number,accounted:Account[]){
+ // withheld: its question was due but not asked, as the item changed while the backlog was read: when that read began.
+ const firstSeen=new Map<string,{key:string,at:number,withheld?:number}>();
+ // A task opened since then and cancelled may be named in the reason it waits for now: that is no new reason, and its
+ // time goes on.
+ const passed=(a:Account,withheld:number|undefined)=>{
+  if(withheld===undefined)return false;
+  const since=db.find<{state:string}>('task',{repo:ci(a.repo),number:a.number,parent:null,created_at:ge(withheld)},{cols:['state']});
+  return since.length>0&&since.every(t=>t.state==='cancelled');
+ };
+ /** From a backlog pass while agents are free: ask about what only the lead may take further and has left. The
+  * backlog takes time to read (read: when that began, its computed_at): still says whether an item waits as it was
+  * read, asked just before its question. One withheld keeps its time, so that it is asked about on the next pass
+  * that still finds it. */
+ function backlog<A extends Account>(free:number,accounted:A[],read:{at:number,still:(a:A)=>boolean}={at:store.now(),still:()=>true}){
   const now=store.now(),seen=new Set<string>();
   for(const a of accounted){
    if(a.reason!=='lead-decides'&&a.reason!=='fixed-elsewhere'&&a.reason!=='ready-to-merge')continue;
    const about=a.reason as NudgeAbout;
    const k=`${a.repo.toLowerCase()}#${a.number}`;seen.add(k);
    const f=firstSeen.get(k);
-   if(!f||f.key!==a.detail){firstSeen.set(k,{key:a.detail,at:now});continue}
+   if(!f||(f.key!==a.detail&&!passed(a,f.withheld))){firstSeen.set(k,{key:a.detail,at:now});continue}
+   f.key=a.detail;f.withheld=undefined;
    if(free<=0||now-f.at<(about==='ready-to-merge'?mergeWaitMs:waitMs))continue;
    if(nudged(a.repo,a.number,about).some(e=>e.key===a.detail))continue;
+   if(!read.still(a)){f.withheld=read.at;continue}
    const what=a.kind==='pr'?'this pull request':'this issue';
    if(about==='lead-decides'){
     ask(a.repo,a.number,about,a.detail,plainQuestion({to:to(a.repo),

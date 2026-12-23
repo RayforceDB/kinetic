@@ -249,6 +249,27 @@ test('a patch that changes code is recorded as part when a person confirms it, n
  }finally{await h.stop()}
 });
 
+// The backlog takes time to read (#208): what is asked about is asked about only if it still waits as it was read.
+test('people are not asked about another pull request recorded as the fix when the draft was taken up while the backlog was read; they are on the next pass once that ended',async()=>{
+ const {h,tests}=await world(repo,6,{waitMs:0});
+ try{
+  h.db.update('task',{id:tests},{scope:'tests'});
+  const pass=async(meanwhile=()=>{})=>{
+   const b=await h.hub.backlog.report({accounted:true});
+   expect(b.accounted!.find(a=>a.number===6)).toMatchObject({reason:'fixed-elsewhere'});
+   meanwhile();
+   h.hub.nudges.backlog(1,b.accounted!,{at:b.computed_at,still:a=>h.hub.backlog.stillWaits(a,b.computed_at)});
+   return events(h,'hub.nudged').map(e=>e.about);
+  };
+  expect(await pass()).toEqual([]);
+  let id=0;
+  expect(await pass(()=>{id=h.hub.coord.open({repo,kind:'issue',number:6,ref:'main',role:'verify',title:'Crash on empty input'}).id})).toEqual([]);
+  h.hub.coord.cancel(id,'Not now.');
+  await Bun.sleep(3);
+  expect(await pass()).toEqual(['fixed-elsewhere']);
+ }finally{await h.stop()}
+});
+
 test('an approved draft that waits only on another pull request recorded as its fix is asked about in plain words, and the answer is carried out',async()=>{
  const {h,real,tests,lead}=await world(repo,6,{waitMs:0});
  try{
