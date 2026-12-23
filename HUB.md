@@ -2307,6 +2307,18 @@ merge is then told as any other (`item.closed`, with the item as the later
 webhook set it, and `result.merged`), and its live tasks and draft end. A merge
 is told once: the same webhook sent again writes nothing.
 
+A pull request's title, labels and draft move forward the same way: the hub
+keeps the latest `updated_at` it has of the pull request, and a `pull_request`,
+review or comment webhook older than that leaves them, its state and merge, and
+its head as they are; its `item.*` event carries the title, labels, draft,
+state and merge the hub knows. Two webhooks of the same second apply in the
+order they came; a read of the API of the same second or older keeps the title,
+labels, draft and state it has. A payload without `updated_at` changes those
+only on a pull request the hub never had a time for. A comment times only the
+title, labels and draft, as it says nothing of the head or the merge: a
+`synchronize` or `closed` older than the latest comment still moves the head or
+closes the pull request.
+
 **What it does** (MCP, besides the operator tools above):
 
 | Tool | |
@@ -3109,6 +3121,25 @@ older head. A late `synchronize` changes nothing; a give is for the head the
 hub knows; and no task is opened, superseded or made
 stale for a head the pull request has moved past (`rule.fired` skips such a
 role with `reason: 'older-head'`).
+
+A webhook or read about a pull request is judged by the pull request as the
+hub knows it now, not as the payload had it: its state, draft, labels and head,
+and the base of its latest observation, are what the rules' filters see and
+what a task opens at. A `labeled` opens only while the label is still on the
+pull request, and a `ready_for_review` only while it is out of draft; nothing
+opens on a closed or merged one. A pull request that changes while the hub
+reads its changed files for a `paths` filter is judged again before anything
+opens, also by the rules that had passed it over, and files read for a head or
+base it has left are read again. A `task.done` chain goes by the pull request's
+present base the same way, not the one the finished task had, and by the head
+its result is for; where the hub has no observation of the pull request, by the
+base the task was opened with. A give's read of GitHub counts as an observation
+where the hub has none it can go by. When the hub
+cannot establish the pull request's state or base (two webhooks of the same
+second disagree, one without `updated_at` came after the pull request had a
+time, or a later comment showed another state), no rule opens anything. A
+`synchronize` to the head the hub knows still marks results at older heads
+stale then, and also when the pull request was closed meanwhile.
 
 Rules open tasks directly, as gives do: the item hears of the work
 only through its results. Each firing writes a private `rule.fired` event on
