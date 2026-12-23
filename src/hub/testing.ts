@@ -196,8 +196,9 @@ export function fakeGitHub(){
  const annotations=new Map<number,{annotation_level:string,message:string}[]>(),jobs=new Map<number,{status:string,conclusion:string|null,runner_name:string|null,steps:unknown[],run_id?:number}>(),reruns:number[]=[];
  const runReruns:number[]=[],staleJobs=new Set<number>();
  const actionRuns=new Map<number,{status:string,conclusion:string|null,workflow_id?:number}>();
- // An issue's timeline events ('owner/repo#N'); GraphQL's reviewDecision and mergeStateStatus of a pull request ('owner/repo#N').
- const timelines=new Map<string,unknown[]>(),graphql=new Map<string,{reviewDecision?:string|null,mergeStateStatus?:string|null}>();
+ // An issue's timeline events ('owner/repo#N'); GraphQL's reviewDecision and mergeStateStatus of a pull request ('owner/repo#N'),
+ // and the head it answers for (headRefOid, when the query asks; by default the pull request's own).
+ const timelines=new Map<string,unknown[]>(),graphql=new Map<string,{reviewDecision?:string|null,mergeStateStatus?:string|null,headRefOid?:string}>();
  // Collaborator permissions: 'owner/repo login' (lowercase) -> admin, maintain, write, triage or read.
  const permissions=new Map<string,string>();
  const sha1=(s:string)=>createHash('sha1').update(s).digest('hex');
@@ -248,7 +249,8 @@ export function fakeGitHub(){
   }
   if(path==='/graphql'&&method==='POST'){
    const v=body?.variables??{},pr=graphql.get(`${v.owner}/${v.name}#${v.number}`);
-   return pr?json({data:{repository:{pullRequest:{reviewDecision:pr.reviewDecision??null,mergeStateStatus:pr.mergeStateStatus??null}}}}):json({message:'Not Found'},404);
+   const at=pr?.headRefOid??items.get(`${v.owner}/${v.name}`)?.find(i=>i.number===v.number)?.pr?.head;
+   return pr?json({data:{repository:{pullRequest:{reviewDecision:pr.reviewDecision??null,mergeStateStatus:pr.mergeStateStatus??null,...String(body?.query).includes('headRefOid')?{headRefOid:at}:{}}}}}):json({message:'Not Found'},404);
   }
   if(!(m=/^\/repos\/([^/]+\/[^/]+)(\/.*)?$/.exec(path)))return json({message:'Not Found'},404);
   const repo=repoOf(m[1]!),rest=m[2]??'';

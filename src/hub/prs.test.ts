@@ -225,11 +225,11 @@ test("pr_status: GitHub's verdict, required reviews, a branch behind its base an
   let s=await h.hub.prs.get(repo,87,true);
   expect(s).toMatchObject({ready_to_merge:false,mergeable_state:'blocked',merge_state_status:'BLOCKED',review_decision:'REVIEW_REQUIRED'});
   expect(kinds(s)).toEqual(['review-required']);
-  // Without GraphQL, blocked alone still blocks, and says why it likely is.
+  // Without GraphQL, blocked alone still blocks, and says the cause is not known.
   gh.graphql.delete(`${repo}#87`);
   s=await h.hub.prs.get(repo,87,true);
   expect(kinds(s)).toEqual(['blocked-by-protection']);
-  expect(s.blockers[0].detail).toContain('required review');
+  expect(s.blockers[0].detail).toBe('GitHub blocks the merge and its answers do not say why (REST mergeable_state blocked; GraphQL did not answer)');
   // Approved, but behind a base that must be up to date.
   gh.graphql.set(`${repo}#87`,{reviewDecision:'APPROVED',mergeStateStatus:'BEHIND'});
   pr.mergeableState='behind';
@@ -273,7 +273,7 @@ test('pr.status: a clean merge tree GitHub blocks for a required review is not r
   await h.hub.prs.check(repo,87);
   e=events(h,'pr.status').at(-1);
   expect(e).toMatchObject({ready_to_merge:false,added:['blocked-by-protection'],removed:['review-required']});
-  expect(e.blockers[0].detail).toContain('required review');
+  expect(e.blockers[0].detail).toContain('do not say why');
   // GitHub clears the block: ready, and the change is told.
   gh.items.get(repo)![0]!.pr!.mergeableState='clean';
   gh.graphql.set(`${repo}#87`,{reviewDecision:'APPROVED',mergeStateStatus:'CLEAN'});
@@ -285,6 +285,155 @@ test('pr.status: a clean merge tree GitHub blocks for a required review is not r
   gh.graphql.set(`${repo}#87`,{reviewDecision:'REVIEW_REQUIRED',mergeStateStatus:'BLOCKED'});
   await h.hub.prs.check(repo,87);
   expect(events(h,'pr.status').at(-1)).toMatchObject({ready_to_merge:false,was:{ready_to_merge:true},added:['review-required']});
+ }finally{await h.stop()}
+});
+
+// One open pull request whose checks pass, with GitHub's two answers as a test sets them.
+async function verdicts(o:Parameters<typeof startHub>[0]={}){
+ const gh=fakeGitHub();
+ gh.addRepo(9,{id:100,full_name:repo,required:['ci']});
+ gh.items.get(repo)!.push({number:87,title:'Faster joins',labels:[],user,pr:{head:B,headRef:'joins',mergeableState:'clean'}});
+ for(const sha of [B,'c'.repeat(40)])gh.checkRuns.set(sha,[{name:'ci',status:'completed',conclusion:'success'}]);
+ const h=await startHub({fake:gh,prStatus:{delayMs:0},...o});
+ await h.hub.start();
+ const pr=gh.items.get(repo)![0]!.pr!;
+ type Answer={mergeStateStatus?:string|null,reviewDecision?:string|null,headRefOid?:string}|null;
+ return {gh,h,pr,set(rest:string,graphql:Answer){
+  pr.mergeableState=rest;
+  if(graphql)gh.graphql.set(`${repo}#87`,graphql);else gh.graphql.delete(`${repo}#87`);
+ }};
+}
+
+test('pr_status: GitHub blocked without REVIEW_REQUIRED names the states read, never a guessed review; an unknown cause is not a disagreement (#233)',async()=>{
+ const {h,set}=await verdicts();
+ try{
+  for(const [rest,graphql,says,states] of [
+   ['blocked',null,'do not say why','REST mergeable_state blocked; GraphQL did not answer'],
+   ['blocked',{mergeStateStatus:'BLOCKED'},'do not say why','REST mergeable_state blocked; GraphQL mergeStateStatus BLOCKED, reviewDecision null'],
+   ['blocked',{mergeStateStatus:'BLOCKED',reviewDecision:'APPROVED'},'do not say why','REST mergeable_state blocked; GraphQL mergeStateStatus BLOCKED, reviewDecision APPROVED'],
+   ['blocked',{mergeStateStatus:'UNKNOWN'},'do not say why','REST mergeable_state blocked; GraphQL mergeStateStatus UNKNOWN, reviewDecision null'],
+   ['unknown',{mergeStateStatus:'BLOCKED'},'do not say why','REST mergeable_state unknown; GraphQL mergeStateStatus BLOCKED, reviewDecision null'],
+   ['blocked',{mergeStateStatus:'CLEAN'},'disagree','REST mergeable_state blocked; GraphQL mergeStateStatus CLEAN, reviewDecision null'],
+   ['blocked',{mergeStateStatus:'BEHIND'},'disagree','REST mergeable_state blocked; GraphQL mergeStateStatus BEHIND, reviewDecision null'],
+  ] as const){
+   set(rest,graphql);
+   const s=await h.hub.prs.get(repo,87,true);
+   expect(s.ready_to_merge).toBe(false);
+   expect(kinds(s)).toEqual(['blocked-by-protection']);
+   const detail=s.blockers[0]!.detail;
+   expect(detail).toContain(`(${states})`);
+   expect(detail).toContain(says);
+   expect(detail).not.toContain(says==='disagree'?'do not say why':'disagree');
+   expect(detail).not.toMatch(/required|approving|likely|protection/);
+  }
+  // Said by GitHub, a required review blocks whatever REST says.
+  for(const rest of ['blocked','clean','unstable','unknown'])for(const mergeStateStatus of ['BLOCKED','CLEAN','UNKNOWN',null]){
+   set(rest,{mergeStateStatus,reviewDecision:'REVIEW_REQUIRED'});
+   const s=await h.hub.prs.get(repo,87,true);
+   expect(s.ready_to_merge).toBe(false);
+   expect(kinds(s)).toContain('review-required');
+  }
+ }finally{await h.stop()}
+});
+
+test('pr_status: REST allows the merge and GraphQL does not: not ready, with both states; unanswered or UNKNOWN GraphQL leaves it ready (#233)',async()=>{
+ const {gh,h,pr,set}=await verdicts();
+ try{
+  for(const rest of ['clean','has_hooks','unstable'])for(const mergeStateStatus of ['BLOCKED','BEHIND','DIRTY','DRAFT'])for(const reviewDecision of [null,'APPROVED']){
+   set(rest,{mergeStateStatus,reviewDecision});
+   const s=await h.hub.prs.get(repo,87,true);
+   expect(s).toMatchObject({ready_to_merge:false,mergeable_state:rest,merge_state_status:mergeStateStatus});
+   expect(kinds(s)).toEqual(['mergeability-unknown']);
+   expect(s.blockers[0]!.detail).toContain('disagree');
+   expect(s.blockers[0]!.detail).toContain(`(REST mergeable_state ${rest}; GraphQL mergeStateStatus ${mergeStateStatus}, reviewDecision ${reviewDecision})`);
+  }
+  for(const rest of ['clean','has_hooks','unstable'])for(const graphql of [null,{},{mergeStateStatus:'UNKNOWN'},{mergeStateStatus:'CLEAN'},{mergeStateStatus:'HAS_HOOKS'},{mergeStateStatus:'UNSTABLE'}]){
+   set(rest,graphql);
+   expect(await h.hub.prs.get(repo,87,true)).toMatchObject({ready_to_merge:true,blockers:[]});
+  }
+  // A block something else already explains is not told twice.
+  set('clean',{mergeStateStatus:'BLOCKED'});
+  gh.checkRuns.set(B,[{name:'ci',status:'in_progress',conclusion:null}]);
+  expect(kinds(await h.hub.prs.get(repo,87,true))).toEqual(['checks-pending']);
+  set('clean',{mergeStateStatus:'DRAFT'});
+  gh.checkRuns.set(B,[{name:'ci',status:'completed',conclusion:'success'}]);
+  pr.draft=true;
+  expect(kinds(await h.hub.prs.get(repo,87,true))).toEqual(['draft']);
+ }finally{await h.stop()}
+});
+
+test('pr_status: REST and GraphQL answers for different heads are never put together; ready again once both read the same head (#233)',async()=>{
+ const {gh,h,pr,set}=await verdicts();
+ const C='c'.repeat(40);
+ try{
+  // GraphQL answers for another head: whatever it says, it does not make this one ready.
+  for(const rest of ['clean','unknown'])for(const mergeStateStatus of ['CLEAN','UNKNOWN','BLOCKED','BEHIND']){
+   set(rest,{mergeStateStatus,headRefOid:C});
+   const s=await h.hub.prs.get(repo,87,true);
+   expect(s).toMatchObject({ready_to_merge:false,head:{sha:B}});
+   expect(kinds(s)).toEqual(['mergeability-unknown']);
+   expect(s.blockers[0]!.detail).toContain(`different heads (REST ${B.slice(0,12)}, GraphQL ${C.slice(0,12)})`);
+  }
+  // REST's own block stands beside it, its cause unknown: the other head's state is no disagreement.
+  set('blocked',{mergeStateStatus:'CLEAN',headRefOid:C});
+  let s=await h.hub.prs.get(repo,87,true);
+  expect(kinds(s)).toEqual(['blocked-by-protection','mergeability-unknown']);
+  expect(s.blockers.find(b=>b.kind==='blocked-by-protection')!.detail).toContain('do not say why');
+  // An explicit required review is kept, whichever head it was said of.
+  set('clean',{mergeStateStatus:'BLOCKED',reviewDecision:'REVIEW_REQUIRED',headRefOid:C});
+  expect(kinds(await h.hub.prs.get(repo,87,true))).toEqual(['mergeability-unknown','review-required']);
+  // A push between the two reads of one status.
+  set('clean',{mergeStateStatus:'CLEAN'});
+  const between=gh.hold(`GET /repos/${repo}/pulls/87/reviews`),check=h.hub.prs.check(repo,87);
+  await between.reached;
+  pr.head=C;
+  between.release();
+  await check;
+  expect(events(h,'pr.status').at(-1)).toMatchObject({head:B,ready_to_merge:false,added:['mergeability-unknown']});
+  // Read again, both answers are of the new head: ready, and told.
+  await h.hub.prs.check(repo,87);
+  expect(events(h,'pr.status').at(-1)).toMatchObject({head:C,ready_to_merge:true,blockers:[],removed:['mergeability-unknown']});
+  // The same head, once GitHub's answers agree.
+  set('clean',{mergeStateStatus:'BLOCKED'});
+  await h.hub.prs.check(repo,87);
+  expect(events(h,'pr.status').at(-1)).toMatchObject({head:C,ready_to_merge:false,added:['mergeability-unknown']});
+  set('clean',{mergeStateStatus:'CLEAN'});
+  await h.hub.prs.check(repo,87);
+  expect(events(h,'pr.status').at(-1)).toMatchObject({head:C,ready_to_merge:true,was:{ready_to_merge:false,head:C},removed:['mergeability-unknown']});
+ }finally{await h.stop()}
+});
+
+test('pr_status: a cached block is served for at most 15 seconds; forMerge and observed read GitHub afresh within them, each read with the same calls (#233)',async()=>{
+ let now=Date.now();
+ const {gh,h,set}=await verdicts({now:()=>now});
+ // What one status read asks GitHub, in order; none when it came from the cache.
+ const read=async(f:()=>Promise<any>)=>{const n=gh.calls.length,s=await f();return {ready:s.ready_to_merge,calls:gh.calls.slice(n)}};
+ const get=()=>read(()=>h.hub.prs.get(repo,87));
+ try{
+  set('blocked',{mergeStateStatus:'BLOCKED'});
+  await get();
+  now+=15_000; // Past what the first read keeps longer (the installation's token, the default branch).
+  const first=await get();
+  expect(first.ready).toBe(false);
+  expect(first.calls.map(c=>c.replace(/\?.*/,''))).toEqual([`GET /repos/${repo}/pulls/87`,`GET /repos/${repo}/commits/${B}/check-runs`,`GET /repos/${repo}/commits/${B}/status`,`GET /repos/${repo}/branches/main`,
+   `GET /repos/${repo}/pulls/87/reviews`,'POST /graphql',`GET /repos/${repo}/commits/${B}`,`GET /repos/${repo}/issues/87/comments`]);
+  // GitHub clears the block: the cached status still says blocked just short of 15 seconds, then no longer.
+  set('clean',{mergeStateStatus:'CLEAN'});
+  now+=14_999;
+  expect(await get()).toEqual({ready:false,calls:[]});
+  expect(await read(()=>h.hub.prs.forMerge(repo,87))).toEqual({ready:true,calls:first.calls});
+  expect(await get()).toEqual({ready:false,calls:[]});
+  now+=1;
+  expect(await get()).toEqual({ready:true,calls:first.calls});
+  // And the other way: a merge never goes by a cached ready; what observed read is what the cache then has.
+  set('clean',{mergeStateStatus:'BLOCKED'});
+  now+=1000;
+  expect(await get()).toEqual({ready:true,calls:[]});
+  expect(await read(()=>h.hub.prs.forMerge(repo,87))).toEqual({ready:false,calls:first.calls});
+  expect(await read(()=>h.hub.prs.observed(repo,87))).toEqual({ready:false,calls:first.calls});
+  expect(await get()).toEqual({ready:false,calls:[]});
+  set('clean',{mergeStateStatus:'CLEAN'});
+  expect(await read(()=>h.hub.prs.observed(repo,87))).toEqual({ready:true,calls:first.calls});
  }finally{await h.stop()}
 });
 

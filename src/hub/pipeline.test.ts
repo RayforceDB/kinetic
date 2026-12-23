@@ -321,6 +321,57 @@ test('auto-merge: only Kinetic\'s own pull requests ready to merge, never held o
  }finally{await h.stop()}
 });
 
+// GitHub's GraphQL answer against a REST-clean pull request: each is no merge (#233).
+const contradictions=[...['BLOCKED','BEHIND','DIRTY','DRAFT'].map(mergeStateStatus=>({mergeStateStatus})),{mergeStateStatus:'BLOCKED',reviewDecision:'APPROVED'},
+ {mergeStateStatus:'BLOCKED',reviewDecision:'REVIEW_REQUIRED'},{mergeStateStatus:'CLEAN',headRefOid:'9'.repeat(40)}];
+
+test('auto-merge sends no merge request while GitHub\'s REST and GraphQL answers disagree, and merges the same head once they agree (#233)',async()=>{
+ const {gh,h,op}=await world();
+ try{
+  const head='a'.repeat(40);
+  gh.items.get(repo)!.push({number:40,title:'Fix #6',labels:[],user:{id:99,login:'kinetic[bot]'},pr:{head,headRef:'kinetic/task-77',mergeableState:'clean'}});
+  gh.checkRuns.set(head,[{name:'ci',status:'completed',conclusion:'success'}]);
+  const merges=()=>gh.calls.filter(x=>x.startsWith('PUT ')&&x.includes('/merge'));
+  await h.tool(op,'project_set',{repo,automerge:'kinetic'});
+  for(const graphql of contradictions){
+   gh.graphql.set(`${repo}#40`,graphql);
+   await h.hub.prs.check(repo,40);
+   await settle(h);
+   await h.hub.pipeline.automerge(repo,40);
+   expect(merges()).toEqual([]);
+  }
+  // No attempt was made at this head, so it is merged once GitHub's answers agree.
+  expect(events(h,'action.automerge')).toEqual([]);
+  gh.graphql.set(`${repo}#40`,{mergeStateStatus:'CLEAN'});
+  await h.hub.prs.check(repo,40);
+  await settle(h);
+  expect(merges()).toHaveLength(1);
+  expect(events(h,'action.automerge')).toEqual([expect.objectContaining({repo,number:40,head,method:'squash'})]);
+ }finally{await h.stop()}
+});
+
+test('a lead\'s self-merge sends no merge request while GitHub\'s REST and GraphQL answers disagree, and merges the same head once they agree (#233)',async()=>{
+ const repo='RayforceDB/kinetic',gh=fakeGitHub(),sha='a'.repeat(40);
+ gh.addRepo(9,{id:100,full_name:repo});
+ gh.items.get(repo)!.push({number:1,title:'Fix',labels:[],user:{id:3,login:'morsel-ray'},pr:{head:sha,base:'main',mergeableState:'clean'}});
+ gh.checkRuns.set(sha,['Kinetic suite','Hub and node images build'].map(name=>({name,status:'completed',conclusion:'success'})));
+ const h=await startHub({fake:gh,operators:['boss'],catalog:true,rules:true,prStatus:{delayMs:0}});
+ try{
+  await h.hub.start();
+  const lead=createToken(h.db,'lead',Date.now(),'lead','morsel-ray');
+  await h.tool(createToken(h.db,'ops',Date.now(),'operator'),'project_set',{repo,lead_merges_own_prs:true});
+  const merge=()=>h.tool(lead,'item_merge',{repo,number:1,sha}),merges=()=>gh.calls.filter(x=>x.startsWith('PUT ')&&x.includes('/merge'));
+  for(const graphql of contradictions){
+   gh.graphql.set(`${repo}#1`,graphql);
+   await expect(merge()).rejects.toThrow('Not ready to merge');
+  }
+  expect(merges()).toEqual([]);
+  gh.graphql.set(`${repo}#1`,{mergeStateStatus:'CLEAN'});
+  expect(await merge()).toMatchObject({merged:true});
+  expect(merges()).toHaveLength(1);
+ }finally{await h.stop()}
+});
+
 test('outside Kinetic the lead never merges, approves or closes its own pull requests, nor people\'s unless the project allows it; operators may',async()=>{
  const {gh,h,lead,op}=await world();
  try{

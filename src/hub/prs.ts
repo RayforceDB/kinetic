@@ -53,10 +53,16 @@ export type PrStatus={repo:string,number:number,url:string,title:string,state:'o
  carried:Carried[],held:Hold|null,attention:Attention[],head_at:number|null,blockers:Blocker[],ready_to_merge:boolean,computed_at:number};
 
 const live=['open','assigned','waiting'];
-// GitHub's verdict on a merge (GraphQL): the review the base branch's protection requires, and the merge state.
-const verdictQuery='query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewDecision mergeStateStatus}}}';
+// GitHub's verdict on a merge (GraphQL): the review the base branch's protection requires, the merge state,
+// and the head it is about.
+const verdictQuery='query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewDecision mergeStateStatus headRefOid}}}';
 // The merge states in which GitHub lets a pull request be merged (unstable: only checks that are not required fail).
 const mergeableStates=['clean','has_hooks','unstable'];
+// Those in which it does not, and the blockers that already say why. BLOCKED alone names no cause: it may be a required
+// check or review GitHub does not name to the App, conversations to resolve, signed commits, a merge queue.
+const blockingStates:Record<string,Blocker['kind'][]>={blocked:['review-required','changes-requested','checks-failing','checks-pending','draft'],behind:[],dirty:['conflicts'],draft:['draft']};
+// A merge state GitHub gave, in REST's lower case; null when it gave none or has not worked it out.
+const knownState=(v:unknown)=>typeof v==='string'&&v.toLowerCase()!=='unknown'?v.toLowerCase():null;
 const ttlMs=15_000;
 // A person's write access to a repository, as GitHub answers it, kept this long (a failed answer, shorter).
 const permissionMs=5*60_000,permissionErrorMs=15_000;
@@ -202,6 +208,8 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
   const gql=state==='open'?await need().graphql(repo,verdictQuery,{owner:repo.split('/')[0],name:repo.split('/')[1],number}):null;
   const g=record(record(gql?.repository)?.pullRequest);
   const reviewDecision=typeof g?.reviewDecision==='string'?g.reviewDecision:null,mergeStateStatus=typeof g?.mergeStateStatus==='string'?g.mergeStateStatus:null;
+  // It is read after the pull request, which may have moved between the two: the head GraphQL answered for when it is another.
+  const otherHead=head&&typeof g?.headRefOid==='string'&&g.headRefOid!==head?g.headRefOid:null;
   // What people said since the head: when its commit was made (GitHub's committer date), their comments
   // after it and their reviews of it or after it. No head date: the newest of them.
   const headAt=head&&state==='open'?when(record(record(record(await get(repo,`/commits/${head}`))?.commit)?.committer)?.date):null;
@@ -239,7 +247,8 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
   const held=heldRow(repo,number);
   if(held&&state==='open')blockers.push({kind:'held',detail:`held on the hub by ${held.by} (${held.by_kind}): ${held.why}. Release it with pr_release once that is settled`});
   if(pr.draft===true)blockers.push({kind:'draft',detail:'a draft: mark it ready for review first'});
-  const ghState=(typeof pr.mergeable_state==='string'&&pr.mergeable_state!=='unknown'?pr.mergeable_state:mergeStateStatus?.toLowerCase())??null;
+  // REST's merge state, else GraphQL's; one GraphQL gave for another head says nothing of this one.
+  const restState=knownState(pr.mergeable_state),graphqlState=otherHead?null:knownState(mergeStateStatus),ghState=restState??graphqlState;
   if(pr.mergeable===false||ghState==='dirty')blockers.push({kind:'conflicts',detail:ghState==='dirty'?'conflicts with its base branch: an agent must resolve them':`GitHub says ${ghState??'not mergeable'}`});
   if(gate?.failing.length)blockers.push({kind:'checks-failing',detail:`${gate.required?'required ':''}checks failing: ${gate.failing.join(', ')}`});
   if(gate?.pending.length)blockers.push({kind:'checks-pending',detail:`${gate.required?'required ':''}checks pending: ${gate.pending.join(', ')}`});
@@ -270,11 +279,17 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
   if(state==='open'){
    if(reviewDecision==='REVIEW_REQUIRED')blockers.push({kind:'review-required',detail:`the base branch's protection requires an approving review${reviews.some(x=>x.state==='approved')?' from someone who may approve (an approval so far does not count: stale, or not by a code owner or a member with write access)':', and there is none'} (GitHub's review decision: REVIEW_REQUIRED)`});
    if(ghState==='behind')blockers.push({kind:'behind-base',detail:`behind ${baseRef??'its base branch'}, which must be up to date before merging: update the branch (item_update_branch)`});
-   // Blocked, with nothing above to say why: some other rule of the protection (a required review or
-   // check GitHub does not name to the App, conversations to resolve, signed commits, a merge queue).
-   const explained=blockers.some(b=>['review-required','changes-requested','checks-failing','checks-pending','draft'].includes(b.kind));
-   if(ghState==='blocked'&&!explained)blockers.push({kind:'blocked-by-protection',detail:`GitHub blocks the merge (mergeable_state blocked): the base branch's protection is not met${reviewDecision===null&&!reviews.some(x=>x.state==='approved')?'; there is no approving review, so a required review is the likely cause':''}`});
-   if(ghState===null||!['clean','has_hooks','unstable','blocked','behind','dirty','draft'].includes(ghState))
+   // GitHub blocks the merge, by either answer, and nothing above says why: the states as read, never a guessed cause. Two
+   // answers that differ are told apart from a block GitHub does not explain.
+   const answers=`REST mergeable_state ${pr.mergeable_state??'null'}; GraphQL ${g?`mergeStateStatus ${mergeStateStatus??'null'}, reviewDecision ${reviewDecision??'null'}${otherHead?', for another head':''}`:'did not answer'}`;
+   const explained=(state:string)=>blockers.some(b=>blockingStates[state]!.includes(b.kind));
+   const disagree=`GitHub's REST and GraphQL answers disagree (${answers}): not ready while either blocks the merge`;
+   if(ghState==='blocked'&&!explained(ghState))
+    blockers.push({kind:'blocked-by-protection',detail:restState&&graphqlState&&restState!==graphqlState?disagree:`GitHub blocks the merge and its answers do not say why (${answers})`});
+   if(restState&&mergeableStates.includes(restState)&&graphqlState&&graphqlState in blockingStates&&!explained(graphqlState))
+    blockers.push({kind:'mergeability-unknown',detail:disagree});
+   if(otherHead)blockers.push({kind:'mergeability-unknown',detail:`GitHub's REST and GraphQL answers are for different heads (REST ${head!.slice(0,12)}, GraphQL ${otherHead.slice(0,12)}): it may have moved while it was read; ask again in a moment`});
+   else if(ghState===null||!['clean','has_hooks','unstable','blocked','behind','dirty','draft'].includes(ghState))
     blockers.push({kind:'mergeability-unknown',detail:`GitHub has not worked out whether it can be merged yet (${ghState??'unknown'}); ask again in a moment`});
   }
   // A role that reads and no longer exists for the repository asks for changes through its carried findings (carried.ts).
