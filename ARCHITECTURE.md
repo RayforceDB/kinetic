@@ -66,6 +66,7 @@ Event types (the `data` field is JSON):
 | `task.stale` | task id | `{repo, number, ref, head}`: the pull request moved past the head the finished task was done for |
 | `rule.fired` | rule name | `{rule, on, repo, number, kind, head, opened, skipped}` (private, topic `rules`): a pipeline rule opened tasks (HUB.md, Rules) |
 | `pr.status` | `OWNER/REPO#N` | `{repo, number, url, head, kinetic, task?, ready_to_merge, blockers, was, added, removed}` (private, topic `items`): a pull request Kinetic works on changed its readiness, blockers or head (HUB.md, Pull request status) |
+| `rule.late_opening` | `OWNER/REPO#N` | `{repo, number}` (private, topic `rules`): the rules were asked about a pull request whose `opened` webhook came late, once (HUB.md, Rules) |
 | `rule.defined` / `rule.removed` | rule name | `{project?, on, roles, when, version}` (private, topic `rules`) |
 | `role.defined` | role name | `{prompt, version}` |
 | `project.added` / `project.removed` | repo | `{}` |

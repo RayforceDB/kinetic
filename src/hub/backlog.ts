@@ -963,6 +963,11 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   return {decisions:out};
  }
  return {list,match,still,stillWaits,drafted,report,decide,turns,peek,
+  // Whether the lead's skip or defer of this role on a pull request stands (turns.ts), as for its entry in the list.
+  decidedOn:(repo:string,number:number,role:string)=>{
+   const s=peek(repo,number)?.s,ours=s?.kinetic||taskPull(repo,number);
+   return !!turns.standing({repo,number,next_role:role,since:(ours?headSince(repo,number,s?.head_at??null):lastRead(tasksOn(repo,[number])))??0});
+  },
   // Forget the snapshots (tests; a project's list read again at once).
   reset(){snaps.clear();dirty.clear();firstSeen.clear();draftReads.clear()}};
 }

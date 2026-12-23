@@ -892,3 +892,68 @@ test(`#249: a push since the backlog last read GitHub${same?', in the same secon
   await decided(w);
  }finally{await w.h.stop()}
 });
+
+// With the late opening (#247): what the rules ask of the lead's decision (backlog.ts, decidedOn) is what the backlog says.
+for(const [what,tasks] of Object.entries({'no task':[],...histories}))
+for(const decision of ['defer','skip'])
+test(`#249: ${decision} with ${what}, then a push: decidedOn agrees with the backlog`,async()=>{
+ const w=await worked(...tasks);
+ try{
+  const agree=async()=>{const listed=!!(await w.entry());expect(w.h.hub.backlog.decidedOn(repo,10,'review')).toBe(!listed);return listed};
+  expect(await w.entry()).toBeTruthy();
+  if(decision==='defer')await defer(w);else await w.skip();
+  expect(await agree()).toBe(false);
+  await w.push('2','1',1000);
+  expect(await agree()).toBe(decision==='skip');   // read at the new head by now
+  await w.hook('edited',Date.now()+2000);
+  expect(await agree()).toBe(true);
+ }finally{await w.h.stop()}
+});
+
+for(const [what,tasks,decision,push,opens] of [
+ ['only a finished fix',[fixed],'defer',true,false],['a review cancelled at an older head',[],'defer',true,false],['no task',[],'defer',true,false],
+ ['no task',[],'skip',false,false],['no task',[],'skip',true,true],['only a finished fix',[fixed],'skip',true,true]] as const)
+test(`#249: ${decision} with ${what}${push?', a push':''}, then the first opened, late: ${opens?'one review opens, once':'nothing opens'}`,async()=>{
+ const w=await world(),old=Date.now()-3600_000;
+ try{
+  w.gh.commits.set(sha('1'),{tree:'',parents:[],message:'commit 1',date:iso(old)});
+  await w.hook('labeled',old+1000,{label:'x'});
+  for(const t of what.startsWith('a review')?[{role:'review',state:'cancelled',ref:sha('9')}]:tasks)w.h.db.insert('task',{repo,kind:'pr',number:10,title:'t',created_at:old,ended_at:old,...t} as any);
+  await w.h.tool(w.h.token(),'rule_define',{name:'on-open',on:'pull_request.opened',roles:[{role:'review'}],when:{}});
+  await w.h.hub.start();
+  expect(await w.entry()).toBeTruthy();
+  if(decision==='defer')await defer(w);else await w.skip();
+  if(push){w.gh.commits.set(sha('2'),{tree:'',parents:[],message:'commit 2',date:iso(Date.now()+1000)});await w.hook('synchronize',Date.now()+1000,{head:sha('2'),before:sha('1')})}
+  await w.backlog();
+  const live=()=>w.h.db.count('task',{repo,number:10,state:'open',role:'review'});
+  for(let i=0;i<2;i++){await w.hook('opened',old);await Bun.sleep(30);expect(live()).toBe(opens?1:0)}
+ }finally{await w.h.stop()}
+});
+
+test('#249: decidedOn agrees with the backlog: a deferral is over once a review finished after it and a push left that review behind',async()=>{
+ const w=await worked(fixed);
+ try{
+  await defer(w);
+  expect(w.h.hub.backlog.decidedOn(repo,10,'review')).toBe(true);
+  const now=Date.now();
+  w.h.db.insert('task',{...read,repo,kind:'pr',number:10,title:'t',ref:sha('1'),created_at:now,ended_at:now});
+  await w.push('2','1',1000);
+  expect(await w.entry()).toMatchObject({step:'review',was:{decision:'defer'}});
+  expect(w.h.hub.backlog.decidedOn(repo,10,'review')).toBe(false);
+ }finally{await w.h.stop()}
+});
+
+test('#249: decidedOn agrees with the backlog: a skip at a head only a read showed stands through a label there, and ends at a push',async()=>{
+ const w=await worked(fixed);
+ try{
+  lost(w,'2',secs(Date.now()-60_000));
+  expect(await w.entry()).toBeTruthy();
+  await w.skip();
+  await w.hook('labeled',Date.now()+1000,{label:'needs-docs'});
+  await decided(w);
+  expect(w.h.hub.backlog.decidedOn(repo,10,'review')).toBe(true);
+  await w.push('3','2',2000);
+  expect(await w.entry()).toMatchObject({was:{decision:'skip'}});
+  expect(w.h.hub.backlog.decidedOn(repo,10,'review')).toBe(false);
+ }finally{await w.h.stop()}
+});
