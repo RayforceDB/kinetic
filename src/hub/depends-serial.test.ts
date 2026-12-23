@@ -109,3 +109,15 @@ run('pr_status: six serial-comma names and a stacked base look up at most five n
   expect(s.depends_on.map(d=>d.number)).toEqual([21,22,23,24,25,7]);
   expect(looked.sort((a,b)=>a-b)).toEqual([7,21,22,23,24,25]);
  });
+
+run('automerge: a sixth serial-comma name is not looked up and blocks (#243, #241)',
+ ['Depends on #21, #22, #23, #24, #25, and #26',[21,22,23,24,25,26],[26]],async w=>{
+  await w.h.hub.prs.check(repo,n);
+  await w.idle();
+  const {s,looked}=await w.lookups();
+  expect(looked.sort((a,b)=>a-b)).toEqual([21,22,23,24,25]);
+  expect(s.ready_to_merge).toBe(false);
+  expect(s.blockers.map(b=>b.kind)).toEqual(['dependency']);
+  expect(s.blockers[0]!.detail).toContain('those not checked include #26,');
+  expect(w.merges()).toBe(0);
+ });
