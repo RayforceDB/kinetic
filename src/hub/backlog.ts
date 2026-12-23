@@ -272,7 +272,8 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   }
   return null;
  }
- // The latest word of a person on the item after ts: on GitHub (not Kinetic's App, not a bot) or in its room.
+ // The latest word of a person on the item after ts: on GitHub (not Kinetic's App, not a bot) or in its room. Its first
+ // `opened` is none: the item may have been known, worked on and decided on from GitHub's list before that webhook came.
  function personAfter(repo:string,number:number,ts:number):{ts:number,who:string,what:string}|null{
   const rows=db.find<{ts:number,type:string,data:string}>('event',{subject:`${repo}#${number}`,ts:gt(ts),type:oneOf(['item.opened','item.commented','item.updated','item.reviewed'])},
    {order:[['seq','desc']],limit:50,cols:['ts','type','data']});
@@ -280,8 +281,9 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
    const d=JSON.parse(r.data);
    const who=r.type==='item.commented'?d.comment?.author??d.by:r.type==='item.reviewed'?d.review?.author??d.by:d.by;
    if(isBot(who)||d.comment?.kinetic||d.review?.bot)continue;
+   if(r.type==='item.opened'&&d.action!=='reopened')continue;
    if(r.type==='item.updated'&&!['edited','reopened'].includes(d.action))continue;
-   const what=r.type==='item.commented'?'commented':r.type==='item.reviewed'?`reviewed (${d.review?.state??'commented'})`:r.type==='item.opened'?(d.action==='reopened'?'reopened it':'opened it'):'edited it';
+   const what=r.type==='item.commented'?'commented':r.type==='item.reviewed'?`reviewed (${d.review?.state??'commented'})`:r.type==='item.opened'?'reopened it':'edited it';
    return {ts:r.ts,who,what};
   }
   const m=db.one<{ts:number,login:string|null}>(`(do (let r (xdesc (select {from: (select {from: $event where: (and (== subject @room) (== type @type) (> ts @ts))})
@@ -740,10 +742,14 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   const subjects=rows.filter(r=>r.state==='open'&&!out.has(r.number)).map(r=>`${repo}#${r.number}`);
   const openedAt=new Map(subjects.length?db.all<{subject_:string,ts:number}>('(select {from: $event where: (and (== type @type) (in subject @subjects)) by: {subject_: subject} ts: (min ts)})',
    {type:'item.opened',subjects}).map(r=>[r.subject_,r.ts]):[]);
+  // One the lead decided on before that was known then, from the list: its `opened` does not make it newer than the decision.
+  const decidedAt=new Map<number,number>();
+  if(subjects.length)for(const t of db.find<{number:number,decided_at:number}>('backlog_turn',{repo:repo.toLowerCase(),decided_at:notNull},{cols:['number','decided_at']}))
+   decidedAt.set(t.number,Math.min(decidedAt.get(t.number)??Infinity,t.decided_at));
   for(const r of rows){
    if(r.state!=='open'){if(r.updated_at>=since)out.delete(r.number);continue}
    if(!out.has(r.number)){
-    const opened=openedAt.get(`${repo}#${r.number}`)??null;
+    const heard=openedAt.get(`${repo}#${r.number}`)??null,opened=heard===null?null:Math.min(heard,decidedAt.get(r.number)??Infinity);
     out.set(r.number,{number:r.number,kind:r.kind,title:r.title,url:r.url,author:r.author,created:opened,draft:r.kind==='pr'&&draftNow(repo,r.number,undefined,r).draft});
    }
   }
