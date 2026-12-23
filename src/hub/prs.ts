@@ -95,9 +95,10 @@ export function linkedIssues(body:string|null|undefined,self:number):number[]{
  return [...out].slice(0,20);
 }
 // "Depends on #12", "follow-up to #3", "stacked on #4", "based on #5", "blocked by #6", "requires #7".
+// A list goes on after a comma, "and", ", and" or only whitespace, and ends at anything else: "#1, #2, and see #3" names #1 and #2.
 export function dependsOn(body:string|null|undefined,self:number):number[]{
  const out=new Set<number>();
- for(const m of (body??'').matchAll(/\b(?:depends\s+on|follows?[\s-]*up\s+(?:to|on)|follow-?up\s+(?:to|on|of)|stacked\s+on(?:\s+top\s+of)?|based\s+on|blocked\s+by|requires|needs)\s*:?\s+((?:#\d{1,9}(?:\s*,\s*|\s+and\s+|\s+)?)+)/gi))
+ for(const m of (body??'').matchAll(/\b(?:depends\s+on|follows?[\s-]*up\s+(?:to|on)|follow-?up\s+(?:to|on|of)|stacked\s+on(?:\s+top\s+of)?|based\s+on|blocked\s+by|requires|needs)\s*:?\s+((?:#\d{1,9}(?:\s*,\s*(?:and\s+)?|\s+and\s+|\s+)?)+)/gi))
   for(const n of m[1]!.matchAll(/#(\d{1,9})/g))if(Number(n[1])!==self)out.add(Number(n[1]));
  return [...out].slice(0,10);
 }
