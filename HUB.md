@@ -3254,6 +3254,27 @@ off` or the hub runs with `KINETIC_HUB_AUTOPUBLISH=off`. `draft.ready` says whic
 when the hub publishes that revision. On start the hub publishes the drafts
 that became ready meanwhile.
 
+A hold also stops a first publication already under way (#199). Its retry
+timer and each start write nothing while the draft is held and count no try.
+A try that is reading GitHub when the hold is placed writes nothing after the
+read: the hold is checked again right before each write (blobs, tree,
+commit, branch, pull request). While the draft is held, the hub only looks
+for a pull request an earlier try opened whose answer was lost, and records
+it without writing. A hub that cannot write (no GitHub App, or the project's
+installation gone) counts no try of it either. `task_republish` of a held
+draft's publishing task is refused, as `draft_publish` is ("The draft of
+R#N is held ...: draft_release it first. Nothing was written"), before its
+tries are reset or a `task.republish` is recorded: its tries, its earlier
+error (history, not the answer to this request), a denial and its timer stay
+as they were. One held while its try reads GitHub stops before its next
+write and is refused the same way ("since this try started"); its tries
+were already reset. On `draft_release`, a first publication that failed
+before is tried again once, as its timer would have, with the tries and
+refusals it had, unless its timer has yet to fire. A publication GitHub
+refused for the App's permissions (a denial) is not retried by the release:
+it waits for `draft_publish` as before. One that never failed is published
+by the hub as usual.
+
 **Reviews of people's pull requests delivered.** When a read role's task on
 a person's pull request (not opened by the App or a bot, not a Kinetic
 branch) finishes at the pull request's current head, the hub posts it there

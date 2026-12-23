@@ -59,6 +59,9 @@ export type SkipReason='prior-correction'|'stale'|'superseded'|'item-closed'|'fi
 export class Skipped extends Error{constructor(readonly reason:SkipReason,detail:string,readonly whole=false){super(detail)}}
 // A pull request only looked for (leftBehind) is not there: nothing was written.
 class Unwritten extends Error{}
+// The draft a first publication opens was held (draft_hold) before its next write: nothing more is written, and no try is
+// counted (#199). Its release publishes it (released, or pipeline.ts autopublish); a start meanwhile looks for what was left.
+class Held extends Error{}
 // first: the moment the task is done; auto: a retry after a failure, or the resumption at start;
 // explicit: task_republish (force: also publish a patch the target branch seems to have already).
 type Mode='first'|'auto'|'explicit';
@@ -254,19 +257,23 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  // The task's patch as one commit on parent (whose tree is baseTree), crediting every contributor.
  // subject: the first line of its message (references in scope.ts), never a closing keyword it did not mean.
  // merged: a second parent, the commit of the base branch whose tree baseTree is (a merge commit).
- async function commit(t:Task,inst:number,people:{login:string,account:number}[],files:ReturnType<typeof reader>,parent:string,baseTree:string,subject:string,merged?:string,message=commitMessage(t,subject,people)){
+ // before: checked right before each write (a first publication's hold, #199); it throws to write nothing more.
+ async function commit(t:Task,inst:number,people:{login:string,account:number}[],files:ReturnType<typeof reader>,parent:string,baseTree:string,subject:string,merged?:string,message=commitMessage(t,subject,people),before=()=>{}){
   const repo=t.repo;
   const changes=await applyPatch(t.patch,files(baseTree));
   if(!changes.length)throw new PatchError('The patch changes nothing');
   const items=[];
   for(const c of changes){
    if(c.content===null){items.push({path:c.path,mode:'100644',type:'blob',sha:null});continue}
+   before();
    const blob=record((await call(inst,'POST',`/repos/${repo}/git/blobs`,{content:c.content,encoding:c.encoding??'utf-8'})).body);
    // A binary literal's blob id was checked against the patch: GitHub must have stored exactly those bytes.
    if(c.encoding==='base64'&&blob?.sha!==blobId(Buffer.from(c.content,'base64')))throw Error(`GitHub stored ${c.path} with another blob id`);
    items.push({path:c.path,mode:c.mode,type:'blob',sha:blob?.sha});
   }
+  before();
   const newTree=record((await call(inst,'POST',`/repos/${repo}/git/trees`,{base_tree:baseTree,tree:items})).body);
+  before();
   const made=record((await call(inst,'POST',`/repos/${repo}/git/commits`,{message,tree:newTree?.sha,parents:[parent,...merged?[merged]:[]]})).body)?.sha;
   if(typeof made!=='string'||!/^[0-9a-f]{40}$/.test(made))throw Error('Invalid commit response');
   return {sha:made,tree:newTree?.sha};
@@ -446,6 +453,8 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   // The task's ref still on the target, and a commit an earlier try left (on the branch or its pull request) on that ref.
   const current=async()=>{if(t.kind==='issue')await based(()=>onTarget(reads(inst),repo,target,[t.ref]))};
   const onRef=async(sha:string|null,of:string)=>{if(t.kind==='issue')await based(()=>parentIs(reads(inst),repo,sha,t.ref,`the head of ${of} (someone may have pushed on it since)`))};
+  // A hold on the draft placed while GitHub was read (or before): checked again right before each write (#199).
+  const unheld=()=>{if(heldFirst(t))throw new Held()};
   // Before any return or write: a pull request found (a lost answer) is recorded only for work still on the target.
   await current();
   if(!ray&&typeof found?.html_url==='string'){
@@ -510,7 +519,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
      if(contained)throw new Skipped('already-applied',`${target} at ${head.slice(0,12)} already has every change of the patch`);
     }
    }
-   const {sha:made,tree}=await commit(t,inst,people,files,parent,baseTree,refs.subject,undefined,message);
+   const {sha:made,tree}=await commit(t,inst,people,files,parent,baseTree,refs.subject,undefined,message,unheld);
    // The target may have been rewritten while the commit was built: checked again before anything is recorded or written.
    await current();
    // Persist before the ref write: either that response or PR creation can be lost.
@@ -524,10 +533,12 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
      emit('task.proposal_prepared',String(t.id),{attempt:t.attempts,sha:made,tree},false);
     });
    }
+   unheld();
    await call(inst,'POST',`/repos/${repo}/git/refs`,{ref:`refs/heads/${branch}`,sha:made});
    sha=made;
   }
   await current();
+  unheld();
   const pull=record((await call(inst,'POST',`/repos/${repo}/pulls`,{title,head:branch,base:target,body})).body);
   if(typeof pull?.html_url!=='string')throw Error('Invalid pull request response');
   return {url:pull.html_url,fresh:ref.status===404,residual,sha};
@@ -582,8 +593,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   if(item?.state==='closed')return new Skipped('item-closed',`${t.repo}#${t.number} is ${item.merged?'merged':'closed'}`);
   // A draft's first publication is not too old to try again, nor to record what an earlier try left on GitHub: it was decided
   // when it started (draft_publish, or the hub on its approval), not when its writer finished, and its tries are counted
-  // (maxTries; #198). A held draft's keeps the limit it had (a hold does not stop a first publication already being retried,
-  // a separate matter this leaves as it was).
+  // (maxTries; #198). A held draft's keeps the limit it had, and writes nothing while held (#199, heldFirst).
   if(t.ended_at!==null&&store.now()-t.ended_at>autoMaxAgeMs&&!firstOf(t)&&!t.publish_error?.startsWith(retriedPrefix))return new Skipped('too-old',`Finished ${Math.round((store.now()-t.ended_at)/3600_000)} h ago; publish it with task_republish`);
   if(t.kind!=='issue'||!t.patch.trim())return null;
   // Partial work (task.scope, written when its pull request was opened) does not fix the issue: a fix is
@@ -1461,6 +1471,8 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    });
    log({level:'error',job:'publish',task:id,error:error.slice(0,300),tries,...retry_at?{retry_at}:{},...failure?{failure}:{}});
   };
+  // A held draft's first publication counts no try for a hub that cannot write either (#199): its release resumes it.
+  if(mode!=='explicit'&&(!app||installation(t.repo)===null)&&heldFirst(t))return;
   if(!app)return fail('This hub does not act as a GitHub App');
   const inst=installation(t.repo);
   if(inst===null)return fail('The project is not registered');
@@ -1513,6 +1525,9 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
      return skip(t,s);
     }
    }
+   // Any other first publication (a retry's timer, a start) whose draft is held, past the limits above, writes nothing and counts
+   // no try: only a pull request an earlier try opened, its answer lost, is looked for and recorded (#199). Its release resumes it.
+   if(mode!=='explicit'&&heldFirst(t))return leftBehind(t);
    // A pull request's patch: a correction of that pull request, never another pull request (a task that
    // opened one before corrections existed keeps it).
    if(t.kind==='pr'){
@@ -1567,6 +1582,8 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
       log({level:'warn',job:'publish',task:id,residual:'partial work, but its pull request or commit from an earlier attempt still closes the issue'});
      }
     }catch(e){
+     // Held while it was being published: nothing more written, no try counted, no timer (#199).
+     if(e instanceof Held){log({level:'info',job:'publish',task:id,held:'the draft was held before its next write'});return}
      if(e instanceof Skipped)return skip(t,e,mode!=='explicit');
      if(!(e instanceof PatchError))throw e;
      if(!currentResult(t))return;
@@ -1621,10 +1638,22 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    ||eventsOf(db,{subject:`${d.repo}#${d.number}`,type:'draft.publishing'}).some(e=>e.seq>failed.seq&&e.data?.task===t.id&&e.data.by?.scope!=='hub');
   return over?0:Math.min(Number(failed.data?.tries??0),maxTries-1);
  }
+ // The draft whose first publication task t is, held (draft_hold, kept in pr_hold under the issue's number) or not.
+ const draftHeld=(d:Draft)=>db.exists('pr_hold',{repo:d.repo.toLowerCase(),number:d.number});
+ const heldFirst=(t:Task)=>{
+  const d=t.kind==='issue'&&!t.pull_url?drafts?.publishing(t):null;
+  return !!d&&draftHeld(d);
+ };
+ // task_republish of a held draft's first publication (#199): nothing was written by this request, after the hold.
+ const heldRefusal=(t:Task,during=false)=>{
+  const h=db.get<{by:string,why:string}>('pr_hold',{repo:t.repo.toLowerCase(),number:t.number},{cols:['by','why']});
+  return new Refused('invalid',`The draft of ${t.repo}#${t.number} is held${h?` by ${h.by} (${h.why})`:''}${during?' since this try started: it stopped before its next write':''}: `+
+   `draft_release it first. Nothing was written${during?' after the hold':''}`);
+ };
  // The draft whose first publication task t is, not held, or null. A held draft's keeps the limits it had (#199).
  const firstOf=(t:Task)=>{
   const d=t.kind==='issue'&&!t.pull_url?drafts?.publishing(t):null;
-  return d&&!db.get('pr_hold',{repo:d.repo.toLowerCase(),number:d.number})?d:null;
+  return d&&!draftHeld(d)?d:null;
  };
  // A draft's first publication whose last failure was GitHub's for a while (drafts.ts, taskFailure: as recorded, or told by an
  // older hub's error): resumed at each start, past its tries (not while its project is paused), until it is done; its timer
@@ -2043,6 +2072,21 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   return p;
  };
  store.listen(e=>{if(e.type==='task.done')void publish(Number(e.subject),'first')});
+ // A draft released (draft_release) whose first publication failed and was left to its own retries: one held writes nothing
+ // and sets no timer (#199, heldFirst), so its release resumes it once, as its timer would have (its tries, refusals and denial
+ // as they are: run). Not while its timer is still to fire; after a try still running (held, it wrote nothing); one that never
+ // failed is the pipeline's to publish on the release (pipeline.ts, autopublish).
+ async function released(repo:string,number:number){
+  const of=()=>{
+   const d=liveDraft(db,repo,number),t=d?.state==='open'&&d.pull_task!==null?coord.task(d.pull_task):null;
+   return t&&t.kind==='issue'&&!t.pull_url&&drafts?.publishing(t)&&t.publish_error!=null&&!t.publish_error.startsWith('Skipped (')
+    &&!t.publish_error.startsWith(deniedPrefix)&&!retries.has(t.id)?t:null;
+  };
+  let t=of();
+  while(t){const r=running.get(t.id);if(!r)break;await r.p;t=of()}
+  if(t)await publish(t.id,'auto');
+ }
+ store.listen(e=>{if(e.type==='draft.released'&&typeof e.data?.repo==='string')void released(e.data.repo,Number(e.data.number)).catch(x=>log({level:'error',job:'publish',released:String((x as Error)?.message??x).slice(0,300)}))});
  const api={
   publish,publishDraft,recover,regranted,creditDraft,breakingDraft,migrationView,previewRetire,retireLines,successorPreview,acknowledgeSuccessor,recordCreditSources,markConsolidation,refreshed,
   // drafts.ts (a waived draft's status): the timeline's fixing pull requests, or why they cannot be read.
@@ -2081,6 +2125,9 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
     // An issue's result goes to GitHub as its draft, when the lead publishes it.
     if(drafts&&t.kind==='issue'&&!t.pull_url&&t.patch.trim()&&!drafts.publishing(t))throw new Refused('invalid',`Task ${id} worked on the draft of ${t.repo}#${t.number}: publish the draft with draft_publish`);
     if(!app&&t.patch.trim())throw new Refused('invalid','This hub does not act as a GitHub App');
+    // A held draft's first publication is refused as draft_publish refuses it (#199), before its tries are reset or a try is
+    // reported: its tries, error, denial and timer stay as they were.
+    if(heldFirst(t))throw heldRefusal(t);
     if(t.stale_at!==null&&!force){
      const head=db.get<{head:string|null}>('item',{repo:ci(t.repo),number:t.number},{cols:['head']})?.head;
      throw new Refused('stale',`Task ${id} is stale: it was done for ${t.ref.slice(0,12)}, and ${t.repo}#${t.number} moved to ${head?head.slice(0,12):'a newer head'}. Open the work again at the new head, or pass force: true to publish it as it is under the usual correction checks`);
@@ -2107,6 +2154,9 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    await joined;
    if(!currentResult(t))throw new Refused('invalid',`Task ${id} changed during publication`);
    const n=coord.task(id)!;
+   // Held while this try read GitHub: it stopped before its next write (openPull, unheld). The error a try before it left is not
+   // this request's result.
+   if(heldFirst(n))throw heldRefusal(n,true);
    return {task:String(id),published:reported(n)&&!n.publish_error,already:was,pull_url:n.pull_url,comment_url:n.comment_url,...n.publish_error?{error:n.publish_error}:{},
     ...n.publish_error?.startsWith(rejectedPrefix)?{rejected:n.publish_error.slice(rejectedPrefix.length)}:{},
     ...n.publish_error?.startsWith('Skipped (')?{skipped:/^Skipped \(([^)]+)\)/.exec(n.publish_error)![1]}:{},

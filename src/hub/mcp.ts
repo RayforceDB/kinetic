@@ -697,7 +697,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     return {task:String(n),...told??{},...context!==undefined?{context:context.map(x=>({kind:x.kind,ref:x.ref,title:x.title})),...told?{}:{delivered}}:{},
      ...required?{requires:required.requires,needs:required.needs}:{},...notes.length?{notes}:{}};
    }},
-  'task_republish':{description:'Retry a finished top-level task from its saved patch. Reports stay in the private task room; no GitHub comment is posted. An issue patch may open a pull request. A PR patch never opens another PR: only a writer on a verified open Kinetic branch at the assigned head can push a correction. Existing receipts are reconciled first. Returns the result or a skip reason. A rejected issue patch returns published:false, rejected and error; retry explicitly.',
+  'task_republish':{description:'Retry a finished top-level task from its saved patch. Reports stay in the private task room; no GitHub comment is posted. An issue patch may open a pull request. A PR patch never opens another PR: only a writer on a verified open Kinetic branch at the assigned head can push a correction. Existing receipts are reconciled first. Returns the result or a skip reason. A rejected issue patch returns published:false, rejected and error; retry explicitly. Refused for a held draft\'s first publication (draft_release it first), with nothing written and its tries kept.',
    inputSchema:obj({task:taskId,force:{...B,description:'Allow a stale result or an apparently applied issue patch. Does not bypass correction checks.'}},['task']),
    run:async(a,c)=>{
     if(!options.publish)throw new ToolError('Not available');
