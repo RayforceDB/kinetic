@@ -246,12 +246,50 @@ for(const config of ['true','git config diff.submodule log','git config diff.mne
  await until(()=>w.of('task.checkpoint').length===1);
  const bump=/diff --git a\/vendor\/lib b\/vendor\/lib\nindex \w+\.\.\w+ 160000\n--- a\/vendor\/lib\n\+\+\+ b\/vendor\/lib\n@@ -1 \+1 @@\n-Subproject commit \w{40}\n\+Subproject commit \w{40}\n/;
  expect(w.of('task.checkpoint')[0].patch).toMatch(bump);
+ for(const x of ['+edited by fake claude','+outer'])expect(w.of('task.checkpoint')[0].patch).toContain(x);
+ // The agent's own index still has the base's commit.
+ expect(sh('git ls-files -s vendor/lib',w.run.dir)).toBe(`160000 ${sh('git rev-parse HEAD:vendor/lib',w.run.dir).trim()} 0\tvendor/lib\n`);
  expect(()=>parsePatch(w.of('task.checkpoint')[0].patch)).toThrow(/Unsupported gitlink.*vendor\/lib/);
  w.go(1);expect(await w.run.end).toMatchObject({outcome:'done'});
  const {patch}=w.of('task.done')[0];
  expect(patch).toMatch(bump);expect(patch).toContain('diff --git a/added b/added\nnew file mode 160000\n');
  expect(()=>parsePatch(patch)).toThrow(/Unsupported gitlink/);
  expect(w.of('task.checkpoint').every(c=>c.omitted===undefined)).toBe(true);
+},60_000);
+
+test('submodules with ignore = all in .gitmodules, one not initialized and one with only local dirt: neither is in the patch',async()=>{
+ const base=mkdtempSync(join(root,'unchanged-')),repo=join(base,'octo','demo'),lib=join(base,'lib'),file='-c protocol.file.allow=always';
+ mkdirSync(repo,{recursive:true});mkdirSync(lib);
+ sh(`echo one > inner.txt; git init -q -b main; git add .; git ${ident} commit -q -m one`,lib);
+ sh(`git init -q -b main; echo '# demo' > README.md; for m in empty dirty; do git ${file} submodule add -q '${lib}' $m; git config -f .gitmodules submodule.$m.ignore all; done; git add .; git ${ident} commit -qm init`,repo);
+ const w=worker([`${edits}; git ${file} submodule update -q --init dirty; echo secret > dirty/inner.txt; echo secret > dirty/new; touch .gitmodules`],{gitBase:base});
+ expect(await w.run.end).toMatchObject({outcome:'done'});
+ const {patch}=w.of('task.done')[0];
+ expect(patch.match(/^diff --git .*$/gm)).toEqual(['diff --git a/README.md b/README.md','diff --git a/notes/new.txt b/notes/new.txt']);
+ expect(readdirSync(join(w.run.dir,'empty'))).toEqual([]);expect(w.of('task.checkpoint').at(-1).omitted).toBeUndefined();
+},60_000);
+// The same capture whatever git's version: git add -u stages this one before 2.54 and passes over it from then on.
+test('a submodule with ignore = all in .gitmodules, not staged, in place of a tracked file: the deletion and the gitlink are in the patch, as the publisher refuses them',async()=>{
+ const w=worker([`${edits}; rm f; ${committed('f')}; git config -f .gitmodules submodule.f.path f; git config -f .gitmodules submodule.f.ignore all`],{gitBase:tracked('ignored-in-place')});
+ expect(await w.run.end).toMatchObject({outcome:'done'});
+ const {patch}=w.of('task.done')[0];
+ expect(patch).toContain('diff --git a/f b/f\ndeleted file mode 100644\n');expect(patch).toContain('diff --git a/f b/f\nnew file mode 160000\n');
+ expect(patch).toContain('+outer');expect(patch).not.toContain('secret');
+ expect(()=>parsePatch(patch)).toThrow(/Unsupported gitlink/);
+ expect(sh('git ls-files -s f',w.run.dir)).toStartWith('100644 ');
+},60_000);
+// From 2.54 on git add leaves it unmerged, and the patch would lack its change.
+test('a submodule with ignore = all in .gitmodules, its gitlink in conflict: the checked out commit is in the patch',async()=>{
+ const base=mkdtempSync(join(root,'conflict-')),repo=join(base,'octo','demo'),lib=join(base,'lib'),file='-c protocol.file.allow=always';
+ mkdirSync(repo,{recursive:true});mkdirSync(lib);
+ sh(`git init -q -b main; git ${ident} commit -q --allow-empty -m one`,lib);
+ sh(`git init -q -b main; echo '# demo' > README.md; git ${file} submodule add -q '${lib}' lib; git config -f .gitmodules submodule.lib.ignore all; git add .; git ${ident} commit -qm init`,repo);
+ const w=worker([`${edits}; git ${file} submodule update -q --init; old=$(git rev-parse HEAD:lib); git ${ident} -C lib commit -q --allow-empty -m two; new=$(git -C lib rev-parse HEAD);
+  printf "0 $(printf '%040d' 0)\\tlib\\n160000 $old 1\\tlib\\n160000 $old 2\\tlib\\n160000 $new 3\\tlib\\n" | git update-index --index-info`],{gitBase:base});
+ expect(await w.run.end).toMatchObject({outcome:'done'});
+ expect(w.of('task.done')[0].patch).toContain(`+Subproject commit ${sh('git -C lib rev-parse HEAD',w.run.dir)}`);
+ // The agent's own index still has the conflict.
+ expect(sh('git ls-files -u',w.run.dir).trim().split('\n')).toHaveLength(3);
 },60_000);
 
 test('another failure to stage stays git\'s own error, with a nested repository beside it or not; the last good checkpoint stays the last',async()=>{

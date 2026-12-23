@@ -521,11 +521,15 @@ export function runAgent(a:TaskAssign,o:RunOptions){
   // list a repository in the place of one the index still has.
   await add(['-u','--','.']);
   const repository=(p:Buffer)=>isRepository(under(Buffer.from(dir),p));
-  const unstage=async(paths:Buffer[])=>{
+  const update=async(how:'--add'|'--force-remove',paths:Buffer[])=>{
    if(!paths.length)return;
-   const r=await git(['update-index','--force-remove','-z','--stdin'],Buffer.concat(paths.flatMap(p=>[p,Buffer.from([0])])),extra);
+   const r=await git(['update-index',how,'-z','--stdin'],Buffer.concat(paths.flatMap(p=>[p,Buffer.from([0])])),extra);
    if(r.code)throw new Failed(`could not read the workspace: ${r.err.trim().slice(0,200)}`);
   };
+  // From git 2.54 on, git add passes over a submodule .gitmodules marks ignore = all without a word, and its new
+  // commit would be missing from the result: what it left unstaged is staged here, as an older git add does.
+  const skipped=(await list(['diff-files','--raw','-z','--no-renames','--ignore-submodules=dirty','--'])).filter((p,i)=>i%2===1&&repository(p));
+  await update('--force-remove',skipped);await update('--add',skipped);
   // A gitlink the agent staged or committed stays in the index when the repository's .git is removed, and hides the
   // files, which are the workspace's own now. One the base has, or .gitmodules names, is a submodule's: git keeps it.
   const staged=await list(['diff-index','--cached','--raw','-z','--no-renames','--ignore-submodules=none',base,'--']);
@@ -536,7 +540,7 @@ export function runAgent(a:TaskAssign,o:RunOptions){
    // Exit 1: none. A .gitmodules git cannot read tells nothing, so every gitlink stays (and is refused).
    if(r.state==='ended'&&r.code<2){
     const named=new Set(r.out.toString('latin1').split('\0').map(x=>x.slice(x.indexOf('\n')+1)));
-    await unstage(dead.filter(p=>!named.has(p.toString('latin1'))));
+    await update('--force-remove',dead.filter(p=>!named.has(p.toString('latin1'))));
    }
   }
   const nested=new Map<string,Buffer>(),leave=(p:Buffer)=>nested.set(p.toString('latin1'),p);
@@ -557,7 +561,7 @@ export function runAgent(a:TaskAssign,o:RunOptions){
    }
    if(top){leave(top);inner.push(p)}
   }
-  await unstage(inner);
+  await update('--force-remove',inner);
   // In the format the hub reads (names outside ASCII quoted) and with every gitlink, whatever the core.quotePath,
   // diff.* and submodule.*.ignore settings are: a change they hide would be missing from the result without a word.
   const r=await capture(['-c','core.quotePath=true','diff','--cached','--binary','--no-color','--no-ext-diff','--no-renames','--ignore-submodules=none','--submodule=short','--src-prefix=a/','--dst-prefix=b/',base],extra);

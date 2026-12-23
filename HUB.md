@@ -1368,8 +1368,9 @@ repository, and nobody else can fetch the commit a gitlink would name. So:
   other. The hub then refuses to publish any patch with a gitlink, whole, and keeps it
   (*Publishing*, above: gitlinks are unsupported). Settings that hide such a
   change from `git diff` (`diff.ignoreSubmodules`, a submodule's `ignore`) do
-  not hide it from the capture. Leave a submodule change to a person, or keep
-  it out of the task's work.
+  not hide it from the capture, nor does `ignore = all` in `.gitmodules`, for
+  which `git add` itself passes over a submodule from git 2.54 on. Leave a
+  submodule change to a person, or keep it out of the task's work.
 - **A bare repository** (`git init --bare x.git`) is a directory of ordinary
   files to git, and is captured as such, as before.
 - **A result is refused while one is there**, a reading role's report too. The
