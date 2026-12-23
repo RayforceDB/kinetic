@@ -88,9 +88,30 @@ test('short failure survives a large listing and noise before an interrupted sui
   ...Array.from({length:40},(_,i)=>result(String(i),'x')),
   {type:'item.started',item:{type:'command_execution',id:'a',command:"/bin/bash -lc 'pytest -q SECRET'"}}];
  const p=prompt(events);
- for(const s of ['L1 JS tests','L2 tool: 12 pass, 1 fail, assertion','L4 tool','Possibly pending checks','L45 Python tests','Verify which checks finished','lead brief'])expect(p).toContain(s);
+ for(const s of ['L1 JS tests','L2 tool: 12 pass, 1 fail, assertion','L4 tool','Recent check calls','L45 Python tests','Verify which checks finished','lead brief'])expect(p).toContain(s);
  expect(p).not.toMatch(/SECRET|PRIVATE|pytest|bun test SECRET/);
  expect(prompt(events)).toBe(p);
+ // Check calls are history, finished or not: A, B and C start, B passes, C fails, A has no result.
+ const A='npm run build SECRET',B='bun test SECRET',C='cargo test SECRET',pass='1 pass\n0 fail',fail='AssertionError: SECRET';
+ const codex=(id:string,command:string,output?:string,exit_code=0)=>({type:output===undefined?'item.started':'item.completed',
+  item:{type:'command_execution',id,command,...(output===undefined?{}:{exit_code,aggregated_output:output})}});
+ const gemini=(id:string,command:string)=>({type:'tool_use',tool_name:'run_shell_command',tool_id:id,parameters:{command}});
+ const started:Record<string,JournalEntry[]>={
+  codex:[codex('a',A),codex('b',B),codex('c',C),codex('b',B,pass),codex('c',C,fail,1)],
+  claude:[call('a',A),call('b',B),call('c',C),result('b',pass),{type:'user',message:{content:[{type:'tool_result',tool_use_id:'c',content:fail,is_error:true}]}}],
+  gemini:[gemini('a',A),gemini('b',B),gemini('c',C),{type:'tool_result',tool_id:'b',status:'success',output:pass},{type:'tool_result',tool_id:'c',status:'error',output:fail}],
+ };
+ for(const [shape,journal] of Object.entries(started)){
+  const q=prompt(journal),passed=listOf(q,'Result indicators'),failed=listOf(q,'Possible failures or interruptions');
+  expect(listOf(q,'Recent check calls (completion unknown)'),shape).toEqual(['L1 build, L2 JS tests, L3 Rust tests']);
+  expect(passed.length,shape).toBe(1);expect(entry(passed,4),shape).toContain('1 pass, 0 fail');
+  expect(failed.length,shape).toBe(1);expect(entry(failed,5),shape).toContain('assertion');
+  expect(q,shape).toContain('Calls and results are not paired. Verify which checks finished');
+  expect(q,shape).not.toMatch(/[Pp]ending|SECRET/);
+ }
+ const single=prompt(shaped('opencode',pass));
+ expect(entry(listOf(single,'Result indicators'),1)).toContain('1 pass, 0 fail');
+ expect(single).not.toMatch(/check calls|[Pp]ending/);
 });
 
 test('late batch with reused CLI ID cannot settle a new check or link to either attempt',()=>{

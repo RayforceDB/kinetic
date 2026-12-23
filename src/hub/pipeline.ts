@@ -5,7 +5,7 @@ import {LEAD_WIRE,limits} from '../shared/bus';
 import type {ContextEntry} from '../shared/context';
 import {resolveContext} from './context';
 import {nonBlocking} from './nudges';
-import {baseAbout,baseRefusal,baseRefused,draftById,draftOfPull,latestRevision,liveDraft,oursLabel,type Draft,type Drafts,type Refresh} from './drafts';
+import {baseAbout,baseRefusal,baseRefused,deniedAt,deniedPrefix,draftById,draftOfPull,forbiddenAbout,forbiddenNotice,latestRevision,liveDraft,maxTries,oursLabel,stuckAbout,stuckNotice,tellOnce,triedOut,type Draft,type Drafts,type Refresh} from './drafts';
 import {ItemsError,type ProjectItems} from './project-items';
 import type {PrStatusApi} from './prs';
 import {isPaused} from './registry';
@@ -44,7 +44,8 @@ import {ci,ne,type Rdb} from './rdb';
 //
 // draft.conflict      subject OWNER/REPO#N, data {repo, number, draft, revision, base, base_sha, source: pull|draft, head?, detail?}
 //                     head: with source pull, the pull request's head GitHub said it of (none as an older hub recorded it)
-// action.autopublish  subject OWNER/REPO#N, data {repo, number, draft, revision, why, published, pull_url?, kind?, sha?, error?, by}
+// action.autopublish  subject OWNER/REPO#N, data {repo, number, draft, revision, why, published, pull_url?, kind?, sha?, error?, failure?, head?, by}
+//                     failure: denied|transient|forbidden (publish.ts, Failure); head: the branch head a refusal was said of (#198)
 // action.automerge    subject OWNER/REPO#N, data {repo, number, kind: pr, head, method?, sha?, error?, not_run?, by}
 // review.delivered    subject OWNER/REPO#N, data {repo, number, head, task, role, verdict, event, url?, review?, error?}
 
@@ -54,8 +55,11 @@ export const reviewMarker=(head:string,task:number)=>`<!-- kinetic:review:${head
 const record=(v:unknown):Record<string,any>|null=>v&&typeof v==='object'&&!Array.isArray(v)?v as Record<string,any>:null;
 const isBot=(u:any)=>u?.type==='Bot'||typeof u?.login!=='string'||u.login.endsWith('[bot]');
 
-type Publisher={publishDraft:(repo:string,number:number,why:string,by:Record<string,unknown>)=>Promise<Record<string,unknown>>,
- refreshed:(d:Draft)=>Promise<({base_sha:string}&Merged)|null>};
+type Publisher={publishDraft:(repo:string,number:number,why:string,by:Record<string,unknown>,supersedes?:number[],o?:{own?:boolean})=>Promise<Record<string,unknown>>,
+ refreshed:(d:Draft)=>Promise<({base_sha:string}&Merged)|null>,
+ // publish.ts: a publication whose answer was lost recorded, nothing written, or the lead told of tries spent with no one told;
+ // refused for the App's permissions and other ones granted since (both known).
+ recover?:(draft:number)=>Promise<{recorded:boolean,head?:string}>,regranted?:(d:Draft,n:number)=>Promise<boolean>};
 
 // Whether the hub publishes a ready draft itself (the hub's own switch aside): the project's autopublish on, the
 // project active, every role its rules require approved the current revision, and it is not the first publication of
@@ -299,19 +303,42 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
 
  // ---- Auto-publish ----
 
- async function autopublish(repo:string,number:number){
+ // start: the sweep at start, the only one that tries again a publication GitHub refused for the App's permissions, once it
+ // sees other permissions granted (#198), with every check of draft_publish. read: the head of the pull request's branch the
+ // start read already (publish.ts, recover).
+ async function autopublish(repo:string,number:number,start=false,read?:string){
   if(!autopublishOn)return;
   const d=liveDraft(db,repo,number);
   if(!d||isPaused(db,d.repo)||!settingsOf(db,d.repo).autopublish)return;
+  // A first publication that started and failed is its task's own to try again (publish.ts: its timer, and the start, which
+  // resume it while its tries last or GitHub's failure is transient), never a second try beside it here, on a release or at
+  // start (#198). Its tries spent otherwise, or refused, it has a publish-refused blocker (drafts.ts). Not so a skip (a held
+  // draft's too old, an older hub's): nothing resumes it, so it is published here, with every check of draft_publish; nor a
+  // denial, tried here once at a start that sees other permissions granted.
+  const last=latestRevision(db,d.id);
+  if(d.state==='open'&&last&&d.pull_task===last.task){
+   const error=db.get<{publish_error:string|null,pull_url:string|null}>('task',{id:last.task},{cols:['publish_error','pull_url']})?.publish_error;
+   if(error!=null&&!error.startsWith('Skipped (')&&!error.startsWith(deniedPrefix))return;
+  }
   const s=await drafts.status(d.repo,d.number);
   // A draft the rules want no review of is published by the lead, never unreviewed by the hub.
-  if(!s||!willAutopublish(db,d.repo,s))return;
+  if(!s)return;
+  if(!willAutopublish(db,d.repo,s)){
+   // Refused for the App's permissions, and nothing else in the way: tried once at a start that sees other permissions granted.
+   const refused=s.blockers.length>0&&s.blockers.every(b=>b.kind==='publish-refused');
+   if(!start||!refused||!willAutopublish(db,d.repo,{...s,ready:true})||!await o.publish.regranted?.(d,s.revision))return;
+  }
+  const subject=`${d.repo}#${d.number}`;
+  const tries=eventsOf('action.autopublish',subject).filter(e=>e.data.draft===d.id&&e.data.revision===s.revision);
+  // The latest try that published or was refused for someone's commit on the branch (#198): that commit is said once, whatever
+  // failed between (a read answered 502); one the start read already is not read again.
+  const prev=tries.find(e=>e.data.published||e.data.head)?.data;
+  if(read&&prev&&!prev.published&&prev.head===read)return;
   const approved=s.verdicts.filter(v=>v.current&&v.verdict==='approve'&&s.required_roles.includes(v.role));
   const why=`every required review approved revision ${s.revision}: ${approved.map(v=>`${v.role} (task ${v.task})`).join(', ')}`;
-  const subject=`${d.repo}#${d.number}`;
   try{
    const from=db.get<{seq:number}>('event',{},{order:[['seq','desc']],cols:['seq']})?.seq??0;
-   const r=await o.publish.publishDraft(d.repo,d.number,why,hub);
+   const r=await o.publish.publishDraft(d.repo,d.number,why,hub,[],{own:true});
    if(r.already)return;
    store.write(emit=>{
     emit('action.autopublish',subject,{repo:d.repo,number:d.number,draft:d.id,revision:s.revision,why,published:r.published===true,
@@ -327,9 +354,24 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
    const error=String((e as Error)?.message??e).slice(0,300);
    // Refused because something changed since draft.ready (a hold, a new task, a consolidation mark): nothing to report.
    if(e instanceof Refused&&/is not ready at revision|is marked as a consolidation/.test(error))return;
+   // What failed (drafts.ts, Failure): refused by GitHub's own word, GitHub not answering, or of no known kind.
+   const x=e as {failure?:string|null,head?:string},failure=x.failure??null,head=typeof x.head==='string'?x.head:null;
+   // Refused for a commit on its branch the hub was refused for before: read, and nothing more to record or say.
+   if(head&&prev&&!prev.published&&prev.head===head)return;
    store.write(emit=>{
-    emit('action.autopublish',subject,{repo:d.repo,number:d.number,draft:d.id,revision:s.revision,why,published:false,error,by:hub},false);
-    say(emit,d.repo,d.number,`The hub could not publish revision ${s.revision} of this draft by itself: ${error}. @lead: this needs a decision (publish it with draft_publish once settled, or hold it with draft_hold).`);
+    emit('action.autopublish',subject,{repo:d.repo,number:d.number,draft:d.id,revision:s.revision,why,published:false,error,...failure?{failure}:{},...head?{head}:{},by:hub},false);
+    // The App's permissions: said to the lead once with the refusal (publish.ts).
+    if(failure==='denied')return;
+    // Someone's commit on the branch: once per head.
+    if(head)return say(emit,d.repo,d.number,`The hub could not publish revision ${s.revision} of this draft by itself: ${error}. @lead: this needs a decision (publish it with draft_publish once settled, or hold it with draft_hold).`);
+    // Its tries spent on failures that are not transient (drafts.ts, triedOut, a publish-refused blocker): the lead told once.
+    const now=draftById(db,d.id);
+    if(failure!=='transient'&&now&&triedOut(db,now,s.revision))
+     return tellOnce(db,store,emit,now,s.revision,failure==='forbidden'?forbiddenAbout:stuckAbout,(failure==='forbidden'?forbiddenNotice:stuckNotice)(s.revision,error));
+    // Its one try after a denial, for other grants (drafts.ts, deniedAt), refused before any write: nothing tries it again.
+    if(failure!=='transient'&&now&&deniedAt(db,now,s.revision))
+     return say(emit,d.repo,d.number,`The hub could not publish revision ${s.revision} of this draft by itself: ${error}. It does not try again by itself. @lead: publish it with draft_publish once settled, or hold it with draft_hold.`);
+    say(emit,d.repo,d.number,`The hub could not publish revision ${s.revision} of this draft by itself: ${error}. It tries again at its next start${failure==='transient'?'':`, ${maxTries} times in all`}; draft_publish does it now.`);
    });
    log({level:'warn',job:'pipeline',autopublish:subject,error});
   }
@@ -498,8 +540,10 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
     if(typeof text==='string'&&text.includes('the built-in pipeline wants a round to bring it up to date.'))drafts.withdraw(d,'No answer is needed any more: bringing a draft up to its base takes none of its writer rounds now, and the hub does it by itself.');
     void serial(`draft:${d.id}`,async()=>{await checkBase(d.id);await lastTold(d.id);await advance(d.id)});
    }
-   for(const d of db.find<{repo:string,number:number}>('draft',{state:ne('closed')},{order:'id',cols:['id','repo','number']}))
-    void serial(`publish:${k(d.repo,d.number)}`,()=>autopublish(d.repo,d.number));
+   // What reached GitHub with its answer lost is recorded first, with nothing written, and tries spent with no one told are
+   // said to the lead, whatever the hub may publish by itself.
+   for(const d of db.find<{id:number,repo:string,number:number}>('draft',{state:ne('closed')},{order:'id',cols:['id','repo','number']}))
+    void serial(`publish:${k(d.repo,d.number)}`,async()=>{const r=await o.publish.recover?.(d.id);await autopublish(d.repo,d.number,true,r?.head)});
   },
   idle:async()=>{while(work.size)await Promise.all([...work])},
  };

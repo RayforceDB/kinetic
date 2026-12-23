@@ -39,16 +39,47 @@ export type GitHubApp={
  // options.before runs once the token is there (it may have to be fetched) with nothing awaited between it
  // and the request: what it throws is thrown on, and nothing is sent.
  installationCall(installationId:number,method:'GET'|'POST'|'PUT'|'PATCH'|'DELETE',path:string,body?:unknown,maxBytes?:number,
-  options?:{redirect?:'report',before?:()=>void}):Promise<{status:number,body:unknown,location?:string|null}>,
+  options?:{redirect?:'report',before?:()=>void}):Promise<{status:number,body:unknown,location?:string|null,limited?:boolean}>,
+ // The permissions GitHub said it granted the installation's current token (minted for it if there is none), or null
+ // when it did not say: what changed grants are told by (publish.ts, a denied publication), never a probe of a write.
+ grants?(installationId:number):Promise<Record<string,string>|null>,
+ // Forgets the installation's current token, so the next call asks for a new one: one minted before the App was granted more
+ // may not have it (publish.ts, a refused publication tried again).
+ renew?(installationId:number):void,
  // A log as the installation (an Actions job's, /repos/R/actions/jobs/ID/logs): GitHub answers with a
  // redirect to a short-lived download URL, which is fetched without the token. Only the last maxBytes
  // are kept (truncated says so). status is GitHub's own answer: 403 when the App lacks actions: read.
  installationLog?(installationId:number,path:string,maxBytes:number):Promise<{status:number,text:string|null,truncated?:boolean}>,
 };
 
+// The message GitHub answers a write the App's installation is not granted with (403), whatever the permission.
+export const deniedMessage='Resource not accessible by integration';
+// why: what the answer says of itself, never more of its body. denied: 403 with deniedMessage; limited: a rate limit (429,
+// or 403 with a Retry-After, no requests remaining or a rate limit message), which passes.
 export class GitHubError extends Error{
- constructor(readonly status:number,readonly path:string){super(`GitHub response ${status} for ${path}`)}
+ constructor(readonly status:number,readonly path:string,readonly why?:'denied'|'limited'){
+  super(`GitHub response ${status} for ${path}${why==='denied'?` (${deniedMessage})`:why==='limited'?' (rate limited)':''}`);
+ }
 }
+
+// A request GitHub's answer to never arrived (no connection, reset, timed out, cut short): marked (isUnanswered) as it is
+// thrown, its message unchanged, so a publication tells it from an answer (publish.ts, failureOf: transient).
+const unanswered=(e:unknown)=>Object.assign(e instanceof Error?e:Error(String(e)),{unanswered:true});
+export const isUnanswered=(e:unknown)=>!!e&&typeof e==='object'&&(e as {unanswered?:unknown}).unanswered===true;
+// What a refused answer says of itself (GitHubError.why) from its status, the rate limit's headers get() saw (limited) and its
+// message: a 429, or a 403 with a rate limit's signs or message, is limited; a 403 with deniedMessage, denied.
+export function answerWhy(status:number,limited:boolean|undefined,message:string):'denied'|'limited'|undefined{
+ if(status===429||(status===403&&(limited===true||/rate limit/i.test(message))))return 'limited';
+ return status===403&&message===deniedMessage?'denied':undefined;
+}
+// GitHub's answer, or its absence, says it could not do it for a while: no answer, a rate limit, a 429 or a 5xx (#198).
+export const isTransient=(e:unknown)=>isUnanswered(e)||e instanceof GitHubError&&(e.why==='limited'||e.status===429||e.status>=500);
+export const transientAnswer=(status:number,limited:boolean|undefined,message:string)=>status>=500||answerWhy(status,limited,message)==='limited';
+// The message of a JSON answer's body, or ''.
+export const messageOf=(body:unknown)=>{
+ const v=typeof body==='string'?(()=>{try{return JSON.parse(body) as unknown}catch{return null}})():body;
+ return v&&typeof v==='object'&&!Array.isArray(v)?String((v as {message?:unknown}).message??''):'';
+};
 
 const base64url=(value:string|Buffer)=>Buffer.from(value).toString('base64url');
 
@@ -83,35 +114,46 @@ export function githubApp(options:AppOptions):GitHubApp{
  const fetcher=options.fetch??fetch,now=options.now??Date.now;
  const tokens=new Map<number,{token:string,refreshAt:number}>();
  const pending=new Map<number,Promise<string>>();
+ const granted=new Map<number,Record<string,string>>();
 
  // redirect 'manual' hands a 3xx back unfollowed (with its Location); 'error', the default, throws on one.
- async function get(path:string,auth:string,accept:string,maxBytes:number,method='GET',json?:unknown,redirect:'error'|'manual'='error'):Promise<{status:number,body:string,location:string|null}>{
+ async function get(path:string,auth:string,accept:string,maxBytes:number,method='GET',json?:unknown,redirect:'error'|'manual'='error'):Promise<{status:number,body:string,location:string|null,limited?:boolean}>{
   if(!validPath(path))throw Error('Invalid GitHub path');
   const timeout=AbortSignal.timeout(TIMEOUT_MS);
-  const r=await fetcher(API+path,{method,redirect,...json===undefined?{}:{body:JSON.stringify(json)},
-   signal:options.signal?AbortSignal.any([timeout,options.signal]):timeout,
-   headers:{Accept:accept,Authorization:auth,'User-Agent':'kinetic-hub','X-GitHub-Api-Version':API_VERSION,...json===undefined?{}:{'Content-Type':'application/json'}}});
+  let r:Response;
+  try{
+   r=await fetcher(API+path,{method,redirect,...json===undefined?{}:{body:JSON.stringify(json)},
+    signal:options.signal?AbortSignal.any([timeout,options.signal]):timeout,
+    headers:{Accept:accept,Authorization:auth,'User-Agent':'kinetic-hub','X-GitHub-Api-Version':API_VERSION,...json===undefined?{}:{'Content-Type':'application/json'}}});
+  }catch(e){throw unanswered(e)}
   const declared=Number(r.headers.get('content-length'));
   if(Number.isFinite(declared)&&declared>maxBytes){await r.body?.cancel().catch(()=>{});throw Error('Oversize GitHub response')}
   const chunks:Buffer[]=[];let size=0;
-  if(r.body)for await(const part of r.body){
-   size+=part.length;
-   if(size>maxBytes)throw Error('Oversize GitHub response');
-   chunks.push(Buffer.from(part));
-  }
+  try{
+   if(r.body)for await(const part of r.body){
+    size+=part.length;
+    if(size>maxBytes)throw Error('Oversize GitHub response');
+    chunks.push(Buffer.from(part));
+   }
+  }catch(e){throw size>maxBytes?e:unanswered(e)}
   let body:string;
   try{body=new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks))}catch{throw Error(`GitHub response not UTF-8 for ${path}`)}
-  return {status:r.status,body,location:r.headers.get('location')};
+  // A rate limit's own signs (GitHub: a secondary limit says Retry-After, the primary one no requests remaining).
+  const limited=(r.status===403||r.status===429)&&(r.headers.get('retry-after')!==null||r.headers.get('x-ratelimit-remaining')==='0');
+  return {status:r.status,body,location:r.headers.get('location'),...limited?{limited}:{}};
  }
  const parse=(body:string,path:string)=>{try{return JSON.parse(body) as unknown}catch{throw Error(`GitHub response not JSON for ${path}`)}};
 
  async function mint(id:number):Promise<string>{
   const path=`/app/installations/${id}/access_tokens`;
   const r=await get(path,'Bearer '+appJwt(appId,key,now()),'application/vnd.github+json',64*1024,'POST');
-  if(r.status!==201)throw new GitHubError(r.status,path);
+  if(r.status!==201)throw new GitHubError(r.status,path,answerWhy(r.status,r.limited,messageOf(r.body)));
   const body=parse(r.body,path) as {token?:unknown,expires_at?:unknown}|null;
   const expires=typeof body?.expires_at==='string'?Date.parse(body.expires_at):NaN;
   if(typeof body?.token!=='string'||!/^[\x21-\x7e]{1,512}$/.test(body.token)||!Number.isFinite(expires))throw Error(`Invalid installation token response for installation ${id}`);
+  // Only names and levels of what it grants are kept, never the token beside them.
+  const p=(body as {permissions?:unknown}).permissions,entries=p&&typeof p==='object'&&!Array.isArray(p)?Object.entries(p).filter(([k,v])=>/^[a-z_]{1,64}$/.test(k)&&typeof v==='string'&&/^[a-z]{1,16}$/.test(v)):[];
+  if(entries.length)granted.set(id,Object.fromEntries(entries.sort(([a],[b])=>a<b?-1:1)) as Record<string,string>);else granted.delete(id);
   // A token too close to expiry serves this caller only.
   if(expires-REFRESH_MS>now())tokens.set(id,{token:body.token,refreshAt:expires-REFRESH_MS});
   return body.token;
@@ -141,6 +183,8 @@ export function githubApp(options:AppOptions):GitHubApp{
   appId,
   jwt:()=>appJwt(appId,key,now()),
   installationToken,
+  async grants(id){await installationToken(id);return granted.get(id)??null},
+  renew(id){tokens.delete(id)},
   request:id=>(path,accept,maxBytes)=>asInstallation(id,'/repos/'+path,accept,maxBytes),
   async appJson(path,maxBytes=JSON_LIMIT){
    const r=await get(path,'Bearer '+appJwt(appId,key,now()),'application/vnd.github+json',maxBytes);
@@ -192,7 +236,7 @@ export function githubApp(options:AppOptions):GitHubApp{
    if(r.status===401&&tokens.get(id)?.token===token)tokens.delete(id);
    let json:unknown=null;
    try{json=r.body?JSON.parse(r.body):null}catch{json=null}
-   return report&&r.status>=300&&r.status<400?{status:r.status,body:json,location:r.location}:{status:r.status,body:json};
+   return report&&r.status>=300&&r.status<400?{status:r.status,body:json,location:r.location}:{status:r.status,body:json,...r.limited?{limited:true}:{}};
   },
  };
 }

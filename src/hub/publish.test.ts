@@ -84,7 +84,7 @@ test('a failed publication is retried once per failure, and task_republish start
   const id=await finish(h,patch);
   await h.hub.publish.idle();
   expect(h.hub.coord.task(id)).toMatchObject({publish_tries:1,publish_error:'GitHub response 502 for /repos/octo/project/pulls',published_at:null});
-  expect(events(h,'task.publish_failed')).toEqual([{subject:String(id),error:expect.stringContaining('502'),tries:1,retry_at:expect.any(Number)}]);
+  expect(events(h,'task.publish_failed')).toEqual([{subject:String(id),error:expect.stringContaining('502'),tries:1,retry_at:expect.any(Number),failure:'transient'}]);
   // The retry comes by itself.
   for(let i=0;i<50&&h.hub.coord.task(id)!.pull_url===null;i++)await Bun.sleep(10);
   await h.hub.publish.idle();
@@ -131,8 +131,11 @@ test('a retry does not publish a stale result, and resumption at start skips wor
   // Resumption at start: each reason in turn.
   const reset=(set:Record<string,unknown>={})=>h.db.update('task',{id},{stale_at:null,publish_tries:1,publish_error:'GitHub response 502',ended_at:h.hub.store.now(),...set});
   const reason=async()=>{await h.hub.publish.pending();return events(h,'task.publish_skipped').at(-1)?.reason};
+  // A held draft's first publication keeps the age limit; one not held is not too old by its writer's age (#198, below).
+  h.db.insert('pr_hold',{repo:'octo/project',number:6,by:'lead',by_kind:'lead',why:'wait',at:Date.now()});
   reset({ended_at:1});
   expect(await reason()).toBe('too-old');
+  h.db.delete('pr_hold',{repo:'octo/project',number:6});
   reset();
   h.db.upsert('item',{repo:'octo/project',number:6,kind:'issue',title:'x',labels:'[]',state:'closed',url:'u',updated_at:1},['state']);
   expect(await reason()).toBe('item-closed');
@@ -153,9 +156,10 @@ test('a retry does not publish a stale result, and resumption at start skips wor
   reset();
   expect(await reason()).toBe('fixed-elsewhere');
   expect(events(h,'task.publish_skipped').at(-1).detail).toContain('/pull/80');
-  // With none of those, it is published; task_republish publishes a skipped one when asked.
+  // With none of those, it is published, its writer done long ago (a draft's first publication was decided when it started,
+  // #198); task_republish publishes a skipped one when asked.
   gh.timelines.set('octo/project#6',[{event:'cross-referenced',source:{issue:{number:81,state:'closed',body:'Fixes #6.',pull_request:{merged_at:null}}}}]);
-  reset();
+  reset({ended_at:1});
   await h.hub.publish.pending();
   expect(h.hub.coord.task(id)).toMatchObject({publish_error:null,pull_url:expect.stringContaining('/pull/')});
   expect(gh.pulls).toHaveLength(1);

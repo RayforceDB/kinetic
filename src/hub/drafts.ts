@@ -2,7 +2,7 @@ import {ci,gt,like,ne,oneOf,raw,type Rdb,type Where} from './rdb';
 import {isWriter} from './rules';
 import {createRoom,itemRoom,leadFirst,taskOf} from './rooms';
 import type {Emit,Store} from './store';
-import {isLeadKind} from '../shared/bus';
+import {isLeadKind,LEAD_WIRE} from '../shared/bus';
 import type {Access} from './access';
 import {overlapsWith,triageOf} from './quality';
 import {describeFixing,fixingPulls,reopenWaiver,type FixingPull,type ReopenWaiver} from './fixed-elsewhere';
@@ -27,6 +27,9 @@ import {migrationLines,type MigrationFix} from './squash';
 // draft.closed    subject OWNER/REPO#N, data {repo, number, draft, why}
 // draft.consolidation subject OWNER/REPO#N, data {repo, number, draft, revision, sources: [{number, head}], after_task, why, by}
 // draft.credit_sources subject OWNER/REPO#N, data {repo, number, draft, pull_url, head, revision, sources: [{number, head}], after_task, why, by}
+// draft.publish_denied subject OWNER/REPO#N, data {repo, number, draft, revision, task, step, status, path, grants}: deniedAt (#198)
+// draft.publish_failed subject OWNER/REPO#N, data {repo, number, draft, revision, task, failure, by?, kept?, grants?}: a later revision's push, deniedAt and triedOut
+// draft.publish_retry subject OWNER/REPO#N, data {repo, number, draft, revision, task, by?}: a refused publication tried again, deniedAt (#198)
 
 export type Draft={id:number,repo:string,number:number,base_ref:string,base:string|null,state:'open'|'published'|'closed',
  pull_task:number|null,pull_url:string|null,pushed_sha:string|null,pending_sha:string|null,pending_rev:number|null,published_rev:number|null,
@@ -128,12 +131,139 @@ export const baseRefused=/^Skipped \((?:displaced|unproven)-base\): /;
 // What the lead is told of it when no one asked for that try: the hub's own (pipeline.ts) or a timer's (publish.ts).
 export const baseAbout='refused-base';
 export const baseRefusal=(what:string,error:string)=>`The hub did not publish ${what}. ${error}. The hub does not try it again by itself: once its base is settled, draft_publish does. @lead: this needs a decision.`;
-// The draft's first publication of its current revision, refused and waiting for an explicit retry: the task and its error.
+// A publication GitHub refused because the App's installation is not granted the write (403, deniedMessage; #198): it
+// waits for draft_publish, a new revision, or a start that sees other granted permissions than those recorded with
+// the refusal (publish.ts). A first publication's task keeps its error under this prefix; every refusal is recorded as
+// draft.publish_denied {repo, number, draft, revision, task, step: pull_request|commit, status, path, grants|null, by?},
+// GitHub's status and the path it refused, never its body or a token. The lead is told once per revision (deniedAbout).
+export const deniedPrefix='Denied by GitHub: ';
+// The task's error once a guarded retry of a denied first publication started (draft_publish, or a start that saw other
+// grants), until that retry has its own outcome: a hub stopped in between resumes it as any interrupted publication, so a
+// pull request it opened is recorded (publish.ts). The denial stays in the history (draft.publish_denied).
+export const retriedPrefix='Trying again after: ';
+export const deniedAbout='publish-denied';
+export const deniedNotice=(n:number,error:string)=>`The hub did not publish revision ${n} of this draft: GitHub refused the App's write (${error}). `+
+ 'The hub does not try it again by itself, neither on a timer, a release nor a start, until there is a new revision or the App is seen granted other permissions. '+
+ '@lead: once the App is granted what the change needs (a workflow file needs workflows: write), publish it with draft_publish.';
+// The automatic tries of a publication (publish.ts: a first publication's timer and starts; pipeline.ts: the hub's own of a
+// later revision): at most these per revision, when GitHub's answer is neither transient nor a denial (Failure).
+export const maxTries=5;
+// What a failed write of a publication tells of itself (#198, HUB.md, Publication refused by GitHub). denied: GitHub refused it
+// as not granted to the App (403, Resource not accessible by integration), not tried again by itself until a new revision,
+// other granted permissions or draft_publish. transient: a rate limit, a 429, a 5xx or no answer at all, tried again (at most
+// once per start) until done. forbidden: another 403; null: anything else. Those two get maxTries automatic tries per
+// revision, then a publish-refused blocker and one note to the lead.
+export type Failure='denied'|'transient'|'forbidden';
+// The kind told by an error's own text (github-app.ts, GitHubError), for a failure recorded without one (by an older hub).
+export function failureIn(error:string):Failure|null{
+ const m=/GitHub response (\d{3}) for \S+(?: \((rate limited|Resource not accessible by integration)\))?/.exec(error);
+ // A base check GitHub did not answer, or answered 429 or a 5xx (ancestry.ts, unavailable), never an answer it could not read.
+ if(!m)return /^(?:Revision \d+ was not pushed: )?Could not check .+: GitHub (?:did not answer \((?!GitHub response|Oversize|Invalid)|answered (?:429|5\d\d) )/.test(error)?'transient':null;
+ const status=Number(m[1]);
+ return m[2]==='Resource not accessible by integration'?'denied':m[2]==='rate limited'||status===429||status>=500?'transient':status===403?'forbidden':null;
+}
+// The kind of the failure a task's publication error is: as recorded with it (task.publish_failed failure), else told by its text.
+export function taskFailure(db:Rdb,id:number,error:string):Failure|null{
+ const e=eventsOf(db,{subject:String(id),type:'task.publish_failed'}).at(-1);
+ const known=e&&(e.data?.error===error||deniedPrefix+e.data?.error===error)?e.data.failure as Failure|undefined:undefined;
+ return known??failureIn(error);
+}
+// A revision whose automatic tries are spent, GitHub refusing the last with another 403 than those: the lead is told once.
+export const forbiddenAbout='publish-forbidden';
+export const forbiddenNotice=(n:number,error:string)=>`The hub tried to publish revision ${n} of this draft by itself as many times as it does, and GitHub refused the last with 403 (${error}), `+
+ 'neither a rate limit nor a permission it names. It does not try again by itself. @lead: publish it with draft_publish once settled, or hold it with draft_hold.';
+// One whose automatic tries all failed otherwise (no known kind, such as a 422): the lead is told once too.
+export const stuckAbout='publish-stuck';
+export const stuckNotice=(n:number,error:string)=>`The hub tried to publish revision ${n} of this draft by itself as many times as it does, and each failed (${error}). `+
+ 'It does not try again by itself. @lead: publish it with draft_publish once settled, or hold it with draft_hold.';
+// One whose automatic tries were spent with no one told (tellSpent): an older hub's, which kept only the error's text, so what
+// GitHub meant is not guessed from it, nor tried once more to see.
+export const leftNotice=(n:number,error:string)=>`Revision ${n} of this draft is not published: an earlier version of the hub used up its automatic tries, the last failing with: ${error}. `+
+ 'It kept no more than that, so whether GitHub denied the App a permission, limited its rate or did not answer is not known, and the hub does not try it again by itself. '+
+ '@lead: check what the App is granted (a workflow file needs workflows: write), then publish it with draft_publish, which makes every check and records what an earlier try left on GitHub, or hold it with draft_hold.';
+// The lead told once per draft, revision and about (deniedAbout, forbiddenAbout, stuckAbout), in the issue's room.
+const toldOf=(db:Rdb,d:Draft,n:number,about:string)=>eventsOf(db,{subject:itemRoom(d.repo,d.number),type:'room.message',data:like(`%"about":"${about}"%`)})
+ .some(m=>m.data?.about===about&&m.data.draft===d.id&&m.data.revision===n);
+export function tellOnce(db:Rdb,store:Store,emit:Emit,d:Draft,n:number,about:string,text:string){
+ const room=itemRoom(d.repo,d.number);
+ if(toldOf(db,d,n,about))return;
+ createRoom(emit,store,room,false);
+ emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',text,mentions:['lead'],for:LEAD_WIRE,about,draft:d.id,revision:n},false);
+}
+// What came of the pushes of revision n, whoever asked for them (publish.ts), oldest first: draft.publish_denied,
+// draft.publish_retry (a refused one tried again) and draft.publish_failed {repo, number, draft, revision, task, failure|null,
+// by?, kept?, grants?}: what decides whether a denial or the hub's spent tries still hold. kept: that retry was stopped by
+// something else than GitHub's write (the branch gone, someone's commit on it), so the refusal it retried holds on;
+// grants: the ones seen then, which that retry used up.
+const outcomesOf=(db:Rdb,d:Draft,n:number)=>eventsOf(db,{subject:`${d.repo}#${d.number}`,type:oneOf(['draft.publish_denied','draft.publish_retry','draft.publish_failed'])})
+ .filter(e=>e.data?.draft===d.id&&e.data.revision===n);
+// The latest refusal of revision n of the draft for the App's permissions, if it is the last word on it: a later revision
+// published, a retry started since (its own outcome decides; none, the hub stopped in it) or failed otherwise (a lead's retry
+// answered 502), or a first publication's task whose error is another since, ends it.
+export function deniedAt(db:Rdb,d:Draft,n:number){
+ const all=outcomesOf(db,d,n),at=all.findLastIndex(e=>e.type==='draft.publish_denied'),e=all[at];
+ if(!e||(d.published_rev??0)>=n)return null;
+ if(d.state==='open'&&!db.get<{publish_error:string|null}>('task',{id:e.data.task},{cols:['publish_error']})?.publish_error?.startsWith(deniedPrefix))return null;
+ const since=all.slice(at+1);
+ if(d.state==='published'&&since.length&&since.at(-1)!.data.kept!==true)return null;
+ const grants=since.findLast(x=>x.data.kept===true&&x.data.grants)?.data.grants??e.data.grants??null;
+ return {seq:e.seq,task:e.data.task as number,grants:grants as Record<string,string>|null,path:String(e.data.path??'')};
+}
+// A push refused over a commit on the branch the hub did not write, told by its text (publish.ts, pushRevision): what an older
+// hub recorded at every start, with no head. It is no try spent.
+const overHead=/^Branch \S+ (?:of \S+ (?:is at [0-9a-f]{12}, not at |was updated with its base \(merge )|is at [0-9a-f]{12}, someone's commit an operator acknowledged )/;
+// The hub's own tries of later revision n that failed neither for a while nor for the App's permissions, nor over someone's
+// commit on the branch (said once per head, pipeline.ts; overHead): with maxTries of them, and neither a transient failure of
+// its push since (a lead's retry answered 502) nor a lead's retry the hub stopped in, the hub tries no more. Their latest
+// error, or null.
+export function triedOut(db:Rdb,d:Draft,n:number){
+ if(d.state!=='published'||(d.published_rev??0)>=n)return null;
+ const own=eventsOf(db,{subject:`${d.repo}#${d.number}`,type:'action.autopublish'}).filter(e=>e.data?.draft===d.id&&e.data.revision===n&&!e.data.published&&!e.data.head&&!overHead.test(String(e.data.error??''))
+  &&!['transient','denied'].includes(e.data.failure??failureIn(String(e.data.error??''))));
+ if(own.length<maxTries)return null;
+ const after=outcomesOf(db,d,n).at(-1);
+ if(after&&after.seq>own.at(-1)!.seq&&(after.type==='draft.publish_retry'||after.data.failure==='transient'))return null;
+ const last=own.at(-1)!.data;
+ return {error:String(last.error??''),failure:(last.failure??null) as Failure|null};
+}
+// The draft's publication of its current revision, refused and waiting for an explicit retry: the task and its error. A first
+// publication: its task's error says so, or its automatic tries are spent (maxTries) on failures that are not transient; a
+// later revision: refused for the App's permissions (deniedAt), or the hub's own tries spent (triedOut).
 export function refusedPublication(db:Rdb,d:Draft,last:Revision){
+ if(d.state==='published'&&d.pull_task!==null){
+  const x=deniedAt(db,d,last.n);
+  if(x)return {task:x.task,error:`GitHub refused the App's write to ${x.path} (403, not accessible by integration)`,later:true};
+  const y=triedOut(db,d,last.n);
+  return y?{task:last.task,error:`the hub's ${maxTries} tries of its own failed, the last: ${y.error}`,later:true}:null;
+ }
  if(d.state!=='open'||d.pull_task!==last.task)return null;
- const t=db.get<{id:number,pull_url:string|null,publish_error:string|null}>('task',{id:last.task},{cols:['id','pull_url','publish_error']});
- const error=t?.publish_error??'',prefix=error.startsWith(rejectedPrefix)?rejectedPrefix:baseRefused.exec(error)?.[0];
- return t&&!t.pull_url&&prefix?{task:t.id,error:error.slice(prefix.length)}:null;
+ const t=db.get<{id:number,pull_url:string|null,publish_error:string|null,publish_tries:number}>('task',{id:last.task},{cols:['id','pull_url','publish_error','publish_tries']});
+ const error=t?.publish_error??'',prefix=error.startsWith(rejectedPrefix)?rejectedPrefix:error.startsWith(deniedPrefix)?deniedPrefix:baseRefused.exec(error)?.[0];
+ if(t&&!t.pull_url&&prefix)return {task:t.id,error:error.slice(prefix.length),later:false};
+ return t&&!t.pull_url&&spent(db,t)?{task:t.id,error:`its ${maxTries} automatic tries failed, the last: ${error}`,later:false}:null;
+}
+// A first publication's task whose automatic tries are spent on failures that are not transient (nor a skip, which records
+// no failure): it waits for draft_publish.
+export const spent=(db:Rdb,t:Tried)=>usedUp(t)&&taskFailure(db,t.id,t.publish_error!)!=='transient';
+type Tried={id:number,publish_error:string|null,publish_tries:number};
+// One whose automatic tries are used up on failures, whatever their kind.
+export const usedUp=(t:Tried)=>!!t.publish_error&&t.publish_tries>=maxTries
+ &&!t.publish_error.startsWith('Skipped (')&&!t.publish_error.startsWith(deniedPrefix)&&!t.publish_error.startsWith(rejectedPrefix);
+// At start: the current revision's automatic tries spent (spent, triedOut) and the lead never told, as an older hub left it
+// (this one tells with the last try): told now, once. It resets no try and publishes nothing.
+export function tellSpent(db:Rdb,store:Store,id:number){
+ store.write(emit=>{
+  const d=draftById(db,id),last=d&&latestRevision(db,id);
+  if(!d||!last||d.state==='closed')return;
+  let x:{error:string,failure:Failure|null}|null=null;
+  if(d.state==='published')x=deniedAt(db,d,last.n)?null:triedOut(db,d,last.n);
+  else if(d.pull_task===last.task){
+   const t=db.get<Tried&{pull_url:string|null}>('task',{id:last.task},{cols:['id','pull_url','publish_error','publish_tries']});
+   if(t&&!t.pull_url&&spent(db,t))x={error:t.publish_error!,failure:taskFailure(db,t.id,t.publish_error!)};
+  }
+  if(!x||toldOf(db,d,last.n,forbiddenAbout)||toldOf(db,d,last.n,stuckAbout))return;
+  tellOnce(db,store,emit,d,last.n,x.failure==='forbidden'?forbiddenAbout:stuckAbout,leftNotice(last.n,x.error));
+ });
 }
 
 // The draft of an issue that is not closed, or null.
@@ -255,7 +385,9 @@ export type GateRefusal='duplicate'|'triage'|'rounds';
 // merged); timeline-unread, the timeline could not be read to tell; approval-before-reopen, a required role's
 // approval of the current revision that ended before the reopen the waiver names.
 // publish-refused (#146): the first publication of the current revision was rejected (a deterministic refusal, such as
-// an invalid migration line, or a base displaced or not provable, #176): it waits for an explicit retry
+// an invalid migration line, or a base displaced or not provable, #176) or its automatic tries spent (spent), or any
+// publication of it denied the App by GitHub (#198, deniedAt) or, for a later revision, the hub's own tries of it spent
+// (triedOut): it waits for an explicit retry
 // (draft_publish), which the blocker does not stop; nothing
 // clears it by itself, a correction recorded since included.
 export type DraftBlocker={kind:'held'|'published'|'running'|'verdict-changes'|'verdict-unclear'|'verdict-missing'|'missing-role'|'closed'|'approval-before-reopen'|'timeline-unread'|'consolidation-unreviewed'|'publish-refused',detail:string}
@@ -327,7 +459,7 @@ export function drafts(store:Store,o:{rounds?:number,leadFirst?:()=>number,acces
   const h=db.get<{by:string,by_kind:string,why:string}>('pr_hold',{repo:d.repo.toLowerCase(),number:d.number});
   if(h&&d.state!=='closed')blockers.push({kind:'held',detail:`held by ${h.by} (${h.by_kind}): ${h.why}`});
   const refused=refusedPublication(db,d,last);
-  if(refused)blockers.push({kind:'publish-refused',detail:`the first publication of revision ${last.n} (task ${refused.task}) was refused and waits for an explicit retry (draft_publish): ${refused.error}`});
+  if(refused)blockers.push({kind:'publish-refused',detail:`the ${refused.later?'':'first '}publication of revision ${last.n} (task ${refused.task}) was refused and waits for an explicit retry (draft_publish): ${refused.error}`});
   if(d.published_rev!==null&&d.published_rev>=last.n)blockers.push({kind:'published',detail:`revision ${last.n} is on ${d.pull_url} already`});
   const running=tasks.filter(t=>['open','assigned','waiting'].includes(t.state)).map(t=>({role:t.role,task:String(t.id),state:t.state==='open'?'queued':t.state==='assigned'?'running':'waiting',revision:t.draft_rev}));
   const writing=running.filter(r=>isWriter(r.role));

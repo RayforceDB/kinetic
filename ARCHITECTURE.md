@@ -51,7 +51,7 @@ Event types (the `data` field is JSON):
 | `task.checkpoint` | task id | `{attempt, n, patch_sha}` (private) |
 | `task.released` | task id | `{attempt, reason:'yield'\|'lost'\|'failed'\|'cancelled', detail?}` |
 | `task.done` | task id | `{attempt, contributors:[login...], verdict?}` (verdict: approve, changes or comment, from the result's last `VERDICT:` line) |
-| `task.publish_failed` | task id | `{error, tries, retry_at?}` (private): publishing failed; one retry is scheduled per failure |
+| `task.publish_failed` | task id | `{error, tries, retry_at?, failure?}` (private): publishing failed; one retry is scheduled per failure. `failure`, for a draft's publication: `denied`, `transient` or `forbidden` (none: of no known kind; HUB.md, Publication refused by GitHub) |
 | `task.patch_rejected` | task id | `{error, step:'pull_request', attempt}` (private): an issue task's patch could not become a pull request; nothing reached GitHub, `publish_error` starts `Patch rejected: `, and only `task_republish` tries again (one event per try) |
 | `task.republish` | task id | `{tries, error?}` (private): `task_republish` started publishing over |
 | `task.published` | task id | `{url, kind:'comment'\|'pull_request'\|'correction', pull?, sha?}` (correction: a pull request task's commit appended to that Kinetic pull request's branch; url is the commit on it) |

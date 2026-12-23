@@ -1104,9 +1104,12 @@ off](#projects-on-and-off)). With the App ID, key and webhook secret set:
     separately from GitHub publication so a retry can recover a missing
     pull request or correction without repeating the report. A failure
     is recorded on the task (`publish_tries`, `publish_error`), written as a
-    private `task.publish_failed {error, tries, retry_at?}`, and tried again
+    private `task.publish_failed {error, tries, retry_at?, failure?}` (failure,
+    for a draft's publication: `denied`, `transient` or `forbidden`), and tried again
     once per failure after 1 minute, 5 minutes, 30 minutes and 2 hours (and
-    at the next start), 5 tries in all. `task_republish {task, force?}` (MCP)
+    at the next start), 5 tries in all (a draft's publication refused or not
+    answered by GitHub: see [Publication refused by
+    GitHub](#publication-refused-by-github)). `task_republish {task, force?}` (MCP)
     resets the tries and starts over (a private `task.republish`); it refuses,
     with the reason, a subtask, a task that is not done (superseded,
     cancelled, ...) or, unless `force`, a stale one. Binary files are
@@ -3219,11 +3222,17 @@ round if that conflicts.
 as `draft_publish` would, with why "every required review approved revision
 N: review (task T)", and later revisions of a published draft the same way.
 `action.autopublish {repo, number, draft, revision, why, published,
-pull_url?, kind?, sha?, error?, by: {token: hub}}` records it. A refusal is
-its `error`. It wakes the lead only for a first publication whose base is
-displaced or not provable ([Displaced history](#displaced-history)): the
-room's note of a later revision refused names `@lead` in its text alone, and
-that of a first publication's rejected patch does not.
+pull_url?, kind?, sha?, error?, failure?, head?, by: {token: hub}}` records it. A refusal is
+its `error`. `failure` says what GitHub's answer told
+(`denied`, `transient` or `forbidden`), and `head` gives the branch head a
+refusal was given at ([Publication refused by
+GitHub](#publication-refused-by-github)). It wakes the lead only in three
+cases: a first publication whose base is displaced or not provable
+([Displaced history](#displaced-history)), a revision GitHub denied the App,
+and a revision whose automatic tries all failed otherwise (another 403, a
+422: as often as the hub tries by itself). Otherwise the room's note of a later revision refused names `@lead` in
+its text alone. A note for a refusal that passes names no one, and the note
+for a first publication's rejected patch does not either.
 
 The hub does not publish a draft that is held (`draft_hold {repo, number,
 why}`, `draft_release {repo, number}`: number is the issue or its draft's
@@ -3679,6 +3688,102 @@ request leaves that branch without one.
   merge is.
 - A target branch whose name has a `#` or `%` cannot be looked up, and counts
   as not provable.
+
+### Publication refused by GitHub
+
+A draft the hub publishes by itself (on `draft.ready`, on `draft_release` and
+at start) can be refused by GitHub, or not answered (#198). What the answer
+tells decides what follows. The hub keeps only the status, the path it wrote
+to and the kind of refusal, never GitHub's reply or a token.
+
+| GitHub's answer to a write | What follows |
+| --- | --- |
+| 403 *Resource not accessible by integration* (the App is not granted the write: a workflow file under `.github/workflows` needs `workflows: write`) | *Denied.* Recorded as a private `draft.publish_denied {repo, number, draft, revision, task, step, status, path, grants}`. No timer, no `draft_release` and no start tries it again. `draft_status` shows the blocker `publish-refused`. The lead gets one message per revision, addressed to it, naming `draft_publish` |
+| 429, a 403 with `Retry-After`, no requests remaining or a rate-limit message, a 5xx, or no answer at all (no connection, reset, timed out): to a write, to the check that the work's base is still on its target branch, or to the request for the installation's token | *Transient.* The draft stays eligible. A first publication keeps its timer, then is resumed at each start past its 5 tries (not while its project is paused). A later revision is tried at each start. That is at most one write of each kind per start, until GitHub takes it |
+| any other 403, or any other failure (a 422, an error of the hub's own) | At most 5 automatic tries per revision, counted across the timer and starts and never reset by a start, a hold, a release or the writer's age. Then `draft_status` shows the blocker `publish-refused`, the lead gets one message naming `draft_publish`, and only `draft_publish` tries again |
+
+A failure recorded by an older hub has no kind: its kind is read from the
+error's text (`GitHub response 502 for ...` is transient, and so is a base
+check that GitHub answered with a 5xx or not at all), and anything not told
+there counts as another failure, with what is left of its 5 tries. The
+refusals over someone's commit on the branch that an older hub recorded at
+every start count as none: the first start reads the branch and says its head
+once.
+
+An older hub also spent its 5 tries without saying so to the lead, and left the
+same text for a denial, a rate limit and any other 403 (`GitHub response 403
+for ...`), or only `connection reset` for an answer that never came. Such a
+publication is not tried again by itself: neither the text nor other grants
+tell what GitHub meant. At the first start the lead gets one message for the
+revision, addressed to it, with the error and `draft_publish` as the way on.
+Later starts don't repeat it. The tries stay spent and `draft_status` shows
+`publish-refused`.
+
+A draft's first publication is not refused as too old by its writer's age
+(the 24-hour limit of other tasks): it was decided when the draft was
+published or approved, and its tries are counted. A held draft keeps that
+limit as before. A first publication that was refused as too old (by an older
+hub, or while held) is published by the hub at the next start or release,
+with every check of `draft_publish`, going on from the tries it had made.
+
+A later revision's failed push is recorded as a private `draft.publish_failed
+{repo, number, draft, revision, task, failure, by?, kept?, grants?}` (`failure`
+null for one of no known kind; `by` `lead` for the lead's `draft_publish`),
+whoever tried it. The latest outcome counts: a denial followed by a lead's
+retry answered 502, or whose base check was, is transient again, and the hub
+tries it at the next start.
+
+A retry of a refused publication (`draft_publish`, or a start that sees other
+grants) retires the refusal before it asks GitHub anything, as a private
+`draft.publish_retry {repo, number, draft, revision, task, by?}`; the
+`draft.publish_denied` stays in the history. A hub stopped in the middle of
+the retry resumes it at the next start as any interrupted publication, and
+records the pull request or commit it left. While the draft is held it only
+looks for that pull request and writes nothing. A retry that the hub's own
+checks refuse before the write (the pull request's branch is gone, a pull
+request it replaces was closed) proves nothing about the permission: the
+denial holds on (`kept`) with the `grants` seen then, so later starts neither
+try nor say it again.
+
+`grants` are the permissions GitHub said it granted the installation's token
+when the hub last minted it. They come from the token's own answer, and the
+hub makes no other call to learn them. After a denial, a start tries the
+revision once only if both the recorded and the current grants are known and
+differ, and the draft is not held, with every check of `draft_publish`: also
+when its writer finished more than 24 hours ago, and also when the denial came
+on the fifth try. Unknown or unchanged grants never count as recovery. A new
+revision is tried as any other.
+
+**Recovery.** Grant the App what the change needs on GitHub, then run
+`draft_publish`. It asks GitHub for a new token, since the hub's may be from
+before the grant, and tries again with every check: holds, the ancestry of the
+base, the operator's successor acknowledgement, consolidation and the
+fixed-elsewhere checks. Alternatively, give a new revision without the
+refused file. A hub that restarts after the App's grants change tries once by
+itself.
+
+**Someone's commit on the pull request's branch.** A later revision is not
+pushed over a commit the hub did not write. `action.autopublish` records the
+head it was refused at (`head`). At the next starts the hub reads the branch
+once and stays quiet while the head is unchanged: no new event and no note,
+also after a start whose read failed in between. A start that already read the
+branch to look for a lost answer does not read it again. A new head gets one
+full try.
+
+**Answers lost.** A pull request opened, or a revision's commit pushed, whose
+answer never came back is recorded at the next start, with no further write:
+the pull request found on its branch, the commit found on the branch
+(`pending_sha`). This holds when the writer finished more than 24 hours ago,
+and also after a lead's retry that followed a recorded denial. The pull request
+of a first publication whose tries are used up is looked for at each start too,
+reading only, also while the draft is held. A consolidation's is left to
+`draft_publish`, since recording it closes the pull requests it replaces.
+
+A first publication that failed belongs to its task's own retries (its timer
+and the start) while they last. The hub starts no second try beside them, at
+start or on a release. So a release does not publish one by itself, once its
+timer has ended: the next start does, or `draft_publish` at once
+(`draft_status` shows it ready).
 
 ### Reviews and checks on a draft's pull request
 
