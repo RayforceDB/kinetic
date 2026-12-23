@@ -290,8 +290,8 @@ const statusRead:Record<string,(w:World)=>Promise<Barrier>>=Object.fromEntries((
  ['pull request',pull,3],['check runs',commit+'/check-runs',2],['statuses',commit+'/status',2],['branch',project+'/branches/main',2],
  ['reviews',pull+'/reviews',2],['review decision','POST /graphql',2],['head commit',commit,6],['comments',project+`/issues/${n}/comments`,2],
 ] as const).map(([name,call,nth])=>[`the status read (${name})`,(w:World)=>starts(w,w.nth(call,nth),2)]));
-const atGate=async(w:World,call:string,nth:number)=>{
- const barrier=await starts(w,w.nth(call,nth),3);
+const atGate=async(w:World,call:string,nth:number,pulls=3)=>{
+ const barrier=await starts(w,w.nth(call,nth),pulls);
  expect(w.gh.calls.at(-1)).toStartWith(call);
  return barrier;
 };
@@ -307,12 +307,14 @@ const finalGate:Record<string,(w:World)=>Promise<Barrier>>={
  'the final gate (check runs)':w=>atGate(w,commit+'/check-runs',3),
  'the final gate (statuses)':w=>atGate(w,commit+'/status',3),
  'the final gate (branch)':w=>atGate(w,project+'/branches/main',3),
+ // The pull request once more, for its base (#236): each status read has it and its reviews, the gate has it alone.
+ 'the final gate (base)':w=>atGate(w,pull,6,4),
 };
 // The installation token runs out as the gate ends, so one is fetched for the merge request. The clock is then
 // past what the hub keeps a new one for: every later request fetches its own.
 const tokenFetch:Record<string,(w:World)=>Promise<Barrier>>={
  async 'the token fetch'(w){
-  const last=await finalGate['the final gate (branch)']!(w),barrier=w.nth('POST /app/installations/9/access_tokens',1);
+  const last=await finalGate['the final gate (base)']!(w),barrier=w.nth('POST /app/installations/9/access_tokens',1);
   w.clock.skew=58*60_000;
   last.release();
   await barrier.reached;
@@ -451,3 +453,101 @@ for(const [what,between] of [['still on',async()=>{}],['off and on again',async(
   expect(w.acted()).toEqual([expect.objectContaining({head,error:expect.stringContaining('Could not reach GitHub')})]);
  });
 }
+
+// The base auto-merge read the status for is the one it merges into (#236): GitHub's merge request cannot name one.
+const at=(w:World,number:number)=>w.gh.items.get(repo)!.find(i=>i.number===number)!;
+const lower=(w:World)=>{w.gh.items.get(repo)!.push({number:7,title:'Groundwork',labels:[],user:{id:99,login:'kinetic[bot]'},pr:{head:'7'.repeat(40),headRef:'kinetic/task-7',mergeableState:'clean'}})};
+const mergeLower=async(w:World)=>{at(w,7).state='closed';at(w,7).pr!.merged=true;await w.h.webhook('pull_request',w.gh.payload('closed',repo,7));await settled(w)};
+const settled=async(w:World)=>{for(let i=0;i<3;i++){await Bun.sleep(5);await w.idle()}};
+const retarget=async(w:World,base:string)=>{const from=at(w,n).pr!.base??'main';at(w,n).pr!.base=base;await w.causes(()=>w.h.webhook('pull_request',w.gh.payload('edited',repo,n,{changes:{base:{ref:{from}}}})))};
+const notes=(w:World)=>events(w.h,'room.message').filter(e=>e.for&&/did not merge this pull request/.test(e.text));
+
+for(const [where,reach] of Object.entries(finalGate))
+ run(`a base changed to a merged kinetic/task-N branch during ${where} is not merged into; retargeted, it merges once`,async w=>{
+  lower(w);
+  await mergeLower(w);
+  const barrier=await reach(w);
+  at(w,n).pr!.base='kinetic/task-7';
+  barrier.release();
+  await w.idle();
+  expect(w.merges()).toBe(0);
+  expect(w.acted()).toEqual([]);
+  expect(notes(w)).toEqual([expect.objectContaining({mentions:['lead'],text:expect.stringContaining('its target changed from main to kinetic/task-7')})]);
+  // Its webhook records the blocker; back on main it is ready, and the head's one attempt is still there.
+  await retarget(w,'kinetic/task-7');
+  expect(w.told().at(-1)).toMatchObject({ready_to_merge:false,added:['dependency']});
+  expect(w.merges()).toBe(0);
+  await retarget(w,'main');
+  await w.once();
+ });
+
+run('a base that cannot be read again right before the merge spends no attempt',async w=>{
+ const barrier=await finalGate['the final gate (base)']!(w);
+ w.gh.limits.fail={call:pull,status:502,times:1};
+ barrier.release();
+ await w.idle();
+ expect(w.merges()).toBe(0);
+ expect(w.acted()).toEqual([]);
+ expect(notes(w)).toEqual([expect.objectContaining({text:expect.stringContaining('could not check that its target is still main')})]);
+ await w.turns();
+ await w.once();
+});
+
+run('stacked on a kinetic/task-N branch: its merge and later webhooks merge nothing into it; retargeted, it merges once',async w=>{
+ lower(w);
+ at(w,n).pr!.base='kinetic/task-7';
+ w.checks('success');
+ await w.h.hub.prs.check(repo,n);
+ await mergeLower(w);
+ await w.causes(w.green);
+ await w.h.hub.pipeline.automerge(repo,n);
+ expect(w.told()).toEqual([expect.objectContaining({ready_to_merge:false,added:['dependency']})]);
+ expect(w.merges()).toBe(0);
+ expect(w.acted()).toEqual([]);
+ await retarget(w,'main');
+ await w.once();
+});
+
+for(const [what,status] of [['no answer',502],['a malformed one',200]] as const)
+ run(`${what} to the lookup of an ordinary base merges nothing; the next read that has one merges, once`,async w=>{
+  at(w,n).pr!.base='develop';
+  w.checks('success');
+  const fails=(times:number)=>{w.gh.limits.fail={call:`GET /repos/${repo}/pulls?head=`,status,times}};
+  fails(3);
+  await w.h.hub.prs.check(repo,n);
+  await w.causes(w.green);
+  await w.h.hub.pipeline.automerge(repo,n);
+  expect(w.told()).toEqual([expect.objectContaining({ready_to_merge:false,added:['dependency']})]);
+  expect(w.merges()).toBe(0);
+  expect(w.acted()).toEqual([]);
+  await w.causes(w.green);
+  await w.once();
+ });
+
+// Named, not stacked: the merge of the prerequisite is all it waits for.
+const waiting=async(w:World)=>{
+ lower(w);
+ at(w,n).body='Depends on #7';
+ w.checks('success');
+ await w.h.hub.prs.check(repo,n);
+ expect(w.told().at(-1)).toMatchObject({ready_to_merge:false,added:['dependency']});
+};
+run('the merge of a prerequisite merges a ready dependent, once, however often its webhook comes',async w=>{
+ await waiting(w);
+ await mergeLower(w);
+ expect(w.told()).toHaveLength(2);
+ await mergeLower(w);
+ await w.once();
+});
+
+run('a held dependent stays held after its prerequisite merges; its release merges it, once',async w=>{
+ await waiting(w);
+ await w.causes(w.hold);
+ await mergeLower(w);
+ expect(w.told().at(-1)).toMatchObject({ready_to_merge:false,removed:['dependency'],blockers:[expect.objectContaining({kind:'held'})]});
+ await w.h.hub.pipeline.automerge(repo,n);
+ expect(w.merges()).toBe(0);
+ expect(w.acted()).toEqual([]);
+ await w.causes(w.release);
+ await w.once();
+});

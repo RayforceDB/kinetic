@@ -3353,6 +3353,17 @@ again; the hub tries again when `pr.status` next changes to ready. A base that
 is displaced or cannot be proved is an `error`, as above, and does use the
 attempt.
 
+The merge goes only into the base branch the status was read for (#236): the
+hub reads the pull request again as the last thing before the merge request.
+When its base is another one, or GitHub does not say, it sends none, uses no
+attempt and tells the lead, as above. A pull request on a merged
+`kinetic/task-N` branch is never ready ([Pull request
+status](#pull-request-status)), so auto-merge does not merge into one. One gap
+remains: GitHub's merge request can pin the head but not the base, so a base
+changed after that last read (the request may first wait for a new
+installation token) is not seen, and GitHub merges into the new one.
+`item_merge` has the caller's word and does not compare the base with a status.
+
 **The lead's merges.** Two independent operator settings default to off. A lead token may merge,
 approve or close other people's pull requests only with `lead_merges_people_prs: on`.
 That switch grants no rights over its own pull requests. A lead may never
@@ -4242,7 +4253,7 @@ current head, read through the App and kept for 15 seconds:
 
 | Field | |
 | --- | --- |
-| `state`, `draft`, `author`, `labels`, `url`, `head {sha, ref}`, `base {ref}` | As GitHub has them |
+| `state`, `draft`, `author`, `labels`, `url`, `head {sha, ref}`, `base {ref, unverified?}` | As GitHub has them. `unverified`: GitHub did not say whether another pull request is under the base branch, which blocks (`dependency`) |
 | `kinetic`, `result_of?` | Whether Kinetic opened it, and the task it is the result of |
 | `roles [{role, task, state, verdict, by, ref, current, stale, url}]` | Per role, Kinetic's task at this head (or its last result, marked stale): its verdict, and whose agent ran it |
 | `running [{role, task, state: queued\|running\|waiting, by, current}]`, `stale [{role, task, ref}]` | Live tasks, and results for older heads |
@@ -4254,7 +4265,7 @@ current head, read through the App and kept for 15 seconds:
 | `mergeable`, `mergeable_state` | GitHub's, through REST |
 | `review_decision`, `merge_state_status` | GitHub's verdict through GraphQL (`REVIEW_REQUIRED`, `APPROVED`, `CHANGES_REQUESTED`; `CLEAN`, `BLOCKED`, `BEHIND`, ...), when the installation's token can ask it; otherwise null |
 | `linked_issues` | "Fixes #N", "closes #N", "resolves #N", and the issue a Kinetic fix came from (not one its partial work leaves open, `task.scope`) |
-| `depends_on [{number, why: body\|stacked, state, merged, url}]` | "Depends on #N", "follow-up to #N", "stacked on #N", "based on #N", "blocked by #N", "requires #N"; or stacked: its base branch is another pull request's head branch |
+| `depends_on [{number, why: body\|stacked, state, merged, url}]` | "Depends on #N", "follow-up to #N", "stacked on #N", "based on #N", "blocked by #N", "requires #N"; or stacked: its base branch is another pull request's head branch. The first five named, and the stacked one always |
 | `blockers [{kind, detail, tasks?}]`, `ready_to_merge` | What stands between it and a merge; ready when nothing does and GitHub's merge state is `clean`, `has_hooks` or `unstable` (only checks that are not required fail): REST's `mergeable_state`, or GraphQL's when REST has not worked it out. When REST allows the merge, a GraphQL answer that is missing or `UNKNOWN` changes nothing |
 
 Blocker kinds: `closed`, `draft`, `held` (held on the hub: `pr_hold`, with
@@ -4319,7 +4330,18 @@ rules want ended at this head with `VERDICT: comment`: it cannot tell),
 `verdict-missing` (a role the rules want ended at this head with no `VERDICT`
 line at all, so whether it approves is unknown), `running` (Kinetic's work at
 this head is queued or running), `missing-role` (the rules want a role not
-yet run), `dependency` (a pull request it depends on is not merged).
+yet run), `dependency` (a pull request it depends on is not merged; or its
+base branch is not one to merge into, or cannot be told to be, see below).
+
+**Its base branch.** A base other than the default branch is looked up: the
+pull request whose head it is, if any, is a dependency. Only a list from
+GitHub says there is none, as for an ordinary branch like `develop`; no
+answer, an error or anything else blocks (`dependency`, `base.unverified`)
+until a later read has one. When the base is a `kinetic/task-N` branch, the
+pull request stays blocked also once that branch's pull request is merged (a
+merge into it would go no further), and when GitHub lists no pull request of
+it: change its base on GitHub, which clears this blocker and no other. GitHub
+does so by itself when the merged branch is deleted.
 
 **Verdicts.** A result says what it concluded in its final message's last
 line `VERDICT: approve`, `VERDICT: changes` or `VERDICT: comment`; the hub
@@ -4362,7 +4384,20 @@ blockers or its head, the hub writes a private `pr.status` event (topic
 request may overlap and finish out of order; one that read GitHub before a
 newer check had its result (written, or found unchanged) is dropped, so an
 older state never replaces a newer one or is told after it. Checks of other
-pull requests do not wait for it:
+pull requests do not wait for it.
+
+When a webhook says a pull request was merged, the hub also checks those whose
+last check found them waiting for it, named or stacked: once each, at most 20
+per merge (the others are logged, `left_out`, and keep their status until
+something happens on them). A check that read the pull request before its merge
+and ends after the webhook has one more after it. Those whose last check was by
+a hub before this, or could not verify the base branch, are checked at the next
+merge in the project, whichever it is, as it is not known what they wait for. A
+pull request closed without a merge, and a webhook sent again, check none.
+There is no polling: a merge whose webhook the hub missed, or a check that
+fails, leaves the status as it was until the next event on that pull request.
+
+The event:
 
 | Event | Subject | Data |
 | --- | --- | --- |

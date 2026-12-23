@@ -324,9 +324,11 @@ socket that misses two pings is closed. A closed socket is the event
   the roles the rules require (`rules.required`), GitHub's checks, reviews,
   mergeability and dependencies, into blockers and `ready_to_merge`; the last
   status told is kept in `pr_state`, and `pr.status` is written when it
-  changes. **Metrics** (`metrics.ts`) are read from tasks, attempts and the
-  event log: merged pull requests, lead times between stages, queue wait,
-  rework, waste and cost per merged change.
+  changes. `pr_state` also keeps the pull requests it waits for
+  (`waits_on`), so the merge of one checks it again. **Metrics**
+  (`metrics.ts`) are read from tasks, attempts and the event log: merged pull
+  requests, lead times between stages, queue wait, rework, waste and cost per
+  merged change.
 - **Deficit.** `capacity` matches free slots to the open tasks they may take
   (`deficitOf` in `capacity.ts`, using `takes()`), and says for each free node
   why the rest is not its own (no tasks in its projects, toolchains it lacks,
