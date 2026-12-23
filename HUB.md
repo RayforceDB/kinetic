@@ -2555,6 +2555,24 @@ disjoint changes nobody linked, which stay the lead's to see.
 `deferred-overlap` skips a named item whose public head moved from the one
 the hub pushed; one whose head the hub has not read yet still counts.
 
+`node-updating` is an open task that no node with a free slot may take
+but that a node draining for an update would: online, not held, not paused
+by its owner, offering 0 slots with `update.state` `draining` or
+`updating`, and compatible as for any node (its chosen projects, its
+toolchains and agents, not the author's). Nothing needs repair: the task
+stays open and is never assigned to that node while it drains; it starts
+when the node is back with slots, and the episode ends. Its `evidence
+{nodes [{pin, name, state, to?, since}], bound_ms}` names those nodes and
+when each drain began. It gets no wake in the item's room and is a wait,
+never a follow-up, at a drain. An update stalls 3 hours (`bound_ms`) after
+the first `node.ready` of its drain (the latest such start when several
+nodes drain); heartbeats while it drains do not move that start, and a
+restart of the hub keeps it. The task is then `update-stalled`,
+a new episode with one wake for the lead: check the node (`node_get`) or
+ask its owner. An offline, held or paused node, an incompatible one, and a
+node that does not report `update` (an older one) still leave the task
+`no-eligible-node`, with its step and wake as before.
+
 **At a drain.** When agents are free with nothing they may take (the check
 that tells `hub.idle`), whether other work still runs or the queue drained,
 the hub reads `lead_actions` and the backlog's accounted items. It writes a
