@@ -14,7 +14,7 @@ import {isWriter,type RuleItem,type Rules} from './rules';
 import type {Conflict,Merged} from './merge3';
 import {settingsOf} from './settings';
 import type {Emit,Store} from './store';
-import {ci,ne,type Rdb} from './rdb';
+import {ci,ne,notNull,type Rdb} from './rdb';
 
 // The built-in pipeline (HUB.md, The pipeline): the mechanical steps between a result and the next one do
 // not wait for the lead. The lead keeps judgement (priorities, scope, people, exceptions, roles); the hub
@@ -355,8 +355,8 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
    const error=String((e as Error)?.message??e).slice(0,300);
    // Refused because something changed since draft.ready (a hold, a new task, a consolidation mark): nothing to report.
    if(e instanceof Refused&&/is not ready at revision|is marked as a consolidation/.test(error))return;
-   // Held, or a writer started or finished a newer revision, while its try read GitHub (publish.ts): it stopped before its
-   // next write. The release (#218), or that writer's end (#259), publishes what is ready then.
+   // Held or closed, or a writer started or finished a newer revision, while its try read GitHub (publish.ts): it stopped
+   // before its next write. The release (#218), or that writer's end (#259), publishes what is ready then.
    if(e instanceof HeldRefused)return;
    // What failed (drafts.ts, Failure): refused by GitHub's own word, GitHub not answering, or of no known kind.
    const x=e as {failure?:string|null,head?:string},failure=x.failure??null,head=typeof x.head==='string'?x.head:null;
@@ -557,6 +557,9 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
    // said to the lead, whatever the hub may publish by itself.
    for(const d of db.find<{id:number,repo:string,number:number}>('draft',{state:ne('closed')},{order:'id',cols:['id','repo','number']}))
     void serial(`publish:${k(d.repo,d.number)}`,async()=>{const r=await o.publish.recover?.(d.id);await autopublish(d.repo,d.number,true,r?.head)});
+   // So is a commit pushed for a draft closed since (#261).
+   for(const d of db.find<{id:number,repo:string,number:number}>('draft',{state:'closed',pending_sha:notNull},{order:'id',cols:['id','repo','number']}))
+    void serial(`publish:${k(d.repo,d.number)}`,async()=>{await o.publish.recover?.(d.id)});
   },
   idle:async()=>{while(work.size)await Promise.all([...work])},
  };
