@@ -4,7 +4,7 @@ import {workHeld} from './plans';
 import type {Coordinator,Task} from './coordinator';
 import {resolveContext} from './context';
 import type {PullRounds} from './pull-rounds';
-import type {BacklogReport,MatchedEntry} from './backlog';
+import type {Backlog,BacklogReport,MatchedEntry} from './backlog';
 import type {ProjectItems} from './project-items';
 import {autofills,isPaused} from './registry';
 import {ruleOff} from './settings';
@@ -29,10 +29,11 @@ import type {Store} from './store';
 //     Each round follows its built-in rule's switch (roundRule): off for the project or the hub, it is left
 //     to the lead (rule-off).
 // Never on an item in flight, held, in a paused project, out of rounds or with a question to people
-// unanswered (the backlog leaves those out), and never past a slot. Everything else (re-looks, rounds
-// from people's change requests) stays the lead's: hub.underused lists what
-// auto-fill left and why. Each task it opens has origin hub, the backlog line as its why, and an
-// action.autofill event (the board shows it as done by the hub).
+// unanswered (the backlog leaves those out), and never past a slot. Nor on a pull request that is a draft on
+// GitHub, also when only the read right before its task opens says so: that is no failure, so one marked
+// ready again does not wait retryMs. Everything else (re-looks, rounds from people's change requests)
+// stays the lead's: hub.underused lists what auto-fill left and why. Each task it opens has origin hub,
+// the backlog line as its why, and an action.autofill event (the board shows it as done by the hub).
 //
 // action.autofill  subject OWNER/REPO#N, data {repo, number, role, step, task, why, by: {token: 'hub', scope: 'hub'}}
 
@@ -88,7 +89,8 @@ export function autofill(store:Store,coord:Pick<Coordinator,'pendWhy'|'dropPendi
  // Opens what it may of a backlog report matched to free agents. Returns the tasks opened and the
  // entries with a free slot (or a taker) it left, each with why.
  // open: whether an entry still waits for an answer; asked again before each, since what comes before takes time.
- async function fill(b:Pick<BacklogReport,'entries'>,open:(e:MatchedEntry)=>boolean=()=>true){
+ // drafted: whether a pull request is a draft on GitHub now (backlog.ts); asked with it, and again with GitHub's answer for it.
+ async function fill(b:Pick<BacklogReport,'entries'>,open:(e:MatchedEntry)=>boolean,drafted:Backlog['drafted']){
   const opened:{repo:string,number:number,role:string,step:string,task:number}[]=[];
   const left:Left[]=[];
   for(const e of b.entries){
@@ -101,7 +103,8 @@ export function autofill(store:Store,coord:Pick<Coordinator,'pendWhy'|'dropPendi
     const numbers=[e.number,e.draft?.issue,e.round?.pull,e.kinetic?.pull,draft?.number,Number(draft?.pull_url?.split('/').pop()),...actual];
     return workHeld(db,kg,e.repo,...new Set(numbers.filter((n):n is number=>!!n)));
    };
-   if(held()||isPaused(db,e.repo)||coord.liveTasks(e.repo,e.number).length||(e.draft&&coord.liveTasks(e.repo,e.draft.issue).length)||!open(e))continue;
+   if(held()||isPaused(db,e.repo)||coord.liveTasks(e.repo,e.number).length||(e.draft&&coord.liveTasks(e.repo,e.draft.issue).length)||!open(e)||(e.kind==='pr'&&drafted(e.repo,e.number)))continue;
+   let refused=false;
    const why=`Auto-fill from the backlog: ${e.why}`.slice(0,500);
    try{
     let given:{repo:string,role:string,task:number,created:boolean};
@@ -120,7 +123,9 @@ export function autofill(store:Store,coord:Pick<Coordinator,'pendWhy'|'dropPendi
      const context=e.step==='round'&&e.round?.from==='findings'&&e.round.tasks?.length
       ?await resolveContext(db,null,e.round.tasks.map(t=>({kind:'task' as const,task:Number(t),note:'a Kinetic review that asked for changes'})) as any).catch(()=>undefined):undefined;
      coord.pendWhy(e.repo,at,e.next_role,why);
-     given=await o.items!.give(e.repo,at,e.next_role,undefined,{origin:'hub',handoff:open=>{
+     given=await o.items!.give(e.repo,at,e.next_role,undefined,{origin:'hub',pull:pr=>{
+      if(e.kind==='pr'&&drafted(e.repo,e.number,pr)){refused=true;throw new Error('A draft on GitHub')}
+     },handoff:open=>{
       if(held())throw new Error('Backlog item now held by dependencies or a plan');
       return open();
      },...context?.length?{context}:{}});
@@ -136,6 +141,7 @@ export function autofill(store:Store,coord:Pick<Coordinator,'pendWhy'|'dropPendi
      why:e.why,by:{token:'hub',scope:'hub'}},false));
    }catch(err){
     coord.dropPendingWhy(e.repo,e.step==='round'&&e.draft?e.draft.issue:e.number,e.next_role);
+    if(refused)continue;
     const msg=String((err as Error)?.message??err).slice(0,200);
     failed.set(key(e),{at:store.now(),why:msg});
     log({level:'warn',job:'autofill',repo:e.repo,number:e.number,role:e.next_role,error:msg});

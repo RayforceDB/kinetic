@@ -41,7 +41,8 @@ export function quiet(text:string){
 export const coordinatorBody=(text:string)=>`${quiet(text.trim())}\n\n<sub>Posted by Kinetic's coordinator for this hub.</sub>`;
 
 // How a give opens its task: who asks, and the context and scope it comes with (item_give).
-export type Giving={handoff?:<T extends {id:number}>(open:()=>T)=>T,origin:Origin,context?:ContextEntry[],scope?:'partial'|'fix',refresh?:Opening['refresh']};
+// pull: told GitHub's answer for a pull request before its task opens, with nothing awaited in between; it may throw to stop.
+export type Giving={pull?:(pr:Record<string,any>)=>void,handoff?:<T extends {id:number}>(open:()=>T)=>T,origin:Origin,context?:ContextEntry[],scope?:'partial'|'fix',refresh?:Opening['refresh']};
 export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,log?:(line:Record<string,unknown>)=>void,
  // Opens and ends tasks (the coordinator); without it, give and withdraw are not available.
  coord?:Pick<Coordinator,'open'|'cancelItem'|'instruct'|'setContext'>,
@@ -237,6 +238,7 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
     const at=o&&options.seen?.(p.full_name,pr.body as Record<string,any>);
     if(o&&at?.head)o={...o,ref:at.head};
     unordered=at?.unordered;
+    how.pull?.(pr.body as Record<string,any>);
    }else{
     // The commit to start from: the default branch as it is now, so the final patch applies to a known commit.
     const r=await call(p.installation_id,'GET',`/repos/${p.full_name}`);

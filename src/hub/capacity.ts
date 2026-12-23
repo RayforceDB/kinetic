@@ -373,7 +373,7 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
     // lead may give do not hold the slots of those the hub may.
     const late=open.filter(e=>opensAt(e)<=now&&fill.routine(e));
     if(late.length){
-     const f=await fill.fill({entries:o.backlog!.match(late,freeNodes(r)).entries},e=>!turns?.standing(e));
+     const f=await fill.fill({entries:o.backlog!.match(late,freeNodes(r)).entries},e=>!turns?.standing(e),o.backlog!.drafted);
      if(stopped)return;
      if(f.opened.length)return;
      // It read GitHub and opened nothing: what is left is told, and counted as asked, as things are now.
