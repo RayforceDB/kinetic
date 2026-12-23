@@ -4,7 +4,8 @@ import type {Coordinator,Task} from './coordinator';
 import type {GitHubApp} from './github-app';
 import type {Emit,Store} from './store';
 import {watchesCi} from './registry';
-import {ci,type Rdb} from './rdb';
+import {skipOver} from './turns';
+import {ci,notNull,type Rdb} from './rdb';
 
 // Every issue and pull request of a project, labelled or not, as the lead
 // sees it (HUB.md, The lead). The App's webhooks become private events on the
@@ -98,8 +99,8 @@ export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:
  // once the pull request has a time. at alone (no pr: a comment's) times the metadata, not the head.
  // meta_state is the state said with them: a comment never changes the state kept, but one that says
  // closed keeps an older webhook from opening the pull request again, and rules from trusting it (current).
- // Returns the head kept, and the item as the hub now has it (what its event carries).
- function keep(s:ItemSummary,head?:string|null,at?:number|null,strict=false,pr?:Record<string,any>):{head:string|null,s:ItemSummary}{
+ // Returns the head kept, and the item as the hub now has it (what its event carries). push: a synchronize said it.
+ function keep(s:ItemSummary,head?:string|null,at?:number|null,strict=false,pr?:Record<string,any>,push=false):{head:string|null,s:ItemSummary}{
   const before=known(s.repo,s.number);
   const t=typeof at==='number'&&Number.isFinite(at)?at:null,ht=pr?t:null;
   const older=!!head&&!!before?.head&&before.head!==head&&ht!==null&&before.head_at!==null&&(strict?ht<=before.head_at:ht<before.head_at);
@@ -117,7 +118,32 @@ export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:
   const state=late||shut?before!.state:s.state,merged=late||shut?before!.merged===1:s.merged===true;
   db.upsert('item',{repo:before?.repo??s.repo,number:s.number,kind:s.kind,title:meta.title,author:s.author,labels:JSON.stringify(meta.labels),pr_observation:observation,state,merged:merged?1:0,draft:meta.draft?1:0,
    url:s.url,head:next,head_at:nextAt,checks,meta_at:s.kind==='pr'&&!stale?Math.max(t??0,stamp??0)||null:before?.meta_at??null,meta_state:s.kind==='pr'&&!stale?s.state:before?.meta_state??null,updated_at:store.now()});
+  if(s.kind==='pr'&&next&&!before?.head)pinSkips(s.repo,s.number,next,nextAt,push);
+  if(s.kind==='pr'&&head&&!older)endSkips(s.repo,s.number,head,ht,head!==before?.head);
   return {head:next,s:stale?{...s,...meta,state:state==='closed'?'closed':'open',merged}:s};
+ }
+ // The lead's skip of a pull request (turns.ts) made while the hub knew no head of it (its opened missed): the first head
+ // the hub learns says which head was skipped. A push GitHub timed after the skip (or did not time) was not skipped: the
+ // skip ends there, as endSkips ends one. A label, an edit, a read or a late push timed before the skip shows the head
+ // that was there: the skip stands at it. Where no head was known, nothing tells a head pushed after the skip from one
+ // first seen then without a push.
+ function pinSkips(repo:string,number:number,head:string,at:number|null,push:boolean){
+  for(const r of db.find<{repo:string,number:number,role:string,decided_at:number}>('backlog_turn',{repo:repo.toLowerCase(),number,decision:'skip',decided_at:notNull,head:null},{cols:['repo','number','role','decided_at']}))
+   db.update('backlog_turn',{repo:r.repo,number:r.number,role:r.role},{head:push&&(at===null||at>r.decided_at)?skipOver:head,head_at:at});
+ }
+ // A new head ends a skip made at another head (turns.ts, headThen), and the end is kept in its head: a push back to the
+ // skipped head does not hide the entry again. Its waiting time is left to turns.waiting, which starts it when the entry is
+ // listed again: until then (a draft, a pass that began before the push) the row is still a decision, and is kept with
+ // what was decided. An older head delivered late never gets here (keep leaves the newer one). A skip an older hub saved
+ // (no head) was made before the known head moved now: it ends too.
+ // A skip may be of a head only a read of GitHub showed, ahead of the webhooks (head_at: GitHub's time of that read). What
+ // GitHub timed before it (at) came before the skipped head: that skip stands, though the head known moves. And the head
+ // known said again (moved: false) ends it only when timed later: a push back to it whose own webhooks were missed.
+ function endSkips(repo:string,number:number,head:string,at:number|null,moved:boolean){
+  for(const r of db.find<{repo:string,number:number,role:string,head:string|null,head_at:number|null}>('backlog_turn',{repo:repo.toLowerCase(),number,decision:'skip',decided_at:notNull},{cols:['repo','number','role','head','head_at']})){
+   const later=at===null||r.head_at===null?0:at-r.head_at;
+   if(r.head!==head&&(moved?later>=0:later>0))db.update('backlog_turn',{repo:r.repo,number:r.number,role:r.role},{head:skipOver});
+  }
  }
  const updatedAt=(i:Record<string,any>)=>typeof i.updated_at==='string'?Date.parse(i.updated_at):null;
  const subject=(s:{repo:string,number:number})=>`${s.repo}#${s.number}`;
@@ -165,7 +191,7 @@ export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:
   }
   const given=kind==='pr'&&typeof i.head?.sha==='string'?i.head.sha:null;
   // An older webhook's event carries what the hub knows (title, labels, draft, state, merged), not its own.
-  const kept=kind==='pr'?keep(said,given,updatedAt(i),false,i):keep(said);
+  const kept=kind==='pr'?keep(said,given,updatedAt(i),false,i,action==='synchronize'):keep(said);
   const s=kept.s,head=kind==='pr'?kept.head:null;
   // A webhook about a head the pull request has moved past says so: what it asks for is at the newer head.
   const older=!!given&&!!head&&given!==head;
@@ -246,6 +272,7 @@ export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:
     const current=!row?.head||row.head===sha;
     const c=merge(row?.head===sha?row.checks:null);
     if(row&&current)db.update('item',{repo:row.repo,number},{checks:JSON.stringify(c),head:sha,updated_at:store.now()});
+    if(row&&!row.head)pinSkips(row.repo,number,sha,null,false);
     const s:ItemSummary=row?fromRow(row):{repo,number,kind:'pr',title:'',author:null,labels:[],state:'open',url:htmlUrl(repo,'pr',number,null)};
     const state=checksState(c)!;
     const check={name:run,conclusion,sha,...url?{url}:{},source:name};

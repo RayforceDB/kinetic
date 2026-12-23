@@ -2853,7 +2853,7 @@ on the lead remembering it. Each entry has four answers:
 | give it | `item_give`, or `draft_round` for a round | is in flight |
 | let a person decide | `ask` | is left out until they answer |
 | not yet | `backlog_decide` `defer` with `until` | comes back when every item `until` names is closed or the work in flight on it ended, at its time (at most seven days ahead), and after a week at the latest |
-| not to be done | `backlog_decide` `skip` | comes back when a person says something new on the item, or a pull request gets a new head (the time the hub saw the push, not the commit's date) |
+| not to be done | `backlog_decide` `skip` | comes back when a person says something new on the item, or the pull request the entry is on gets a new head: another head than the one it was skipped at, whatever the commit's date, with or without tasks on it |
 
 `backlog_decide {decisions: [{repo, number, decision, until?, why}]}` takes
 up to 30 at once and answers each on its own. A person's word on the item
@@ -2861,6 +2861,65 @@ ends a deferral too. An entry that comes back says what was decided before
 (`was`); `backlog` counts the decided ones in `excluded.decided` and lists
 them in `decided`. Event `backlog.decided {repo, number, role, decision,
 until, why, by}` (private, topic `capacity`).
+
+A skip keeps the head it was made at: the one the backlog showed the entry
+at. That is the head the webhooks said or, when the pull request's status was
+read ahead of them (a push whose webhook is late or was lost), the head read:
+GitHub's `updated_at` says which is the later one, and at equal times the
+read counts unless a webhook changed the pull request since. A push that
+comes after the lead read the backlog and before the skip is kept counts as
+the skipped head. When the hub knew that head, the head itself is the
+evidence: a label, a bot's activity, or a redelivered or late webhook at that
+head leaves the skip standing, and any other head a webhook brings ends it,
+whatever its commit's date. The one exception is a webhook GitHub timed
+before the read that showed the skipped head: it says what was there before
+(the first of two late pushes) and ends nothing. A person's comment, edit,
+review or reopening still ends it, as above; an `opened` does not, since one
+delivered late or again says only what was there before the skip. The entry
+comes back with `was`, also when it could not be listed at once (the pull
+request is a draft on GitHub, or a pass over the backlog was under way), and
+the lead is asked about it as about any entry that comes back. Once over, the
+skip stays over: a push back to the skipped head, or an older head delivered
+late, does not hide the entry again. Skipped again, it stands at the new
+head. A push whose webhook the hub missed is seen only once the pull
+request's status is read, on one Kinetic worked on: another head there ends
+the skip if its commit is dated after it, and the read is not older than the
+skipped head.
+
+A push alone does not start the time the lead has for an undecided entry on
+a person's pull request again, and does not end a deferral of it, whatever
+Kinetic did there before: the entry's `since` is when Kinetic's last finished
+review of it ended or, without one (no task yet, only a fix, a review that
+was cancelled, abandoned or superseded), when the pull request opened. It is
+never the time of a push or a commit's date, so the entry's age may be more
+than the age of its head. A review that finished after a deferral does end
+it, once a push leaves that review behind. On Kinetic's own pull requests
+`since` still goes by the newest head.
+
+An entry on an issue for its draft's published pull request is the issue's:
+a skip of it keeps no head, and ends by a person's word or when the entry's
+step began after it, which for a push may go by the commit's date.
+
+When the hub knew no head as the lead skipped (its `opened` was missed, and
+its status was not read), only times can say whether the first head it learns
+was there at the skip, and the rule leans towards keeping the skip. A
+`synchronize` that GitHub timed strictly after the skip was a push the skip
+did not see, so the skip ends there, for good. GitHub's times are whole
+seconds, so a push in the skip's own second counts as before it. A
+`synchronize` without a time counts as after the skip, since the hub received
+it later and nothing says otherwise. A label, an `opened`, a read of GitHub,
+a checks webhook or a `synchronize` timed before the skip shows the head that
+was there, and the skip stands at it. Nothing tells a head pushed after the
+skip from one first seen then without a push, so such a head keeps the skip;
+and if two pushes made before the skip both arrive after it, the first is
+taken as the skipped head and the second ends the skip. A skip an older hub
+saved (without its head) ends when the head the hub knows moves, and before
+that only on a `synchronize` the hub received after the skip, to another head
+than the item's last event before the skip named: a head an older hub took
+from a read says nothing of when it came, so it keeps the skip. If that older
+hub had only read the head it skipped, a `synchronize` for the same head
+delivered after the skip looks like a push and ends it: the entry is shown
+once more rather than hidden.
 
 **What only the lead takes further** (accounted `lead-decides`, listed in
 `lead_actions`) is not an entry, but `backlog_decide` `defer` takes it too,
@@ -4404,6 +4463,7 @@ current head, read through the App and kept for 15 seconds:
 | `reviews {state, reviews [{author, state, commit_id, current}]}` | Each reviewer's standing review on GitHub; `state` is `changes_requested` if anyone's is, else `approved`, `commented` or `none` |
 | `held {by, by_kind, why, at}` | A hold on the hub (see [Holding a merge](#holding-a-merge)), or null |
 | `attention [{kind: comment\|review, author, state?, at, url, text, note?}]`, `head_at` | What people (not bots or apps) said on GitHub since the head: comments made after the head commit's date (`head_at`, GitHub's committer date; null when GitHub does not give it, and then the newest of them), and reviews of the head or after it; newest first, at most 5, `text` cut to 300 characters. A change request by someone without write access is listed here, first, with a `note`, and blocks nothing. No blocker by itself: the lead reads it, and answers people on GitHub when they asked something |
+| `updated_at` | GitHub's time of the last change of the pull request, as read; null when GitHub does not give it |
 | `mergeable`, `mergeable_state` | GitHub's, through REST |
 | `review_decision`, `merge_state_status` | GitHub's verdict through GraphQL (`REVIEW_REQUIRED`, `APPROVED`, `CHANGES_REQUESTED`; `CLEAN`, `BLOCKED`, `BEHIND`, ...), when the installation's token can ask it; otherwise null |
 | `linked_issues` | "Fixes #N", "closes #N", "resolves #N", and the issue a Kinetic fix came from (not one its partial work leaves open, `task.scope`) |
