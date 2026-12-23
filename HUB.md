@@ -2299,6 +2299,14 @@ author, labels, state: 'open'|'closed', merged?, draft?, url}` (`merged` and
 board give it as `outcome {state: 'open'|'merged'|'closed', merged_at,
 closed_at, review, checks, failing}`, null for a task without a pull request.
 
+GitHub may deliver webhooks out of order. An `opened`, `closed` or `reopened`
+of a pull request older than what the hub knows of it changes nothing and
+writes no event, with one exception: a `closed` that says `merged: true`,
+when the later webhook already showed the pull request closed and merged. Its
+merge is then told as any other (`item.closed`, with the item as the later
+webhook set it, and `result.merged`), and its live tasks and draft end. A merge
+is told once: the same webhook sent again writes nothing.
+
 **What it does** (MCP, besides the operator tools above):
 
 | Tool | |

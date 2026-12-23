@@ -90,6 +90,23 @@ export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:
  const subject=(s:{repo:string,number:number})=>`${s.repo}#${s.number}`;
  const resultBase=(t:Task,s:{repo:string,number:number,url:string})=>({task:String(t.id),repo:s.repo,number:s.number,url:s.url,role:t.role,item:t.number,item_kind:t.kind});
 
+ // Whether the merge of a pull request was told already.
+ const mergeTold=(repo:string,number:number)=>db.find<{data:string}>('event',{type:'item.closed',subject:ci(`${repo}#${number}`)},{cols:['data']})
+  .some(e=>{const d=JSON.parse(e.data);return d.kind==='pr'&&d.merged===true});
+ // Tells that an item was closed, and what that means for the tasks of a pull request. s: the item as the event carries it.
+ function closed(emit:Emit,s:ItemSummary,p:Record<string,any>,i:Record<string,any>){
+  const by=login(p.sender);
+  emit('item.closed',subject(s),{...s,action:'closed',by,...s.kind==='issue'&&typeof i.state_reason==='string'?{reason:i.state_reason}:{}});
+  if(s.kind==='pr')for(const t of coord.tasksForPull(s.repo,s.number)){
+   const merged=s.merged===true;
+   db.update('task',{id:t.id},{[merged?'merged_at':'closed_at']:store.now()});
+   // Where it was merged, so metrics tell a fix on the default branch from a step of a stack.
+   const into=merged&&typeof i.base?.ref==='string'?{base:i.base.ref,...typeof record(p.repository)?.default_branch==='string'?{default_branch:p.repository.default_branch}:{}}:{};
+   emit(merged?'result.merged':'result.closed',String(t.id),{...resultBase(t,s),by,...into});
+  }
+  return 'closed';
+ }
+
  function itemChanged(emit:Emit,name:string,action:string,repo:string,p:Record<string,any>){
   const kind=name==='pull_request'?'pr':'issue';
   const i=record(kind==='pr'?p.pull_request:p.issue)!;
@@ -97,8 +114,21 @@ export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:
   // A rejected lifecycle observation must not close live work or rewrite result timestamps.
   if(kind==='pr'&&['opened','closed','reopened'].includes(action)){
    const before=known(repo,i.number),at=updatedAt(i);
-   const prior=before?.pr_observation?JSON.parse(before.pr_observation).at:null;
-   if(at!==null&&at<Math.max(prior??0,before?.head_at??0))return 'stale';
+   const prior=before?.pr_observation?JSON.parse(before.pr_observation).at:null,latest=Math.max(prior??0,before?.head_at??0);
+   if(at!==null&&at<=latest){
+    // A pull request merges once: its merge is told once, also when a later webhook that showed it merged came
+    // first. The item stays as that one set it.
+    const merge=action==='closed'&&i.merged===true&&before?.state==='closed'&&before.merged===1,told=merge&&mergeTold(repo,i.number);
+    if(at<latest){
+     if(!merge||told)return 'stale';
+     return closed(emit,{...fromRow(before),repo},p,i);
+    }
+    if(told){
+     // Sent again. One of the same second that says otherwise still makes the merge evidence conflict.
+     db.update('item',{repo:before!.repo,number:i.number},{pr_observation:observePR(before!.pr_observation,i,at,before!.head_at)});
+     return 'stale';
+    }
+   }
   }
   const given=kind==='pr'&&typeof i.head?.sha==='string'?i.head.sha:null;
   const head=kind==='pr'?keep(s,given,updatedAt(i),false,i):(keep(s),null);
@@ -111,17 +141,7 @@ export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:
    if(kind==='pr'&&action==='reopened')for(const t of coord.tasksForPull(repo,s.number))db.update('task',{id:t.id},{closed_at:null});
    return 'opened';
   }
-  if(action==='closed'){
-   emit('item.closed',subject(s),{...s,action,by,...kind==='issue'&&typeof i.state_reason==='string'?{reason:i.state_reason}:{}});
-   if(kind==='pr')for(const t of coord.tasksForPull(repo,s.number)){
-    const merged=s.merged===true;
-    db.update('task',{id:t.id},{[merged?'merged_at':'closed_at']:store.now()});
-    // Where it was merged, so metrics tell a fix on the default branch from a step of a stack.
-    const into=merged&&typeof i.base?.ref==='string'?{base:i.base.ref,...typeof record(p.repository)?.default_branch==='string'?{default_branch:p.repository.default_branch}:{}}:{};
-    emit(merged?'result.merged':'result.closed',String(t.id),{...resultBase(t,s),by,...into});
-   }
-   return 'closed';
-  }
+  if(action==='closed')return closed(emit,s,p,i);
   const label=typeof record(p.label)?.name==='string'?String(p.label.name):undefined;
   const reviewer=login(p.requested_reviewer)??(typeof record(p.requested_team)?.slug==='string'?`team:${p.requested_team.slug}`:null);
   const changes=record(p.changes)?Object.keys(p.changes).slice(0,10):undefined;
