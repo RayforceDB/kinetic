@@ -483,6 +483,19 @@ socket that misses two pings is closed. A closed socket is the event
   `task.journal`, send `task.checkpoint` after every turn that changed files,
   and finish with `task.done`. Everything runs inside the container, which
   is the isolation boundary.
+- **Launch receipt.** The journal of a run starts with `kinetic.start` (the
+  agent, model and effort), written before the CLI is spawned. Once the spawn
+  returns, the node writes `kinetic.launch {agent, attempt, recovery}`:
+  `recovery` is `null` when the prompt has no Continuation section, else
+  `{events, patch}`, the delivered event count and whether a task patch was
+  applied, the values that section states. It has no text, path, command,
+  size or hash. It proves only that the node built that prompt and launched
+  the CLI with it on stdin, not that the CLI read stdin or that a model used
+  it. A failed preparation or spawn writes none (the `task.fail` reason says
+  why), and a run from an older node has none either: there, what the
+  CLI was given is unknown. The node's own entries are `kinetic.*`; a line of
+  the CLI's output with such a type is journaled as `kinetic.output` with the
+  line as its text, so a CLI cannot write a receipt or a start.
 
 ## Agents arrange work among themselves
 
