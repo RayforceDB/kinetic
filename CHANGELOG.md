@@ -5,6 +5,27 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+- **A newer revision no longer opens a second pull request (#264).** It did when
+  the draft's first one was accepted with its answer lost, or was still in
+  flight. Now the hub settles that first: the pull request it finds is recorded
+  at its own revision and the newer revision goes on it as a commit, also after
+  a restart, for a consolidation and on Rayforce `dev`. When GitHub cannot
+  tell, the newer revision is refused for now with nothing written. So it is
+  while a request that got no clear answer (none, or a 5xx) shows no pull
+  request, as GitHub may still accept it: the hub looks again, and after ten
+  minutes tells the lead how an operator settles it. After an upgrade this holds
+  for a publication an older hub started too, unless its records show that each
+  try ended before that request (a rejected patch, an invalid migration line, a
+  base not proved). A second pull request an older hub opened is still to be
+  closed by hand. See HUB.md, *The pipeline*.
+- **A consolidation no longer closes a pull request that has work it lacks
+  (#264).** The hub reads each one it replaces again right before closing it.
+  One that moved since the publication started, also while it was in flight, or
+  that cannot be read stays open without a comment; so do all of them when the
+  consolidation is closed unmerged itself, or when an older hub started its
+  publication (their heads then are not known). `draft_publish` lists them in
+  `not_closed`, and the lead is told. A push between that read and the close can
+  still be missed.
 - **A skipped review of a person's pull request comes back after a push
   (#249).** The lead's skip was kept against the time the entry began waiting,
   which for a pull request without tasks is when it opened, and for one with a
