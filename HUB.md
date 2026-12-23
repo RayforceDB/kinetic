@@ -1116,7 +1116,13 @@ off](#projects-on-and-off)). With the App ID, key and webhook secret set:
     supported as new regular files given in full by `git diff --binary`
     (a `literal`, at most 1 MiB each and 4 MiB per patch), whose bytes must
     match the blob id on their `index` line; GitHub must store them under
-    that same id. A patch that cannot be applied (a binary delta, a changed,
+    that same id. Gitlinks (submodule pointers, mode `160000` in a file mode
+    or `index` header) are unsupported. Adding, deleting, updating or changing
+    the type of such an entry rejects the whole patch, including in drafts,
+    corrections and forced retries. The hub names the path, keeps the patch
+    and does not count it as already applied on a moved branch. Ordinary
+    `Subproject commit` text is not a gitlink.
+    A patch that cannot be applied (a binary delta, a changed,
     deleted or corrupt binary file, one over the limits, a hunk that does not
     match) is refused as a whole before anything of it is written, with a
     warning. For an issue the private report explains the rejection, the hub

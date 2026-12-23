@@ -62,6 +62,7 @@ export function parsePatch(text:string):FilePatch[]{
  // exactly between records is caught only by the hunk counts, not here.
  const unterminated=text.length>0&&!text.endsWith('\n')?lines.length-1:-1;
  const files:FilePatch[]=[];
+ let header='';
  let f:FilePatch|null=null,hunk:Hunk|null=null,remainingOld=0,remainingNew=0;
  for(let i=0;i<lines.length;i++){
   const line=lines[i]!;
@@ -76,6 +77,7 @@ export function parsePatch(text:string):FilePatch[]{
   }
   if(line.startsWith('\\')&&hunk){markNoNewline(f!,hunk);continue}
   if(line.startsWith('diff --git ')){
+   header=line;
    f={from:null,to:null,mode:null,hunks:[],rename:false,noNewline:{old:false,new:false},index:null,binary:null,created:false};hunk=null;files.push(f);
    const m=/^diff --git (\S+|"[^"]+") (\S+|"[^"]+")$/.exec(line);
    if(m){f.from=strip(m[1]!,'a/');f.to=strip(m[2]!,'b/')}
@@ -105,6 +107,11 @@ export function parsePatch(text:string):FilePatch[]{
    continue;
   }
   if(/^Binary files .* differ$/.test(line))throw new PatchError('Binary changes are not supported without git diff --binary');
+  // A gitlink names a commit, not a blob. Reject its metadata before application
+  // or containment can mistake a non-blob for an absent file. Fall back to the
+  // diff header for paths with spaces that Git leaves unquoted.
+  if(/^(?:(?:new file|deleted file|old|new) mode|index [0-9a-f]+\.\.[0-9a-f]+) 160000\s*$/.test(line))
+   throw new PatchError(`Unsupported gitlink (mode 160000): ${f.to??f.from??header}`);
   let m:RegExpExecArray|null;
   if((m=/^new file mode (\d{6})$/.exec(line))){f.from=null;f.mode=m[1]!;f.created=true;continue}
   if(/^deleted file mode \d{6}$/.test(line)){f.to=null;continue}

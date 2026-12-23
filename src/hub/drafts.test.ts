@@ -687,3 +687,23 @@ test('a consolidation supersedes Kinetic\'s older pull requests for the issue: i
   expect(events(h,'draft.superseded')).toEqual([expect.objectContaining({repo,number:6,closed:[900],failed:[]})]);
  }finally{await h.stop()}
 });
+
+test('a gitlink update in a later draft revision keeps the revision without pushing it',async()=>{
+ const {gh,h,lead}=await world({rules:false});
+ try{
+  const c=await node(h,'alice',7,true);
+  await finish(h,c,'Fixed.',rev1);
+  await h.tool(lead,'draft_publish',{repo,number:6,why:'Ready.'});
+  const pull=gh.pulls[0]!,key=`${repo} ${pull.head}`,head=gh.refs.get(key)!;
+  gh.items.get(repo)!.push({number:pull.number,title:pull.title,body:pull.body,labels:[],user:{id:99,login:'kinetic[bot]'},pr:{head,headRef:pull.head}});
+  const before=gh.calls.length;
+  await give(h,gh,lead,'fix');
+  const patch=rev1+'diff --git a/vendor/lib b/vendor/lib\nindex 1111111..2222222 160000\n--- a/vendor/lib\n+++ b/vendor/lib\n@@ -1 +1 @@\n-Subproject commit '+'1'.repeat(40)+'\n+Subproject commit '+'2'.repeat(40)+'\n';
+  await finish(h,c,'Update pointer.',patch);
+  await expect(h.tool(lead,'draft_publish',{repo,number:6,why:'Ready.'})).rejects.toThrow(/Unsupported gitlink.*vendor\/lib/);
+  expect(h.db.get('draft_revision',{n:2})).toMatchObject({patch});
+  expect(h.db.get('draft',{})).toMatchObject({published_rev:1,pending_sha:null});
+  expect(gh.refs.get(key)).toBe(head);
+  expect(gh.calls.slice(before).filter(c=>/^(POST|PATCH|PUT|DELETE) \/repos\//.test(c))).toEqual([]);
+ }finally{await h.stop()}
+});

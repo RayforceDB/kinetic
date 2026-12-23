@@ -6,7 +6,7 @@ import {LEAD_WIRE} from '../shared/bus';
 import {createHash} from 'node:crypto';
 import {answerWhy,GitHubError,isTransient,isUnanswered,messageOf,type GitHubApp} from './github-app';
 import {clip,HeldRefused,Refused,type Coordinator,type Task} from './coordinator';
-import {applyPatch,blobId,patchContained,PatchError} from './patch';
+import {applyPatch,blobId,parsePatch,patchContained,PatchError} from './patch';
 import {references,scopeKey,scopeStored,scopeOf,type Scope} from './scope';
 import {describeFixing,fixingPulls,listFixing,reopenWaiver} from './fixed-elsewhere';
 import {linkedIssues} from './prs';
@@ -503,6 +503,8 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    }
   }
   if(observe)throw new Unwritten();
+  // Recovery with a branch but no PR skips commit(), so validate before opening the PR.
+  if(ref.status===200)parsePatch(t.patch);
   if(ref.status===404){
    const files=reader(inst,repo);
    const {sha:parent,tree:baseTree}=await commitAt(inst,repo,t.ref);
