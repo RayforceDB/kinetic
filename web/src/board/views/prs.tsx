@@ -15,7 +15,7 @@ import { Link, RoleTag, Section } from "../ui";
 const errorText = (e: unknown) => (e instanceof HubError ? e.message : "Could not reach the hub");
 const BLOCKER: Record<string, string> = {
   closed: "Closed", draft: "Draft", held: "Held on the hub", "findings-unresolved": "Findings not resolved", conflicts: "Conflicts", "checks-failing": "Checks failing", "checks-pending": "Checks pending",
-  "changes-requested": "Changes requested", "review-required": "Review required", "behind-base": "Behind its base", "blocked-by-protection": "Blocked by protection",
+  "changes-requested": "Changes requested", "review-required": "Review required", "behind-base": "Behind its base", "blocked-by-protection": "Blocked by GitHub",
   "mergeability-unknown": "Mergeability unknown", "verdict-changes": "Agents asked for changes", "verdict-unclear": "Agents could not tell", "verdict-missing": "No verdict from agents", running: "Agents at work", "missing-role": "Roles not run", dependency: "Waits on another PR",
 };
 const VERDICT: Record<string, string> = { approve: "approves", changes: "asks for changes", comment: "comments" };

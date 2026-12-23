@@ -4251,11 +4251,11 @@ current head, read through the App and kept for 15 seconds:
 | `reviews {state, reviews [{author, state, commit_id, current}]}` | Each reviewer's standing review on GitHub; `state` is `changes_requested` if anyone's is, else `approved`, `commented` or `none` |
 | `held {by, by_kind, why, at}` | A hold on the hub (see [Holding a merge](#holding-a-merge)), or null |
 | `attention [{kind: comment\|review, author, state?, at, url, text, note?}]`, `head_at` | What people (not bots or apps) said on GitHub since the head: comments made after the head commit's date (`head_at`, GitHub's committer date; null when GitHub does not give it, and then the newest of them), and reviews of the head or after it; newest first, at most 5, `text` cut to 300 characters. A change request by someone without write access is listed here, first, with a `note`, and blocks nothing. No blocker by itself: the lead reads it, and answers people on GitHub when they asked something |
-| `mergeable`, `mergeable_state` | GitHub's |
+| `mergeable`, `mergeable_state` | GitHub's, through REST |
 | `review_decision`, `merge_state_status` | GitHub's verdict through GraphQL (`REVIEW_REQUIRED`, `APPROVED`, `CHANGES_REQUESTED`; `CLEAN`, `BLOCKED`, `BEHIND`, ...), when the installation's token can ask it; otherwise null |
 | `linked_issues` | "Fixes #N", "closes #N", "resolves #N", and the issue a Kinetic fix came from (not one its partial work leaves open, `task.scope`) |
 | `depends_on [{number, why: body\|stacked, state, merged, url}]` | "Depends on #N", "follow-up to #N", "stacked on #N", "based on #N", "blocked by #N", "requires #N"; or stacked: its base branch is another pull request's head branch |
-| `blockers [{kind, detail, tasks?}]`, `ready_to_merge` | What stands between it and a merge; ready when nothing does and GitHub's merge state is `clean`, `has_hooks` or `unstable` (only checks that are not required fail) |
+| `blockers [{kind, detail, tasks?}]`, `ready_to_merge` | What stands between it and a merge; ready when nothing does and GitHub's merge state is `clean`, `has_hooks` or `unstable` (only checks that are not required fail): REST's `mergeable_state`, or GraphQL's when REST has not worked it out. When REST allows the merge, a GraphQL answer that is missing or `UNKNOWN` changes nothing |
 
 Blocker kinds: `closed`, `draft`, `held` (held on the hub: `pr_hold`, with
 who and why), `conflicts`, `checks-failing`,
@@ -4270,8 +4270,13 @@ A plain comment or a `COMMENTED` review never blocks: it is in `attention`), `re
 base branch's protection wants an approving review: GitHub's review decision),
 `behind-base` (the base branch must be up to date before merging: update the
 branch), `blocked-by-protection` (GitHub blocks the merge and nothing above
-says why: another rule of the protection), `mergeability-unknown` (GitHub has
-not worked it out yet), `verdict-changes` (a
+says why: `detail` gives the REST and GraphQL states as read, and says whether
+the cause is not known or the two disagree; it never guesses a required review
+or another rule), `mergeability-unknown` (GitHub has
+not worked it out yet; or REST allows the merge while GraphQL answers
+`BLOCKED`, `BEHIND`, `DIRTY` or `DRAFT` and no other blocker says why; or the
+two answered for different heads, as when a push lands between the two reads.
+It goes once a later read finds them consistent), `verdict-changes` (a
 Kinetic result at this head asked for changes: on the pull request, or on the
 draft revision whose push is this head; `tasks` names them),
 `findings-unresolved` (a role that reads, every role but the writers and
