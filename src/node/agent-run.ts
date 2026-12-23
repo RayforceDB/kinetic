@@ -4,7 +4,7 @@ import {isAbsolute,join} from 'node:path';
 import {isModel,limits,omittedLimits,type JournalEntry,type RoomDelivery,type TaskAssign,type TaskDone,type Tier,type Tools,type YieldReason} from '../shared/bus';
 import type {Method} from './outbox';
 import {renderContext} from '../shared/context';
-import {omittedPaths,omittedText,withoutGitlinks} from '../shared/omitted';
+import {omittedPaths,omittedText,unquoted,withoutGitlinks} from '../shared/omitted';
 import {agentEnv,agentHome,appliedEffort,harness,stateDir,type AgentName,type Effort,type Signal} from './harness';
 import {inbox as makeInbox,INBOX_ENV,writeHook,type Inbox} from './harness/inbox';
 export {usageTracker} from './harness/claude';
@@ -303,6 +303,41 @@ function journalHints(journal:JournalEntry[]):string[]{
  return hints;
 }
 
+// A gitlink (mode 160000) a patch changes: a submodule's commit before (old) and after (new), null where there is none.
+export type GitlinkChange={path:string,old:string|null,new:string|null};
+/** The gitlinks a git diff changes, by their headers: a file's text that reads "Subproject commit" is no gitlink. */
+export function gitlinkChanges(patch:string):GitlinkChange[]{
+ const out:GitlinkChange[]=[];
+ const path=(p:string,side:string)=>{const s=unquoted(p.replace(/\t$/,''));return s.startsWith(side)?s.slice(side.length):null};
+ for(const part of ('\n'+patch).split('\ndiff --git ').slice(1)){
+  const lines=part.split('\n');let i=1,before=false,after=false,from:string|null=null,to:string|null=null,m:RegExpExecArray|null;
+  for(;i<lines.length&&!lines[i]!.startsWith('@@ ');i++){
+   const l=lines[i]!;
+   if((m=/^index [0-9a-f]+\.\.[0-9a-f]+ (\d{6})$/.exec(l)))before=after=m[1]==='160000';
+   else if((m=/^(?:deleted file|old) mode (\d{6})$/.exec(l)))before=m[1]==='160000';
+   else if((m=/^(?:new file|new) mode (\d{6})$/.exec(l)))after=m[1]==='160000';
+   else if(l.startsWith('--- '))from=path(l.slice(4),'a/');
+   else if(l.startsWith('+++ '))to=path(l.slice(4),'b/');
+  }
+  if(!before&&!after)continue;
+  const c:GitlinkChange={path:to??from??'',old:null,new:null};
+  for(;i<lines.length;i++)if((m=/^([-+])Subproject commit ([0-9a-f]{40})$/.exec(lines[i]!))){if(m[1]==='-'&&before)c.old=m[2]!;else if(m[1]==='+'&&after)c.new=m[2]!}
+  if(c.path)out.push(c);
+ }
+ return out;
+}
+const GITLINKS_SHOWN=20;
+/** Gitlink changes for a message: each path with its commits, the first GITLINKS_SHOWN. */
+export function gitlinkText(links:readonly GitlinkChange[]):string{
+ const shown=links.slice(0,GITLINKS_SHOWN).map(l=>`"${shownPath(Buffer.from(l.path))}" from ${l.old??'none'} to ${l.new??'none'}`);
+ return shown.join(', ')+(links.length>shown.length?` and ${links.length-shown.length} more`:'');
+}
+// What an agent that continues a patch with submodule changes in it must know: they are not in its working tree.
+function heldNote(links:readonly GitlinkChange[]){
+ return `The task patch changes submodule commits (gitlinks): ${gitlinkText(links)}. These changes, a removed submodule's too, are held only in the index (staged): the submodules are not fetched or checked out, `+
+  'so git diff shows them only with --cached. git reset, git stash or a checkout of those paths drops them from your result, and with a removed submodule the files now in its place. The hub refuses to publish a patch that changes a submodule.';
+}
+
 function continuation(a:TaskAssign,review:boolean){
  const n=a.journal.length,hints=journalHints(a.journal);
  return [
@@ -343,6 +378,8 @@ export function buildPrompt(a:TaskAssign,delivery:'hook'|'file'='hook',tools?:To
   'Build on them, and leave the whole result in the working tree: it becomes the next revision, which is reviewed inside Kinetic before anything goes to GitHub.');
  else if(a.draft)lines.push('',`Writer continuing draft revision ${a.draft.revision}. Verify its state in the working tree and leave the whole result there for the next revision.`);
  if(a.attempt>1||a.journal.length||(a.patch&&(!a.draft||reviewsRevision)))lines.push('',continuation(a,kind!=='writes'));
+ const held=a.patch?gitlinkChanges(a.patch):[];
+ if(held.length)lines.push('',heldNote(held));
 
  // How to work here: the same for every role; the role says what to do, this says where and within what bounds.
  lines.push('','## How to work here','',
@@ -459,7 +496,29 @@ export function runAgent(a:TaskAssign,o:RunOptions){
   if(r.code)throw new Failed(`${what}: ${r.err.trim().split('\n').slice(-3).join(' ').slice(0,400)||'git exited '+r.code}`);
   return r.out.trim();
  }
- let base='';
+ // The entries git ls-tree or ls-files -s lists for these paths, by path: each a mode, an object and (ls-files) a stage.
+ async function entries(args:string[],links:readonly GitlinkChange[]){
+  const r=await git(['--literal-pathspecs',...args,'--',...links.map(l=>l.path)]),out=new Map<string,{mode:string,sha:string,stage?:string}>();
+  if(r.code)throw new Failed(`could not read the submodules the previous agent's patch changes (${gitlinkText(links)}): ${r.err.trim().slice(0,200)||'git exited '+r.code}`);
+  for(const rec of r.out.split('\0')){
+   const tab=rec.indexOf('\t');if(tab<0)continue;
+   const f=rec.slice(0,tab).split(' ');
+   out.set(rec.slice(tab+1),args[0]==='ls-tree'?{mode:f[0]!,sha:f[2]!}:{mode:f[0]!,sha:f[1]!,stage:f[2]!});
+  }
+  return out;
+ }
+ // A gitlink change made from another commit than the ref's is a conflict. git apply refuses it too, but says only that
+ // the patch does not apply there: the reason names both commits.
+ async function checkGitlinks(links:readonly GitlinkChange[]){
+  const from=links.filter(l=>l.old);if(!from.length)return;
+  const tree=await entries(['ls-tree','-z',base],from);
+  for(const l of from){
+   const e=tree.get(l.path);
+   if(!(e?.mode==='160000'&&e.sha===l.old))throw new Failed(`could not apply the previous agent's changes to ${a.ref}: its patch changes the submodule "${shownPath(Buffer.from(l.path))}" from ${l.old}, `+
+    `but ${a.ref} has ${e?.mode==='160000'?e.sha:'no submodule'} there`);
+  }
+ }
+ let base='',prepared=false;
  async function prepare(){
   const url=`${(o.gitBase??'https://github.com').replace(/\/$/,'')}/${a.repo}${o.gitBase&&!/^https?:/.test(o.gitBase)?'':'.git'}`;
   await must(['clone','--quiet',url,'.'],`could not clone ${a.repo}`);
@@ -483,14 +542,30 @@ export function runAgent(a:TaskAssign,o:RunOptions){
   }
   if(a.patch){
    writeFileSync(join(dir,KINETIC_DIR,'previous.patch'),a.patch);
+   const links=gitlinkChanges(a.patch);
+   await checkGitlinks(links);
    const r=await git(['apply','--3way','--whitespace=nowarn',join(KINETIC_DIR,'previous.patch')]);
    if(r.code)throw new Failed(`could not apply the previous agent's changes to ${a.ref}: ${r.err.trim().split('\n').slice(-3).join(' ').slice(0,400)}`);
-   await git(['reset','--quiet']);
+   // The changes stay unstaged, but for the gitlinks (#230): a submodule is not checked out, so its new commit is in
+   // the index alone, and a reset would drop it from every later capture without a word. A removal goes the same way:
+   // with the old gitlink back in the index, git takes a directory of files in its place for a submodule that is not
+   // checked out, and passes over the files too.
+   await must(['reset','--quiet'],"could not unstage the previous agent's changes");
+   if(links.length){
+    // Removals first (mode 0), for a gitlink added inside or above the path of a removed one.
+    const lines=[...links.filter(l=>!l.new),...links.filter(l=>l.new)].flatMap(l=>[Buffer.from(l.new?`160000 ${l.new} 0\t`:`0 ${'0'.repeat(40)} 0\t`),Buffer.from(l.path),Buffer.from([0])]);
+    const restore=await git(['update-index','-z','--index-info'],Buffer.concat(lines));
+    const index=restore.code?null:await entries(['ls-files','-s','-z'],links);
+    const lost=links.filter(l=>{const e=index?.get(l.path);return !index||(l.new?!(e?.mode==='160000'&&e.sha===l.new&&e.stage==='0'):e!==undefined)});
+    if(lost.length)throw new Failed(`could not restore the previous agent's change to ${gitlinkText(lost)} in the index: the attempt would lose it. ${restore.err.trim().split('\n').slice(-3).join(' ').slice(0,400)}`.trim());
+    journal([{type:'kinetic.note',text:`the previous agent's patch changes ${gitlinkText(links)}: these changes are held only in the index (staged), as the submodules are not fetched or checked out.`}]);
+   }
    lastPatch=null;
   }
   writeFileSync(join(dir,KINETIC_DIR,'journal.jsonl'),a.journal.map(e=>JSON.stringify(e)).join('\n')+(a.journal.length?'\n':''));
   box=makeInbox(join(dir,KINETIC_DIR));
   for(const d of early.splice(0))deliver(d);
+  prepared=true;
  }
  /** A room message for this agent: into its inbox, and the hub hears it got there. */
  function deliver(d:RoomDelivery){
@@ -694,7 +769,8 @@ export function runAgent(a:TaskAssign,o:RunOptions){
   return code;
  }
  async function finish(why:Exclude<RunEnd['outcome'],'done'|'cancelled'>,reason:string,yieldReason?:YieldReason,incomplete=false):Promise<RunEnd>{
-  if(base){await chain;await checkpoint().catch(()=>{})}
+  // Before the workspace is ready (a conflicting patch, a stop) it is no work to save: the hub keeps the checkpoint it has.
+  if(prepared){await chain;await checkpoint().catch(()=>{})}
   if(why==='yielded')o.send('task.yield',{...id,reason:yieldReason!});
   else o.send('task.fail',{...id,reason:clip(reason,4000),...incomplete?{incomplete}:{}});
   return {outcome:why,reason,...yieldReason==='quota'?{quota:{until:quota??0}}:{}};
@@ -752,7 +828,7 @@ export function runAgent(a:TaskAssign,o:RunOptions){
   const why=stopping!;
   if(why==='cancel')return {outcome:'cancelled',reason:'cancelled by the hub'};
   // The last state of the workspace goes first, so the next agent starts from exactly here.
-  if(base){finalizing=true;await chain;await checkpoint().catch(()=>{})}
+  if(prepared){finalizing=true;await chain;await checkpoint().catch(()=>{})}
   if(why==='handoff')return {outcome:'handed-off',reason:p.handoff??'queue'};
   o.send('task.yield',{...id,reason:why});
   return {outcome:'yielded',reason:why};
