@@ -97,9 +97,14 @@ export function busClient(o:BusOptions){
      set(r.error.code===codes.unauthorized?{kind:'unpaired',text:'Hub does not know this computer · run kinetic reset, then kinetic'}:{kind:'denied',text:`Refused by hub · ${String(r.error.message).slice(0,60)}`});
      ws?.close(4001,'auth refused');return;
     }
-    authed=true;failures=0;set({kind:'online',text:'Online'});
-    ready(true);
+    // What the outbox holds goes before ready, on the same socket: the hub stores it in order, so a
+    // task it hands back to this node is built with it. No waiting for answers: a row the hub
+    // refuses for now is sent again later and holds nothing up. Online is said last, so neither
+    // its listeners nor a refresh meanwhile can say ready before the replay.
+    authed=true;failures=0;
     for(const item of o.outbox.pending())push(item);
+    ready(true);
+    set({kind:'online',text:'Online'});
    });
    return;
   }

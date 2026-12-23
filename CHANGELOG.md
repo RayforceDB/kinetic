@@ -3,6 +3,20 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
+## Unreleased
+
+- **A node that reconnects sends what its outbox holds before it says it is
+  ready (#224).** Before, `ready` went first, so the hub could hand a lost
+  task straight back to the same node without the journal and checkpoint the
+  lost attempt had queued: the next attempt's prompt counted fewer delivered
+  events and started from the older patch, and the queued checkpoint never
+  reached the task. Now the hub stores them before it assigns the next
+  attempt. The node does not wait for answers: a row the hub refuses for now
+  is sent again later and holds no work back, here or on other nodes. A
+  result the lost attempt queued is taken while nobody else has the task;
+  what arrives after the next attempt was assigned is kept in the history
+  only, as before.
+
 ## 1.11.24
 
 - **A held draft's first publication no longer opens a pull request (#199).**
