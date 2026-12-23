@@ -38,6 +38,7 @@ export function writerAtHead(t:WriterReceipt,head:string|null){
 //
 // rule.defined | rule.removed   subject the rule's name, data {project?, on, roles, when, version, by?}
 // rule.fired                    subject the rule's name, data {rule, project?, on, repo, number, kind, head, url, opened, skipped}
+// rule.late_opening             subject OWNER/REPO#N, data {repo, number}: a late `opened` was judged, once (github-events.ts)
 
 // draft.revised: an issue's draft got a revision (drafts.ts), so its reviews run on it inside Kinetic.
 // pull_request.kinetic is kept for Kinetic's pull requests from before drafts; a draft's pull request
@@ -58,6 +59,9 @@ export type Rule=RuleSpec&{name:string,project:string|null,version:number,update
 // files: the paths a draft revision changes, for when.paths (an issue with a draft); a pull request's are read from GitHub.
 export type RuleItem={repo:string,kind:'pr'|'issue',number:number,head:string|null,base:string|null,draft:boolean,bot:boolean,labels:string[],url:string|null,
  opening:Omit<Opening,'role'>,files?:string[]};
+// An opening the hub hears of late (github-events.ts, missedOpening): only a role the pull request never had, at any
+// head, is missing. decided: the lead put that role off or decided against it, and that stands.
+export type Missed={decided:(role:string)=>boolean};
 
 const isTrigger=(v:unknown):v is string=>typeof v==='string'&&v.length<=120&&
  (v==='draft.revised'||v==='draft.changes'||v==='draft.conflict'||v==='pull_request.reviewed'||v==='checks.failed'||/^pull_request\.(opened|kinetic|synchronize)$/.test(v)||/^(issue|pull_request)\.labeled:[^\s].{0,99}$/.test(v)||/^task\.done:[a-z][a-z0-9-]{0,31}$/.test(v));
@@ -175,8 +179,8 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
   if(r.instructions)coord.instruct(t.id,r.instructions,{by:{token:`rule ${rule.name}`,scope:'lead'}});
   if(t.created)coord.explain(t.id,`rule ${rule.name}${rule.project?` of ${rule.project}`:''} on ${trigger}${revision!==null?` (revision ${revision})`:''}`,{token:`rule ${rule.name}`,scope:'lead'});
  }
- // Opens a rule's roles on an item, each once per head. Returns the rule.fired data, or null when it did nothing worth telling.
- function open(emit:Emit,rule:Rule,trigger:string,i:RuleItem){
+ // Opens a rule's roles on an item, each once per head (missed: once per pull request). Returns the rule.fired data, or null when it did nothing worth telling.
+ function open(emit:Emit,rule:Rule,trigger:string,i:RuleItem,missed?:Missed){
   const head=i.kind==='pr'?i.head??i.opening.ref:'';
   const opened:string[]=[],skipped:{role:string,reason:string,task?:string}[]=[];
   for(const r of rule.roles){
@@ -186,6 +190,11 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
    // A head the pull request has moved past (a late webhook, a slow read): the newer head's work stands.
    const now=i.kind==='pr'?coord.currentHead(i.repo,i.number):null;
    if(now&&now!==head){skipped.push({role:r.role,reason:'older-head'});continue}
+   if(missed){
+    const any=db.get<{id:number}>('task',{repo:ci(i.repo),number:i.number,kind:i.kind,role:r.role,parent:null},{order:[['id','desc']],cols:['id']});
+    if(any||db.exists('rule_task',{repo:i.repo.toLowerCase(),number:i.number,role:r.role})){skipped.push({role:r.role,reason:'exists',...any?{task:String(any.id)}:{}});continue}
+    if(missed.decided(r.role)){skipped.push({role:r.role,reason:'decided'});continue}
+   }
    // An issue with a draft: once per revision, the one it is at now (drafts.ts). A writer would
    // continue the draft: never past its rounds, unless it only brings the draft up to its base.
    const d=i.kind==='issue'?liveDraft(db,i.repo,i.number):null,rev=d?latestRevision(db,d.id):null;
@@ -317,8 +326,8 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
   // null opens nothing more. When what the filters look at changed meanwhile, the rule and those that opened
   // nothing before it are judged again by the item as it is now, and files read for another head or base are read
   // again; what opens is always the latest item. A head or base that changed and changed back within one read is
-  // not noticed.
-  async fire(triggers:string[],i:RuleItem,now:()=>RuleItem|null=()=>i){
+  // not noticed. missed: the trigger is an opening heard of late, so only roles the item never had open.
+  async fire(triggers:string[],i:RuleItem,now:()=>RuleItem|null=()=>i,missed?:Missed){
    // A paused project takes in no work, from rules either (HUB.md, Projects on and off).
    if(isPaused(db,i.repo))return [];
    // A draft's pull request: its reviews run on the draft (draft.revised), not on GitHub's heads.
@@ -336,7 +345,7 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
     if(seen(i)!==seen(judged)){n=0;continue}
     if(!pass){n++;continue}
     matching.splice(n,1);
-    const fired=store.write(emit=>open(emit,r,on,next));
+    const fired=store.write(emit=>open(emit,r,on,next,missed));
     if(fired)out.push(fired);
    }
    return out;

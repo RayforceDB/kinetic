@@ -2316,7 +2316,9 @@ writes no event, with one exception: a `closed` that says `merged: true`,
 when the later webhook already showed the pull request closed and merged. Its
 merge is then told as any other (`item.closed`, with the item as the later
 webhook set it, and `result.merged`), and its live tasks and draft end. A merge
-is told once: the same webhook sent again writes nothing.
+is told once: the same webhook sent again writes nothing. So does an `opened`
+sent again after a newer comment. A late `opened` changes nothing here, but the
+rules on the opening may still open their work (see [Rules](#rules)).
 
 A pull request's title, labels and draft move forward the same way: the hub
 keeps the latest `updated_at` it has of the pull request, and a `pull_request`,
@@ -3152,6 +3154,18 @@ time, or a later comment showed another state), no rule opens anything. A
 `synchronize` to the head the hub knows still marks results at older heads
 stale then, and also when the pull request was closed meanwhile.
 
+An `opened` delivered after a newer webhook of its pull request (a `labeled` or
+a push came first) still asks the rules on the opening, when no `opened` came in
+order before it. It is judged the same way, and opens only the roles the pull
+request never had a task of, at any head. A role the lead skipped or deferred
+(`backlog_decide`) stays closed while that decision stands (`rule.fired` skips
+it with `reason: 'decided'`). It is judged once, and a private
+`rule.late_opening` event says so, whatever came of it: sent again it opens
+nothing, also when it opened nothing before and the label, the pause or the
+lead's decision that kept it from opening is gone. As after an opening that
+came in order, only a later trigger (`ready_for_review`, `reopened`, a push) or
+a give opens work then.
+
 Rules open tasks directly, as gives do: the item hears of the work
 only through its results. Each firing writes a private `rule.fired` event on
 the bus topic `rules` (tokens and operators on the board), with
@@ -3159,7 +3173,8 @@ the bus topic `rules` (tokens and operators on the board), with
 
 | Event | Subject | Data |
 | --- | --- | --- |
-| `rule.fired` | rule name | `{rule, project?, on, repo, number, kind, head, url, opened: [task id], skipped: [{role, reason: 'exists'\|'no-role'\|'older-head', task?}]}`, when something opened or a role is missing |
+| `rule.fired` | rule name | `{rule, project?, on, repo, number, kind, head, url, opened: [task id], skipped: [{role, reason: 'exists'\|'no-role'\|'older-head'\|'decided', task?}]}`, when something opened, a role is missing or the lead decided against it |
+| `rule.late_opening` | `OWNER/REPO#N` | `{repo, number}`, once for a pull request whose `opened` came late, when the rules were asked |
 | `rule.defined` | rule name | `{project?, on, roles, when, version, by?}` |
 | `rule.removed` | rule name | `{project?, by?}` |
 

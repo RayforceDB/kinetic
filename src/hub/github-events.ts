@@ -7,7 +7,7 @@ import {applyRepos,dropInstallation,isPaused,listProjects,syncProjects,type Proj
 import {ITEM_EVENTS,itemEvents} from './item-events';
 import type {Store} from './store';
 import {ci,ne,notNull,oneOf} from './rdb';
-import {isReview,type Rules,type RuleItem} from './rules';
+import {isReview,type Missed,type Rules,type RuleItem} from './rules';
 
 // What GitHub tells the hub: the GitHub App's webhooks, verified with the webhook
 // secret, and one reconciliation pass at start-up. Every issue, pull request,
@@ -46,7 +46,9 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
  // pipeline rules (rules.ts): what to open when something happens to an item
  rules:Rules|null=null,
  // Whether a repository the App newly reaches starts active or paused (KINETIC_HUB_PROJECTS_DEFAULT).
- projectsDefault:ProjectsDefault='active'){
+ projectsDefault:ProjectsDefault='active',
+ // Whether the lead put this role on the item off, or decided against it, and that stands (backlog.ts, decidedOn).
+ decided:(repo:string,number:number,role:string)=>boolean=()=>false){
  const {db}=store;
  const startPaused=projectsDefault==='paused';
  const paused=(repo:string)=>isPaused(db,repo);
@@ -103,7 +105,7 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
   if(!ITEM_EVENTS.includes(name))return 'ignored';
   if(!isRepo(repo)||!admit(p))return 'not-a-project';
   const noted=await items.handle(name,p);
-  if(noted==='stale')return noted;
+  if(noted==='stale')return name==='pull_request'&&action==='opened'?missedOpening(repo,p,noted):noted;
   if(name!=='pull_request'&&name!=='issues')return noted;
   const kind=name==='pull_request'?'pr':'issue';
   const item=record(kind==='pr'?p.pull_request:p.issue);
@@ -125,6 +127,20 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
   }
   const ruled=await ruleEvent(kind,action,p,item,repo);
   return ruled??'ignored';
+ }
+ // An `opened` older than what the hub knows of its pull request (`labeled` or a push came first): the item keeps
+ // nothing of it, but when the opening was never told, the rules on it were never asked. They are now, by the pull
+ // request as the hub knows it (ruleEvent), for the roles it never had (rules.ts, open: missed). Once, whatever
+ // came of it: rule.late_opening says it was judged, and sent again it asks nothing, as after an opening that came
+ // in order, also when what stood against it is gone. Told at the end, so one the hub died on can be sent again;
+ // of two at a time, the first judged ends the other.
+ async function missedOpening(repo:string,p:Record<string,any>,noted:string):Promise<string>{
+  const pr=record(p.pull_request)!;
+  const subject=`${repo}#${pr.number}`,judged=()=>db.exists('event',{type:'rule.late_opening',subject:ci(subject)});
+  if(items.openingTold(repo,pr.number)||judged())return noted;
+  const ruled=await ruleEvent('pr','opened',p,pr,repo,()=>!paused(repo)&&!judged(),{decided:role=>decided(repo,pr.number,role)});
+  store.write(emit=>{if(!judged())emit('rule.late_opening',subject,{repo,number:pr.number})});
+  return ruled?`${noted}; ${ruled}`:noted;
  }
  // Kinetic's own pull request: on a kinetic/task-N branch of the repository, or one a task's pull_url names.
  const kineticPull=(repo:string,pr:Record<string,any>)=>{
@@ -148,14 +164,15 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
  }
  // What the rules of the project open for this webhook (rules.ts). A new head first makes earlier results stale.
  // still: asked after each await, right before anything opens; false opens nothing more (a start-up's
- // replay a webhook has overtaken, missedPush). Webhooks pass none.
+ // replay a webhook has overtaken, missedPush; a project paused or the opening judged meanwhile, missedOpening). Other webhooks pass none.
+ // missed: for an opening told late (missedOpening), passed on to rules.fire.
  // A pull request is judged as the hub knows it now (items.current), not as the payload had it: a webhook
  // delivered late, or a read that raced one, opens nothing its state, draft, labels or base no longer
  // allow, and what it opens is at the known head and base. When it is closed, or its state or base cannot be
  // established, nothing opens, but a push to the head the hub knows still makes results at older heads stale. A label
  // must still be on it, and ready_for_review find it out of draft. All of it is asked again after a rule
  // read its changed files (rules.fire), so what came meanwhile counts too.
- async function ruleEvent(kind:'pr'|'issue',action:string,p:Record<string,any>,given:Record<string,any>,repo:string,still?:()=>boolean):Promise<string|null>{
+ async function ruleEvent(kind:'pr'|'issue',action:string,p:Record<string,any>,given:Record<string,any>,repo:string,still?:()=>boolean,missed?:Missed):Promise<string|null>{
   if(!rules)return null;
   if(kind==='pr'&&action==='synchronize'&&typeof given.head?.sha==='string'&&items.head(repo,given.number)===given.head.sha)rules.headMoved(repo,given.number,given.head.sha);
   const item=kind==='pr'?items.current(repo,given):given;
@@ -172,7 +189,7 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
   const now=()=>still&&!still()?null:kind==='pr'?pullNow(repo,given,action,label):o&&ruleItem(kind,item,o);
   const i=now();
   if(!i)return null;
-  const fired=await rules.fire(triggers,i,now);
+  const fired=await rules.fire(triggers,i,now,missed);
   return fired.length?`rules ${fired.map(f=>`${f.rule}:${f.opened.join(',')||'-'}`).join(' ')}`:null;
  }
  async function list(inst:number,path:string):Promise<any[]>{
