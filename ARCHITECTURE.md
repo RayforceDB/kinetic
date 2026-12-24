@@ -734,7 +734,24 @@ People are peers in the rooms: they post, answer and approve in place.
 - **Data.** One bus connection. The first paint is `snapshot` (its `board`
   part: who, counts, live rooms, what waits; no task cards); everything after
   is events (`task.*`, `room.message`, `hub.capacity`). After a reconnect it
-  subscribes `since` the last event it saw. Each view asks for what it shows:
+  subscribes `since` the last event it saw. Whether a question that is the
+  lead's first, was passed on or is about a hold waits on the viewer now is
+  the hub's to say, not the board's: it asks `needs.list` and `rooms.list`
+  when such a question comes, at its `lead_until`, after a reconnect and every
+  five minutes, once for all that happens within a second. On `project.items`
+  (an item may have closed) it asks `needs.list` alone, and `rooms.list` only
+  if that list changed; the same for the hub's note in a room where a question
+  waits (its hold was released, perhaps). A room of which the hub has newer
+  messages than the board is taken whole; one the board has newer messages of,
+  or that was read there since, stays, and is asked for again. How far a room
+  is read is the hub's word (`room.seen`) or a reading on the board, never
+  taken from the viewer's own messages. An open room is read only as far as its
+  thread lacks nothing (`followRoom`): a maintainer's board may not have been
+  sent a message, and nothing in the next one says so, so in an item's or a
+  task's room it asks `room.read` for what came since, while somebody looks, at
+  most once a second and a few times after a failure, before it says
+  `room.seen`. An operator's board, and a public room, are sent everything and
+  ask nothing. Each view asks for what it shows:
   `work.list` (its task cards, kept current by events), `rooms.list`,
   `room.read`, `task.get`, `messages.by`, and the public REST API for totals.
 - **Rooms by column.** Every `room.message` event also writes a row of the
