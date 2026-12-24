@@ -5,6 +5,20 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+- **A review at work hears of a retired role's findings (#296).** When `review`
+  was given while one was running, the hub stored the carried findings and the
+  request for a `DISPOSITION`, but never sent them: the review finished without
+  knowing and still counted as asked. Now both go to the agent once saved, once
+  per source task, from `item_give` and the board. Repeating an `item_give`,
+  also with `instructions` or `context`, says nothing more to the agent, and no
+  longer takes from a writer the section of its conflict round; a changed one
+  does not send the findings again. Instructions with no room for the request no
+  longer fail the give, or keep a rule's review from opening: the related work
+  asks instead, after the lead's own note on a source task. A note too long
+  names the source tasks it leaves out, each with the `room_read` that returns
+  its report, or `@lead` when the review may not read it (a draft and its pull
+  request have separate rooms). A task with no room for either refuses the give,
+  saying what to shorten. See HUB.md, *Pull request status*.
 - **A newer mention stays unread when an earlier reading reaches the hub late
   (#290).** You read a message, left the room, and another came before the hub
   had heard of the reading: every open board then dropped the new one from its

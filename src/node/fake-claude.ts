@@ -44,17 +44,27 @@ if(mode==='handoff'){
  toolResult('toolu_4','handed off to agent:t9');
  await new Promise(()=>{setInterval(()=>{},1000)}); // the node stops it
 }
-if(mode==='inbox'){
+// listen: as inbox, but runs the hook after every step until the file FAKE_GO/end is there, and says all it heard.
+if(mode==='inbox'||mode==='listen'){
  const argv=process.argv.slice(2),i=argv.indexOf('--settings');
  const command=JSON.parse(argv[i+1]!).hooks.PostToolUse[0].hooks[0].command as string;
- let heard='';
- for(let n=0;n<400&&!heard;n++){
-  const r=Bun.spawnSync(['sh','-c',command],{stdin:new Blob([JSON.stringify({hook_event_name:'PostToolUse',tool_name:'Write'})])});
-  heard=r.stdout.toString().trim();
-  if(!heard)await Bun.sleep(25);
+ const step=()=>Bun.spawnSync(['sh','-c',command],{stdin:new Blob([JSON.stringify({hook_event_name:'PostToolUse',tool_name:'Write'})])}).stdout.toString().trim();
+ const said=(heard:string)=>heard?JSON.parse(heard).hookSpecificOutput.additionalContext as string:'';
+ let heard='',context='';
+ // A hook may show what waits over several runs: at the end, until one shows nothing.
+ if(mode==='listen')for(;;){
+  const end=existsSync(join(process.env.FAKE_GO!,'end')),more=said(step());
+  context+=more;
+  if(end&&!more)break;
+  if(!end)await Bun.sleep(25);
+ }else{
+  for(let n=0;n<400&&!heard;n++){
+   heard=step();
+   if(!heard)await Bun.sleep(25);
+  }
+  if(log)writeFileSync(join(log,`hook-${Date.now()}.out`),heard);
+  context=said(heard);
  }
- if(log)writeFileSync(join(log,`hook-${Date.now()}.out`),heard);
- const context=heard?JSON.parse(heard).hookSpecificOutput.additionalContext:'';
  assistant([{type:'tool_use',id:'toolu_5',name:'Read',input:{file_path:'README.md'}}]);
  toolResult('toolu_5','# demo');
  assistant([{type:'text',text:`Heard: ${context}`}],usage(5,40));

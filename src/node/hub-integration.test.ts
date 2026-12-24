@@ -1,5 +1,5 @@
 import {test,expect} from 'bun:test';
-import {existsSync,mkdtempSync,mkdirSync,readdirSync,readFileSync,rmSync} from 'node:fs';
+import {existsSync,mkdtempSync,mkdirSync,readdirSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {startNode} from './node';
@@ -13,16 +13,16 @@ const helper=join(import.meta.dir,'..','hub','testing.ts');
 const maybe=existsSync(helper)?test:test.skip;
 
 // github: the hub acts as an App with issue 3 of octo/demo, whose main is the fixture's, so work can be given (item_give).
-async function setup(mode:string,o:{now?:()=>Date,env?:Record<string,string>,github?:boolean}={}){
+async function setup(mode:string,o:{now?:()=>Date,env?:Record<string,string>,github?:boolean,operators?:string[]}={}){
  const {startHub,fakeGitHub}=await import(helper);
  const root=mkdtempSync(join(tmpdir(),'kinetic-int-'));
- const {gitBase}=fixtureRepo(root);
+ const {gitBase,head}=fixtureRepo(root);
  const fake=o.github?fakeGitHub():undefined;
  if(fake){
   fake.addRepo(9,{id:100,full_name:'octo/demo',head:Bun.spawnSync(['git','rev-parse','main'],{cwd:join(gitBase,'octo','demo')}).stdout.toString().trim()});
   fake.items.get('octo/demo').push({number:3,title:'Fix the readme',labels:[],user:{id:1,login:'maintainer'}});
  }
- const h=await startHub(fake?{fake}:{});
+ const h=await startHub({...fake?{fake}:{},...o.operators?{operators:o.operators}:{}});
  if(fake)await h.hub.start();
  const n=h.pairNode({login:'contributor',id:77});
  const dir=join(root,'state');mkdirSync(dir);
@@ -33,7 +33,7 @@ async function setup(mode:string,o:{now?:()=>Date,env?:Record<string,string>,git
  const events=(type:string):any[]=>h.db.find('event',{type},{order:'seq',cols:['subject','data']}).map((e:any)=>({subject:e.subject,...JSON.parse(e.data)}));
  const until=async(f:()=>boolean,ms=15000)=>{const end=Date.now()+ms;while(!f()){if(Date.now()>end)throw Error('timed out');await Bun.sleep(25)}};
  const open=()=>String(h.hub.coord.open({repo:'octo/demo',kind:'issue',number:3,ref:'main',role:'fix',title:'Fix the readme',authorId:1}).id);
- return {h,db,node,root,pin:n.pin,events,until,open,async close(){await node.stop(3000);db.close();await h.stop();rmSync(root,{recursive:true,force:true})}};
+ return {h,fake,head,db,node,root,pin:n.pin,events,until,open,async close(){await node.stop(3000);db.close();await h.stop();rmSync(root,{recursive:true,force:true})}};
 }
 
 maybe('a hub assigns a task to the node, which runs it and reports it done with its patch and usage',async()=>{
@@ -142,6 +142,117 @@ maybe('a note at the limit reaches the working agent\'s inbox, one byte more is 
   expect(prompts()[1]).toContain(whole);
  }finally{await t.close()}
 },60000);
+
+// Issue #296: a review at work was given a retired role's findings on the hub only; the agent never heard of them.
+// The fake agent reports what its hook showed it.
+async function reviewing(o:{sources?:number,report?:string,instructions?:string}={}){
+ const env:Record<string,string>={};
+ const t=await setup('listen',{env,github:true,operators:['boss']});
+ env.FAKE_LOG=env.FAKE_GO=t.root;
+ t.fake.items.get('octo/demo').push({number:7,title:'Add a feature',labels:[],user:{id:1,login:'maintainer'},pr:{head:t.head,headRef:'feature'}});
+ await t.until(()=>t.node.bus.online());
+ const op=t.h.token('chief'),board=await t.h.board(t.h.signIn('boss',602));
+ const lead=(a:Record<string,unknown>={})=>t.h.tool(op,'item_give',{repo:'octo/demo',number:7,role:'review',...a});
+ const id=(await lead({...o.instructions?{instructions:o.instructions}:{}})).task as string;
+ await t.until(()=>t.node.snapshot().running.some(r=>r.task===id&&r.phase==='running'));
+ // Roles that asked for changes at an older head, gone since.
+ const sources=Array.from({length:o.sources??1},(_,i)=>String(t.h.db.insert('task',{repo:'octo/demo',kind:'pr',number:7,ref:'c'.repeat(40),base:'main',role:`audit-${i}`,title:'Add a feature',state:'done',
+  output:`${o.report??'The key ignores the locale.'}\nVERDICT: changes`,verdict:'changes',created_at:1,ended_at:2+i}).id));
+ const task=()=>t.h.db.get('task',{id:Number(id)}) as Record<string,any>;
+ const notes=()=>t.h.db.find('event',{type:'room.message'},{order:'seq',cols:['seq','data']}).map((e:any)=>({seq:e.seq as number,...JSON.parse(e.data)})).filter((m:any)=>m.task===Number(id)&&/^(Related work|Added to|Instructions for|The instructions)/.test(m.text));
+ const arrived=()=>t.events('room.delivered').filter(e=>e.state==='delivered').map(e=>e.seq);
+ const end=async()=>{writeFileSync(join(t.root,'end'),'');await t.until(()=>t.events('task.done').some(e=>e.subject===id));return task().output as string};
+ const prompts=()=>readdirSync(t.root).filter(f=>f.startsWith('call-')).sort().map(f=>JSON.parse(readFileSync(join(t.root,f),'utf8')).prompt as string);
+ return {...t,op,lead,id,sources,task,notes,arrived,end,prompts,give:()=>board.request('project.give',{repo:'octo/demo',number:7,role:'review'})};
+}
+const ask=(task:string)=>`DISPOSITION: ${task} addressed|obsolete|outstanding`;
+const times=(text:string,part:string)=>text.split(part).length-1;
+
+for(const via of ['item_give','project.give'] as const)
+ maybe(`a retired role's findings reach the review already at work, once, through ${via}; the attempt that takes over has them in its assignment`,async()=>{
+  const t=await reviewing();
+  try{
+   const give=()=>via==='item_give'?t.lead():t.give(),source=t.sources[0]!;
+   expect(String((await give()).task)).toBe(t.id);
+   await t.until(()=>t.arrived().length===2);
+   const [context,request]=t.notes();
+   expect(t.arrived()).toEqual([context!.seq,request!.seq]);
+   // Again, and several at once: nothing more is said.
+   await give();await Promise.all([t.lead(),t.give(),give()]);
+   expect(t.notes()).toHaveLength(2);
+   // The node goes on pause: the next attempt has both with its task.
+   pause(t.db);t.node.refresh();
+   await t.until(()=>t.events('task.released').some(e=>e.subject===t.id));
+   resume(t.db);t.node.refresh();
+   await t.until(()=>t.prompts().length===2&&t.node.snapshot().running.some(r=>r.task===t.id&&r.phase==='running'));
+   expect(t.prompts()[0]).not.toContain('DISPOSITION');
+   expect(t.prompts()[1]).toContain(`### task ${source}: `);
+   expect(t.prompts()[1]).toContain('> The key ignores the locale.');
+   expect(t.prompts()[1]).toContain(`${ask(source)} — why`);
+   await give();
+   expect(t.notes()).toHaveLength(2);
+   expect(await t.end()).not.toContain('DISPOSITION');
+  }finally{await t.close()}
+ },30000);
+
+maybe('the review at work says what it was shown of the findings: the evidence, then the request',async()=>{
+ const t=await reviewing();
+ try{
+  await t.lead();
+  await t.until(()=>t.arrived().length===2);
+  const said=await t.end(),source=t.sources[0]!;
+  expect(said).toContain(`### task ${source}: Add a feature`);
+  expect(said).toContain('> The key ignores the locale.');
+  expect(said).toContain('## Findings of a role that no longer exists');
+  expect(times(said,`${ask(source)} — why`)).toBe(1);
+  expect(times(said,'[Kinetic room message')).toBe(2);
+  await t.until(()=>t.events('room.delivered').filter(e=>e.state==='read').length===2);
+ }finally{await t.close()}
+},30000);
+
+maybe('a give with instructions and context, again and at once, then changed: the agent is shown each thing once',async()=>{
+ const t=await reviewing();
+ try{
+  const post=async(text:string)=>(await t.h.tool(t.op,'room_post',{room:'#lobby',text})).seq as number;
+  const args={instructions:'Look at the lexer.',context:[{message:await post('Decision one.')}]};
+  await Promise.all([t.lead(args),t.lead(args),t.lead(args)]);
+  await t.lead(args);await t.lead(args);
+  await t.until(()=>t.arrived().length===4);
+  const next={instructions:'Look at the parser.',context:[{message:await post('Decision two.')}]};
+  await t.lead(next);await Promise.all([t.lead(next),t.lead(next)]);
+  await t.until(()=>t.arrived().length===6);
+  const said=await t.end(),source=t.sources[0]!;
+  expect(t.notes()).toHaveLength(6);
+  expect(times(said,'[Kinetic room message')).toBe(6);
+  for(const once of [`### task ${source}: `,'> The key ignores the locale.','> Decision one.','> Decision two.','Instructions for this task:\n\nLook at the lexer.'])expect(times(said,once)).toBe(1);
+  // The request as added, then as part of the instructions that replaced those.
+  expect(times(said,`${ask(source)} — why`)).toBe(2);
+  expect(said).toContain('They are now:\n\nLook at the parser.\n\n## Findings of a role that no longer exists');
+ }finally{await t.close()}
+},30000);
+
+maybe('ten findings with no room for them in the review\'s instructions: what the agent is shown asks for each, and names those left out',async()=>{
+ const t=await reviewing({sources:10,report:'The bound is off by one. '.repeat(100),instructions:'x'.repeat(16_000)});
+ try{
+  await t.lead();await t.give();
+  await t.until(()=>t.arrived().length===1);
+  expect(t.notes()).toHaveLength(1);
+  const note=t.notes()[0]!.text as string,said=await t.end();
+  // The node shows the first 8000 characters, and says how to read the rest (#294: that very message), which gives all of it.
+  const {seq}=t.notes()[0]!,pointer=/\[cut: read the whole message with room_read \{room: "#octo\/demo\/7"(?:, since: (\d+), limit: 1)?\}\]/.exec(said)!;
+  expect([undefined,String(seq-1)]).toContain(pointer[1]);
+  expect((await t.h.tool(t.op,'room_read',{room:'#octo/demo/7',since:seq-1,limit:1})).map((m:any)=>[m.seq,m.text])).toEqual([[seq,note]]);
+  const left=t.sources.filter(s=>!note.includes(`### task ${s}: `));
+  expect(left.length).toBeGreaterThan(0);
+  const named=/Left out of this note for lack of room: .*/.exec(said)![0];
+  for(const s of t.sources){
+   expect(said).toContain(`${ask(s)} — why`);
+   expect(named.includes(`task ${s} (`)).toBe(left.includes(s));
+  }
+  // Said nothing of them, it does not count as asked: they still want a review.
+  expect((await t.h.hub.prs.get('octo/demo',7,true)).carried.map((c:any)=>[c.task,c.asked])).toEqual(t.sources.map(s=>[s,undefined]));
+ }finally{await t.close()}
+},30000);
 
 // Issue #46: a second usage limit, after the first block ended, used to leave the agent ready, so the
 // hub handed the task straight back to the same node, attempt after attempt.
