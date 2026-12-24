@@ -610,7 +610,7 @@ run('a pull request of the App\'s whose description lost Kinetic\'s line is stil
 // What people opened from the branch by hand and closed says nothing of the hub's request while the branch is there.
 each('a person\'s pull request closed again and the branch deleted leave nothing to wait for: revision 3 opens its own',async w=>{
  const i=theirs(w,{base:'release'});
- i.state='closed';
+ i.state='closed';i.pr!.updatedAt='2026-12-02T00:00:00Z';
  expect((await w.h.webhook('pull_request',w.gh.payload('closed',w.repo,77))).ok).toBe(true);
  const n=w.log.length;
  await w.begin();
@@ -803,7 +803,7 @@ for(const gone of [false,true])for(const via of ['draft_publish','task_republish
  untouched(w,n,w.t1);
  await w.publish();
  expect(w.posts()).toBe(1);
- expect(w.draft()).toMatchObject({state:'published',pull_url:w.opened[0]!,published_rev:1});
+ expect(w.draft()).toMatchObject({state:'closed',pull_url:w.opened[0]!,published_rev:1});
 },{second:null});
 
 for(const [what,known] of [['the commit',true],['the timeline of the issue',false]] as const)run(`revision 1's pull request merged with no word to the hub: an empty list is refused for what ${what} says`,async w=>{

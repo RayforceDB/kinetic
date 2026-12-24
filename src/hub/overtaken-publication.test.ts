@@ -39,7 +39,7 @@ async function world(o:Options={}){
   const r=await gh.fetch(input,init),p=gh.pulls.at(-1);
   if(init.method==='POST'&&new URL(input).pathname===pulls&&p&&!opened.includes(p.html_url)){
    opened.push(p.html_url);
-   items.push({number:p.number,title:p.title,body:p.body,labels:[],user:bot,pr:{head:gh.refs.get(`${repo} ${p.head}`)!,headRef:p.head,base,mergeableState:'clean'}});
+   items.push({number:p.number,title:p.title,body:p.body,labels:[],user:bot,pr:{head:gh.refs.get(`${repo} ${p.head}`)!,headRef:p.head,base,mergeableState:'clean',updatedAt:'2026-12-01T00:00:00Z'}});
   }
   return r;
  };
@@ -370,11 +370,11 @@ run(`on ${repo}, a pull request accepted with its answer lost, then ${how} and i
  i.state='closed';if(how==='merged')i.pr!.merged=true;
  const {head}=deleted(w),n=w.log.length;
  if(via==='start'){await w.restart();expect(published(w)).toEqual([{revision:1,kind:'pull_request'}])}
- expect((await w.publish()).e).toContain(`${w.opened[0]} is ${how}`);
+ expect((await w.publish()).e).toContain(`is closed (${how==='merged'?how:'pull request closed'}): its pull request is ${w.opened[0]}`);
  expect(w.writes(n)).toEqual([]);
  expect(w.log.filter(c=>c===w.post)).toHaveLength(1);
  expect(published(w)).toEqual([{revision:1,kind:'pull_request'}]);
- expect(w.draft()).toMatchObject({state:'published',pull_task:w.t1,published_rev:1,pull_url:w.opened[0]!,pushed_sha:head});
+ expect(w.draft()).toMatchObject({state:'closed',pull_task:w.t1,published_rev:1,pull_url:w.opened[0]!,pushed_sha:head});
 },{repo});
 
 run('a pull request whose head was replaced by another commit on the same base is not taken over',async w=>{
@@ -654,9 +654,9 @@ run('a pull request closed before the hub knew of it is recorded, takes no revis
  await sent(w,'lost');
  w.items.find(i=>i.pr?.headRef===`kinetic/task-${w.t1}`)!.state='closed';
  const n=w.log.length;
- expect((await w.publish()).e).toContain(`${w.opened[0]} is closed`);
+ expect((await w.publish()).e).toContain(`is closed (pull request closed): its pull request is ${w.opened[0]}`);
  expect(w.writes(n)).toEqual([]);
- expect(w.draft()).toMatchObject({state:'published',published_rev:1,pull_url:w.opened[0]!});
+ expect(w.draft()).toMatchObject({state:'closed',published_rev:1,pull_url:w.opened[0]!});
 });
 
 run('a pull request someone pushed on is not taken over, and no other opens',async w=>{

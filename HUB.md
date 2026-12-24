@@ -2378,7 +2378,7 @@ anyone else. Long texts are cut to an excerpt of 1000 characters
 | `item.commented` | `OWNER/REPO#N` | the item, `action`, `by`, `comment {id, author, excerpt, truncated, length, url, kinetic}`; `kinetic` is true for the App's own comments |
 | `item.reviewed` | `OWNER/REPO#N` | the item, `action`, `by`, `review {id, author, state, excerpt, truncated, length, url}`; `state` is `approved`, `changes_requested`, `commented` or `dismissed` |
 | `item.checks` | `OWNER/REPO#N` | the item, `action: completed`, `check {name, conclusion, sha, url?, source}` (`source`: `check_suite` or `status`), `checks` (`success` or `failure` over every check finished at that head), `failing [names]` |
-| `result.merged` / `result.closed` | task id | `{task, repo, number, url, role, item, item_kind, by, base?, default_branch?}`: Kinetic's pull request `number` for the task, opened for `item`, was merged (into `base`; the repository's default branch is `default_branch`), or closed without merging. A merge is told once per task. `found: true` (`by` null, `github_merged_at?` what GitHub says, for people only): the hub found it merged when it recovered a closed draft's lost publication, at some time after the merge |
+| `result.merged` / `result.closed` | task id | `{task, repo, number, url, role, item, item_kind, by, base?, default_branch?}`: Kinetic's pull request `number` for the task, opened for `item`, was merged (into `base`; the repository's default branch is `default_branch`), or closed without merging. A merge is told once per task. `found: true` (`by` null, `github_merged_at?` what GitHub says, for people only): the hub found it so when it recovered a lost publication, at some time after it was merged or closed (#283, #284) |
 | `result.reviewed` | task id | the same, and `review {...}` as above |
 | `result.checks` | task id | the same, and `check`, `checks`, `failing` as above |
 
@@ -2397,7 +2397,9 @@ merge is then told as any other (`item.closed`, with the item as the later
 webhook set it, and `result.merged`), and its live tasks and draft end. A merge
 is told once: the same webhook sent again writes nothing. So does an `opened`
 sent again after a newer comment. A task's merged pull request stays merged: a
-`closed` without a merge that comes late does not make it closed unmerged. A late `opened` changes nothing here, but the
+`closed` without a merge that comes late does not make it closed unmerged. Nor is
+a merge or a closing told again that the recovery of a lost publication told
+first (`found: true`). A late `opened` changes nothing here, but the
 rules on the opening may still open their work (see [Rules](#rules)).
 
 A pull request's title, labels and draft move forward the same way: the hub
@@ -3857,19 +3859,13 @@ last: what became of a newer revision says nothing of what an older one sent.
   In every other case, or while GitHub does not say who the App is, the new draft
   stays refused. Only a lone pull request with the line, its branch gone, is taken
   without asking who the App is.
-- *Found already merged* (#283): recorded merged, with one `result.merged` for its
-  task (`found: true`). It blocks the new draft until an operator waives it
-  (`draft_waive`, *Fixed elsewhere*). A merge a webhook told stays one, also when
-  GitHub's list still shows the pull request open or closed without a date. With
-  no webhook, the list has to say `closed` with a valid `merged_at` (31 February
-  is none).
-- *Found, but the list contradicts itself* (#283): *not known*, as below, and
-  nothing is recorded. That is an entry whose `html_url` is not that of its own
-  `number` in this repository, in any state and whatever a webhook told; and,
-  for a merge no webhook told, one that has neither a merge as above nor `open` or
-  `closed` with `merged_at: null` (a `merged_at` that is absent or another value
-  does not say it is not merged). Delete nothing: once GitHub lists it plainly,
-  the next `draft_publish` or start records it.
+- *Found already merged* (#283): recorded merged. It blocks the new draft until an
+  operator waives it (`draft_waive`, *Fixed elsewhere*). Closed unmerged, it is
+  recorded closed and blocks nothing. What tells the two is under *What became of
+  it*, below.
+- *Found, but what became of it is not known* (#283): as *not known*, below, and
+  nothing is recorded. Delete nothing: once GitHub lists it plainly, the next
+  `draft_publish` or start records it.
 - *None, and none can come*: no request was sent, GitHub refused each (a 4xx, as
   below), or the branch is gone and GitHub has no pull request of it nor of its
   commit. The new draft goes on at once. A commit not known is another case, with
@@ -3882,7 +3878,38 @@ last: what became of a newer revision says nothing of what an older one sent.
   and what to do (*Left to a person*, below). A pull request GitHub opens later is
   recorded by the next `draft_publish` or start.
 
-This is checked when `draft_publish` (or the hub) starts, and again by any try,
+*What became of it (#283, #284).* A lost pull request, of a closed draft or of an
+open one, whoever recovers it (a timer, a start, `draft_publish` of the same or a
+newer revision), is recorded with its outcome in the same write: `merged_at` or
+`closed_at` on its task and one `result.merged` or `result.closed` (`found:
+true`). If its draft is still open, that write also closes it, as the webhook
+would have (`draft.closed`, `why` `merged` or `pull request closed`): that draft
+only, and once, whether the webhook comes before, during or after the recovery,
+again, or never. An approved newer revision of it is not published: the next
+writer on the issue, if that is still open, starts a new draft. Nothing is waived
+by itself.
+
+- A merge the hub was told of, for that repository and number, holds, also when
+  GitHub's list, which may lag, says open or closed.
+- Else the list has to say it plainly: `closed` with a valid `merged_at` (31
+  February is none) is merged, and `closed` or `open` with `merged_at: null` is
+  that. A `merged_at` that is absent, empty or `false` does not say it is not
+  merged.
+- Where the list and what the hub was told disagree (one says open, the other
+  closed unmerged), the one GitHub's `updated_at` says is later holds. That
+  orders these two observations only, never a merge and a reopening of the issue.
+- Where what the hub was told disagrees with itself (two webhooks of one second,
+  or one and a comment, say open and closed), which came last says nothing. Only a
+  list of a later `updated_at` holds then, also for a merge.
+- Anything else is not known: a list that does not say it plainly, that is of the
+  same second as what it contradicts or has no `updated_at`, or whose `html_url`
+  is not that of its own `number` in this repository. Then nothing is recorded,
+  waived, opened or closed, and the draft waits.
+
+A pull request whose head or base is in another repository, such as a fork's
+branch of the same name, is not Kinetic's: it is refused, naming it.
+
+What an earlier draft had sent is checked when `draft_publish` (or the hub) starts, and again by any try,
 a start's too, right before the first write of a new draft's publication. The hub
 never deletes, moves or recreates a closed draft's branch.
 
@@ -3942,7 +3969,9 @@ the branch is deleted since:
 
 - *Found*: it is recorded as published at its own revision (`draft.published`),
   and the newer revision goes on it as a commit, with every check of a later
-  revision (one closed or merged meanwhile takes none, and no other opens). If
+  revision. One closed or merged meanwhile takes none, and no other opens: the
+  draft closes with it, and the newer revision is refused as `closed (merged)` or
+  `closed (pull request closed)` (*What became of it*, above). If
   it recorded `supersedes`, those pull requests are closed, once, but for the
   ones it does not cover (below). `supersedes` that only the newer revision
   names closes nothing: it is refused with the pull request named, and
@@ -4004,7 +4033,15 @@ earlier one's request.
   is the answer to its own `draft_publish`. No time that passes settles it.
 - *Two pull requests, of two revisions*: the refusal and one note to the lead name
   both. The hub picks none, closes none and writes nothing, until all but one are
-  closed unmerged (*Left to a person*, below).
+  closed unmerged (*Left to a person*, below). One the hub was told is merged is
+  not, whatever GitHub's list says, nor is one whose outcome is not known (#284):
+  the other is not taken, and no revision goes on it. This is read again right
+  before one is recorded, as a webhook may come meanwhile. One let go as closed
+  unmerged is kept as evidence (`draft.pull_seen`) before the other is taken. If
+  the hub is told later that it was merged, nothing more is written to the other,
+  however long ago that was published: no revision, `draft_credit` or
+  `draft_breaking` commit, and none of what it was to replace closes. It is asked
+  right before each write. The refusal names both, and the lead is told once.
 - *None, and none can come of any*: the latest revision opens its own, at once.
 
 A pull request, or a branch an earlier try left, is taken for a draft's only by
@@ -4046,9 +4083,13 @@ written to them:
 - one whose head at the start is not recorded, as an older hub started the
   publication. What this hub read when it tried that one again is no
   substitute: it may have moved before;
-- all of them, when the consolidation's own pull request is closed unmerged, or
-  is not known to be at the commit Kinetic proposed, or when its draft was closed
-  before that was recorded (#261).
+- all of them, when the consolidation's own pull request is closed unmerged, as
+  recorded (also when GitHub's list still says open) or as a webhook says while
+  these are read, or when webhooks of one second do not tell whether it is, or
+  when it is not known to be at the commit Kinetic proposed. Nor when another
+  revision's was merged beside it, or its draft was closed before that was
+  recorded (#261). Found merged, which closes the draft in that same write, it
+  replaces them.
 
 The consolidation is recorded all the same, so no second one opens, and the lead
 is told once which stay open and why. The hub does not close them later: close
@@ -4077,8 +4118,9 @@ A draft's `task.republish` has `tracked: true` too, and the
 `task.publish_skipped` of an earlier revision known to have no pull request
 `settled: true` (or `task.proposal_refused` with it, when the draft's task was
 another by then). `draft.pull_seen {repo, number, draft, revision, task, url,
-head, state}` keeps a pull request found while the draft is refused, once as it
-is: evidence, not a publication. `task.proposal_unread {attempt, revision, error}`
+head, state}` keeps a pull request found while the draft is refused, or let go
+beside the one taken, once as it is (`state` null: not known): evidence, not a
+publication. `task.proposal_unread {attempt, revision, error}`
 is the first look for an open draft's request that failed, and with `answered:
 true` the next that GitHub answered.
 No table changes. An older hub ignores these events, and does not write them.
@@ -4168,9 +4210,11 @@ reviewed credits: put that pull request's branch back, then `draft_publish`.
 
   A pull request that opened just before step 3 is closed by GitHub with its
   branch. What follows depends on the draft it is of:
-  - *A newer revision of the same, open draft waited*: the hub records it and
-    opens no other. Push `kept/task-ID` back to `kinetic/task-ID`, reopen the pull
-    request, then `draft_publish`.
+  - *A newer revision of the same, open draft waited*: push `kept/task-ID` back to
+    `kinetic/task-ID` and reopen the pull request, then `draft_publish`: the newer
+    revision goes on it. If the hub looks before that, it records the pull request
+    closed, and the draft closes with it (#284): give a writer, which begins a new
+    draft.
   - *A new draft waited for a closed one*: the hub records it on the closed draft,
     and the same `draft_publish` opens the new draft's own. Leave the old one
     closed and do not push its branch back: reopened, it would be a second open
@@ -4211,12 +4255,18 @@ reviewed credits: put that pull request's branch back, then `draft_publish`.
   records the one left at its own revision and the latest revision goes on it. The
   hub closes neither by itself. If one is merged, close the other: the merged one
   is recorded and takes no revision.
-- A pull request found closed or merged. It is recorded and takes no revision:
-  reopen it if it was closed. If it was merged, a person decides whether the issue
-  still needs work. Do not reopen a closed draft's once a new draft has its own.
-- The same of a draft that is published already: the hub does not look for a second
-  one then. Close the one that is not the draft's (`draft_status` names its own),
-  once nothing on it is wanted.
+- A pull request found closed or merged. It is recorded, its draft closes, and no
+  revision goes on it, also if it is reopened. If the issue still needs work, give
+  a writer: that begins a new draft. A merged one that fixes the issue blocks that
+  draft until the issue is closed and reopened and an operator waives it. Do not
+  reopen a closed draft's once a new draft has its own.
+- Two pull requests of a draft that is published already: the hub does not look for
+  a second one then. Close the one that is not the draft's (`draft_status` names its
+  own), once nothing on it is wanted. If that one was merged, close the draft's
+  own instead: that ends the draft. When the hub had found the merged one before
+  and let it go as closed unmerged, it refuses to publish more until then (#284).
+  If the issue still needs work, give a writer: that begins a new draft, which the
+  merged one blocks as above.
 - Someone else's pull request from `kinetic/task-ID` of an open draft, which the
   refusal names as not opened by Kinetic's App. Do not merge it or push on it for
   Kinetic. The hub's own request may still open one: then that one is taken and
@@ -4515,7 +4565,9 @@ pull request when the work is ready, and later only ready revisions of it.
   pull request fires no pull request rules, and `pr_status` wants no roles of
   it (they ran on the draft).
   The pull request merged or closed, or the issue closed, closes the draft
-  (`draft.closed`); a later writer starts a new one.
+  (`draft.closed`); a later writer starts a new one. So does a pull request found
+  merged or closed when its lost publication is recovered (#284): the
+  `draft_publish` that found it answers with `pull_state` (`merged` or `closed`).
 - **Credit on a draft.** A draft's patch is cumulative, so its pull request
   credits every writer of the revisions it publishes, not only the one that
   wrote the current revision: the "Proposed by" line and the
@@ -4570,7 +4622,7 @@ pull request when the work is ready, and later only ready revisions of it.
   `draft.granted`, `draft.publishing`, `draft.settled` (what an earlier
   revision's first publication had sent is known: `{task, revision}`, the
   latest revision), `draft.pull_seen` (a pull request found while another
-  revision's is not known), `draft.published` and `draft.closed` (private, subject
+  revision's is not known, or let go beside it), `draft.published` and `draft.closed` (private, subject
   `OWNER/REPO#N`) go to the bus topic `items`, which lead tokens and operators
   may subscribe to. `draft.ready {repo, number, draft,
   revision, verdicts, pull_url?}` comes once per revision, the moment nothing

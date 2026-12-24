@@ -5,6 +5,23 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+- **A lost pull request found merged or closed is recorded so, for an open draft
+  too (#284).** When the reply to the request that opened a draft's pull request
+  was lost, and it was merged or closed before the hub found it, the hub recorded
+  it as open: an operator could not waive the merged one after the issue was closed
+  and reopened, a dead one blocked the issue, and a consolidation closed unmerged
+  could close the pull requests it was to replace. Now the retry timer, a start and
+  `draft_publish`, of the same revision or a newer one, record the outcome with the
+  pull request and close its draft in one write, as the webhook does, whenever that
+  webhook comes. The next writer on an open issue starts a new draft; a newer
+  revision of the old one is refused as `closed (merged)`, where it said the pull
+  request `is merged`. A merge the hub was told of holds against GitHub's list,
+  also when another revision has a pull request: neither is taken before a person
+  decides, and once one was taken, a merge told later of the other stops every
+  further write to it. When it is not known what became of one, as when two
+  webhooks of one second disagree, nothing is recorded, opened, closed or waived. One whose head or base is in another repository is refused.
+  Pull requests an earlier version recorded wrongly are not corrected. See HUB.md,
+  *What became of it*.
 - **A scope that changes after the pull request opened stops its merge (#310).**
   A draft opened as a fix and then given `partial` still said `Fixes #N` and
   closed unfinished work; the reverse left a finished issue open. Now `pr_status`
