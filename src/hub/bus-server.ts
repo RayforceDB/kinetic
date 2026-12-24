@@ -299,13 +299,18 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   const item=itemOf(room);
   return Promise.all([...[...tasks].slice(0,16).map(id=>access.prepareTask(who(p),id)),...item?[access.prepare(who(p),[item.repo])]:[]]).then(()=>{});
  }
- // A person's read cursor of a room moves forward only; their other boards hear it.
+ // A person's read cursor of a room moves forward only; their boards hear it, and what the room still has for them after it:
+ // messages may have come since the board said this. Without that word where the hub may not or cannot say it (board.ts, unread).
  function seen(p:Peer,room:string,seq:number){
   const head=store.head();
   const at=Math.min(seq,head);
   db.upsert('room_read',{account:p.account!,room,seq:at,at:store.now()},(old,row)=>({seq:Math.max(old.seq,row.seq),at:row.at}));
   const now=db.get<{seq:number}>('room_read',{account:p.account!,room},{cols:['seq']})!.seq;
-  for(const ws of sockets)if(ws.data.kind==='person'&&ws.data.account===p.account&&ws.data.topics)send(ws,notify('room.seen',{room,seq:now}));
+  const boards=[...sockets].filter(ws=>ws.data.kind==='person'&&ws.data.account===p.account&&ws.data.topics);
+  if(boards.length){
+   const m=notify('room.seen',{room,seq:now,...options.board?.unread(who(p),room,now)});
+   for(const ws of boards)send(ws,m);
+  }
   return now;
  }
 

@@ -691,6 +691,85 @@ test('live messages in an open room are read again at most once a second, and no
  }
 });
 
+const seenTo=(name:string,seq:number,left:{last?:number,unread?:number,new?:boolean}={})=>send('room.seen',{room:name,seq,...left});
+const newsOf=(name:string)=>{const {seen,unread,new:fresh}=hub.currentState().rooms.get(name)!;return {seen,unread,new:fresh};};
+const mentioned=async(name:string,text='@alice look')=>{await say(name,{from:bob,mentions:['alice'],text});return seq;};
+
+test('a reading said late leaves what came after it, adds nothing and tells nothing (#290)',async()=>{
+ await live();
+ const name='#acme/app/50',[a,b,c,d]=[await mentioned(name),await mentioned(name),await mentioned(name),await mentioned(name)];
+ expect(of(name).unread).toBe(4);
+ shown.length=0;
+ for(let i=0;i<2;i++){await seenTo(name,a,{last:d,unread:3,new:true});expect(newsOf(name)).toEqual({seen:a,unread:3,new:true});}
+ // More than the board has is not taken from a reading; nor is one from before the board's own.
+ await seenTo(name,b,{last:d,unread:9,new:true});
+ expect(newsOf(name)).toEqual({seen:b,unread:3,new:true});
+ await seenTo(name,a,{last:d,unread:1,new:true});
+ expect(newsOf(name)).toEqual({seen:b,unread:3,new:true});
+ // What is left addresses nobody, then nothing is left.
+ await say(name,{from:bob,text:'plain'});
+ const e=seq;
+ await seenTo(name,d,{last:e,unread:0,new:true});
+ expect(newsOf(name)).toEqual({seen:d,unread:0,new:true});
+ await seenTo(name,e,{last:e,unread:0,new:false});
+ expect(newsOf(name)).toEqual({seen:e,unread:0,new:false});
+ await seenTo(name,c,{last:e,unread:2,new:true});
+ expect(newsOf(name)).toEqual({seen:e,unread:0,new:false});
+ await seenTo('#acme/app/404',a,{last:e,unread:2,new:true});
+ expect(hub.currentState().rooms.has('#acme/app/404')).toBe(false);
+ await pass(10_000);
+ expect(asked()).toEqual({needs:0,rooms:0});
+ expect(shown).toEqual([]);
+});
+
+test('a reading with no count, or one of a message the board was not sent, asks for the rooms once (#290)',async()=>{
+ await live();
+ const name='#acme/app/51',[a,b,c]=[await mentioned(name),await mentioned(name),await mentioned(name)];
+ shown.length=0;
+ // The hub may not say, or is an older one: nothing is dropped meanwhile.
+ for(const m of [a,a,b])await seenTo(name,m);
+ expect(newsOf(name)).toEqual({seen:b,unread:3,new:true});
+ hasRoom(name,1,{messages:3,last:c,seen:b});waits(name,a,b,c);
+ await pass(10_000);
+ expect(newsOf(name)).toEqual({seen:b,unread:1,new:true});
+ expect(asked()).toEqual({needs:1,rooms:1});
+ expect(shown).toEqual([]);
+ // All the board has is read: nothing to ask.
+ await seenTo(name,c);
+ expect(newsOf(name)).toEqual({seen:c,unread:0,new:false});
+ await pass(10_000);
+ expect(asked()).toEqual({needs:1,rooms:1});
+ // But the hub has one more, which this board was not sent.
+ calls.length=0;
+ const missed=++seq;
+ hasRoom(name,1,{messages:4,last:missed,seen:c,recent:[written(missed,name)]});waits(name,a,b,c,missed);
+ await seenTo(name,c,{last:missed,unread:1,new:true});
+ expect(newsOf(name)).toEqual({seen:c,unread:0,new:false});
+ await pass(10_000);
+ expect(newsOf(name)).toEqual({seen:c,unread:1,new:true});
+ expect(asked()).toEqual({needs:1,rooms:1});
+ expect(shown.map(x=>x.tag)).toEqual([`need-${missed}`]);
+ expect(saidRead()).toEqual([]);
+});
+
+test('a room left as another mention comes keeps it when the hub answers its reading (#290)',async()=>{
+ await live();
+ const name='#acme/app/52',a=await wrote(name,true,'@alice look'),view=await openRoom(name);
+ expect([saidRead(),of(name).unread]).toEqual([[a],0]);
+ await view.look(false);
+ const b=await wrote(name,true,'@alice and here');
+ await seenTo(name,a,{last:b,unread:1,new:true});
+ expect(newsOf(name)).toEqual({seen:a,unread:1,new:true});
+ await pass(10_000);
+ expect(saidRead()).toEqual([a]);
+ // Looked at: read, and the hub's late answers bring nothing back.
+ await view.look(true);await pass(1000);
+ expect([view.shows(),saidRead()]).toEqual([[a,b],[a,b]]);
+ for(const [m,unread] of [[a,1],[b,0]] as const)await seenTo(name,m,{last:b,unread,new:unread>0});
+ expect(newsOf(name)).toEqual({seen:b,unread:0,new:false});
+ view.stop();
+});
+
 test('a hold question leaves the list when the hold is released (#277)',async()=>{
  await live();
  const name='#acme/app/30',q=await holdAsked(name);

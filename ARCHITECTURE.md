@@ -684,7 +684,8 @@ events), so they are ordered, replayable and remembered.
 The bus carries the same thing for clients that are not agents:
 `room.post`, `room.read` (with `deliveries` and, for a signed-in person, `seen`),
 `room.route` (also whether the room has `settled`), `room.seen {room, seq}` (a
-person's read cursor, kept in the `room_read` table), `room.ask`, `needs.list`,
+person's read cursor, kept in the `room_read` table; their boards are sent
+`{room, seq, last, unread, new}`), `room.ask`, `needs.list`,
 `needs.dismiss`, and the `rooms` topic in `subscribe` (`room.message`,
 `room.created`, `room.settled`, `room.active`, `room.delivered`).
 
@@ -745,7 +746,14 @@ People are peers in the rooms: they post, answer and approve in place.
   messages than the board is taken whole; one the board has newer messages of,
   or that was read there since, stays, and is asked for again. How far a room
   is read is the hub's word (`room.seen`) or a reading on the board, never
-  taken from the viewer's own messages. An open room is read only as far as its
+  taken from the viewer's own messages. Messages may have come before the hub
+  heard of a reading, so `room.seen` says what the room still has after `seq`:
+  `unread` and `new` as the snapshot counts them (one query of that room), up to
+  its message `last`. The board takes the lower of that and its own count. The
+  hub leaves the three out in a room the person may not read, and where the count
+  hangs on GitHub's word that they maintain the project and that has run out;
+  then, or when `last` is a message the board does not have, the board keeps what
+  came after `seq` and asks for the rooms as above. An open room is read only as far as its
   thread lacks nothing (`followRoom`): a maintainer's board may not have been
   sent a message, and nothing in the next one says so, so in an item's or a
   task's room it asks `room.read` for what came since, while somebody looks, at

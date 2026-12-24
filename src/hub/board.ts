@@ -186,6 +186,27 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
   if(asked.length)for(const c of db.find<{seq:number,passes:number}>('message',{passes:oneOf(asked),kind:'question'},{cols:['seq','passes']}))out.set(c.seq,c.passes);
   return out;
  }
+ // Of a room's messages since the viewer read it (rows): how many address them (unread, at most 99) and whether others wrote any (fresh).
+ // The lead's first counts once its time is over, unless the lead passed it on (a later message passes it). off: see shelved.
+ type NewsRow={seq:number,room:string,kind:string,from_kind:string,from_login:string|null,lead_until:number|null,passes:number|null,options:number,about:string|null,mentions:string};
+ const newsCols=['seq','room','kind','from_kind','from_login','lead_until','passes','options','about','mentions'];
+ function news(who:Who,room:string,rows:NewsRow[],off:Set<number>){
+  const a=addressing(who,room),t=now(),me=a.login.toLowerCase();
+  const passed=new Map<number,number>();
+  for(const r of rows)if(r.passes!=null)passed.set(r.passes,Math.max(passed.get(r.passes)??0,r.seq));
+  const to=[me,a.operators,a.maintainers].filter(Boolean).map(x=>` ${String(x).toLowerCase()} `);
+  let unread=0,fresh=false;
+  // A person's own conversation with the lead: whatever comes there is for them.
+  const own=!!me&&room===`#lead/${me}`;
+  for(const r of rows){
+   if(r.from_kind==='person'&&(r.from_login??'').toLowerCase()===me)continue;
+   fresh=true;
+   if(own){if(unread<99)unread++;continue}
+   if(unread>=99||off.has(r.seq)||!leadOver(r.lead_until,t)||(r.lead_until!=null&&(passed.get(r.seq)??0)>r.seq))continue;
+   if((r.kind==='approval.request'&&a.decides)||((r.from_kind==='person'||r.kind==='question'||r.options===1)&&to.some(x=>r.mentions.includes(x))))unread++;
+  }
+  return {unread,fresh};
+ }
  // Rooms the viewer may read, newest activity first, with their last messages; settled ones (their
  // work is over) marked so, without them. A signed-in person also gets how far they read each room
  // (seen, a seq), how many messages since address them (unread, at most 99: a person's mention of their login
@@ -208,34 +229,13 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
     db.tx(()=>{for(const r of visible){const seq=r.last??0;db.insert('room_read',{account,room:r.room,seq,at:t},{or:'ignore'});cursors.set(r.room,seq)}});
    }
   }
-  const login=who.kind==='person'?who.login:'',me=login.toLowerCase();
-  // A room's messages since seen: how many address the viewer (unread, at most 99) and whether others wrote any (new).
-  // The lead's first counts once its time is over, unless the lead passed it on (a later message passes it).
   // One query over the message table's columns for every room with something new (messages.ts).
-  type Row={seq:number,room:string,kind:string,from_kind:string,from_login:string|null,lead_until:number|null,passes:number|null,options:number,about:string|null,mentions:string};
   const ahead=account!==null?visible.filter(r=>r.last&&r.last>(cursors.get(r.room)??0)):[];
-  const byRoom=new Map<string,Row[]>();
-  if(ahead.length)for(const m of db.find<Row>('message',{room:oneOf(ahead.map(r=>r.room)),seq:gt(Math.min(...ahead.map(r=>cursors.get(r.room)??0)))},
-   {cols:['seq','room','kind','from_kind','from_login','lead_until','passes','options','about','mentions']}))(byRoom.get(m.room)??byRoom.set(m.room,[]).get(m.room)!).push(m);
+  const byRoom=new Map<string,NewsRow[]>();
+  if(ahead.length)for(const m of db.find<NewsRow>('message',{room:oneOf(ahead.map(r=>r.room)),seq:gt(Math.min(...ahead.map(r=>cursors.get(r.room)??0)))},
+   {cols:newsCols}))(byRoom.get(m.room)??byRoom.set(m.room,[]).get(m.room)!).push(m);
   const off=shelved([...byRoom.values()].flat());
-  const since=(room:string,seen:number)=>{
-   const a=addressing(who,room),t=now();
-   const rows=(byRoom.get(room)??[]).filter(r=>r.seq>seen);
-   const passed=new Map<number,number>();
-   for(const r of rows)if(r.passes!=null)passed.set(r.passes,Math.max(passed.get(r.passes)??0,r.seq));
-   const to=[me,a.operators,a.maintainers].filter(Boolean).map(x=>` ${String(x).toLowerCase()} `);
-   let unread=0,fresh=false;
-   // A person's own conversation with the lead: whatever comes there is for them.
-   const own=!!me&&room===`#lead/${me}`;
-   for(const r of rows){
-    if(r.from_kind==='person'&&(r.from_login??'').toLowerCase()===me)continue;
-    fresh=true;
-    if(own){if(unread<99)unread++;continue}
-    if(unread>=99||off.has(r.seq)||!leadOver(r.lead_until,t)||(r.lead_until!=null&&(passed.get(r.seq)??0)>r.seq))continue;
-    if((r.kind==='approval.request'&&a.decides)||((r.from_kind==='person'||r.kind==='question'||r.options===1)&&to.some(x=>r.mentions.includes(x))))unread++;
-   }
-   return {unread,fresh};
-  };
+  const since=(room:string,seen:number)=>news(who,room,(byRoom.get(room)??[]).filter(r=>r.seq>seen),off);
   // When each room's last message was: one query for every room. (Each room read its last event with
   // since(last-1, 1), which sorted every event after it to take one: a second of the snapshot on prod.)
   const lastTs=new Map(db.find<{seq:number,ts:number}>('event',{seq:oneOf(visible.filter(r=>r.last).map(r=>r.last!))},{cols:['seq','ts']}).map(r=>[r.seq,r.ts]));
@@ -391,6 +391,19 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
   /** Every room the viewer may read, settled ones too (the Rooms view: the snapshot has the live ones). */
   rooms(who:Who){
    return roomList(who,{all:true});
+  },
+
+  /** What one room still has for a person who read it up to seen, as rooms and the snapshot count it, and the newest message counted
+   * (last; seen when none is newer). Null in a room they may not read, and where the count hangs on whether they maintain
+   * the project and GitHub's word on that has run out: nothing is asked here. */
+  unread(who:Who,room:string,seen:number):{last:number,unread:number,new:boolean}|null{
+   if(who.kind!=='person'||!rooms.canRead(who as Reader,room))return null;
+   const rows=db.find<NewsRow>('message',{room,seq:gt(seen)},{cols:newsCols});
+   if(!rows.length)return {last:seen,unread:0,new:false};
+   const repo=repoOf(room);
+   if(repo&&!access.certain(who,repo)&&rows.some(r=>r.kind==='approval.request'||r.mentions.includes(' maintainers ')))return null;
+   const {unread,fresh}=news(who,room,rows,shelved(rows));
+   return {last:rows.reduce((a,r)=>Math.max(a,r.seq),seen),unread,new:fresh};
   },
 
   /**
