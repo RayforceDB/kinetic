@@ -2,7 +2,7 @@ import {createHash,randomBytes} from 'node:crypto';
 import {ci,gt,ne,notNull,oneOf,type Rdb} from './rdb';
 import {effortRank,isAgent,isEffort,isRepo,isRequires,isRoleName,isTier,limits,mainModel,PROTOCOL,runsNeeds,tierRank,unmet,type AgentDetail,type Effort,type Offer,type RunNeeds,type Tier,type Tools,type JournalEntry,type Kind,type TaskAssign,type TaskCheckpoint,type TaskDone,type TaskFail,type TaskJournal,type TaskYield,type TaskUsage,type TaskSpawn,type TaskHandoff,check,spawnLimits} from '../shared/bus';
 import {createRoom,ensureRoom,itemOf,itemRoom,projectRoom,roomOfTask,taskRoom,textLimit} from './rooms';
-import {consolidationText,coverageFor,eventsOf,type CreditSources,creditSourcesText,draftById,latestRevision,pinned,publishedWriter,revise,reviewsDraft,revisionAt,startFrom,type Refresh} from './drafts';
+import {consolidationText,coverageFor,eventsOf,type CreditSources,creditSourcesText,type Draft,draftById,latestRevision,pinned,publishedWriter,revise,reviewsDraft,revisionAt,startFrom,type Refresh} from './drafts';
 import {acceptanceSaid,evidenceSaid,triageOf} from './quality';
 import {kindOf} from './catalog';
 import {carriedTo,dispositionsOf,roleExists} from './carried';
@@ -117,46 +117,72 @@ export function draftBrief(db:Rdb,draft:number):{text:string|null,from:number,un
  };
  return {...at(0),from:writers[0]?.id??0};
 }
-// The draft's evidence (HUB.md, Instructions and context): the saved excerpts the lead or a person last selected for its
-// writers, which an automatic round's writer carries with the brief. From the latest writer back to the first explicit
-// selection, [] included; what a rule or the hub attached, and a scope given alone, are none (task.context, selected).
-// A writer given another brief and no evidence ends the search: what was selected before belonged to the brief replaced.
-// Events from before the hub said which are selections are read by who gave them; where they cannot tell a selection of
-// nothing from none made, nothing older is carried, and that task is named in unclear, for the lead to be told.
+// The saved excerpts the lead or a person last selected for one writer, [] included; what a rule or the hub attached, and
+// a scope given alone, are none (task.context, selected). context undefined: none was selected. Events from before the
+// hub said which are selections are read by who gave them; unclear: they cannot tell a selection of nothing from none made.
 type Given={context?:unknown,scope?:string,selected?:boolean,by?:unknown};
 const people=(origin:string|null|undefined)=>origin==='lead'||origin==='operator'||origin==='maintainer';
-export function draftEvidence(db:Rdb,draft:number):{context:ContextEntry[],unclear:number[]}{
- const writers=db.find<{id:number,role:string,origin:string|null}>('task',{draft,parent:null},{order:[['id','desc']],cols:['id','role','origin']}).filter(t=>kindOf(t.role)==='writes');
+function selectionOf(db:Rdb,t:{id:number,origin?:string|null}):{context?:ContextEntry[],unclear:boolean}{
  const entries=(e?:Given)=>isContext(e?.context)?e.context:[];
+ const given=db.find<{data:string}>('event',{type:'task.context',subject:String(t.id)},{order:[['seq','desc']],cols:['data']}).map(e=>JSON.parse(e.data) as Given);
+ // Whether an event is a selection; undefined: it cannot be told (nothing before it and nothing after, with a scope).
+ const selects=(e:Given,before?:Given):boolean|undefined=>{
+  if(e.selected!==undefined)return e.selected;
+  const had=entries(e);
+  // As it opened.
+  if(!e.by)return people(t.origin)&&(had.length?true:undefined);
+  if(automatic(e.by))return false;
+  // A scope given alone recorded the context the task had.
+  if(e.scope===undefined||JSON.stringify(had)!==JSON.stringify(entries(before)))return true;
+  return had.length?false:undefined;
+ };
+ let unclear=false;
+ for(const [n,e] of given.entries()){
+  const s=selects(e,given[n+1]);
+  if(s)return {context:entries(e),unclear:false};
+  if(s===undefined)unclear=true;
+ }
+ // Given by an older hub's item_give, which recorded no context at all, also when it was [] (draft_round takes none).
+ if(people(t.origin)&&!given.some(e=>!e.by)&&!db.exists('draft_round',{task:t.id}))unclear=true;
+ return {unclear};
+}
+// The draft's evidence (HUB.md, Instructions and context): the selection an automatic round's writer carries with the
+// brief. From the latest writer back to the first explicit one (selectionOf). A writer given another brief and no evidence
+// ends the search: what was selected before belonged to the brief replaced. Where an older hub's events cannot tell,
+// nothing older is carried, and that task is named in unclear, for the lead to be told.
+// replaced: the running writer another replaces (keptOf), to look back from; a withdrawn writer's selection is not carried
+// then, nor what it had replaced.
+export function draftEvidence(db:Rdb,draft:number,replaced?:number):{context:ContextEntry[],unclear:number[]}{
+ const writers=db.find<{id:number,role:string,origin:string|null,state:TaskState}>('task',{draft,parent:null},{order:[['id','desc']],cols:['id','role','origin','state']}).filter(t=>kindOf(t.role)==='writes'&&(replaced===undefined||t.id<=replaced));
  const at=(i:number):{context:ContextEntry[],unclear:number[]}=>{
   const t=writers[i];
   if(!t)return {context:[],unclear:[]};
-  const data=<T>(type:string)=>db.find<{data:string}>('event',{type,subject:String(t.id)},{order:[['seq','desc']],cols:['data']}).map(e=>JSON.parse(e.data) as T);
-  const given=data<Given>('task.context');
-  // Whether an event is a selection; undefined: it cannot be told (nothing before it and nothing after, with a scope).
-  const selects=(e:Given,before?:Given):boolean|undefined=>{
-   if(e.selected!==undefined)return e.selected;
-   const had=entries(e);
-   // As it opened.
-   if(!e.by)return people(t.origin)&&(had.length?true:undefined);
-   if(automatic(e.by))return false;
-   // A scope given alone recorded the context the task had.
-   if(e.scope===undefined||JSON.stringify(had)!==JSON.stringify(entries(before)))return true;
-   return had.length?false:undefined;
-  };
-  let unclear=false;
-  for(const [n,e] of given.entries()){
-   const s=selects(e,given[n+1]);
-   if(s)return {context:entries(e),unclear:[]};
-   if(s===undefined)unclear=true;
-  }
-  if(data<{pending?:boolean}>('task.instructed').some(e=>e.pending))return {context:[],unclear:[]};
-  // Given by an older hub's item_give, which recorded no context at all, also when it was [] (draft_round takes none).
-  if(people(t.origin)&&!given.some(e=>!e.by)&&!db.exists('draft_round',{task:t.id}))unclear=true;
+  const {context,unclear}=selectionOf(db,t);
+  if(context)return {context:replaced!==undefined&&t.state==='cancelled'?[]:context,unclear:[]};
+  if(db.find<{data:string}>('event',{type:'task.instructed',subject:String(t.id)},{cols:['data']}).some(e=>JSON.parse(e.data).pending))return {context:[],unclear:[]};
   const before=at(i+1);
   return unclear?{context:[],unclear:before.context.length||before.unclear.length?[t.id,...before.unclear]:[]}:before;
  };
  return at(0);
+}
+// Whether evidence selected for the draft's writer is a report on something the draft had moved past at revision n: a read
+// of an older revision, or of its pull request before that revision or at an older head. A triage or a design is of the issue.
+export function outdatedAt(db:Rdb,d:Draft,n:number,e:ContextEntry):boolean{
+ const id=e.kind==='task'?Number(/^task (\d+)$/.exec(e.ref)?.[1]):NaN;
+ const t=Number.isSafeInteger(id)?db.get<Task>('task',{id}):null;
+ if(!t||kindOf(t.role)==='writes'||t.role==='triage'||t.role==='design')return false;
+ if(t.kind==='issue')return t.draft===d.id&&t.draft_rev!=null&&t.draft_rev<n;
+ return t.repo.toLowerCase()===d.repo.toLowerCase()&&t.number===Number(/\/pull\/(\d+)$/.exec(d.pull_url??'')?.[1])&&(t.stale_at!==null||d.published_rev!==n);
+}
+// What an issue's running writer leaves to the one that replaces it on a new first revision, past its brief: the evidence
+// and the scope the lead or a person last gave it. One whose draft closed (merged or not) may have been given neither
+// itself, an automatic round's above all: then the draft's, from the writers before it, a withdrawn one's not counted.
+function keptOf(db:Rdb,t:Task):{context?:ContextEntry[],scope?:'partial'|'fix'}{
+ const own=selectionOf(db,t).context,d=t.draft==null?null:draftById(db,t.draft);
+ if(!d)return {context:own,scope:t.scope_given??undefined};
+ const before=own?[]:draftEvidence(db,d.id,t.id).context.filter(e=>!outdatedAt(db,d,t.draft_rev??0,e));
+ const scoped=db.find<Pick<Task,'id'|'role'|'scope_given'>>('task',{draft:d.id,parent:null,state:ne('cancelled'),scope_given:notNull},{order:[['id','desc']],cols:['id','role','scope_given']}).find(w=>w.id<=t.id&&kindOf(w.role)==='writes');
+ return {context:own??(before.length?before:undefined),scope:scoped?.scope_given??undefined};
 }
 // hub: auto-fill opened it from the backlog (autofill.ts).
 export type Origin='lead'|'operator'|'maintainer'|'rule'|'label-legacy'|'hub';
@@ -597,16 +623,23 @@ export function coordinator(store:Store,origin?:string){
     const instructions=[carried,round].filter(Boolean).join('\n\n')||null;
     const briefed=!!kept||round!==null||!!asked&&!!from?.writer;
     if(instructions&&Buffer.byteLength(instructions)>limits.instructions)throw new Refused('invalid',`Instructions are at most ${limits.instructions} bytes; these would be ${Buffer.byteLength(instructions)}`);
+    // An issue's writer replaced where no draft is open (its base moved on before the first revision, or its draft closed):
+    // with its brief, the new one keeps the evidence and the scope (keptOf), each unless given again.
+    const replaced=old&&!from&&o.kind==='issue'&&kindOf(o.role)==='writes'?old:null;
+    const left=replaced?keptOf(db,replaced):{};
+    const keptContext=o.context===undefined?left.context:undefined,keptScope=o.scope===undefined?left.scope:undefined;
+    const context=o.context??keptContext,scope=o.scope??keptScope;
     if(old)stop(emit,old,'superseded','superseded');
     const title=clip(o.title,1024)||`${o.repo}#${o.number}`,body=o.body==null?null:clip(o.body,60*1024);
     const {id}=db.insert('task',{repo:o.repo,kind:o.kind,number:o.number,ref:o.ref,base:o.base??null,target:o.target??null,role:o.role,title,body,author_id:o.authorId??null,state:'open',
-     created_at:store.now(),origin:o.origin??'rule',context:o.context?.length?JSON.stringify(o.context):null,scope_given:o.scope??null});
+     created_at:store.now(),origin:o.origin??'rule',context:context?.length?JSON.stringify(context):null,scope_given:scope??null});
     if(from)db.update('task',{id},{credit_selection:selection,draft:from.draft,draft_rev:from.rev,patch:from.writer?from.patch:''});
     if(from?.refresh)db.update('draft',{id:from.draft},{refresh_task:id});
     emit('task.opened',String(id),{repo:o.repo,kind:o.kind,number:o.number,ref:o.ref,...o.base?{base:o.base}:{},role:o.role,title,origin:o.origin??'rule',...from?{draft:from.draft,revision:from.rev}:{}},true);
     // selected: the lead or a person chose this context, also when it is [] (draftEvidence). Said of every writer they give on a draft.
-    const selected=people(o.origin)&&o.context!==undefined;
-    if(o.context?.length||o.scope||selected||from?.writer&&people(o.origin))emit('task.context',String(id),{context:o.context??[],...o.scope?{scope:o.scope}:{},selected},false);
+    // from: the replaced writer whose selection or scope it keeps.
+    const selected=!!keptContext||people(o.origin)&&o.context!==undefined;
+    if(context?.length||scope||selected||from?.writer&&people(o.origin))emit('task.context',String(id),{context:context??[],...scope?{scope}:{},selected,...keptContext||keptScope?{from:String(replaced!.id)}:{}},false);
     if(old)emit('task.superseded',String(old.id),{by:String(id)},true);
     ensureRoom(emit,store,{id,repo:o.repo,number:o.number,parent:null});
     // Why it was given (item_give from the lead), kept until the webhook opened it.

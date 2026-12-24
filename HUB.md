@@ -3471,7 +3471,8 @@ else, and the work they refer to travels with them.
   task's context (`[]` clears it). The task keeps it (`task.context`), and a
   private `task.context` event records each change, with `selected`: whether
   the lead or a person chose that context (also `[]`), or it was attached by
-  a rule or the hub, or left as it was by a `scope` given alone.
+  a rule or the hub, or left as it was by a `scope` given alone. `from` names
+  the replaced writer whose selection or scope a new one keeps.
 - **Carrying a decision forward.** As lead, check which constraints still
   bind this project and put them and their rationale in the writer's
   instructions, e.g. “Must not change: keep the old field name because
@@ -3502,6 +3503,26 @@ else, and the work they refer to travels with them.
     new `instructions` without `context` ends it with the brief it belonged to.
     New `instructions` for a live writer (`task_instruct`, or `item_give` on it)
     leave its context, and so the selection, as it is: give `context` too.
+  - A give to an issue's running writer where no draft is open (before the first
+    revision, or after the draft's pull request merged or closed) updates that
+    task or, once the default branch has moved, replaces it with a new one
+    there. The new writer then keeps what the give leaves out, each by itself:
+    the instructions, the evidence last selected for the replaced writer (its
+    saved excerpts, also with new `instructions`; not what a rule or the hub
+    attached) and the `scope` last given. What the give names wins, `[]` and
+    `fix` included.
+  - Where the replaced writer's draft closed and it was given no evidence or no
+    scope itself (an automatic round's, for one), that is the one last given to
+    a writer of that draft before it: the evidence by the rules above (a
+    clearing or another brief ends it, reports the draft had moved past are left
+    out), the scope whatever brief came since. Writers withdrawn from the draft
+    do not count: their scope is passed over, and their evidence is not kept,
+    nor is the evidence it had replaced.
+  - Only a writer still running leaves anything to the next: after one that
+    finished or was withdrawn, or for another role, a give on an issue without
+    an open draft starts with what it names. A pull request's task replaced
+    after a push, and any role that does not write, keep the instructions but
+    not the context.
   - Selected reports on something the draft has moved past are left out: those of
     its older revisions, and of its pull request before the current revision or
     at an older head. Triages and designs are about the issue and stay.

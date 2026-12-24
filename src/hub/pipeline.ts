@@ -1,6 +1,6 @@
 import {graph} from './graph';
 import {workHeld} from './plans';
-import {draftBrief,draftEvidence,HeldRefused,Refused,type Coordinator,type Task} from './coordinator';
+import {draftBrief,draftEvidence,HeldRefused,outdatedAt,Refused,type Coordinator,type Task} from './coordinator';
 import {LEAD_WIRE,limits} from '../shared/bus';
 import {contextLimits,contextNames,type ContextEntry} from '../shared/context';
 import {resolveContext} from './context';
@@ -163,15 +163,7 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
   const rev=latestRevision(db,d.id);
   return rev?conflictsAt(d,rev.n)[0]??null:null;
  }
- // Whether evidence selected for the draft's writer is a report on something the draft has moved past: a read of an older
- // revision, or of its pull request before the current revision or at an older head. A triage or a design is of the issue.
- function outdated(d:Draft,n:number,e:ContextEntry){
-  const id=e.kind==='task'?Number(/^task (\d+)$/.exec(e.ref)?.[1]):NaN;
-  const t=Number.isSafeInteger(id)?coord.task(id):null;
-  if(!t||isWriter(t.role)||t.role==='triage'||t.role==='design')return false;
-  if(t.kind==='issue')return t.draft===d.id&&t.draft_rev!=null&&t.draft_rev<n;
-  return t.repo.toLowerCase()===d.repo.toLowerCase()&&t.number===pullOf(d)&&(t.stale_at!==null||d.published_rev!==n);
- }
+ const outdated=(d:Draft,n:number,e:ContextEntry)=>outdatedAt(db,d,n,e);
  // Gives the draft its next round where one is due and nothing stands in the way.
  async function advance(id:number,blocked?:()=>boolean){
   const d=draftById(db,id);
