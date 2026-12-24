@@ -385,7 +385,7 @@ test('#106: item_give review answering with a review already running hands it th
   t=h.hub.coord.task(Number(running))!;
   expect(t.instructions!.split(`DISPOSITION: ${first} addressed|obsolete|outstanding`)).toHaveLength(2);
   // Ten entries of the lead's and the carried task do not fit: refused, saying how many fit.
-  const others=Array.from({length:10},(_,i)=>({task:Number(first)}));
+  const others=Array.from({length:10},(_,i)=>({message:h.hub.rooms.post({kind:'lead',name:'morsel',key:'t:morsel'},'#lobby',`Decision ${i}.`).seq}));
   await expect(h.tool(lead,'item_give',{repo,number:27,role:'review',why:'x',context:others})).rejects.toThrow('give at most 9');
  }finally{await h.stop()}
 });
