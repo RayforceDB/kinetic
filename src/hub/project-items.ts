@@ -8,7 +8,7 @@ import {isPaused} from './registry';
 import {pausedText,Refused,type Coordinator,type Opening,type Origin} from './coordinator';
 import {publishedWriter} from './drafts';
 import {contextLimits,type ContextEntry} from '../shared/context';
-import {carriedFor,handCarried,type Given} from './carried';
+import {carriedFor,handCarried,missingFrom,type Given} from './carried';
 import type {Noted} from './rooms';
 import {Ancestry,proposalOnTarget} from './ancestry';
 
@@ -261,8 +261,10 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
    // Findings of a retired role carried to this one and not disposed of at this head: the task, new or live,
    // gets them as context and is asked for a disposition of each (carried.ts).
    const carry=carriedFor(db,p.full_name,number,name,kind==='pr'?{head:o.ref}:undefined);
-   if(carry.length&&(how.context?.length??0)+carry.length>contextLimits.entries)
-    throw new ItemsError('invalid',`${name} on #${number} is given ${carry.length===1?'task':'tasks'} ${carry.map(c=>c.task).join(', ')} (carried findings) as context; with yours that is more than ${contextLimits.entries} entries: give at most ${Math.max(0,contextLimits.entries-carry.length)}`);
+   // One the context given already has is no entry more.
+   const missing=missingFrom(how.context??[],carry);
+   if(missing.length&&(how.context?.length??0)+missing.length>contextLimits.entries)
+    throw new ItemsError('invalid',`${name} on #${number} is given ${missing.length===1?'task':'tasks'} ${missing.map(c=>c.task).join(', ')} (carried findings) as context; with yours that is more than ${contextLimits.entries} entries: give at most ${Math.max(0,contextLimits.entries-missing.length)}`);
    before?.(kind,name,unordered);
    const opening:Opening={...o,role:name,origin:how.origin,...how.context!==undefined?{context:how.context}:{},...how.scope?{scope:how.scope}:{},...how.refresh?{refresh:how.refresh}:{}};
    let opened:{id:number,created:boolean};

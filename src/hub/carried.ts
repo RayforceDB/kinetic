@@ -173,6 +173,10 @@ const hubNoteOf=(c:Carried)=>`${c.role}'s change request (task ${c.task}): ${c.r
 const joined=(...parts:string[])=>parts.filter(Boolean).join('\n\n');
 const eventsData=(db:Rdb,id:number,type:string)=>db.find<{data:string}>('event',{type,subject:String(id)},{order:'seq',cols:['data']}).map(e=>JSON.parse(e.data) as Record<string,any>);
 
+const isSource=(e:ContextEntry,c:Carried)=>e.ref===`task ${c.task}`;
+// The source tasks a context has no entry for: those handCarried adds to it, and item_give's early check counts (project-items.ts).
+export const missingFrom=(context:ContextEntry[],carried:Carried[])=>carried.filter(c=>!context.some(e=>isSource(e,c)));
+
 // What item_give changes of a live task. Each field given replaces what the task was given before, not what the hub added.
 export type Given={instructions?:string,context?:ContextEntry[],scope?:'partial'|'fix',by?:By};
 
@@ -204,8 +208,8 @@ export function handCarried(db:Rdb,coord:Pick<Coordinator,'setContext'|'instruct
  if(!t)return [];
  if(t.credit_selection!==null)carried=[];
  const hub={token:'hub',scope:'hub'},had=parseContext(t.context),was=t.instructions??'';
- const of=(entries:ContextEntry[],c:Carried)=>entries.find(e=>e.ref===`task ${c.task}`);
- const source=(e:ContextEntry)=>carried.find(c=>e.ref===`task ${c.task}`);
+ const of=(entries:ContextEntry[],c:Carried)=>entries.find(e=>isSource(e,c));
+ const source=(e:ContextEntry)=>carried.find(c=>isSource(e,c));
  const asks=(e:ContextEntry|undefined,c:Carried)=>!!e?.note?.includes(asked(c.task));
  const text=given?.instructions?.trim(),replaced=text!==undefined&&!hasInstructions(db,id,text,was,t.rounds);
  const base=replaced?text:was;
@@ -213,7 +217,7 @@ export function handCarried(db:Rdb,coord:Pick<Coordinator,'setContext'|'instruct
  const own=given?.context?.map(e=>{const h=had.find(h=>sameExcerpt(h,e));return h?{...e,text:h.text}:e})??had;
 
  // The context holds contextLimits.entries: what it had is kept, the source tasks past it are named in the instructions only.
- const missing=carried.filter(c=>!of(own,c)),room=Math.max(0,contextLimits.entries-own.length);
+ const missing=missingFrom(own,carried),room=Math.max(0,contextLimits.entries-own.length);
  const add=missing.slice(0,room),left=missing.slice(room);
  const ask=carried.filter(c=>!base.includes(asked(c.task)));
  const request=ask.length?dispositionText(db,id,ask,ask.filter(c=>left.includes(c))):'';
