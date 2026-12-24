@@ -229,7 +229,11 @@ socket that misses two pings is closed. A closed socket is the event
   task that wrote it (the usual publication), later revisions as one commit
   each on that branch, built from the base tree and the whole revision.
   Writer rounds are bounded (`KINETIC_HUB_DRAFT_ROUNDS`), then the lead, and
-  after it a person, decides through a question in the draft's room. `item_give` checks the
+  after it a person, decides through a question in the draft's room. After a
+  refusal a second question asks what becomes of that revision (`disposition.ts`, kept in
+  `draft.disposition`), and no rule or pipeline round opens a writer on it meanwhile, nor does
+  the hub publish or merge it by itself before it is to be published as it is
+  (`handsOff`). A person's refusal or decision stops the lead's writers too. `item_give` checks the
   draft first (`drafts.gate`): one writer per item, the rounds, and one
   result per item, role and revision (`already`). A lead's `item_give` says
   `why`, kept as `task.why`. A writer opened on a draft's pull request

@@ -4,7 +4,8 @@ import {takes,type Coordinator} from './coordinator';
 import {plannedSteps} from './plans';
 import {graph,itemRef,planRef} from './graph';
 import {defaultRole} from './github-events';
-import {defaultRounds,latestRevision,liveDraft,parseCi,roundsUsed,type Draft,type Drafts} from './drafts';
+import {againstLead,defaultRounds,dispositionOf,latestRevision,liveDraft,parseCi,roundsUsed,whereOf,type Draft,type Drafts} from './drafts';
+import {actsNext,decisionSaid,minute,type Disposition} from './disposition';
 import type {Item,ProjectItems} from './project-items';
 import type {PrStatus,PrStatusApi} from './prs';
 import {acceptanceSaid,overlap,overlapsWith,pathsSaid,triageOf} from './quality';
@@ -85,7 +86,10 @@ export type AccountReason='in-flight'|'held'|'asked'|'out-of-rounds'|'decided'|'
 // the triage's ACCEPT lines none of their reports quotes (unclaimed: not shown to be unfinished, only not claimed).
 // blockers: for draft, the kinds of what keeps its latest revision from publication (draft_status blockers).
 export type PartEvidence={part_pulls:number[],unclaimed_accept:string[],accept_total:number};
-export type Accounted={repo:string,number:number,kind:'issue'|'pr',title:string,url:string,author:string|null,reason:AccountReason,detail:string,ref?:number,outcomes?:Outcome[],head?:string|null,evidence?:PartEvidence,blockers?:string[]};
+export type Accounted={repo:string,number:number,kind:'issue'|'pr',title:string,url:string,author:string|null,reason:AccountReason,detail:string,ref?:number,outcomes?:Outcome[],head?:string|null,evidence?:PartEvidence,blockers?:string[],undecided?:Undecided};
+// What becomes of a draft after "No more rounds" is open (disposition.ts): since when, for which revision, and the hub's
+// question about it, null while it is not asked yet.
+export type Undecided={since:number,age_ms:number,revision:number,question:number|null};
 // The counts kept as excluded (before 1.8) for the reasons they named.
 const excludedKey:Partial<Record<AccountReason,keyof Excluded>>={'in-flight':'in_flight',held:'held',asked:'asked','out-of-rounds':'out_of_rounds',decided:'decided'};
 // Entries the lead decided on, left out while the decision stands.
@@ -304,7 +308,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
  type Known={number:number,kind:'issue'|'pr',title:string,url:string,author:string|null,created:number|null,draft:boolean};
  // since: for the residual of a part (evidence), when its last part merged; the lead's defer or skip of it
  // (backlog_decide, next_role lead) stands until something newer (turns.ts). Not reported.
- type Account={reason:AccountReason,detail:string,ref?:number,outcomes?:Outcome[],head?:string|null,evidence?:PartEvidence,blockers?:string[],since?:number};
+ type Account={reason:AccountReason,detail:string,ref?:number,outcomes?:Outcome[],head?:string|null,evidence?:PartEvidence,blockers?:string[],since?:number,undecided?:Undecided};
  type Out={entry?:Omit<BacklogEntry,'age_ms'|'requires'|'overlaps'>&{overlaps?:BacklogEntry['overlaps']},account?:Account,
   // A pull request Kinetic may have opened: classified with the project's others once their pr_status is read (chains).
   kinetic?:Known};
@@ -377,26 +381,54 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
  }
  const shortWhy=(detail:string)=>detail.length>240?detail.slice(0,239)+'…':detail;
 
- async function classifyIssue(repo:string,i:Known,pass:Pass):Promise<Out[]>{
+ const headNow=(repo:string,pull:number)=>db.get<{head:string|null}>('item',{repo:ci(repo),number:pull,kind:'pr'},{cols:['head']})?.head??peek(repo,pull)?.s?.head.sha??null;
+ // Where an issue stands whose draft was refused more rounds and what becomes of it was decided (disposition.ts): closed, in
+ // flight or a reviewer's step as any other, ready to merge unless it is to be closed, ready to publish where that was
+ // decided; else decided, with who does what next. Never a writer's step. What only the lead settles before it can be merged
+ // stays the lead's to decide: where it is to be published, and a scope (draft_scope) also where it was taken over.
+ const asAnyOther=new Set<AccountReason>(['in-flight','held','asked','closed','fixed-elsewhere']);
+ function afterDecision(d:Draft,x:Disposition,outs:Out[]):Out[]{
+  const pull=Number(/\/pull\/(\d+)$/.exec(d.pull_url??'')?.[1])||null,left=pull?peek(d.repo,pull)?.s?.blockers:null;
+  const theirs=x.choice==='publish'||x.choice==='take-over'&&!!left?.length&&left.every(b=>b.kind==='scope-mismatch');
+  const lead=theirs?outs.flatMap(({account:a,entry})=>a?.reason==='lead-decides'?[{account:{...a,detail:`${a.detail}; ${shortWhy(decisionSaid(x))}`}}]
+   :entry?.step==='round'&&entry.round?.from==='review'?[acc('lead-decides',`${entry.why}; ${shortWhy(decisionSaid(x))}, so no round follows by itself: the lead decides`,pull??undefined)]:[]):[];
+  if(lead.length)return lead;
+  const on=outs.filter(({account:a,entry})=>a?asAnyOther.has(a.reason)||a.reason==='ready-to-merge'&&x.choice!=='close'||a.reason==='ready-to-publish'&&x.choice==='publish'
+   :x.choice!=='close'&&!isWriter(entry!.next_role));
+  // Taken over by a person, its merge is not the lead's call (drafts.ts, againstLead).
+  if(on.length)return on.map(o=>o.account?.reason==='ready-to-merge'&&againstLead(db,d)?{account:{...o.account,detail:`${o.account.detail}; ${shortWhy(decisionSaid(x))}: a person's call, not the lead's`}}:o);
+  const now=outs.map(o=>o.account?.detail??o.entry!.why).join('; ');
+  return [acc('decided',`${shortWhy(decisionSaid(x))}; next: ${actsNext(x,whereOf(db,d))}${now?`. Now: ${shortWhy(now)}`:''}`)];
+ }
+ // decided: what becomes of its draft is decided, so its spent rounds say nothing more.
+ async function classifyIssue(repo:string,i:Known,pass:Pass,decided=false):Promise<Out[]>{
   const base={repo,number:i.number,kind:'issue' as const,title:i.title,url:i.url,author:i.author};
   const d=liveDraft(db,repo,i.number);
   const pull=d?.pull_url?Number(/\/pull\/(\d+)$/.exec(d.pull_url)?.[1]??0)||null:null;
   const tasks=tasksOn(repo,pull?[i.number,pull]:[i.number]);
-  if(liveOf(tasks).length)return [inFlight(tasks)];
+  // Refused more rounds, and nobody said yet what becomes of it: said with every reason, whoever read or put aside the question.
+  const x=d?dispositionOf(db,d):null,open=x&&!x.choice?{since:x.since,age_ms:Math.max(0,store.now()-x.since),revision:x.revision,question:x.question}:null;
+  const undecided=open?`undecided since ${minute(open.since)} (no more rounds at revision ${open.revision}): ${actsNext(x!,whereOf(db,d!))}`:'';
+  const also=(o:Out):Out=>open?{account:{...o.account!,detail:`${o.account!.detail}; ${undecided}`,undecided:open}}:o;
+  if(liveOf(tasks).length)return [also(inFlight(tasks))];
   // A held draft (draft_hold, kept under the issue's number) gets no rounds by itself. A hold on its pull request's
   // merge (pr_hold) stops the merge only: the rounds and reviews that settle what it waits for go on.
-  if(held(repo,i.number))return [acc('held','its draft is held on the hub: released with draft_release')];
+  if(held(repo,i.number))return [also(acc('held','its draft is held on the hub: released with draft_release'))];
+  if(open)return [{account:{reason:'out-of-rounds',detail:undecided,undecided:open}}];
   if(asked(repo,i.number)||(pull&&asked(repo,pull)))return [acc('asked',askedWhy)];
   // The question about its rounds still open is asked() above; left on the draft, it was answered with no more rounds.
-  if(d?.question!=null)return [acc('out-of-rounds','the draft asked for more writer rounds and got none: it is published, closed or taken over as it is')];
+  if(x?.choice&&!decided)return afterDecision(d!,x,await classifyIssue(repo,i,pass,true));
+  if(d?.question!=null&&!decided)return [acc('out-of-rounds','the draft asked for more writer rounds and got none: it is published, closed or taken over as it is')];
   const people=!isBot(i.author);
   if(d){
-   if(spent(d))return [acc('out-of-rounds',`the draft used its writer rounds (${rounds+d.granted}): people grant more, or it is published or closed as it is`)];
+   if(spent(d)&&!decided)return [acc('out-of-rounds',`the draft used its writer rounds (${rounds+d.granted}): people grant more, or it is published or closed as it is`)];
    const last=latestRevision(db,d.id);
    if(!last)return [acc('draft','its draft has no revision yet')];
    const draft={id:d.id,revision:last.n,issue:d.number};
    if(d.state==='published'&&pull){
-    const ci=parseCi(d.ci) as {head?:string,state?:string,since?:number,failing?:string[],question?:number,reason?:string,not_run?:string[]}|null;
+    const told=parseCi(d.ci) as {head?:string,state?:string,since?:number,failing?:string[],question?:number,reason?:string,not_run?:string[]}|null;
+    // Whoever took it over pushes there: what the checks said of Kinetic's own head says nothing of a later one.
+    const at=decided?headNow(repo,pull):null,ci=at&&told?.head&&told.head!==at?null:told;
     if(ci?.state==='fix-failed'){
      // Answered (by the lead or a person who decides it): what it said stands until the head changes.
      const a=typeof ci.question==='number'?answerTo(itemRoom(repo,i.number),ci.question):null;

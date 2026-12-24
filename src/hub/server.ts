@@ -210,7 +210,7 @@ export function createHub(options:Options){
  // Auto-fill (autofill.ts): the backlog's triage and fix-after-triage steps opened by the hub itself.
  const filler=makeAutofill(store,coord,{items:app?items:null,enabled:options.autofill!==false,rounds:()=>githubRounds,refresh:(repo,number,held)=>flow.refresh(repo,number,held),log});
  // What waits on the lead or on a hold while agents are free, asked about (nudges.ts).
- const nudger=makeNudges(store,{leadFirst:leadWait,access:acl,release:(repo,number,who,o)=>prs.release(repo,number,who,o),log,...options.nudges});
+ const nudger=makeNudges(store,{leadFirst:leadWait,access:acl,release:(repo,number,who,o)=>prs.release(repo,number,who,o),undecided:()=>draftsApi.askUndecided(),log,...options.nudges});
  // A merge into the default branch that changes what an open draft changes too, told to the lead (stale-drafts.ts).
  const behind=staleDrafts(store,{app,log});
  // Unresolved lead decisions and blockers (lead-actions.ts); capacity reconciles them when the queue drains.
@@ -344,6 +344,8 @@ export function createHub(options:Options){
    catch(e){log({level:'error',job:'reconcile',error:String((e as Error)?.message??e).slice(0,500)})}
    // What reached people while the hub was down, after the reconciliation ended the tasks that were over by then.
    if(!shutdown.signal.aborted)push.check();
+   // Drafts refused more rounds by an older hub, before anything below may give them one (disposition.ts); nothing is asked here.
+   if(!shutdown.signal.aborted)draftsApi.markUndecided();
    if(!shutdown.signal.aborted)await publish.pending();
    if(!shutdown.signal.aborted)flow.sweep();
    if(!shutdown.signal.aborted)githubRounds.recheckAll();

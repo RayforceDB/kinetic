@@ -46,9 +46,14 @@ const leadBlockers=new Set(['approval-before-reopen','consolidation-unreviewed',
 // What may block the waiting side of a pair to test (pair-testable): the same, or another pull request recorded as
 // fixing the issue (a legacy scope record included), which the lead or an operator settles too.
 const pairBlockers=new Set([...leadBlockers,'fixed-elsewhere','fixed-elsewhere-github']);
+// out-of-rounds once more rounds were refused (undecided): what is left to say, and where.
+const undecidedNext=(question:number|null)=>question===null?'Nothing to do yet: the hub asks what becomes of the draft (take it over, publish it as it is, close it), one draft of the project at a time.'
+ :`Answer question ${question} in the item's room (room_post kind answer, reply_to it) with one of its three options and why: "Take it over: REASON", "Publish it as it is: REASON" or "Close it: REASON". It grants no round and does nothing by itself.`;
 type Reason=keyof typeof steps;
 type Episode={id:number,since:number,acknowledged:boolean};
 type Source={repo:string,number:number,reason:Reason,detail:string,task?:number,plan?:number,head?:string|null,revision?:number|null,role?:string,stamp?:number,question?:number,
+ // What becomes of a draft after "No more rounds" is open (backlog.ts): since when, and whether it was asked about yet.
+ undecided?:{since:number,asked:boolean},
  evidence?:Record<string,unknown>};
 
 // Read only evidence the hub actually has. In particular a closed vertex is not proof
@@ -337,7 +342,8 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
      const current=db.get<{head:string|null}>('item',{repo:ci(repo),number:a.ref??number})?.head;
      if(!a.head||current&&current!==a.head)continue;
     }
-    add({repo,number,reason,detail,head:a.head,...a.evidence?{evidence:a.evidence}:{}});
+    add({repo,number,reason,detail,head:a.head,...a.evidence?{evidence:a.evidence}:{},
+     ...a.undecided?{stamp:a.undecided.since,undecided:{since:a.undecided.since,asked:a.undecided.question!==null},...a.undecided.question!==null?{question:a.undecided.question}:{}}:{}});
    }
   }
   for(const t of live)if(t.state==='open'){
@@ -396,7 +402,7 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
    return Array.from(pending,([key,a])=>{
     const {repo,number,reason}=a,room=itemRoom(repo,number);
     const root=a.plan?planRef(a.plan):itemRef(repo,number);
-    const action={...a,owner:'lead',next:a.reason==='lead-decides'&&a.evidence?residual:steps[reason],upstream:upstream(store,root)};
+    const action={...a,owner:'lead',next:a.undecided?undecidedNext(a.question??null):a.reason==='lead-decides'&&a.evidence?residual:steps[reason],upstream:upstream(store,root)};
     let episode=active.get(key)?.episode;
     if(!episode){
      const e=emit('hub.actionable',root,{key,since:now,...action});
@@ -411,6 +417,8 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
       ||reason==='deferred-overlap'||reason==='pair-testable'
       // A node draining for an update is a wait with nothing to repair: told only if it stalls (update-stalled).
       ||reason==='node-updating'
+      // Refused more rounds and not asked about yet: the hub's question tells, when it comes.
+      ||!!a.undecided
       // The same sizes again (a node that went and came back): that was told.
       ||reason==='brief-too-large'&&eventsOf(db,{type:'hub.actionable',subject:root}).some(m=>m.data.key===key&&m.seq<e.seq);
      if(!a.question&&!told&&!a.plan){

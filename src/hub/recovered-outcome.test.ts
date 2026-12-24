@@ -76,7 +76,7 @@ async function world(o:Options={}){
  const t1=await finish(o.output??'Fixed.',rev1);
  await finish(approve);
  const draft1=h.db.get<{id:number}>('draft',{})!.id;
- const w={gh,log,items,lead,t1,t2:0,draft1,post,list,opened,says,
+ const w={gh,log,items,lead,finish,t1,t2:0,draft1,post,list,opened,says,
   get h(){return h},
   drafts:()=>h.db.find<{id:number,state:string,pull_task:number|null,pull_url:string|null,published_rev:number|null}>('draft',{},{order:'id',cols:['id','state','pull_task','pull_url','published_rev']}),
   draft:()=>w.drafts()[0]!,
@@ -785,3 +785,154 @@ for(const how of ['merged','closed'] as const)run(`${how} before GitHub's reply 
  expect(w.ended(w.drafts()[1]!.id)).toEqual([how==='merged'?'merged':'pull request closed']);
  expect(w.results(how,t)).toHaveLength(1);
 });
+
+// ---- After "No more rounds" (#321) ----
+
+// A person refuses the draft more rounds, and says what becomes of it, where said. q: the hub's question about that.
+const room=`#${repo}/6`;
+const questions=(w:World)=>events(w.h,'room.message').filter(e=>e.kind==='question'&&e.about==='disposition'&&e.passes===undefined).map(e=>e.seq as number);
+const reply=(w:World,q:number,choice:string)=>w.h.hub.rooms.post({kind:'person',key:'boss',login:'boss',account:5},room,'',{kind:'answer',reply_to:q,choice});
+async function refuse(w:World,said?:string){
+ reply(w,w.h.hub.drafts.ask(w.h.hub.drafts.live(repo,6)!,'It takes long.')!,'No more rounds');
+ const q=questions(w).at(-1)!;
+ if(said)reply(w,q,said);
+ await settle(w.h);
+ return q;
+}
+const operator=(w:World)=>ask(w.h.tool(createToken(w.h.db,`ops-${Math.random()}`,Date.now(),'operator'),'draft_publish',{repo,number:6,why:'Look for it.'}));
+const needs=async(w:World)=>((await (await w.h.board(w.h.signIn('boss',5))).request('needs.list')).needs as {request:number}[]).map(n=>n.request);
+const fixes=(w:World)=>w.h.db.find<{id:number}>('task',{repo,number:6,role:'fix'},{cols:['id']}).length;
+// Its question is over, no other comes, a late answer changes nothing, and the hub gives the closed draft no writer.
+async function over(w:World,q:number,decided:number){
+ const count=questions(w).length,given=fixes(w),n=w.log.length;
+ expect(await needs(w)).toEqual([]);
+ reply(w,q,'Publish it as it is');
+ await settle(w.h);
+ await w.restart();
+ w.h.hub.nudges.undecided();
+ await settle(w.h);
+ expect([questions(w).length,fixes(w),events(w.h,'draft.decided').length]).toEqual([count,given,decided]);
+ expect(await needs(w)).toEqual([]);
+ expect(w.h.hub.drafts.live(repo,6)).toBeNull();
+ expect(w.writes(n)).toEqual([]);
+}
+
+for(const how of ['merged','closed'] as const)for(const said of [undefined,'Take it over','Close it','Publish it as it is'])for(const way of ['the retry timer','a start','an operator\'s draft_publish'] as const)
+run(`${how}, after "No more rounds"${said?` and "${said}"`:', still undecided'}, recovered by ${way}: the draft closes with it, the question is over, and nothing is written`,async w=>{
+ const q=await refuse(w,said),n=w.log.length;
+ expect(await needs(w)).toEqual(said?[]:[q]);
+ w.end(how);
+ if(way==='an operator\'s draft_publish')await operator(w);else await ways[way].go(w);
+ expect(w.writes(n)).toEqual([]);
+ await recorded(w,how);
+ await over(w,q,said?1:0);
+ expect(w.writes(n)).toEqual([]);
+},{delays:way==='the retry timer'?[700]:[60_000]});
+
+for(const how of ['merged','closed'] as const)run(`${how}, after a person's "Close it": the lead's draft_publish is refused for that, and a start still records it`,async w=>{
+ const q=await refuse(w,'Close it'),n=w.log.length;
+ w.end(how);
+ expect((await w.publish()).e).toContain('boss decided to close it');
+ expect(w.state()).toEqual({pull_url:null,outcome:null});
+ await w.restart();
+ await recorded(w,how);
+ await over(w,q,1);
+ expect(w.writes(n)).toEqual([]);
+});
+
+for(const how of ['merged','closed'] as const)for(const what of ['refused','decided'] as const)for(const stop of [false,true])
+run(`${how}, more rounds ${what} while the list is read${stop?', and the hub stopped before it is recorded':''}: recorded once, with nothing written`,async w=>{
+ const before=what==='decided'?await refuse(w):null,n=w.log.length;
+ w.end(how);
+ const p=w.pause(w.list),go=w.publish();
+ await p.there;
+ // Nothing is awaited here: the read is still on its way.
+ if(before===null)reply(w,w.h.hub.drafts.ask(w.h.hub.drafts.live(repo,6)!,'It takes long.')!,'No more rounds');
+ else reply(w,before,'Close it');
+ const q=questions(w).at(-1)!;
+ if(stop){const s=w.h.stop();p.go();await s;await go;await w.begin()}
+ else{p.go();await go}
+ await settle(w.h);
+ expect(w.writes(n)).toEqual([]);
+ await recorded(w,how);
+ await over(w,q,what==='decided'?1:0);
+ expect(w.writes(n)).toEqual([]);
+});
+
+// A person opens a round over their own stop: its revision is the draft's, and what the first had sent is still looked for.
+for(const how of ['merged','closed'] as const)for(const again of [false,true])
+run(`${how}, a newer revision written since "No more rounds"${again?', itself refused another':''}: it is not published on the ended draft, nor taken for the one published`,async w=>{
+ const first=await refuse(w,'Close it');
+ w.t2=await w.write();
+ expect(w.h.hub.drafts.live(repo,6)).toMatchObject({id:w.draft1,state:'open'});
+ let q=first;
+ if(again){w.h.hub.drafts.ask(w.h.hub.drafts.live(repo,6)!,'And again.');q=questions(w).at(-1)!;expect(q).not.toBe(first);expect(await needs(w)).toEqual([q])}
+ const n=w.log.length;
+ w.end(how);
+ if(again)await w.restart();else await w.publish();
+ await recorded(w,how);
+ expect(w.state(w.t2)).toEqual({pull_url:null,outcome:null});
+ expect(w.h.db.find('draft_revision',{draft:w.draft1})).toHaveLength(2);
+ await over(w,q,1);
+ expect((await w.publish()).a).toBeNull();
+ expect(w.writes(n)).toEqual([]);
+});
+
+run('merged as part of the issue, after "Close it": the next writer\'s new draft is not stopped by what was said of the ended one',async w=>{
+ const q=await refuse(w,'Close it');
+ w.end('merged');
+ await w.restart();
+ await recorded(w,'merged');
+ await over(w,q,1);
+ const t=await w.write(rev2,'The rest.\nSCOPE: partial'),d=w.drafts()[1]!;
+ expect(d).toMatchObject({state:'open'});
+ expect((await w.h.tool(w.lead,'draft_status',{repo,number:6})).disposition).toBeUndefined();
+ expect(w.h.hub.drafts.stopped(w.h.hub.drafts.live(repo,6)!)).toBeNull();
+ expect((await w.publish()).a).toMatchObject({published:true,task:String(t),pull_url:url(1001)});
+},{output:'Half of it.\nSCOPE: partial'});
+
+// A consolidation found under a stop, its own revision's or one a base round overtook: that keeps what was said of the draft.
+for(const said of [undefined,'Close it'])for(const as of ['open','merged','closed'] as const)for(const base of [false,true])for(const way of ['the retry timer','a start','the lead\'s draft_publish'] as const)
+run(`a consolidation's ${as}, found by ${way} after ${said?`a person's "${said}"`:'"No more rounds"'}${base?', beside a revision that only brought the draft up to its base':''}: what it was to replace is not closed`,async w=>{
+ const lead=way==='the lead\'s draft_publish',d=w.h.hub.drafts.live(repo,6)!,q=await refuse(w,said);
+ if(base){
+  // A base round already at work when more rounds were refused.
+  w.t2=w.h.hub.coord.open({repo,kind:'issue',number:6,ref:'main',role:'fix',title:'Bring it up'}).id;
+  w.h.db.update('draft',{id:d.id},{refresh_task:w.t2});
+  await w.finish('Merged the base.',rev2);
+  await w.finish(approve);
+  expect((await w.h.tool(w.lead,'draft_status',{repo,number:6})).disposition).toMatchObject({...said?{choice:'close'}:{state:'open'},question:q});
+ }
+ const n=w.log.length;
+ if(as!=='open')w.end(as);
+ // While what becomes of it is open the lead's own draft_publish is its decision, and closes them as ever.
+ if(lead&&!said){
+  await w.publish([900]);
+  expect(w.pull(900).state??'open').toBe(as==='closed'?'open':'closed');
+  return;
+ }
+ if(lead){
+  const {e}=await w.publish([900]);
+  expect(e).toContain(base&&as!=='open'?`is closed (${as==='merged'?'merged':'pull request closed'})`:'boss decided to close it');
+ }else if(way==='a start')await w.restart();
+ else await Bun.sleep(900);
+ await settle(w.h);
+ expect(w.writes(n)).toEqual([]);
+ expect(w.pull(900).state??'open').toBe('open');
+ if(as==='open'){
+  // Not taken for the draft's while the stop stands; to be published, it is, and what it replaces closes.
+  expect(w.draft()).toMatchObject({state:'open',pull_url:null});
+  reply(w,q,'Publish it as it is');
+  await settle(w.h);
+  await w.publish([900]);
+  expect(w.state().pull_url).toBe(url(1000));
+  expect(w.closed()).toEqual([900]);
+  return;
+ }
+ if(lead&&!base)await w.restart();
+ expect(w.state()).toEqual({pull_url:url(1000),outcome:as});
+ expect(w.draft()).toMatchObject({state:'closed',pull_url:url(1000)});
+ left(w,as==='closed'?'it replaces nothing':said?'boss decided to close it':'it was refused more rounds');
+ await w.restart();
+ expect(w.writes(n)).toEqual([]);
+},{sources:[900],delays:way==='the retry timer'?[700]:[60_000]});
