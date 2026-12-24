@@ -9,7 +9,7 @@ import {limits} from '../shared/bus';
 // are too many (lead-actions.ts, brief-too-large), in sizes only.
 
 // In the order an agent reads them.
-const names={incomplete:'incomplete-save note',credit_sources:'credit sources',brief:'brief',scope:'scope',criteria:'acceptance criteria',consolidation:'consolidation pins'};
+const names={incomplete:'incomplete-save note',credit_sources:'credit sources',brief:'brief',scope:'scope',reported:'scope reported',criteria:'acceptance criteria',consolidation:'consolidation pins'};
 export type SectionName=keyof typeof names;
 export type Section={name:SectionName,text:string};
 export type Packed={prompt:string,instructions:Section[],moved:Section[]};

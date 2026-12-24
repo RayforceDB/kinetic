@@ -59,6 +59,12 @@ async function world(scope:Say,o:{repo?:string,earlier?:boolean}={}){
   await finish(h,c,'Missing a case.\nRAN: bun test\nVERDICT: changes');
  }
  const task=Number((await finish(h,c,`Done.${scope==='partial'?says('partial'):''}`,diff(++n))).task);
+ // This hub keeps that silent round partial (#309, report-scope.test.ts); the pull request is opened as one made before it was.
+ if(o.earlier&&scope==='fix'){
+  h.db.update('draft_revision',{n:2},{scope:'fix'});
+  const e=h.db.find<{seq:number,data:string}>('event',{type:'draft.revised'},{order:'seq',cols:['seq','data']}).at(-1)!;
+  h.db.update('event',{seq:e.seq},{data:JSON.stringify({...JSON.parse(e.data),report:null})});
+ }
  await finish(h,c,approve);
  expect(await h.tool(lead,'draft_publish',{repo,number:6,why:'Reviewed.'})).toMatchObject({published:true,revision:o.earlier?2:1});
  const p=gh.pulls[0]!,key=`${repo} kinetic/task-${task}`;

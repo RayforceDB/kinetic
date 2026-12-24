@@ -15,7 +15,7 @@ import {linkedIssues} from './prs';
 import {isWriter} from './rules';
 import {isPaused} from './registry';
 import type {Emit,Store} from './store';
-import {baseAbout,baseRefusal,breakingCorrections,deniedAbout,deniedAt,deniedNotice,deniedPrefix,forbiddenAbout,forbiddenNotice,maxTries,rejectedPrefix,retriedPrefix,stuckAbout,stuckNotice,taskFailure,tellOnce as tellLead,leftOpenAbout,leftOpenNotice,mergedBesideAbout,mergedBesideNotice,severalAbout,severalNotice,unreadAbout,unreadNotice,unlookedAbout,unlookedNotice,unsettledAbout,unsettledNotice,unsettledClosedAbout,unsettledClosedNotice,tellSpent,usedUp,type Failure,refusedPublication,consolidationOf,covers,migrationFixes,coverageFormat,creditedFor,creditSourcesOf,draftById,eventsOf,latestRevision,liveDraft,oursLabel,pinned,revisionAt,sourceList,overtaken,outputOf,scopeAt,writersOn,type Consolidation,type CreditSources,type Draft,type Drafts,type Revision} from './drafts';
+import {baseAbout,baseRefusal,breakingCorrections,deniedAbout,deniedAt,deniedNotice,deniedPrefix,forbiddenAbout,forbiddenNotice,maxTries,rejectedPrefix,retriedPrefix,stuckAbout,stuckNotice,taskFailure,tellOnce as tellLead,leftOpenAbout,leftOpenNotice,mergedBesideAbout,mergedBesideNotice,severalAbout,severalNotice,unreadAbout,unreadNotice,unlookedAbout,unlookedNotice,unsettledAbout,unsettledNotice,unsettledClosedAbout,unsettledClosedNotice,tellSpent,usedUp,type Failure,refusedPublication,consolidationOf,covers,migrationFixes,coverageFormat,creditedFor,creditSourcesOf,draftById,eventsOf,latestRevision,liveDraft,oursLabel,pinned,revisionAt,sourceList,overtaken,outputOf,scopeAt,unsafeFix,writersOn,type Consolidation,type CreditSources,type Draft,type Drafts,type Revision} from './drafts';
 import {mergePatch,type Merged} from './merge3';
 import {Ancestry,draftBases,onTarget,parentIs,startsOn,type Get} from './ancestry';
 
@@ -935,7 +935,16 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   const other=rayforceDev(t.repo,t.target??t.base)?'close and reopen the issue for a new draft':way;
   return {...t,patch:r.patch,attempts:r.attempt,output:output??null,revision:r.n,made,
    ...output===undefined?{lost:`The final message of revision ${r.n} is gone: an older hub replaced it when task ${t.id} finished again, and with it its SCOPE: and BREAKING CHANGE: lines: ${other}`}
-   :made===undefined?{lost:`The scope revision ${r.n} was given is not known: task ${t.id} was given another since, under an older hub: ${way}`}:{}};
+   :made===undefined?{lost:`The scope revision ${r.n} was given is not known: task ${t.id} was given another since, under an older hub: ${way}`}
+   :unreported(r)};
+ };
+ // A revision an older hub kept as a fix although it says nothing of its scope and an earlier one was reported partial (#309):
+ // its first publication would close the issue, so it is only looked for, as one whose scope is lost: a pull request an earlier
+ // try opened is recorded with the scope it says (a mismatch with the report then stops its merge, scope-conflict.ts), and
+ // nothing is written. A published draft's pull request says what it says already.
+ const unreported=(r:Revision):{lost?:string}=>{
+  const report=draftById(db,r.draft)?.pull_url?null:unsafeFix(db,r);
+  return report?{lost:`Revision ${r.n} would close the issue: an older hub kept it as the fix only because its message says no scope, after revision ${report.revision} (task ${report.task}) ${report.lost?'whose message is lost, taken as partial work':report.granted?'was made as partial work':'reported SCOPE: partial'}. Give a writer (item_give fix) for a new revision, with SCOPE: fix if it resolves the whole issue, and publish that once it is reviewed`}:{};
  };
  // A draft's first publication proposes its revision so. Whatever its task's state is now, the revision can be published. Any
  // other task as it is. So does one of a draft closed since, for what it sent (receipt).

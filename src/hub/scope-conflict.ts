@@ -33,7 +33,8 @@ export type Say='partial'|'fix';
 // had when it was reopened; inherited: carried to it from another as it opened or was reopened. scope null: the report was lost under an
 // older hub, so nobody can tell what it said. revision: the one that says it, or the first its writer made while it was the
 // scope given.
-export type Statement={seq:number,scope:Say|null,by:'given'|'report'|'lost'|'reopened'|'inherited',task:string,revision?:number};
+// from: the writer an inherited one was carried from (scope_from).
+export type Statement={seq:number,scope:Say|null,by:'given'|'report'|'lost'|'reopened'|'inherited',task:string,revision?:number,from?:string};
 export type ScopeDecision={seq:number,pull_url:string,published:Say,from:Say,scope:Say,head:string,base:string|null,revision:number,evidence:Statement|null,why:string,by:Record<string,unknown>};
 export type PullScope={draft:Draft,pull:{repo:string,number:number},published:Say,recorded:Say,revision:number,since:Statement[],decision:ScopeDecision|null,
  // The scope that counts now, and one that agrees with the pull request, said since and not delivered.
@@ -64,7 +65,7 @@ function statements(db:Rdb,d:Draft):Statement[]{
   const grants:Statement[]=[];
   for(const e of eventsOf(db,{subject:String(t.id),type:oneOf(['task.context','task.scope_given'])})){
    const now=say(e.data?.scope);
-   if(now&&(now!==had||e.type==='task.scope_given'))grants.push({seq:e.seq,scope:now,by:e.data?.scope_from===undefined?'given':'inherited',task:String(t.id)});
+   if(now&&(now!==had||e.type==='task.scope_given'))grants.push({seq:e.seq,scope:now,task:String(t.id),...e.data?.scope_from===undefined?{by:'given'}:{by:'inherited',from:String(e.data.scope_from)}});
    had=now;
   }
   const given=say(t.scope_given);
@@ -116,8 +117,15 @@ export function draftScope(db:Rdb,d:Draft|null):PullScope|null{
  const recorded:Say=scopeStored(t).partial?'partial':'fix';
  const e=eventsOf(db,{type:'draft.scope_settled',data:like(`%"draft":${d.id}%`)}).filter(e=>e.data?.draft===d.id).at(-1);
  const decision=e?{seq:e.seq,...e.data} as ScopeDecision:null;
- // What nobody said again only stands against the pull request, never for it.
- const all=statements(db,d).filter(s=>s.by!=='reopened'&&s.by!=='inherited'||s.scope!==recorded);
+ // What nobody said again only stands against the pull request, never for it. A fix carried to a writer is no word against a
+ // revision that reported partial work after that fix was given (from: when its source was last given it, 0 when not on this
+ // draft), as the silent revisions after it stay partial (drafts.ts, #309).
+ const all=statements(db,d).filter(s=>s.by!=='reopened'&&s.by!=='inherited'||s.scope!==recorded)
+  .filter((s,i,xs)=>{
+   if(s.by!=='inherited'||s.scope!=='fix')return true;
+   const from=xs.slice(0,i).findLast(x=>x.task===s.from&&x.by==='given')?.seq??0;
+   return !xs.slice(0,i).some(x=>x.by==='report'&&x.scope==='partial'&&x.seq>from);
+  });
  // When it was opened: 0 without a record of it, so everything said counts as later.
  const opened=eventsOf(db,{type:'draft.published',data:like(`%"draft":${d.id}%`)}).find(e=>e.data?.draft===d.id&&e.data.kind==='pull_request')?.seq??0;
  const since=decision?all.filter(s=>s.seq>decision.seq):all;
