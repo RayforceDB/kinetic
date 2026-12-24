@@ -1,7 +1,8 @@
 import {afterEach,beforeEach,expect,test,spyOn} from 'bun:test';
 import {Rdb} from './rdb';
-import {existsSync,linkSync,mkdirSync,readFileSync,renameSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
-import {join} from 'node:path';
+import {createHash,randomUUID} from 'node:crypto';
+import {existsSync,linkSync,lstatSync,mkdirSync,readFileSync,renameSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
+import {basename,join} from 'node:path';
 import {taskScratch} from './scratch';
 import {assignment,fixtureDir,fixtureRepo} from './fixtures';
 import {runAgent} from './agent-run';
@@ -247,4 +248,41 @@ linux('an expired seal is not retried and diagnostics contain only fixed reasons
   expect(warn.mock.calls).toEqual([['scratch seal skipped: time budget'],['scratch seal skipped: unsafe or unsupported tree'],['scratch seal skipped: entry cap']]);
  }finally{warn.mockRestore()}
  expect((await scratch.cleanup.preview()).count).toBe(0);
+});
+// A tree of one file under any id, sealed here without scratch.ts: the format older records have.
+function sealed(id:string){
+ const root=join(state,'task-temp-v1'),dir=join(root,id);
+ mkdirSync(dir,{recursive:true,mode:0o700});writeFileSync(join(dir,'x'),'older');
+ const stat=(path:string)=>{
+  const s=lstatSync(path,{bigint:true}),key=`${s.dev}:${s.ino}:${s.birthtimeNs}`;
+  return {key,stamp:`${key}:${s.mode}:${s.size}:${s.mtimeNs}:${s.ctimeNs}`};
+ };
+ const tree={name:id,...stat(dir),children:[{name:'x',...stat(join(dir,'x'))}]};
+ const seal=createHash('sha256').update(JSON.stringify([stat(root).key,tree])).digest('hex');
+ db.insert('completed_scratch',{id,seal,finished:Date.now()});return dir;
+}
+linux('plain records of older nodes and hidden new ones are cleaned together after a reopen',async()=>{
+ db.close();const file=join(state,'node.rdb');db=new Rdb({dir:file});scratch=taskScratch(db,state);
+ mkdirSync(join(state,'task-temp-v1'),{mode:0o700});
+ const unrecorded=join(state,'task-temp-v1',randomUUID());mkdirSync(unrecorded);
+ const older=sealed(randomUUID()),newer=await done(),active=scratch.begin()!.temp;
+ for(const path of [newer,active])expect(basename(path)).toMatch(/^\.[a-f0-9-]{36}$/);
+ db.checkpoint();db.close();db=new Rdb({dir:file});scratch=taskScratch(db,state);
+ const {preview,apply}=scratch.cleanup,p=await preview();
+ expect(p).toMatchObject({count:2,more:false,estimatedBytes:10});expect(existsSync(older)).toBe(true);
+ expect(await apply(p.token)).toEqual({status:'applied',removed:2,estimatedBytes:10});
+ for(const path of [older,newer])expect(existsSync(path)).toBe(false);
+ for(const path of [unrecorded,active])expect(existsSync(path)).toBe(true);
+ expect(db.count('completed_scratch')).toBe(0);
+});
+linux('malformed dotted ids are never candidates, even with a matching seal',async()=>{
+ const id='0b6f3c1e-7d42-4a58-9c03-5e1f2a7b8d90',ids=['..'+id,'._'+id,'.'+id+'.','.'+id+'0','.'+id+'\n','.'+id.slice(1),'.'+id.toUpperCase(),
+  '.'+id.replace('-4','-1'),'.'+id.replace('-9','-7'),'.'+id.replaceAll('-',''),id+'.','x'+id,'./'+id,'.hidden'];
+ mkdirSync(join(state,'task-temp-v1'),{mode:0o700});
+ const dirs=ids.map(sealed),good=sealed('.'+id),{preview,apply}=scratch.cleanup,p=await preview();
+ for(const bad of ['.','..','../'+id])db.insert('completed_scratch',{id:bad,seal:'bogus',finished:1});
+ expect((await apply(p.token)).status).toBe('stale');
+ const q=await preview();expect(q).toMatchObject({count:1,more:false,estimatedBytes:5});
+ expect((await apply(q.token)).removed).toBe(1);expect(existsSync(good)).toBe(false);
+ for(const dir of dirs)expect(readFileSync(join(dir,'x'),'utf8')).toBe('older');
 });

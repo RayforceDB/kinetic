@@ -1,9 +1,11 @@
 import {afterAll,expect,test} from 'bun:test';
 import {existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,statSync,writeFileSync} from 'node:fs';
-import {dirname,isAbsolute,join} from 'node:path';
+import {basename,dirname,isAbsolute,join} from 'node:path';
 import {runAgent,type RunOptions} from './agent-run';
 import {assignment,fixtureRepo} from './fixtures';
 import {AGENT_NAMES} from './harness';
+import {Rdb} from './rdb';
+import {taskScratch} from './scratch';
 
 const root=mkdtempSync('/tmp/kin-attempt-');
 afterAll(()=>rmSync(root,{recursive:true,force:true}));
@@ -95,4 +97,78 @@ for(const [name,compatible] of [['has space',false],['has%percent',false],['has:
  const a=start('chars-'+name,'',{env:{TMPDIR:parent,TMP:shared}});
  expect((await a.run.end).outcome).toBe('done');
  expect(dirname(a.temp())).toBe(compatible?parent:shared);
+});
+
+// Accident prevention only: dotglob, find and explicit dot patterns still reach siblings.
+for(const kind of ['fallback','managed'] as const)test.skipIf(kind==='managed'&&process.platform!=='linux')(`ordinary wildcards beside live ${kind} attempts match neither, while each reaches its own worktree`,async()=>{
+ const state=mkdtempSync(join(root,'state-')),managed=kind==='managed',parent=join(state,managed?'task-temp-v1':'parent');
+ mkdirSync(parent,{mode:0o700});
+ const agent=join(state,'agent'),gate=join(state,'release'),previous=process.env.KINETIC_ALLOW_CLEANUP;
+ writeFileSync(agent,`#!/bin/sh
+set -eu
+cat >/dev/null
+d=$(mktemp -d "$TMPDIR/tmp.XXXXXX")
+mkdir "$d/w"
+echo "$VALUE" > "$d/w/owner"
+printf '%s\\n' "$TMPDIR" "$TMP" "$TEMP" > "$LOG.part"
+mv "$LOG.part" "$LOG"
+i=0
+while [ ! -f "$GATE" ]; do
+ i=$((i+1)); [ "$i" -lt 500 ] || exit 1
+ sleep 0.02
+done
+[ "$(cat "$TMPDIR"/tmp.*/w/owner)" = "$VALUE" ]
+cd "$TMPDIR"
+[ "$(cat */w/owner)" = "$VALUE" ]
+echo '{"type":"result","subtype":"success","result":"ok","is_error":false}'
+`,{mode:0o700});
+ // What sh expands a pattern to in the parent; a pattern without a match stays literal.
+ const matches=(pattern:string)=>Bun.spawnSync(['sh','-c',`for p in ${pattern}; do [ ! -e "$p" ] || echo "$p"; done`],{cwd:parent}).stdout.toString().split('\n').filter(Boolean);
+ let db:Rdb|undefined;const runs:ReturnType<typeof start>[]=[];
+ try{
+  process.env.KINETIC_ALLOW_CLEANUP='1';
+  const scratch=managed?taskScratch(db=new Rdb(),state):undefined;
+  for(const name of ['one','two'])runs.push(start(`${kind}-${name}`,gate,{bin:agent,submitDone:async()=>true,beginScratch:scratch?.begin,env:{TMPDIR:parent,TMP:parent,TEMP:parent}}));
+  for(let i=0;i<500&&!runs.every(r=>existsSync(r.log));i++)await Bun.sleep(10);
+  expect(new Set(runs.map(r=>r.temp())).size).toBe(2);
+  for(const r of runs)expect(dirname(r.temp())).toBe(parent);
+  // A visible worktree in the same place shows that the patterns do select one.
+  mkdirSync(join(parent,'seen','tmp.x','w'),{recursive:true});writeFileSync(join(parent,'seen','tmp.x','w','owner'),'');
+  expect(['*','*/*','*/tmp.*/w','*/*/w/owner'].map(matches)).toEqual([['seen'],['seen/tmp.x'],['seen/tmp.x/w'],['seen/tmp.x/w/owner']]);
+  writeFileSync(gate,'');
+  for(const r of runs)expect(await r.run.end).toMatchObject({outcome:'done',reason:''});
+  if(scratch)expect(await scratch.cleanup.preview()).toMatchObject({count:2,more:false});
+  for(const r of runs)expect(existsSync(r.temp())).toBe(managed);
+ }finally{
+  writeFileSync(gate,'');await Promise.all(runs.map(r=>r.run.end));db?.close();
+  if(previous===undefined)delete process.env.KINETIC_ALLOW_CLEANUP;else process.env.KINETIC_ALLOW_CLEANUP=previous;
+ }
+},15000);
+
+test('a 53-byte temp parent is used, also by a Rayforce checkpoint, and a 54-byte one is skipped',async()=>{
+ const probe=join(root,'boundary.ts');
+ writeFileSync(probe,`import {Rdb} from ${JSON.stringify(join(import.meta.dir,'rdb.ts'))};
+const dir=process.env.TMPDIR+'/node.rdb',db=new Rdb({dir});
+db.insert('activity',{at:123,kind:'started',text:'saved'});
+db.checkpoint();db.close();
+const reopened=new Rdb({dir});
+if(reopened.count('activity')!==1)throw Error('missing activity after reopen');
+reopened.close();`);
+ const env={BUN:process.execPath,PROBE:probe,LOG:join(root,'log-checkpoint')};
+ for(const bytes of [53,54]){
+  const parent=join(root,'p'.repeat(bytes-Buffer.byteLength(root)-1));
+  expect(Buffer.byteLength(parent)).toBe(bytes);mkdirSync(parent);
+  const a=start('checkpoint','',{env:{...env,TMPDIR:parent}});
+  expect(await a.run.end).toMatchObject({outcome:'done',reason:''});
+  expect(dirname(a.temp())).toBe(bytes===53?parent:shared);
+  if(bytes===53)expect(Buffer.byteLength(a.temp())).toBe(64);
+  expect(basename(a.temp())).toMatch(/^\.kin\w{6}$/);expect(existsSync(a.temp())).toBe(false);
+ }
+});
+
+test('the last resort in /tmp is hidden too',async()=>{
+ const a=start('last','',{env:{TMPDIR:'relative',TMP:undefined,TEMP:undefined}});
+ expect((await a.run.end).outcome).toBe('done');
+ expect(dirname(a.temp())).toBe('/tmp');expect(basename(a.temp())).toMatch(/^\.kin\w{6}$/);
+ expect(existsSync(a.temp())).toBe(false);
 });

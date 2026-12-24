@@ -460,15 +460,16 @@ export function launchInput(a:TaskAssign,delivery:'hook'|'file'='hook',tools?:To
 
 // Rayforce checkpoints embed paths in double-quoted source. Leave room for nested
 // test directories and Unix socket names even when the checkout is deep.
+// The leading dot keeps a sibling's wildcard from matching this directory (no isolation).
 function privateTemp(env:Record<string,string>){
  for(const parent of [env.TMPDIR,env.TMP,env.TEMP]){
   // Match Rayforce test/main.c tmp_root_unsafe, including its :~ exception.
   if(!parent||!isAbsolute(parent)||/[^a-zA-Z0-9/._+,:@~\x80-\uffff-]|:~/.test(parent))continue;
-  const prefix=join(parent,'kin-');
+  const prefix=join(parent,'.kin');
   if(Buffer.byteLength(prefix)+6>64)continue;
   try{return mkdtempSync(prefix)}catch{} // Missing or unwritable preference.
  }
- return mkdtempSync('/tmp/kin-');
+ return mkdtempSync('/tmp/.kin');
 }
 
 export function runAgent(a:TaskAssign,o:RunOptions){
