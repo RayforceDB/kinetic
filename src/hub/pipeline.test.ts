@@ -1498,6 +1498,295 @@ for(const [name,args,kept,old] of [
  }finally{await h.stop()}
 });
 
+// A writer replaced before the draft's first revision, as main moved on (#302): with its brief, the new one keeps the
+// evidence last selected and the scope last given, each unless given again. The same gives on an unmoved base (one task,
+// updated) are the measure.
+async function first(o:{context?:boolean,autopublish?:boolean}={}){
+ const w=await world(),{gh,h,lead,op,c}=w;
+ if(!o.autopublish)await h.tool(op,'project_set',{repo,autopublish:'off'});
+ await c.request('ready',{agents:1,projects:'all',drafts:true,context:o.context!==false});
+ let moves=0;
+ const giveIt=(a:Record<string,unknown>)=>h.tool(lead,'item_give',{repo,number:6,role:'fix',trivial:true,why:'Crash.',...a});
+ return {...w,giveIt,
+  // Another give while writer a runs: main moved on meanwhile (its replacement, assigned), or not (a itself).
+  async again(a:any,args:Record<string,unknown>,moved=true){
+   if(moved)gh.push(repo,'main',{[`docs/n${++moves}.md`]:`${moves}\n`});
+   const r=await giveIt(args);
+   expect(r.task===a.task).toBe(!moved);
+   if(!moved)return a;
+   expect(h.hub.coord.task(Number(a.task))!.state).toBe('superseded');
+   await c.request('task.yield',{task:a.task,attempt:a.attempt,reason:'paused'}).catch(()=>{});
+   const b=await c.next('task.assign');
+   expect(b.task).toBe(r.task);
+   expect(lateFor(h,b.task,b.attempt)).toEqual([]);
+   return b;
+  }};
+}
+for(const context of [true,false])
+test(`writers replaced twice as main moves on keep the selected evidence and scope, on a retry and in the next round${context?'':', on a node without context'}`,async()=>{
+ const {h,lead,c,giveIt,again}=await first({context});
+ try{
+  const one=evidence(h,'Case A: empty input.'),two=evidence(h,'Case B.'),attached=evidence(h,'Hub finding.');
+  await giveIt({instructions:brief,scope:'partial',context:[{task:two}]});
+  const a1=await c.next('task.assign');
+  await h.tool(lead,'task_instruct',{task:a1.task,context:[{task:one,note:'the cases'}]});
+  const saved=h.hub.coord.task(Number(a1.task))!.context;
+  // The hub and a rule attach something after the selection, which is not one.
+  const hubs=(JSON.parse(saved!) as any[]).flatMap(e=>[{...e,ref:`task ${attached}`,text:'Hub finding.'},e]);
+  for(const by of [{token:'hub',scope:'hub'},{token:'rule draft-changes',scope:'lead'}])h.hub.coord.setContext(Number(a1.task),hubs,undefined,by);
+  // The source is gone: the saved excerpt is what is carried.
+  h.db.delete('task',{id:one});
+  const kept=(a:any,by:string,text:string)=>{
+   expect(h.hub.coord.task(Number(a.task))).toMatchObject({context:saved,scope_given:'partial',instructions:text});
+   if(context)expect(a).toMatchObject({context:JSON.parse(saved!),scope:'partial'});
+   const p=seen(a);
+   expect(p).toContain(text);
+   expect(count(p,`### task ${one}: Cases to cover`)).toBe(1);
+   expect(p).toContain('Why it matters: the cases');
+   expect(p).toContain('> Case A: empty input.');
+   expect(p).not.toMatch(/Hub finding|Case B/);
+   expect(events(h,'task.context').filter(e=>e.subject===String(a.task))).toMatchObject([{context:JSON.parse(saved!),scope:'partial',selected:true,from:by}]);
+  };
+  const a2=await again(a1,{why:'Main moved on.',requires:[]});
+  kept(a2,a1.task,brief);
+  const a3=await again(a2,{instructions:'Goal: bound it at the new base.'});
+  kept(a3,a2.task,'Goal: bound it at the new base.');
+  await c.request('task.yield',{task:a3.task,attempt:a3.attempt,reason:'quota'});
+  const retry=await c.next('task.assign');
+  expect(retry).toMatchObject({task:a3.task,attempt:a3.attempt+1});
+  kept(retry,a2.task,'Goal: bound it at the new base.');
+  // The next automatic rounds: their own review, then the same selection.
+  const {review:r1,a:a4}=await round(h,c,retry,1);
+  expect(refsOf(h,a4.task)).toEqual([r1,`task ${one}`]);
+  expect(JSON.parse(h.hub.coord.task(Number(a4.task))!.context!)[1]).toEqual(JSON.parse(saved!)[0]);
+  const {review:r2,a:a5}=await round(h,c,a4,2);
+  expect(refsOf(h,a5.task)).toEqual([r2,`task ${one}`]);
+  expect(seen(a5)).not.toMatch(/Finding of review 1|Hub finding/);
+ }finally{await h.stop()}
+});
+
+// before: given to the running writer on its own base; then: the give that replaces it once main moved on.
+for(const [name,before,then,refs,scope] of [
+ ['a scope alone keeps the evidence',null,{scope:'fix'},['one'],'fix'],
+ ['new evidence keeps the scope',null,{context:['two']},['two'],'partial'],
+ ['new evidence with new instructions keeps the scope',null,{context:['two'],instructions:'Another brief.'},['two'],'partial'],
+ ['an empty context clears the evidence, not the scope',null,{context:[]},[],'partial'],
+ ['an empty context with a scope clears the evidence',null,{context:[],scope:'fix'},[],'fix'],
+ ['evidence cleared before stays cleared',{context:[]},{scope:'partial'},[],'partial'],
+ ['evidence replaced before is what is kept',{context:['two']},{},['two'],'partial'],
+ ['a scope replaced before is what is kept',{scope:'fix'},{instructions:'Another brief.'},['one'],'fix'],
+] as [string,Record<string,any>|null,Record<string,any>,string[],string][])test(`a give that replaces a running writer: ${name}, as on an unmoved base`,async()=>{
+ for(const moved of [true,false]){
+  const {h,c,giveIt,again}=await first();
+  try{
+   const ids:Record<string,number>={one:evidence(h,'First.'),two:evidence(h,'Second.')};
+   const args=(a:Record<string,any>)=>({...a,...a.context?{context:a.context.map((n:string)=>({task:ids[n]}))}:{}});
+   const want=refs.map(n=>`task ${ids[n]}`);
+   await giveIt({instructions:brief,scope:'partial',context:[{task:ids.one}]});
+   const a1=await c.next('task.assign');
+   if(before)await again(a1,args(before),false);
+   const a2=await again(a1,args(then),moved);
+   expect(refsOf(h,a2.task)).toEqual(want);
+   expect(h.hub.coord.task(Number(a2.task))!.scope_given).toBe(scope as any);
+   if(moved)expect([(a2.context??[]).map((e:any)=>e.ref),a2.scope]).toEqual([want,scope]);
+   const {review,a:a3}=await round(h,c,a2,1);
+   expect(refsOf(h,a3.task)).toEqual([review,...want]);
+  }finally{await h.stop()}
+ }
+});
+
+for(const [name,scopes,partial] of [
+ ['its scope left out twice',[{},{instructions:'At the new base.'}],true],
+ ['an explicit fix, then left out',[{scope:'fix'},{}],false],
+] as [string,Record<string,unknown>[],boolean][])test(`the pull request of a replaced partial writer: ${name}`,async()=>{
+ const {gh,h,c,giveIt,again}=await first({autopublish:true});
+ try{
+  await giveIt({instructions:brief,scope:'partial'});
+  let a=await c.next('task.assign');
+  for(const s of scopes)a=await again(a,s);
+  // No evidence was selected: none is recorded as if it were.
+  expect(events(h,'task.context').filter(e=>e.subject===String(a.task))).toMatchObject([{context:[],scope:partial?'partial':'fix',selected:false}]);
+  await c.request('task.done',{task:a.task,attempt:a.attempt,output:'Bounded.',patch:rev1});
+  await settle(h);
+  await finish(h,c,'Fine.\nRAN: bun test\nVERDICT: approve','','review');
+  expect(gh.pulls).toHaveLength(1);
+  const pull=gh.pulls[0]!,said=[pull.title,pull.body,...[...gh.commits.values()].map(c=>c.message)].join('\n');
+  expect(pull.title).toBe(partial?'Part of #6: Crash on empty input':'Fix #6: Crash on empty input');
+  expect(/\b(close[sd]?|fix(e[sd])?|resolve[sd]?):?\s+#6\b/i.test(said)).toBe(!partial);
+ }finally{await h.stop()}
+});
+
+// The same once the draft of a running writer closed, its pull request merged or not: no draft is open, so a give
+// replaces that writer on a new first revision. What it was not given itself is the closed draft's, last given before it.
+async function shipped(o:{context?:boolean}={}){
+ const w=await first({...o,autopublish:true}),{gh,h,lead,c,giveIt}=w;
+ const one=evidence(h,'First.'),two=evidence(h,'Second.'),ids:Record<string,number>={one,two};
+ const args=(a:Record<string,any>)=>({...a,...a.context?{context:a.context.map((n:string)=>({task:ids[n]}))}:{}});
+ await giveIt(args({instructions:brief,scope:'partial',context:['one']}));
+ await finish(h,c,'Bounded.',rev1,'fix');
+ await finish(h,c,'Fine.\nRAN: bun test\nVERDICT: approve','','review');
+ expect(gh.pulls.map(p=>p.title)).toEqual(['Part of #6: Crash on empty input']);
+ const pull=gh.pulls[0]!.number,draft=h.hub.drafts.live(repo,6)!.id;
+ return {...w,ids,args,draft,
+  // The next writer of the published draft: the lead's, or a round's of the built-in pipeline, main in conflict.
+  async writer(given:Record<string,any>|'automatic'){
+   if(given!=='automatic')await giveIt(args(given));
+   else{
+    gh.push(repo,'main',{'src/a.ts':'export const a=3;\n'});
+    h.hub.store.write(emit=>{emit('pr.status',`${repo}#${pull}`,{repo,number:pull,kinetic:true,ready_to_merge:false,blockers:[{kind:'conflicts'}],added:['conflicts'],removed:[]},false)});
+    await settle(h);
+   }
+   const a=await c.next('task.assign');
+   await settle(h);
+   const t=h.hub.coord.task(Number(a.task))!;
+   expect(t).toMatchObject({role:'fix',draft,draft_rev:1,origin:given==='automatic'?'rule':'lead'});
+   return a;
+  },
+  async withdraw(a:any){
+   await h.tool(lead,'item_withdraw',{repo,number:6,role:'fix'});
+   await c.request('task.yield',{task:a.task,attempt:a.attempt,reason:'paused'}).catch(()=>{});
+  },
+  async close(merged:boolean){
+   const {title,head}=gh.pulls[0]!;
+   gh.items.get(repo)!.push({number:pull,title,labels:[],user:{id:99,login:'kinetic[bot]',type:'Bot'},state:'closed',pr:{head:gh.refs.get(`${repo} ${head}`)!,headRef:head,merged}});
+   await h.webhook('pull_request',gh.payload('closed',repo,pull));
+   await settle(h);
+   expect(h.hub.drafts.live(repo,6)).toBeNull();
+   expect(events(h,'draft.closed')).toMatchObject([{draft,why:merged?'merged':'pull request closed'}]);
+  },
+  // The replacement's result is approved and published: what its pull request and commits say of the issue.
+  async published(a:any,partial:boolean){
+   const before=new Set(gh.commits.keys()),was=/export const a=\d+;/.exec(gh.fileAt(repo,'main','src/a.ts')!)![0];
+   await c.request('task.done',{task:a.task,attempt:a.attempt,output:'The rest.',patch:diff('src/a.ts',was,'export const a=9;')});
+   await settle(h);
+   await finish(h,c,'Fine.\nRAN: bun test\nVERDICT: approve','','review');
+   expect(gh.pulls).toHaveLength(2);
+   const {title,body}=gh.pulls[1]!,commits=[...gh.commits].filter(([sha])=>!before.has(sha)).map(([,x])=>x.message);
+   expect(title).toBe(partial?'Part of #6: Crash on empty input':'Fix #6: Crash on empty input');
+   expect(commits.length).toBeGreaterThan(0);
+   for(const text of [title,body,...commits])expect(text).toContain('#6');
+   expect(/\b(close[sd]?|fix(e[sd])?|resolve[sd]?):?\s+#6\b/i.test([title,body,...commits].join('\n'))).toBe(!partial);
+  }};
+}
+type Step=Record<string,any>|'automatic';
+// earlier: writers of the published draft given and withdrawn; running: the one at work as it closes; told: given to it.
+for(const merged of [true,false])for(const [name,o,refs,scope] of [
+ ['its own evidence and scope',{running:{context:['two'],scope:'partial'}},['two'],'partial'],
+ ['an automatic round\'s: what was last given before it',{running:'automatic'},['one'],'partial'],
+ ['one given neither: what was last given before it',{running:{}},['one'],'partial'],
+ ['one given another brief: the scope, not the evidence of the brief it replaced',{running:{instructions:'Another brief.'}},[],'partial'],
+ ['an automatic round\'s with evidence of its own since',{running:'automatic',told:{context:['two']}},['two'],'partial'],
+ ['an automatic round\'s cleared since',{running:'automatic',told:{context:[]}},[],'partial'],
+ ['an automatic round\'s with the scope replaced since',{running:'automatic',told:{scope:'fix'}},['one'],'fix'],
+ ['a writer withdrawn before it: neither its choices nor the evidence they replaced',{earlier:{context:['two'],scope:'fix'},running:{}},[],'partial'],
+ ['a clearing withdrawn before it brings nothing back',{earlier:{context:[]},running:{}},[],'partial'],
+ ['a writer withdrawn before an automatic round',{earlier:{context:['two'],scope:'fix'},running:'automatic'},[],'partial'],
+ ['evidence and scope given again win',{running:'automatic',then:{context:['two'],scope:'fix'}},['two'],'fix'],
+ ['an empty context given again clears the evidence alone',{running:'automatic',then:{context:[]}},[],'partial'],
+ ['a scope given again leaves the evidence',{running:'automatic',then:{scope:'fix'}},['one'],'fix'],
+] as [string,{earlier?:Step,running:Step,told?:Record<string,any>,then?:Record<string,any>},string[],'partial'|'fix'][])
+test(`a running writer replaced after its pull request ${merged?'merged':'closed'} keeps ${name}`,async()=>{
+ const {h,c,again,ids,args,writer,withdraw,close,published}=await shipped();
+ try{
+  if(o.earlier)await withdraw(await writer(o.earlier));
+  const a1=await writer(o.running);
+  if(o.told)await again(a1,args(o.told),false);
+  // Attached by the hub and a rule, never a selection.
+  const other=(events(h,'task.context')[0]!.context as ContextEntry[]).map(e=>({...e,ref:'task 999',text:'Hub finding.'}));
+  for(const by of [{token:'hub',scope:'hub'},{token:'rule draft-changes',scope:'lead'}])h.hub.coord.setContext(Number(a1.task),other,undefined,by);
+  await close(merged);
+  const a2=await again(a1,args(o.then??{})),want=refs.map(n=>`task ${ids[n]}`);
+  const check=(a:any)=>{
+   expect([refsOf(h,a.task),h.hub.coord.task(Number(a.task))!.scope_given]).toEqual([want,scope]);
+   expect([(a.context??[]).map((e:any)=>e.ref),a.scope]).toEqual([want,scope]);
+   expect(seen(a)).toContain(o.running!=='automatic'&&o.running.instructions||brief);
+   expect(seen(a)).not.toMatch(/Hub finding|Bring the draft up to its base/);
+  };
+  check(a2);
+  await c.request('task.yield',{task:a2.task,attempt:a2.attempt,reason:'quota'});
+  const retry=await c.next('task.assign');
+  expect(retry).toMatchObject({task:a2.task,attempt:a2.attempt+1});
+  check(retry);
+  await published(retry,scope==='partial');
+ }finally{await h.stop()}
+});
+
+for(const context of [true,false])
+test(`an automatic round's writer replaced twice after its pull request merged: the excerpts as saved, and the next rounds have them${context?'':', on a node without context'}`,async()=>{
+ const {gh,h,op,c,again,ids,writer,close}=await shipped({context});
+ try{
+  const saved=events(h,'task.context')[0]!.context;
+  const a1=await writer('automatic');
+  h.db.delete('task',{id:ids.one});
+  await close(true);
+  const a2=await again(a1,{}),a3=await again(a2,{requires:[]});
+  for(const [a,from] of [[a2,a1],[a3,a2]]){
+   expect(events(h,'task.context').filter(e=>e.subject===String(a.task))).toMatchObject([{context:saved,scope:'partial',selected:true,from:from.task}]);
+   expect(count(seen(a),`### task ${ids.one}: Cases to cover`)).toBe(1);
+   expect(seen(a)).toContain('> First.');
+  }
+  await h.tool(op,'project_set',{repo,autopublish:'off'});
+  const {review:r1,a:a4}=await round(h,c,a3,1);
+  expect(refsOf(h,a4.task)).toEqual([r1,`task ${ids.one}`]);
+  const {review:r2,a:a5}=await round(h,c,a4,2);
+  expect(refsOf(h,a5.task)).toEqual([r2,`task ${ids.one}`]);
+  expect(gh.pulls).toHaveLength(1);
+ }finally{await h.stop()}
+});
+
+test('once a draft closed, a give where none of its writers runs keeps nothing of them: finished, withdrawn, or of another role',async()=>{
+ for(const running of [null,'withdrawn','docs'] as const){
+  const {gh,h,lead,args,writer,withdraw,close}=await shipped();
+  try{
+   if(running==='withdrawn')await withdraw(await writer({context:['two'],scope:'partial'}));
+   await close(true);
+   gh.push(repo,'main',{'docs/n.md':'n\n'});
+   // Another writer role's task on the issue is not the one replaced.
+   if(running==='docs')await h.tool(lead,'item_give',args({repo,number:6,role:'docs',trivial:true,why:'Docs.',scope:'partial',context:['two']}));
+   const {task}=running==='docs'?await h.hub.items.give(repo,6,'fix',undefined,{origin:'operator'}):await h.tool(lead,'item_give',{repo,number:6,role:'fix',trivial:true,why:'Again.'});
+   expect(h.hub.coord.task(Number(task))).toMatchObject({context:null,scope_given:null,instructions:null,draft:null});
+  }finally{await h.stop()}
+ }
+});
+
+// A report the lead selected on a revision the running round had moved past is not brought back; the same selected for the
+// running writer itself is kept as it was saved.
+test('a running round\'s writer replaced after its draft closed: a review of an older revision selected before it is left out, one selected for it is kept',async()=>{
+ for(const own of [false,true]){
+  const {h,lead,op,c,again,ids,close,draft}=await shipped();
+  try{
+   await h.tool(op,'project_set',{repo,autopublish:'off'});
+   const review=h.db.find<{id:number}>('task',{draft,role:'review'},{cols:['id']})[0]!.id;
+   await h.tool(lead,'item_give',{repo,number:6,role:'fix',why:'By hand.',context:[{task:review},{task:ids.one}]});
+   const {a}=await round(h,c,await c.next('task.assign'),2);
+   expect(refsOf(h,a.task)).not.toContain(`task ${review}`);
+   if(own)await h.tool(lead,'task_instruct',{task:a.task,context:[{task:review}]});
+   await close(true);
+   expect(refsOf(h,(await again(a,{})).task)).toEqual([`task ${own?review:ids.one}`]);
+  }finally{await h.stop()}
+ }
+});
+
+test('a replaced triage, and a pull request\'s writer and review replaced after a push, keep only their brief',async()=>{
+ const {gh,h,lead,c}=await first();
+ try{
+  const context=[{task:evidence(h,'First.')}];
+  gh.items.get(repo)!.push({number:60,title:'A person\'s change',labels:[],user:{id:5,login:'erin'},pr:{head:'c'.repeat(40),headRef:'theirs'}});
+  await h.tool(lead,'item_give',{repo,number:6,role:'triage',why:'Look.',instructions:brief,context});
+  await h.tool(lead,'item_give',{repo,number:60,role:'review',why:'Look.',instructions:brief,context});
+  await h.tool(lead,'item_give',{repo,number:60,role:'fix',why:'Help.',instructions:brief,context});
+  gh.push(repo,'main',{'docs/n.md':'n\n'});
+  gh.items.get(repo)!.find(i=>i.number===60)!.pr!.head='d'.repeat(40);
+  await h.webhook('pull_request',gh.payload('synchronize',repo,60));
+  await settle(h);
+  for(const [number,role] of [[6,'triage'],[60,'review'],[60,'fix']] as const){
+   const {task}=await h.tool(lead,'item_give',{repo,number,role,why:'Again.'});
+   expect(h.db.count('task',{number,role,state:'superseded'})).toBe(1);
+   expect(h.hub.coord.task(Number(task))).toMatchObject({context:null,instructions:brief});
+  }
+ }finally{await h.stop()}
+});
+
 // task.context as an older hub recorded it: not whether it was a selection, and nothing of a task given none.
 const oldEvents=(h:StartedHub)=>{
  for(const e of events(h,'task.context')){
