@@ -239,15 +239,22 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
   const evidence=draftEvidence(db,d.id);
   const related=[...reviews];
   for(const e of evidence.context)if(!outdated(d,rev.n,e)&&!related.some(x=>x.ref===e.ref))related.push(e);
-  const context=related.slice(0,contextLimits.entries),left=contextNames(related.slice(contextLimits.entries)).join(', ');
-  if(left)parts.push(`## Related work left out\n\nA task takes ${contextLimits.entries} entries of related work, so this one is without: ${left}. Your instructions may refer to them: ask @lead for what you need.`);
+  const context=related.slice(0,contextLimits.entries),names=contextNames(related.slice(contextLimits.entries)),left=names.join(', ');
   const recovered=draftBrief(db,d.id);
   const brief={text:recovered.text,from:recovered.from};
   // The rules' own instructions for the writer go with them (rules.ts); what would not fit is refused whole, never cut.
-  const size=Math.max(0,...[undefined,...rules.writerInstructions(d.repo,triggers)].map(r=>Buffer.byteLength([brief.text,r,...parts].filter(Boolean).join('\n\n'))));
+  const sizeWith=(...more:string[])=>Math.max(0,...[undefined,...rules.writerInstructions(d.repo,triggers)].map(r=>Buffer.byteLength([brief.text,r,...parts,...more].filter(Boolean).join('\n\n'))));
+  const size=sizeWith();
   if(size>limits.instructions){
    tell(d,rev.n,`The hub opened no round for revision ${rev.n} of this draft: its writer's instructions (those of task ${brief.from}, the rule's and the round's) would be ${size} bytes, over the ${limits.instructions} a task takes, and the hub cuts none of them. @lead: give the round yourself (item_give fix) with shorter instructions; the draft's later rounds carry those.`);
    return;
+  }
+  // The entries past a task's ten are named in the room that is left, down to a count, and never keep a round from opening:
+  // without room for that either, only the lead is told of them (below).
+  for(let k=names.length;left&&k>=0;k--){
+   const some=[...names.slice(0,k),...k<names.length?[`${names.length-k} ${k?'more':names.length===1?'entry':'entries'}`]:[]].join(', ');
+   const notice=`## Related work left out\n\nA task takes ${contextLimits.entries} entries of related work, so this one is without: ${some}. Your instructions may refer to them: ask @lead for what you need.`;
+   if(sizeWith(notice)<=limits.instructions){parts.push(notice);break}
   }
   if(recovered.unattributed.length)tell(d,rev.n,`The round for revision ${rev.n} of this draft carries the draft's brief without the instructions of task${recovered.unattributed.length===1?'':'s'} ${recovered.unattributed.join(', ')}: ${recovered.unattributed.length===1?'it was':'they were'} opened before the hub kept a draft's brief, and the hub cannot tell which of ${recovered.unattributed.length===1?'its':'their'} instructions are the lead's and which an earlier round's, so it carries none of them (they stay on ${recovered.unattributed.length===1?'that task':'those tasks'}). @lead: if the round's writer needs any of them, give them to it (task_instruct); its later rounds carry them.`,'round-brief-unattributed');
   const round:RuleItem={...item,opening:{...item.opening,brief,round:parts.join('\n\n'),...context.length?{context}:{},...refresh?{refresh:{revision:rev.n,ref:refresh.base_sha,patch:refresh.patch,only:!changes}}:{}}};

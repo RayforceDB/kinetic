@@ -2398,7 +2398,7 @@ effort the task needs (see Roles, Model and effort), and its role exists.
 | `nodes_online`, `nodes_held`, `nodes_free` | Nodes connected, held by an operator, with a free agent |
 | `agents_total`, `running`, `free` | Agents the online nodes offer now (past pauses, hours and caps), attempts running, agents free |
 | `waiting_for_person` | Tasks whose agent waits on an approval (they keep their agent) |
-| `queue {open, takeable, by_project, by_role, requirements, notes}` | Open tasks; those a free agent may take now (the hub hands them out at once, so this stays 0 unless it is between two steps); `requirements [{requires, open, takeable, nodes, free_nodes}]`, each requirement open tasks have with the unheld online and the free nodes that meet it; `notes`, one line for each that no free node meets: "2 open tasks need python; no free node has it" (or "no node online has it"); `run_needs [{needs, open, takeable, nodes, free_nodes}]` likewise for the model tier and effort open tasks need (`needs`: "model strong, effort high"), with a note when no free node runs it |
+| `queue {open, takeable, by_project, by_role, requirements, notes}` | Open tasks; those a free agent may take now (the hub hands them out at once, so this stays 0 unless it is between two steps); `requirements [{requires, open, takeable, nodes, free_nodes}]`, each requirement open tasks have with the unheld online and the free nodes that meet it; `notes`, one line for each that no free node meets: "2 open tasks need python; no free node has it" (or "no node online has it"); `run_needs [{needs, open, takeable, nodes, free_nodes}]` likewise for the model tier and effort open tasks need (`needs`: "model strong, effort high"), with a note when no free node runs it. A task whose instructions do not fit in an assignment (`brief-too-large` in `lead_actions`) is open, never takeable, with a note |
 | `by_agent {NAME: {enabled_on, ready_on, quota_on, running, free, quota_until?}}` | Each coding-agent CLI as the nodes report it: nodes it is enabled and ready on, nodes out of its quota and the earliest end of one (epoch ms, 0: until resumed), tasks it runs, and the free agents of the nodes it is ready on (a node's free slots count for every CLI ready there) |
 | `projects [{repo, nodes, free, open, takeable}]` | Each project (registered, with open tasks, or chosen by a node): unheld online nodes that chose it, their free agents, its open and takeable tasks |
 | `nodes [{pin, name, login, version, outdated, updating, agents, running, free, hold, projects, agents_ready, tools, provides}]` | Each online node, briefly, with its kinetic version (outdated: older than `latest`; updating: draining for an update), its toolchains (`null`: it did not say) and the requirements they meet |
@@ -2598,7 +2598,8 @@ with nothing real to take, which is fine and quiet.
 The lead or an operator can call `lead_actions {}` even when no agent is
 free and the backlog is empty. It lists unresolved decisions, exhausted
 rounds, possible fixes elsewhere, refused plans, otherwise green held
-pull requests and open tasks with no eligible node. Each entry gives a
+pull requests, open tasks with no eligible node and open tasks whose
+instructions do not fit (`brief-too-large`, below). Each entry gives a
 reason, a suggested next step and known upstream dependencies. A closed
 pull request counts as merged only with explicit merge evidence.
 
@@ -2734,6 +2735,24 @@ a new episode with one wake for the lead: check the node (`node_get`) or
 ask its owner. An offline, held or paused node, an incompatible one, and a
 node that does not report `update` (an older one) still leave the task
 `no-eligible-node`, with its step and wake as before.
+
+`brief-too-large` is an open task whose agent cannot be told all it must be
+in one assignment (see *Room for the instructions*), whatever nodes are
+online, or that fits only on nodes that render the scope themselves while
+those that would take it do not. `evidence {sections {incomplete?,
+credit_sources?, brief?, scope?, criteria?, consolidation?}, role_prompt,
+limits {instructions, role_prompt}, remove, by, alone?}` gives sizes in
+bytes: `remove` is the fewest to take from the brief (`by: brief`), or from
+the rest where no shorter brief is enough (`by: other`). `alone {criteria?,
+consolidation?, credit_sources?, role_prompt?}`, only then, gives for each
+of these the bytes that are enough from it alone; one that is not enough by
+itself is not there. Each distinct set of sizes is told
+once: a restart tells nothing again, and neither does a node that leaves
+and comes back, in the item's room or in the note at a drain (below), where
+the episode that comes back is listed with `new: false` (its `earlier` as
+for `deferred-overlap`). Other sizes are told anew. While no node online may
+take the task whatever its size, it is `no-eligible-node`, told as for any
+task. It ends when the task fits.
 
 **At a drain.** When agents are free with nothing they may take (the check
 that tells `hub.idle`), whether other work still runs or the queue drained,
@@ -3366,6 +3385,41 @@ message. Each change writes a private `task.instructed` event (`instructions`,
 the instructions, and when they changed, on the task's page to those who see
 its thread.
 
+**Room for the instructions.** To a task's instructions (its brief) the hub
+adds what else its agent must be told, each a section of its own: the note
+that the saved work is incomplete, credit sources, the scope (for nodes that
+do not render it), the triage's acceptance criteria and the consolidation
+pins. None of them is ever cut or left out, on the first attempt or a later
+one. They go in `instructions` (16 KiB) while they fit there. The sections
+that do not, as few as possible and never the brief, go whole at the end of
+the role's prompt in that assignment (32 KiB with the prompt), under a
+heading that says they are part of the task's instructions and stand as they
+would there. The stored role does not change, and related work, which is
+quoted data, is never put there. Sizes are those of the text as sent, in
+UTF-8 bytes.
+
+What fits in neither place is not sent. The task stays open with no attempt
+made and no failure counted, `capacity` does not count it as takeable, and
+other tasks are given. The lead gets a `lead_actions` entry
+`brief-too-large` and one note in the item's room, with the size of each
+section and the bytes to remove, never their text; other sizes are another
+problem, told anew. A `task_instruct` that shortens the brief by those bytes
+is enough: the task is given at once. Where the brief is not what is too
+long (criteria over 16 KiB beside a long role prompt), the entry says so
+(`evidence.by: other`), and what may be shortened while the task waits:
+
+- a new triage with shorter `ACCEPT` lines, or a shorter role prompt: the
+  task is given as soon as it fits;
+- fewer consolidation sources (`draft_consolidate` again): likewise, but
+  only reviews given after the new mark count for the first publication, so
+  after a review that was waiting, give another;
+- fewer credit sources (`draft_credit_sources` again), then `item_give`: a
+  task keeps the sources it was opened with, and the new one takes its place.
+
+Without one of these, `item_give` returns the live task, still waiting. Do
+not cancel it either: a new task is told the same criteria and sources, and
+starts without the work the old one had saved.
+
 **Instructions and context.** An agent reads its role's prompt, the task, its
 item's room and its instructions; it cannot see other tasks, other rooms or
 the lead's notes. So the instructions are written for a reader with nothing
@@ -3423,7 +3477,9 @@ else, and the work they refer to travels with them.
     at an older head. Triages and designs are about the issue and stay.
   - A task takes 10 entries. Those past them are named, by reference only, in
     the writer's round section and in one note to the lead per revision; the
-    next round starts from the whole selection again.
+    next round starts from the whole selection again. In the round section the
+    names give way to a count, and that to nothing, before they would make the
+    instructions too long for the round to open.
   - After an upgrade in the middle of a draft's rounds, earlier selections are
     read from who made them. Where the older hub did not record whether an
     `item_give` cleared the context, nothing older is carried, and the lead is
@@ -3442,7 +3498,10 @@ else, and the work they refer to travels with them.
   the rest of them, the triage's acceptance criteria included, leaves of 16 KiB:
   the last entries that do not fit are left out whole and named there. The names
   are cut short, to a count if need be, before another entry is dropped, and a
-  round's current reviews stay even where that count does not fit. A running
+  round's current reviews (those of just the revision the task starts from
+  that asked for changes, no other task's verdict) stay even where that count
+  does not fit; when they do not all fit, as many as do stay, so a long one
+  does not take a shorter one with it. A running
   agent gets a change at once, as a note in its thread. The prompt's
   headings and these notes are neutral ("Instructions for this task",
   "Related work"): the note's `from` says who gave them, with the token's

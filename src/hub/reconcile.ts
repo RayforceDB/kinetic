@@ -37,8 +37,8 @@ export function reconciler(store:Store){
  // the first idle check is told, waits alone included).
  const lastRow=db.get<{data:string}>('event',{type:'hub.reconcile'},{order:[['seq','desc']],cols:['data']});
  let told:Set<number>|null=lastRow?new Set((JSON.parse(lastRow.data).follow_ups??[]).map((f:{id:number})=>f.id)):null;
- // A deferred-overlap or pair-testable episode opened again at the same inputs (earlier: the same key's episodes
- // before it, lead-actions.ts), after work that changed nothing, is no news when any hub.reconcile listed one of those.
+ // A deferred-overlap, pair-testable or brief-too-large episode opened again at the same inputs (earlier: the same key's
+ // episodes before it, lead-actions.ts), after work or a reconnect that changed nothing, is no news when any hub.reconcile listed one of those.
  // An episode's answer never changes once it ended, so it is read once per id, here or after a restart.
  const listed=new Map<number,boolean>();
  function toldBefore(r:Row){

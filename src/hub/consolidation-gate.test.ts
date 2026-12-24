@@ -394,3 +394,35 @@ test('a publication started before the draft was marked does not go out without 
   expect(state(gh,900)).toBe('open');
  }finally{await h.stop()}
 });
+
+// #292: what the task must be told fits nowhere (assignment-sections.ts), and its brief stays as it is.
+test('a review that waits for lack of room for two sources runs once the draft is marked again with one, and does not count for that mark; given again before, it still waits',async()=>{
+ const w=await world();
+ const {gh,h,lead}=w;
+ try{
+  const {head}=await marked(w,{sources:[900,901]});
+  await finish(h,w.c,'Sound.\nRAN: bun test, 12 pass\nVERDICT: approve','','review');
+  await w.c.close();await Bun.sleep(20);
+  const give=(o={})=>h.tool(lead,'item_give',{repo,number:6,role:'review',why:'Its sources.',...o});
+  const id=Number((await give({instructions:'b'.repeat(16_384)})).task);
+  // The longest role prompt with room for both sources, and a byte more.
+  let n=32_200;do h.hub.coord.defineRole('review','p'.repeat(n--),undefined,repo);while(h.hub.coord.oversize(h.hub.coord.task(id)!,false));
+  h.hub.coord.defineRole('review','p'.repeat(n+2),undefined,repo);
+  const c=await h.connect(h.pairNode({login:'carol',id:9}));
+  await c.request('ready',{agents:1,projects:'all',drafts:true});
+  const waits=async()=>{await Bun.sleep(30);expect(h.hub.coord.task(id)).toMatchObject({state:'open',attempts:0});expect(c.seen('task.assign')).toEqual([])};
+  await waits();
+  const [row]=(await h.tool(lead,'lead_actions')).actions.filter((a:any)=>a.task===id);
+  expect(row).toMatchObject({reason:'brief-too-large'});
+  expect(await give()).toMatchObject({task:String(id),opened:false});
+  await waits();
+  await h.tool(lead,'draft_consolidate',{repo,number:6,supersedes:[900],why:'#901 is not carried.'});
+  const a=await finish(h,c,'Carries #900.\nCHECKED: #900, every hunk\nVERDICT: approve','','review');
+  expect(a.task).toBe(String(id));
+  expect(a.role.prompt).toContain(`- ${repo}#900 (https://github.com/${repo}/pull/900) at ${head}\n`);
+  expect(a.role.prompt).not.toContain('#901');
+  // Given before the new mark: a review given after it is still needed.
+  expect((await h.tool(lead,'draft_status',{repo,number:6})).blockers.map((b:any)=>b.kind)).toContain('consolidation-unreviewed');
+  expect(Number((await give()).task)).toBeGreaterThan(id);
+ }finally{await h.stop()}
+});
