@@ -10,11 +10,16 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 **Upgrade the hub first, then the nodes (#225).** An older hub ignores a
 new node's warning that a checkpoint left out a nested Git repository and
 can accept an incomplete result. Keep scratch clones under `$TMPDIR`, outside
-the checkout. If the original attempt is still running, move the clone out
-before its next checkpoint. A later attempt cannot restore the missing files.
-Inspect `task_patch_read` and `task_get` (`omitted`), cancel the task if still
-live, then use `item_give` with instructions for recovering the useful edits.
-Reopening the old task does not clear the omission.
+the checkout.
+
+- **Original attempt still running:** do not cancel it. Ask the agent to
+  move the clone outside the checkout before finishing. The next complete
+  checkpoint or result replaces the partial one. `omitted` alone does not
+  mean the original workspace is gone.
+- **Original workspace gone:** a later attempt cannot restore the omitted
+  files. Inspect `task_patch_read` and `task_get` (`omitted`). Preserve useful
+  changes, cancel any still-live replacement attempt, then use `item_give`
+  with recovery instructions. Reopening does not clear the omission.
 
 - **Working directories (#279).** New attempt directories have hidden names.
   This reduces accidental matches by shell wildcards, not access: `find` and
@@ -23,9 +28,9 @@ Reopening the old task does not clear the omission.
   records on disk until upgraded again.
 - **Resumed attempts (#255).** Updated nodes record `kinetic.launch` after
   spawning the CLI. Its `recovery` field is null without a continuation
-  section. Otherwise it reports how many earlier events the prompt included
-  and whether saved work was applied. This does not prove the CLI read the
-  prompt or the model used it. No receipt means unknown.
+  section. Otherwise it reports how many earlier events the node put in
+  `.kinetic/journal.jsonl` and whether saved work was applied. This does not
+  prove the CLI read the prompt or the model used it. No receipt means unknown.
 - **Inbox delivery (#294, #298).** Follow the exact message pointer when a
   preview ends early. Updated nodes deliver smaller batches and leave messages
   for the main agent when they recognize a child hook. A hook receipt means
@@ -36,8 +41,10 @@ Reopening the old task does not clear the omission.
 
 - **Blocked merges (#233, #235, #236, #241, #243).** An unexplained GitHub
   block no longer implies a missing review. The hub rechecks readiness and
-  follows named dependencies beyond the first five, including the last one
-  after a serial comma. If it cannot check a base branch, automatic merging
+  reads the whole dependency list, including the last entry
+  after a serial comma. It checks at most five named dependencies besides
+  the base. If you name more, automatic merging waits for a shorter list.
+  If it cannot check a base branch, automatic merging
   waits. Retarget work based on a merged or missing `kinetic/task-N` branch.
 - **Delayed events (#240, #247, #259, #260, #283).** A later metadata update
   no longer hides a merge. An opening review can still run when the new head
@@ -48,8 +55,8 @@ Reopening the old task does not clear the omission.
   Closing an item silences reminders without releasing the hold. Pending
   decisions remain discoverable beyond 30 days. The board captures counts
   and the event cursor together and refreshes after a slow permission lookup.
-  A lead-first question can trigger push when it reaches people. An explicit
-  handoff followed by its deadline should not alert twice.
+  A lead-first question can trigger push when it reaches people. If the board
+  already alerted you at the deadline, a later handoff does not alert you again.
 - **Briefs and evidence (#291, #292, #293, #302, #317).** Automatic corrections
   retain selected references within the context limit. Replacement writers
   keep their evidence and partial scope. A selected source supplying carried
