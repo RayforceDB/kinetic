@@ -230,21 +230,37 @@ test('a decision made while the hub reads the backlog stands',async()=>{
 });
 
 test('a person asked first: an untouched issue can be asked about, and their answer gives the lead its time again before the hub acts',async()=>{
- const {h,issue,token}=await world({leadWaitMs:500});
+ // The hub's clock stands still but for pass: however long the machine stalls, the lead's time is over only when told.
+ const start=Date.now();
+ const {h,issue,token,pass}=await world({leadWaitMs:500},{now:()=>start});
  try{
   issue(1,'Crash');
   await h.hub.start();await node(h,1);
   await until(()=>asks(h).length===1);
   const q=await h.tool(token,'ask',{room:'#octo/project/1',who:'erin',text:'Is this still wanted?'});
   expect(q.room).toBe('#octo/project/1');
-  await Bun.sleep(900);
+  // Longer than the lead's time: the question to erin still waits.
+  pass(900);
+  await until(()=>!h.hub.idleWatch.pending().checking);
+  await h.hub.idleWatch.check();
   expect(events(h,'action.autofill')).toEqual([]);
   expect((await h.tool(token,'backlog',{})).excluded.asked).toBe(1);
   h.hub.store.write(emit=>emit('room.message','#octo/project/1',{from:{kind:'person',login:'erin'},kind:'answer',reply_to:q.question,text:'No, leave it as it is.',mentions:[]},true));
-  await until(()=>asks(h).length===2,2000);
+  await until(()=>asks(h).length===2);
   expect(asks(h)[1].ask).toEqual({entries:1,again:0});
-  await Bun.sleep(200);
+  // The watch's next check by itself, once it set the timer for the end of the lead's new time (its others are 10 s and more away).
+  const armed=()=>{const {due,checking}=h.hub.idleWatch.pending(),ms=due-Date.now();return !checking&&ms>100&&ms<=500?due:0};
+  let due=0;
+  await until(()=>(due=armed())>0);
+  // That timer fires just before the time is over by the hub's clock: it looks, gives nothing, and sets the timer again.
+  pass(499);
+  await until(()=>{const p=h.hub.idleWatch.pending();return !p.checking&&Number.isFinite(p.due)&&p.due>due});
   expect(events(h,'action.autofill')).toEqual([]);
+  // The time is over, and nothing else happens: the timer alone wakes the hub.
+  pass(1);
+  await until(()=>events(h,'action.autofill').length===1);
+  expect(events(h,'action.autofill')[0]).toMatchObject({number:1,role:'triage'});
+  expect(asks(h).length).toBe(2);
  }finally{await h.stop()}
 });
 
