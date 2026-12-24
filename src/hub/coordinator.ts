@@ -348,7 +348,8 @@ export function coordinator(store:Store,origin?:string){
  type RoleRow={name:string,project:string|null,prompt:string,version:number,updated_at:number,requires:string|null,model:string|null,effort:string|null};
  // A hub-wide role's project reads as null.
  const roleRow=(r:RoleRow|null):RoleRow|null=>r&&{...r,project:r.project||null};
- const role=(name:string,repo?:string|null)=>roleRow((repo?db.get<RoleRow>('role',{name,project:ci(repo)}):null)??db.get<RoleRow>('role',{name,project:''}));
+ const roles=()=>db.memo('roles',['role'],()=>new Map(db.find<RoleRow>('role').map(r=>[`${r.name}\n${(r.project??'').toLowerCase()}`,r])));
+ const role=(name:string,repo?:string|null)=>roleRow((repo?roles().get(`${name}\n${repo.toLowerCase()}`):null)??roles().get(`${name}\n`)??null);
  // Exactly the role of that scope ('' or null: hub-wide), without falling back.
  const roleIn=(name:string,project?:string|null)=>roleRow(db.get<RoleRow>('role',{name,project:project?ci(project):''}));
  // A project's name as the hub registered it, or null.
