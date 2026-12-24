@@ -5,10 +5,10 @@ import {fakeGitHub,startHub,type StartedHub} from './testing';
 
 const repo='octo/project',user={id:9,login:'frank'};
 const wakes=(h:StartedHub)=>h.hub.store.since(0).filter(e=>e.type==='room.message'&&e.data.action);
-async function world(){
+async function world(o:Parameters<typeof startHub>[0]={}){
  const gh=fakeGitHub();
  gh.addRepo(9,{id:100,full_name:repo});
- const h=await startHub({fake:gh,autofill:false,backlog:{refreshMs:0,minMs:0}});
+ const h=await startHub({fake:gh,autofill:false,backlog:{refreshMs:0,minMs:0},...o});
  h.hub.coord.defineRole('review','Read it.');
  return {gh,h};
 }
@@ -200,5 +200,148 @@ test('lead actions: a change heard during a read by itself is read once the inte
    await reads(3);
    expect(at[2]!-at[1]!).toBeGreaterThanOrEqual(390);
   }finally{mine.stop()}
+ }finally{await h.stop()}
+});
+
+// #336: an acknowledgement in flight while its episode ends is no unknown id. Through the MCP tool, as the lead calls it.
+const acks=(h:StartedHub,type='hub.action_ack')=>h.hub.store.since(0).filter(e=>e.type===type).map(e=>e.data.id);
+const refused='No such active lead action';
+// Only a call reads the actions here, never the hub by itself: which read ended an episode is then known.
+const asked={leadActions:{settleMs:3_600_000}};
+const cancelled=(h:StartedHub,number:number,ref:string)=>h.db.insert('task',{repo,kind:'pr',number,ref,role:'review',title:'t',state:'cancelled',created_at:Date.now(),ended_at:Date.now()});
+const restart=async(h:StartedHub,gh:ReturnType<typeof fakeGitHub>)=>{
+ await h.stop();
+ const next=await startHub({fake:gh,db:h.db,autofill:false,backlog:{refreshMs:0,minMs:0},...asked});
+ await next.hub.start();
+ return next;
+};
+
+test('lead_actions ack: active, ended and unknown ids are told apart, the same after a restart; a successor with the same or another key stays unacknowledged',async()=>{
+ const world0=await world(asked),{gh}=world0;
+ let {h}=world0;
+ try{
+  const A='a'.repeat(40),B='b'.repeat(40),pr={head:A,headRef:'feature'};
+  gh.items.get(repo)!.push({number:1,title:'Change',labels:[],user,pr});
+  cancelled(h,1,A);
+  await h.hub.start();
+  const lead=h.token('brain'),call=(ack?:unknown)=>h.tool(lead,'lead_actions',ack===undefined?{}:{ack});
+  const {actions:[first],...rest}=await call();
+  expect(first).toMatchObject({reason:'lead-decides',head:A,acknowledged:false});
+  expect(rest).toEqual({});
+  // Active, once and again: one record.
+  for(let n=0;n<2;n++)expect(await call(first.id)).toMatchObject({actions:[{id:first.id,acknowledged:true}],ack:{id:first.id,state:'acknowledged'}});
+  expect(acks(h)).toEqual([first.id]);
+
+  // Work on the item ends the episode, in the acknowledging call's own read; given up, the same key opens another.
+  const busy=h.db.insert('task',{repo,kind:'pr',number:1,ref:A,role:'review',title:'t',state:'waiting',created_at:Date.now()});
+  expect(acks(h,'hub.action_end')).toEqual([]);
+  expect(await call(first.id)).toEqual({actions:[],ack:{id:first.id,state:'ended'}});
+  expect(acks(h,'hub.action_end')).toEqual([first.id]);
+  h.db.update('task',{id:busy.id},{state:'cancelled',ended_at:Date.now()});
+  const {actions:[same]}=await call();
+  expect(same).toMatchObject({reason:'lead-decides',head:A,acknowledged:false});
+  expect(same.id).not.toBe(first.id);
+  expect(await call(first.id)).toMatchObject({actions:[{id:same.id,acknowledged:false}],ack:{id:first.id,state:'ended'}});
+  // A push: the item's next episode has another key.
+  pr.head=B;
+  await h.webhook('pull_request',gh.payload('synchronize',repo,1));
+  cancelled(h,1,B);
+  const next=await call(same.id),[other]=next.actions;
+  expect(next).toMatchObject({actions:[{reason:'lead-decides',head:B,acknowledged:false}],ack:{id:same.id,state:'ended'}});
+  const opened=h.hub.store.since(0).filter(e=>e.type==='hub.actionable');
+  expect(opened.map(e=>e.seq)).toEqual([first.id,same.id,other.id]);
+  expect(opened[1]!.data.key).toBe(opened[0]!.data.key);
+  expect(opened[2]!.data.key).not.toBe(opened[0]!.data.key);
+
+  const answers=async()=>{
+   for(const id of [first.id,same.id])expect(await call(id)).toMatchObject({actions:[{id:other.id,acknowledged:false}],ack:{id,state:'ended'}});
+   // Never issued, any other event's number, and what is no id at all.
+   const events=h.hub.store.since(0).filter(e=>e.type!=='hub.actionable');
+   for(const type of ['room.message','hub.action_ack','hub.action_end'])expect(events.map(e=>e.type)).toContain(type);
+   for(const id of [...events.map(e=>e.seq),h.hub.store.head()+1000,0,-1,1.5,2**53,1e300,String(first.id),[first.id],{op:'gt',v:0},null])await expect(call(id)).rejects.toThrow(refused);
+   expect(acks(h)).toEqual([first.id]);
+  };
+  await answers();
+  h=await restart(h,gh);
+  await answers();
+  expect(await call(other.id)).toMatchObject({actions:[{id:other.id,acknowledged:true}],ack:{id:other.id,state:'acknowledged'}});
+  h=await restart(h,gh);
+  expect(await call(other.id)).toMatchObject({actions:[{id:other.id,acknowledged:true}],ack:{id:other.id,state:'acknowledged'}});
+  expect(acks(h)).toEqual([first.id,other.id]);
+ }finally{await h.stop()}
+});
+
+test('lead_actions ack: ended by a deferral, a planned step, a given round or a node that is free again, and nothing recorded for it',async()=>{
+ const {gh,h}=await world(asked);
+ try{
+  h.hub.coord.defineRole('fix','Fix it.');
+  const now=Date.now();
+  for(const number of [1,2,3,4])gh.items.get(repo)!.push({number,title:'Work',labels:[],user});
+  // Triages without PATHS or ACCEPT, a draft that got no more rounds, and a task no node takes.
+  for(const number of [1,2])h.db.insert('task',{repo,kind:'issue',number,ref:'main',role:'triage',title:'t',state:'done',created_at:now-9,ended_at:now-8,output:'Needs a trace.'});
+  h.db.insert('draft',{repo,number:3,base_ref:'main',state:'open',question:42,created_at:now-9,updated_at:now-9});
+  const stranded=h.db.insert('task',{repo,kind:'issue',number:4,ref:'main',role:'review',title:'t',state:'open',author_id:42,created_at:now});
+  await h.hub.start();
+  const lead=h.token('brain'),call=(ack?:number)=>h.tool(lead,'lead_actions',ack===undefined?{}:{ack});
+  const {actions}=await call(),id=(number:number)=>actions.find((a:any)=>a.number===number).id;
+  expect(actions.map((a:any)=>[a.number,a.reason]).sort()).toEqual([[1,'lead-decides'],[2,'lead-decides'],[3,'out-of-rounds'],[4,'no-eligible-node']]);
+  const settle:Record<number,()=>Promise<unknown>>={
+   1:()=>h.tool(lead,'backlog_decide',{decisions:[{repo,number:1,decision:'defer',until:['#4'],why:'After #4.'}]}),
+   2:()=>h.tool(lead,'item_plan',{repo,number:2,role:'fix',why:'After #4.',after:[`${repo}#4`]}),
+   3:()=>h.tool(lead,'item_give',{repo,number:3,role:'fix',why:'One more round.'}),
+   4:async()=>{
+    const c=await h.connect(h.pairNode({login:'worker',id:501}));
+    await c.request('ready',{agents:1,projects:'all'});
+    expect(Number((await c.next('task.assign')).task)).toBe(stranded.id);
+   },
+  };
+  for(const number of [1,2,3,4]){
+   await settle[number]!();
+   const r=await call(id(number));
+   expect(r.ack).toEqual({id:id(number),state:'ended'});
+   expect(r.actions.map((a:any)=>a.id)).not.toContain(id(number));
+   expect(acks(h,'hub.action_end')).toContain(id(number));
+  }
+  expect(acks(h)).toEqual([]);
+ }finally{await h.stop()}
+});
+
+test('lead_actions ack: only the exact pair of records is an ended episode; the log is read for an id that is not active alone',async()=>{
+ const {gh,h}=await world(asked);
+ try{
+  gh.items.get(repo)!.push({number:1,title:'Change',labels:[],user,pr:{head:'a'.repeat(40),headRef:'feature'}});
+  cancelled(h,1,'a'.repeat(40));
+  const {store}=h.hub,key='k';
+  // Records as an episode leaves them, but for one thing each.
+  const seqs=store.write(emit=>{
+   const open=(data:object={key})=>emit('hub.actionable',`item:${repo}#9`,data).seq;
+   const end=(id:number,o:{subject?:string,id?:unknown,key?:unknown}={})=>emit('hub.action_end',o.subject??String(id),{key:'key' in o?o.key:key,id:o.id??id});
+   const paired=open();end(paired);
+   const none=open();
+   const otherKey=open();end(otherKey,{key:'other'});
+   const otherId=open();end(otherId,{id:paired});
+   const textId=open();end(textId,{id:String(textId)});
+   const otherSubject=open();end(otherSubject,{subject:String(paired)});
+   const noKey=open({});end(noKey,{key:undefined});
+   const before=store.head()+2;end(before);open();
+   const otherType=emit('task.opened',String(before+1),{key}).seq;end(otherType);
+   return {paired,none,otherKey,otherId,textId,otherSubject,noKey,before,otherType};
+  });
+  expect(store.since(0).find(e=>e.seq===seqs.before)!.type).toBe('hub.actionable');
+  await h.hub.start();
+  const lead=h.token('brain'),call=(ack?:number)=>h.tool(lead,'lead_actions',ack===undefined?{}:{ack});
+  const {paired,...mismatched}=seqs;
+  for(const [name,id] of Object.entries(mismatched))expect([name,await call(id).catch(e=>e.message)]).toEqual([name,refused]);
+  expect((await call(paired)).ack).toEqual({id:paired,state:'ended'});
+
+  const [active]=(await call()).actions,{actions}=h.hub,{db}=h,find=db.find;
+  let reads=0;
+  db.find=function(this:unknown,table:string,...rest:any[]){if(table==='event'&&/^hub\.action/.test(rest[0]?.type))reads++;return (find as any).call(db,table,...rest)} as typeof db.find;
+  try{
+   for(let n=0;n<2;n++)expect(actions.ack(active.id,'lead')).toBe('acknowledged');
+   expect(reads).toBe(0);
+   for(let n=1;n<=2;n++){expect(actions.ack(paired,'lead')).toBe('ended');expect(reads).toBe(2*n)}
+  }finally{db.find=find}
+  expect(acks(h)).toEqual([active.id]);
  }finally{await h.stop()}
 });

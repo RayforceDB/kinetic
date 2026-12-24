@@ -900,13 +900,15 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
   'task_reopen':{description:'Reopen an ended task, keeping its journal and patch; its verdict and whether it changed files are cleared until the new attempt finishes.',inputSchema:obj({id:taskId},['id']),run:a=>{coord.reopen(id(a.id));return {ok:true}}},
   'capacity':{description:'What the agents online can take now: nodes online and held, agents offered, running and free, tasks waiting on a person, the queue (open, takeable by a free agent now, by project and role), each coding-agent CLI (nodes it is enabled and ready on, free slots there, the earliest end of a quota, the models chosen for it and the ones it last actually ran on), each project (nodes choosing it, their free agents, its open and takeable tasks), each node (with its kinetic version and whether it is outdated or updating), the latest release and how many nodes online are older, idle: agents are free and nothing open is theirs to take, deficit: free slots no open task can fill (a matching of slots to tasks they may take) with why per free node (projects without tasks, missing toolchains, projects not chosen, own items) and per project, replenish: what keeps open work from free agents (a missing requirement, a project not chosen), and overlaps: pairs of live drafts or writers in one project whose paths touch (a draft\'s latest files, else its triage\'s PATHS), to merge or order; backlog: the real backlog matched to the free agents (total, takeable by a free node, fillable now as independent items, what was left out, the first ten entries; the tool backlog gives up to 50). Free agents are not a reason to make work: fill them from the backlog (real items with a next step, nothing in flight); with nothing takeable there, idle agents are fine.',
    inputSchema:obj({}),run:async()=>{if(!options.capacity)throw new ToolError('Not available');return options.capacity.full()}},
-  'lead_actions':{description:'Unresolved lead decisions and operational blockers, independent of agent backlog, each with reason, detail, evidence, next and upstream: the follow-ups hub.reconcile lists when agents are free with nothing to take. Optional ack records receipt of one current episode id without resolving it or answering a question.',
+  'lead_actions':{description:'Unresolved lead decisions and operational blockers, independent of agent backlog, each with reason, detail, evidence, next and upstream: the follow-ups hub.reconcile lists when agents are free with nothing to take. Optional ack records receipt of one current episode id without resolving it or answering a question; the answer adds ack {id, state}: acknowledged, or ended when that episode is already over (nothing is recorded, and a newer episode of the item is not acknowledged). Settling an action needs no acknowledgement: a late one returns ended. An id that is no lead action is refused.',
    inputSchema:obj({ack:{type:'integer',minimum:1}}),run:async(a,c)=>{
     if(!options.actions||c.kind!=='brain'||!['lead','operator'].includes(c.scope))throw new ToolError('Only the lead or an operator reads lead actions');
     const actions=await options.actions.list();
     if(a.ack!==undefined){
-     if(!options.actions.ack(a.ack,c.name))throw new ToolError('No such active lead action');
-     for(const row of actions)if(row.id===a.ack)row.acknowledged=true;
+     const state=options.actions.ack(a.ack,c.name);
+     if(!state)throw new ToolError('No such active lead action');
+     if(state==='acknowledged')for(const row of actions)if(row.id===a.ack)row.acknowledged=true;
+     return {actions,ack:{id:a.ack,state}};
     }
     return {actions};
    }},

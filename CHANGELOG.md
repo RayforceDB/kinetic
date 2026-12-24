@@ -46,6 +46,15 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   no co-authors. Commits already pushed stay as they are, and a squash merge
   may drop the line from the base branch: look in the pull request's *Commits*
   tab. See HUB.md, *Who reviewed what is on GitHub*.
+- **A late acknowledgement of a lead action says it ended (#336).** An action
+  settled by a plan, a round or a deferral, or cleared by a node that became
+  free, while its notice was in flight was refused as `No such active lead
+  action`, like a mistyped id. Now `lead_actions {ack: id}` answers with
+  `ack {id, state}` beside `actions`: `acknowledged`, or `ended` for an action
+  on record as over, before this version and across restarts too. An `ended`
+  answer records nothing and leaves a newer action for the same item
+  unacknowledged; settling an action needs no acknowledgement. An id that is
+  no lead action is still refused. See HUB.md, *Lead actions*.
 
 ## 1.11.26
 

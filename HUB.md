@@ -2693,6 +2693,20 @@ Use `lead_actions {ack: id}` to record receipt. This does not resolve the
 action or answer a room question. Acknowledgment survives a restart;
 if the condition clears and later returns, it gets a new id.
 
+Settling an action (a plan, a round, a deferral) needs no
+acknowledgement. The answer to an ack has `ack {id, state}` beside
+`actions`:
+
+- `acknowledged`: the action is open and its receipt is recorded, once
+  however often it is acknowledged.
+- `ended`: the action was already over, also when the read this call makes
+  is what ended it. A late acknowledgement returns this. Nothing is
+  recorded, and a newer action for the same item, with an id of its own,
+  stays unacknowledged.
+
+An id that is no lead action, such as another event's number, is refused
+with `No such active lead action`.
+
 Two reasons are about approved drafts that are not published and that a
 merge overtook. `hold-overtaken` is a draft held with `draft_hold` whose
 approved latest revision a merge into the default branch changed files of
@@ -2901,8 +2915,10 @@ or decide each follow-up: `item_give` (with `scope`), `item_plan`,
 `backlog_decide` defer with `until` and why (a `lead-decides`,
 `next_role: lead`; skip only for what is left after a merged part),
 `draft_release` or `draft_round`,
-or close the issue. Then call `lead_actions {ack: id}`. An ack records
-receipt and settles nothing: the entry stays until its condition clears.
+or close the issue. Then call `lead_actions {ack: id}` for an entry that is
+still listed. An ack records receipt and settles nothing: the entry stays
+until its condition clears. One your step settled needs no ack; a late one
+returns `ended`.
 
 ### The work graph
 

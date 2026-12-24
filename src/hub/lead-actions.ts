@@ -481,12 +481,21 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
   schedule(settleMs);
  });
  schedule(settleMs);
- return {list,ack(id:number,by:string){
+ // An id that is not active: whether its episode is on record as ended, by the exact pair of events (the hub.actionable
+ // it is the sequence of, and a later hub.action_end for that id and key). Never by item or key alone: a successor
+ // has an id of its own. Read from the log each time, so nothing is kept for it.
+ const ended=(id:number)=>{
+  if(!Number.isSafeInteger(id))return false;
+  const key=eventsOf(db,{seq:id,type:'hub.actionable'})[0]?.data.key;
+  return typeof key==='string'&&eventsOf(db,{type:'hub.action_end',subject:String(id),seq:gt(id)}).some(e=>e.data.id===id&&e.data.key===key);
+ };
+ // null: no lead action has this id. An ended one is left as it is: nothing is written.
+ return {list,ack(id:number,by:string):'acknowledged'|'ended'|null{
   for(const [key,{episode:e}] of active)if(e.id===id){
    if(!e.acknowledged){store.write(emit=>emit('hub.action_ack',String(id),{id,key,by}));e.acknowledged=true}
-   return true;
+   return 'acknowledged';
   }
-  return false;
+  return ended(id)?'ended':null;
  },stop(){stopped=true;off();if(timer)clearTimeout(timer)}};
 }
 export type LeadActions=ReturnType<typeof leadActions>;

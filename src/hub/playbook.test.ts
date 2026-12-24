@@ -29,5 +29,8 @@ test('the lead hears its playbook on connecting and from guide: catalog, instruc
   expect(desc('pr_hold')).toContain('never with a GitHub comment');
   expect(desc('item_comment')).toContain('Not to hold a merge');
   expect(desc('lead_actions')).toContain('hub.reconcile');
+  // A late ack is no error (#336).
+  expect(desc('lead_actions')).toContain('needs no acknowledgement: a late one returns ended');
+  expect(said).toContain('needs no ack: a late one returns ack.state ended');
  }finally{await h.stop()}
 });
