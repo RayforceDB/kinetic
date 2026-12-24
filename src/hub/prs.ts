@@ -9,7 +9,8 @@ import {LEAD_WIRE} from '../shared/bus';
 import {RETRO} from './catalog';
 import {findingsOf,readsOf,roleExists,type Carried} from './carried';
 import {ci,like,notNull,raw as rawWhere,type Where} from './rdb';
-import {draftOfPull,parseCi} from './drafts';
+import {draftById,draftOfPull,parseCi} from './drafts';
+import {draftScope,liveText,pullScope,scopeConflict} from './scope-conflict';
 import {notRunAt,type Ci} from './pull-rounds';
 
 // One pull request's way to a merge, at its current head (HUB.md, Pull request status): which of
@@ -36,7 +37,7 @@ import {notRunAt,type Ci} from './pull-rounds';
 // pr.released subject OWNER/REPO#N, data {repo, number, by, by_kind, held: {by, by_kind, why, at}, merged?}
 
 export type Blocker={kind:'closed'|'draft'|'held'|'conflicts'|'checks-failing'|'checks-pending'|'changes-requested'|'review-required'|'behind-base'|'blocked-by-protection'|'mergeability-unknown'
- |'verdict-changes'|'findings-unresolved'|'verdict-unclear'|'verdict-missing'|'running'|'missing-role'|'dependency',detail:string,tasks?:string[]};
+ |'verdict-changes'|'findings-unresolved'|'verdict-unclear'|'verdict-missing'|'running'|'missing-role'|'dependency'|'scope-mismatch',detail:string,tasks?:string[]};
 export type Hold={by:string,by_kind:'lead'|'operator'|'maintainer',why:string,at:number};
 // What people said on GitHub since the head (comments, reviews): no blocker by itself, but the lead reads it.
 export type Attention={kind:'comment'|'review',author:string,state?:string,at:number|null,url:string|null,text:string,note?:string};
@@ -273,6 +274,10 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
   const held=heldRow(repo,number);
   if(held&&state==='open')blockers.push({kind:'held',detail:`held on the hub by ${held.by} (${held.by_kind}): ${held.why}. Release it with pr_release once that is settled`});
   if(pr.draft===true)blockers.push({kind:'draft',detail:'a draft: mark it ready for review first'});
+  // Another scope than it was opened with was given or reported since, or its text does not say the one it has (scope-conflict.ts).
+  const scoped=state==='open'?pullScope(db,repo,number):null;
+  const conflict=scoped&&scopeConflict(scoped,liveText(pr));
+  if(conflict)blockers.push({kind:'scope-mismatch',detail:`${conflict.reason}. To settle it: ${conflict.recovery}`});
   // REST's merge state, else GraphQL's; one GraphQL gave for another head says nothing of this one.
   const restState=knownState(pr.mergeable_state),graphqlState=otherHead?null:knownState(mergeStateStatus),ghState=restState??graphqlState;
   if(pr.mergeable===false||ghState==='dirty')blockers.push({kind:'conflicts',detail:ghState==='dirty'?'conflicts with its base branch: an agent must resolve them':`GitHub says ${ghState??'not mergeable'}`});
@@ -576,6 +581,7 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
   ||coord.tasksForPull(repo,number).length>0||db.exists('pr_state',{repo:repo.toLowerCase(),number});
  const pullOf=(url:unknown)=>{const m=/^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/(\d{1,9})$/.exec(String(url??''));return m?{repo:m[1]!,number:Number(m[2])}:null};
  const taskTypes=new Set(['task.opened','task.started','task.done','task.stale','task.superseded','task.cancelled','task.abandoned','task.reopened','task.waiting','task.resumed','task.released']);
+ const scopeTypes=new Set(['task.context','task.scope_given','task.reopened','task.done','draft.revised','draft.published','draft.scope_settled']);
  store.listen((e:HubEvent)=>{
   let at:{repo:string,number:number}|null=null;
   if(e.type.startsWith('item.')&&e.data?.kind==='pr')at={repo:e.data.repo,number:e.data.number};
@@ -588,6 +594,12 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
     const own=pullOf(t.pull_url);
     if(own&&own.number!==at?.number)soon(own.repo,own.number);
    }
+  }
+  // A scope given to a draft's writer, reported by it, delivered or decided (draft_scope) is about the pull request the draft publishes.
+  if(scopeTypes.has(e.type)){
+   const id=e.type.startsWith('task.')?coord.task(Number(e.subject))?.draft:e.data?.draft;
+   const s=typeof id==='number'?draftScope(db,draftById(db,id)):null;
+   if(s&&(s.newest||s.decision))soon(s.pull.repo,s.pull.number);
   }
   if(e.type==='item.closed'&&e.data?.kind==='pr'&&e.data.merged===true&&!mergedBefore(e))merged(e.data.repo,e.data.number);
   if(at&&typeof at.repo==='string'&&involved(at.repo,at.number))soon(at.repo,at.number);

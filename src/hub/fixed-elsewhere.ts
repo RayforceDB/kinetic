@@ -23,9 +23,11 @@ export function fixingPulls(db:Rdb,repo:string,number:number,except:number[]):Fi
 }
 // A legacy pull request corrected after corrections were pushed to it (issue #118) is partial work at the head
 // the operator pinned only: once its head is another (a later push, or a merge at another head), it is a legacy
-// one again (scope legacy, moved: the pinned head). Null while it holds, and for any other record.
+// one again (scope legacy, moved: the pinned head). Null while it holds, and for any other record. So is one opened as a
+// fix that draft_scope settled as partial (#310): its decision was made at a head too.
 function movedSince(db:Rdb,t:{id:number,pull_url:string}):string|null{
- const pin=eventsOf(db,'task.scope_corrected',String(t.id)).at(-1);
+ const settled=eventsOf(db,'draft.scope_settled').filter(e=>e.pull_url===t.pull_url).at(-1);
+ const pin=settled?.published==='fix'&&settled.scope==='partial'?settled:eventsOf(db,'task.scope_corrected',String(t.id)).at(-1);
  if(typeof pin?.head!=='string')return null;
  const pull=pullOf(t.pull_url);
  const now=pull&&db.get<{head:string|null}>('item',{repo:ci(pull.repo),number:pull.number},{cols:['head']})?.head;

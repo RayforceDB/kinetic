@@ -10,6 +10,7 @@ import {markerOurs} from './merge3';
 import {carriedFor,unasked} from './carried';
 import {migrationLines,type MigrationFix} from './squash';
 import {scopeKey,scopeOf,scopeStored,type Scope} from './scope';
+import {decisionHolds,scopeConflict,draftScope,type LiveText,type ScopeConflict,type ScopeDecision} from './scope-conflict';
 
 // Drafts (HUB.md, Drafts): work on an issue is iterated inside Kinetic before GitHub sees it. A
 // writer's result on an issue is not published when it finishes: it becomes the next revision of the
@@ -317,6 +318,14 @@ export function outputOf(db:Rdb,r:{task:number,attempt:number,output?:string|nul
  if(db.exists('attempt',{task:r.task,outcome:'done',n:gt(r.attempt)}))return undefined;
  return db.get<{output:string|null}>('task',{id:r.task},{cols:['output']})?.output??null;
 }
+// The scope item_give had given a task (task.context) when event seq was written: null for none, undefined when the hub
+// cannot tell (seq is not known, and one was given).
+export function givenAt(db:Rdb,task:number,seq:number|undefined):string|null|undefined{
+ const given=eventsOf(db,{subject:String(task),type:'task.context'});
+ // Nothing given since: the task still has the scope it had.
+ if(!given.some(e=>seq===undefined||e.seq>seq))return db.get<{scope_given:string|null}>('task',{id:task},{cols:['scope_given']})?.scope_given??null;
+ return seq===undefined?undefined:given.filter(e=>e.seq<seq).at(-1)?.data?.scope??null;
+}
 // The scope a revision was made with (#259), which its task's later one (item_give scope, after task_reopen) does not change.
 // One an older hub made has none kept: it is read from its own message and from what the hub's record says was given by then
 // (task.context). undefined: the hub cannot tell any more.
@@ -325,13 +334,8 @@ export function scopeAt(db:Rdb,r:Revision):Scope|undefined{
  const output=outputOf(db,r);
  if(output===undefined)return undefined;
  const made=eventsOf(db,{type:'draft.revised',data:like(`%"draft":${r.draft}%`)}).find(e=>e.data?.draft===r.draft&&e.data.revision===r.n)?.seq;
- const given=eventsOf(db,{subject:String(r.task),type:'task.context'});
- let scope_given:string|null;
- // Nothing given since: the task still has the scope it had.
- if(!given.some(e=>made===undefined||e.seq>made))scope_given=db.get<{scope_given:string|null}>('task',{id:r.task},{cols:['scope_given']})?.scope_given??null;
- else if(made===undefined)return undefined;
- else scope_given=given.filter(e=>e.seq<made).at(-1)?.data?.scope??null;
- return scopeOf({kind:'issue',patch:r.patch,output,scope_given});
+ const scope_given=givenAt(db,r.task,made);
+ return scope_given===undefined?undefined:scopeOf({kind:'issue',patch:r.patch,output,scope_given});
 }
 // The writer rounds a draft used: its revisions after the first, without those that only brought it up to its base.
 export const roundsUsed=(db:Rdb,draft:number)=>db.count('draft_revision',{draft,n:gt(1),refresh:0});
@@ -465,6 +469,11 @@ export type DraftStatus={repo:string,number:number,draft:number,state:Draft['sta
  credit_sources?:{sources:{number:number,head:string}[],head:string,revision:number,after_task:number,why:string,by:Record<string,unknown>,credited:string|null},
  // The corrections of report migration lines recorded before its first publication (draft_breaking replaces), oldest first.
  migration_corrections?:{revision:number,replaces:BreakingCorrection['replaces'],text?:string,why:string,by:Record<string,unknown>}[],
+ // The scope given or reported since its pull request was opened does not agree with it (scope-conflict.ts): it stops the
+ // merge, not a publication, so it is no blocker here. scope_decision: the newest draft_scope, and whether it still holds.
+ // Only draft_status asks for them (scopeOn), as the text is read from GitHub.
+ scope_mismatch?:ScopeConflict,
+ scope_decision?:Pick<ScopeDecision,'scope'|'from'|'head'|'base'|'revision'|'why'|'by'>&{holds:boolean},
  // The waiver in force after a reopen (draft_waive), when there is one.
  waiver?:Pick<ReopenWaiver,'task'|'pull_url'|'reopened'|'merged'|'why'|'by'>,
  rounds:{budget:number,granted:number,used:number,left:number,question:number|null},
@@ -476,7 +485,8 @@ export type DraftStatus={repo:string,number:number,draft:number,state:Draft['sta
 type Required=(d:Draft,last:Revision)=>Promise<string[]>;
 
 // willPublish: whether the hub publishes this ready draft itself (pipeline.ts, auto-publish), said in draft.ready as autopublish.
-export function drafts(store:Store,o:{rounds?:number,leadFirst?:()=>number,access?:Access,required?:Required,contributors?:(task:number)=>{login:string}[],willPublish?:(d:Draft,s:DraftStatus)=>boolean,timeline?:TimelineFixes}={}){
+export function drafts(store:Store,o:{rounds?:number,leadFirst?:()=>number,access?:Access,required?:Required,contributors?:(task:number)=>{login:string}[],willPublish?:(d:Draft,s:DraftStatus)=>boolean,timeline?:TimelineFixes,
+ pullText?:(repo:string,number:number)=>Promise<LiveText&{state:string}>}={}){
  const {db}=store;
  const rounds=o.rounds??defaultRounds;
  const by=(task:number)=>db.get<{login:string|null}>('attempt',{task},{order:[['n','desc']],cols:['login']})?.login??null;
@@ -486,6 +496,20 @@ export function drafts(store:Store,o:{rounds?:number,leadFirst?:()=>number,acces
   .map(r=>({round:r.id,kind:r.kind,task:String(r.task),state:r.state,head:r.head,revision:r.revision,sha:r.sha,findings:(JSON.parse(r.findings).items??[]).length}));
  // Writer rounds: revisions after the first (not those that only brought it up to its base), at most the budget plus what was granted.
  const spent=(d:Draft)=>used(d)>=rounds+d.granted;
+
+ // What draft_status says of the scope of a published draft's pull request. Its title and description are read only when a
+ // scope was said; when GitHub does not give them, what the hub recorded is compared and that they are unread is said.
+ async function scopeOn(id:number):Promise<Pick<DraftStatus,'scope_mismatch'|'scope_decision'>>{
+  let s=draftScope(db,draftById(db,id));
+  if(!s||!s.newest&&!s.decision)return {};
+  const {pull,draft:d}=s;
+  let live:LiveText&{state:string}|null=null,error='';
+  if(o.pullText)try{live=await o.pullText(pull.repo,pull.number)}catch(e){error=String((e as Error)?.message??e).slice(0,200)}
+  s=draftScope(db,draftById(db,d.id))??s;
+  const open=live?live.state==='open':!db.exists('item',{repo:ci(pull.repo),number:pull.number,state:'closed'});
+  const x=s.decision,c=!open?null:scopeConflict(s,live)??(error?{reason:`whether the title and description of ${d.pull_url} agree with its scope could not be read: ${error}`,recovery:'ask again in a moment'}:null);
+  return {...c?{scope_mismatch:c}:{},...x?{scope_decision:{scope:x.scope,from:x.from,head:x.head,base:x.base,revision:x.revision,why:x.why,by:x.by,holds:decisionHolds(s,live)}}:{}};
+ }
 
  // The draft of an issue: its revisions, the verdicts of the roles the rules require at its current
  // revision, what runs, what blocks its publication, and its rounds. null when the issue has none.
@@ -762,6 +786,7 @@ export function drafts(store:Store,o:{rounds?:number,leadFirst?:()=>number,acces
  return {
   status,gate,ask,grant,withdraw,askRefresh,refreshAgain,spent,rounds,
   live:(repo:string,number:number)=>liveDraft(db,repo,number),
+  scopeOn,
   ofPull:(repo:string,number:number)=>draftOfPull(db,repo,number),
   // The draft whose first publication is this task's pull request (draft_publish chose it).
   publishing:(t:{id:number})=>db.get<Draft>('draft',{pull_task:t.id,state:ne('closed')}),

@@ -5,6 +5,20 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+- **A scope that changes after the pull request opened stops its merge (#310).**
+  A draft opened as a fix and then given `partial` still said `Fixes #N` and
+  closed unfinished work; the reverse left a finished issue open. Now `pr_status`
+  has a `scope-mismatch` blocker and `draft_status` a `scope_mismatch`, each with
+  the way on, and neither `item_merge` (with `force` too) nor auto-merge sends
+  the merge, also after a restart and for a mismatch from before the upgrade. A
+  scope that agrees again clears it only once a revision made under it is on
+  GitHub. A writer reopened (`task_reopen`) with the other scope stops the merge
+  again. Otherwise edit the title and description on GitHub, which the hub never
+  does, and settle it with the new `draft_scope` (the lead or an operator): it
+  holds for that head, base branch and revision. Partial work whose commits still
+  close the issue is merged only as a squash that closes nothing, with every
+  co-author and migration note. A merge made on GitHub itself is not stopped. See
+  HUB.md, *A scope that changed*.
 - **A review at work hears of a retired role's findings (#296).** When `review`
   was given while one was running, the hub stored the carried findings and the
   request for a `DISPOSITION`, but never sent them: the review finished without

@@ -57,7 +57,9 @@ Event types (the `data` field is JSON):
 | `task.published` | task id | `{url, kind:'comment'\|'pull_request'\|'correction', pull?, sha?}` (correction: a pull request task's commit appended to that Kinetic pull request's branch; url is the commit on it) |
 | `task.publish_skipped` | task id | `{reason, detail, step?, sha?}` (private): publishing skipped what nobody wants or what may not be written (step `correction`: not-writer, not-kinetic, moved, item-closed, patch, superseded, prior-correction); `fixed-elsewhere` from Kinetic's own pull requests keeps its whole list in `detail` and `publish_error`, other skips are cut to 300 characters |
 | `task.scope_corrected` | task id | `{task, repo, number, pull_url, from:null, to, why, by}` (private): an operator recorded a legacy pull request (no stored scope, taken as a fix) as partial work (`task_scope_correct`); the same data is written as `action.task_scope_correct` in the same write |
+| `draft.scope_settled` | `OWNER/REPO#N` | `{repo, number, draft, pull_url, published, from, scope, head, base, revision, evidence, why, by}` (private): what the lead or an operator decided a draft's pull request is, `partial` or `fix` (`draft_scope`; HUB.md, A scope that changed): `published` the scope it was opened with, `from` the one recorded before, `base` the branch it would merge into then, `evidence` the scope that counted then (one said and not delivered does not), or null. The same data is written as `action.draft_scope` in the same write |
 | `task.abandoned` | task id | `{failures}` |
+| `task.reopened` | task id | `{from, said?}` (`task_reopen`): the state it had, and for a draft's writer the scope its last result's `SCOPE:` line said, `partial` or `fix`, which its next result's message replaces |
 | `node.ready` | node pin | `{agents, projects}` (private) |
 | `node.lost` | node pin | `{}` (private) |
 | `hub.capacity` | `hub` | `{agents, nodes}`: agents the online nodes offer, when it changes |
@@ -319,7 +321,16 @@ socket that misses two pings is closed. A closed socket is the event
   retry never writes twice, and otherwise not pushed at all.
   Whether an issue's pull request closes it (`scope.ts`) is read from the
   patch's paths and the final message's `SCOPE` line, and kept as
-  `task.scope` when the pull request is opened.
+  `task.scope` when the pull request is opened. A scope said after that is
+  compared with it in `scope-conflict.ts`, from the revisions, their reports and
+  `task.context` and `task.reopened` (no state of its own; one that agrees again
+  counts only once its revision is published, and a writer reopened with one that
+  does not agree says it again, as evidence and no grant; a `task.scope_given` or
+  a `scope_from`, where a hub records them, are read as #306 defines them): the one
+  predicate behind
+  `pr_status`'s `scope-mismatch`, `draft_status` and the merge gate in
+  `project-items.ts`, which every merge the hub sends goes through.
+  `draft_scope` records the decision that settles it.
 - **Pull request status** (`prs.ts`) puts together, per pull request at its
   head, Kinetic's results and verdicts (`task.verdict`), live and stale work,
   the roles the rules require (`rules.required`), GitHub's checks, reviews,
