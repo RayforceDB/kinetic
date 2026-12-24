@@ -83,7 +83,7 @@ Event types (the `data` field is JSON):
 | `result.merged` / `result.closed` / `result.reviewed` / `result.checks` | task id | `{task, repo, number, url, role, item, item_kind, ...}` (private): what became of the pull request Kinetic opened for the task |
 | `action.item_give` / `action.item_withdraw` | `OWNER/REPO#N` | work given or withdrawn on the hub (1.5.0): `{repo, number, role, task, opened, origin, context?, scope?, why?}` or `{cancelled}`, with `by {token, scope}`, or `by {login}` and `via: board` from the board (private) |
 | `action.item_comment` / `action.item_merge` / `action.item_close` / `action.item_reopen` / `action.item_review` / `action.item_labels` / `action.item_update_branch` / `action.labels_cleanup` | `OWNER/REPO#N` (`OWNER/REPO` for `labels_cleanup`) | what a token asked of GitHub, with `by {token, scope}` (private) |
-| `task.context` | task id | `{context: [{kind, ref, title, text, url?, note?}], scope?, by?}` (private): the work a task's instructions refer to, and its given scope, as it opens or when `task_instruct`/`item_give` change it |
+| `task.context` | task id | `{context: [{kind, ref, title, text, url?, note?}], scope?, selected, by?}` (private): the work a task's instructions refer to, and its given scope, as it opens or when `task_instruct`/`item_give` change it; `selected`: the lead or a person chose the context (also `[]`), so a draft's later automatic rounds carry it (absent on events before it was kept) |
 
 ## Bus: `wss://HUB/bus/v1`
 
