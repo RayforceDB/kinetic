@@ -1,4 +1,4 @@
-import {appendFileSync,existsSync,mkdirSync,readdirSync,readFileSync,renameSync,writeFileSync} from 'node:fs';
+import {appendFileSync,existsSync,mkdirSync,readdirSync,readFileSync,renameSync,rmSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import type {RoomDelivery} from '../../shared/bus';
 
@@ -6,36 +6,67 @@ import type {RoomDelivery} from '../../shared/bus';
 // message the hub pushes into the workspace's inbox, .kinetic/inbox/new/SEQ.txt, already escaped as
 // the inside of a JSON string, and appends it to .kinetic/inbox.md for reading. The agent CLI's own
 // hook (Claude Code and Codex: PostToolUse and Stop; Gemini CLI: AfterTool) runs inbox-hook.sh
-// after every tool call: it moves what is new to seen/ and prints it as the hook's
-// additionalContext, so the agent reads it at its next step. The node sees what moved to seen/ and
-// tells the hub the agent read it. Agents without such a hook (OpenCode) are told in their prompt
-// to read .kinetic/inbox.md between steps.
+// after every tool call: it claims the oldest new messages into showing/, as many as the CLI shows
+// whole, prints them as the hook's additionalContext, so the agent reads them at its next step, and
+// moves them to seen/. The node sees what is in seen/ and tells the hub it was read: the complete
+// message, or its cut text and the call that returns the rest, was handed to the CLI. Whether the
+// model took it in, nobody can tell. Agents without such a hook (OpenCode) are told in their prompt
+// to read .kinetic/inbox.md between steps; there a tool's output that holds the message says so.
 export const INBOX_ENV='KINETIC_INBOX';
 export const HOOK_FILE='kinetic-inbox-hook.sh';
 
-// POSIX sh, no other tool: the node did the JSON escaping. A file is claimed with mv before it is
-// printed, so two hooks never show the same message twice. On Stop (Claude Code, Codex) new
-// messages keep the agent going instead: the reason is what it reads next.
+// The most one hook run prints, in bytes of the escaped files, which are never fewer than the bytes or UTF-16 units the
+// CLI counts once it decoded them. Claude Code 2.1.352 shows 10,000 units of a hook's output and Codex 0.180 10,000
+// bytes, but not the rest. Gemini CLI 0.74 shows about 40,000 characters, the tool's own output included, of which the last
+// 32,000 have the hook's, and has no hook here when it stops, so it gets more at once.
+const BATCH=9500,GEMINI_BATCH=30_000;
+
+// POSIX sh with cat, mv, wc, tr and sed: the node did the JSON escaping.
+// - Whose call it was: Claude Code and Codex run the hook for a subagent's tools too, and name it in agent_id at the top
+//   level of the hook's input, which the main agent's lacks (agent_type alone does not tell: claude --agent sets it).
+//   What the hook adds goes to that subagent only, so the messages are left for the main agent. sed blanks escapes, marks
+//   the key, and drops the other strings and everything nested, as a tool's input or output may hold the key as well.
+//   Gemini CLI 0.74 gives a subagent's calls no such field, but its stream has the main agent's calls only: while one of
+//   its invoke_agent runs, the node keeps the file subagent (hold), and only that call itself shows messages.
+// - A file is claimed with mv, its name ending in this process's number, before it is printed, so two hooks never show the
+//   same message. What cannot be printed goes back to new/, and so does the claim of a hook that was killed.
+// - On Stop (Claude Code, Codex) new messages keep the agent going instead: the reason is what it reads next.
 export const HOOK_SCRIPT=`#!/bin/sh
 # Written by Kinetic: shows the agent the room messages the hub sent it (see ${INBOX_ENV}).
-cat >/dev/null
 d="\${${INBOX_ENV}:-\${GEMINI_CWD:-\${CLAUDE_PROJECT_DIR:-$PWD}}/.kinetic/inbox}"
+call=$(LC_ALL=C tr '\\n\\r\\t' '   ' | LC_ALL=C sed -e 's/\\\\./_/g' -e 's/"agent_id" *: *"[^"][^"]*"/@/g' \\
+ -e 's/"tool_name" *: *"invoke_agent"/%/g' -e 's/"[^"]*"//g' -e 's/^[^{]*{//' -e ':a' -e 's/{[^][{}]*}//g' -e 's/\\[[^][{}]*]//g' -e 'ta')
+case $call in *@*) exit 0;; *%*) ;; *) [ ! -e "$d/subagent" ] || exit 0;; esac
 [ -d "$d/new" ] || exit 0
-mkdir -p "$d/seen"
-out=""
-for f in "$d"/new/*.txt; do
- [ -e "$f" ] || continue
- b=\${f##*/}
- mv "$f" "$d/seen/$b" 2>/dev/null || continue
- out="$out$(cat "$d/seen/$b")"
-done
-[ -n "$out" ] || exit 0
+mkdir -p "$d/showing" "$d/seen"
 ev="\${1:-PostToolUse}"
+max=${BATCH}
+[ "$ev" != AfterTool ] || max=${GEMINI_BATCH}
+for f in "$d"/showing/*; do
+ [ -e "$f" ] || continue
+ [ "\${f##*.}" != $$ ] && kill -0 "\${f##*.}" 2>/dev/null && continue
+ b=\${f##*/}
+ mv "$f" "$d/new/\${b%.*}" 2>/dev/null
+done
+out="" got="" n=0
+for f in "$d"/new/*.txt; do
+ size=$({ wc -c <"$f"; } 2>/dev/null) || continue
+ [ -n "$got" ] && [ $((n+size)) -gt $max ] && break
+ b=\${f##*/}
+ mv "$f" "$d/showing/$b.$$" 2>/dev/null || continue
+ text=$(cat "$d/showing/$b.$$") || { mv "$d/showing/$b.$$" "$f"; continue; }
+ out="$out$text" got="$got $b" n=$((n+size))
+done
+[ -n "$got" ] || exit 0
+trap '' PIPE
+to=seen
 if [ "$ev" = Stop ]; then
- printf '{"decision":"block","reason":"%s"}\\n' "$out"
+ printf '{"decision":"block","reason":"%s"}\\n' "$out" || to=new
 else
- printf '{"hookSpecificOutput":{"hookEventName":"%s","additionalContext":"%s"}}\\n' "$ev" "$out"
+ printf '{"hookSpecificOutput":{"hookEventName":"%s","additionalContext":"%s"}}\\n' "$ev" "$out" || to=new
 fi
+for b in $got; do mv "$d/showing/$b.$$" "$d/$to/$b"; done
+[ $to = seen ]
 `;
 
 /** Writes the hook script where every run's config can name it (~/.kinetic/hooks); returns its path. */
@@ -54,33 +85,54 @@ const who=(f:Record<string,unknown>)=>f.kind==='person'?`@${f.login} (a person)`
 const MAX=8000;
 // The first MAX UTF-16 units of a longer text, one fewer where that would split a surrogate pair.
 const head=(t:string)=>t.slice(0,t.codePointAt(MAX-1)!>0xffff?MAX-1:MAX);
-/** How a message reads to the agent. A cut one names the read that returns it alone, however busy its room: room_read gives the oldest after since first. */
+/**
+ * How a message reads to the agent. A cut one names the read that returns it alone, however busy its room: room_read gives
+ * the oldest after since first. So does, at its end, a whole one that is more than BATCH in bytes: Codex drops its middle.
+ */
 export function render(d:RoomDelivery):string{
- const text=d.text.length>MAX?head(d.text)+`\n[cut: read the whole message with room_read {room: "${d.room}", since: ${d.seq-1}, limit: 1}]`:d.text;
- return `[Kinetic room message #${d.seq} in ${d.room} from ${who(d.from)}${d.kind!=='message'?`, a ${d.kind}`:''}${d.reply_to?`, answering message #${d.reply_to}`:''}]\n${text}\n`
-  +`[If it needs an answer, answer in the room: room_post {room: "${d.room}", text, reply_to: ${d.seq}}.]\n\n`;
+ const pointer=`\n[cut: read the whole message with room_read {room: "${d.room}", since: ${d.seq-1}, limit: 1}]`,long=d.text.length>MAX;
+ const body=`${headline(d)}\n${long?head(d.text)+pointer:d.text}\n`
+  +`[If it needs an answer, answer in the room: room_post {room: "${d.room}", text, reply_to: ${d.seq}}.]`;
+ return `${body}${!long&&Buffer.byteLength(body)>BATCH?pointer:''}\n\n`;
+}
+const headline=(d:RoomDelivery)=>`[Kinetic room message #${d.seq} in ${d.room} from ${who(d.from)}${d.kind!=='message'?`, a ${d.kind}`:''}${d.reply_to?`, answering message #${d.reply_to}`:''}]`;
+/**
+ * Whether a tool's output holds the whole of a message, and says which one it is (another may have the same text): under
+ * its first line, as inbox.md has it, with the line numbers of OpenCode's read ("12: ") or without; escaped, as its file
+ * in new/ has it; or as room_read's answer. A text cut at MAX is whole only in the last.
+ */
+function holds(out:string,d:RoomDelivery):boolean{
+ const text=`${headline(d)}\n${d.text}`;
+ if(out.includes(text)||out.replace(/^\d+: /gm,'').includes(text)||out.includes(JSON.stringify(text).slice(1,-1)))return true;
+ try{
+  const v=JSON.parse(out),rows=Array.isArray(v)?v:v?.items;
+  return Array.isArray(rows)&&rows.some(r=>r?.seq===d.seq&&r.room===d.room&&r.text===d.text);
+ }catch{return false}
 }
 
 export function inbox(kinetic:string){
  const dir=join(kinetic,'inbox'),fresh=join(dir,'new'),seen=join(dir,'seen'),tmp=join(dir,'tmp');
  for(const d of [fresh,seen,tmp])mkdirSync(d,{recursive:true});
  const name=(seq:number)=>`${String(seq).padStart(15,'0')}.txt`;
- const reported=new Set<number>();
+ // What was put here: the hook moves the files meanwhile, so they do not tell.
+ const had=new Map<number,RoomDelivery>(),reported=new Set<number>();
  const seqs=(d:string)=>{try{return readdirSync(d).filter(f=>/^\d+\.txt$/.test(f)).map(f=>Number(f.slice(0,-4)))}catch{return []}};
  return {
   dir,
   /** Puts a message in the inbox; false if it was there already. */
   put(d:RoomDelivery):boolean{
-   const f=name(d.seq);
-   if(existsSync(join(fresh,f))||existsSync(join(seen,f)))return false;
-   const body=render(d);
+   if(had.has(d.seq))return false;
+   had.set(d.seq,d);
+   const f=name(d.seq),body=render(d);
    writeFileSync(join(tmp,f),JSON.stringify(body).slice(1,-1));
    renameSync(join(tmp,f),join(fresh,f));
    appendFileSync(join(kinetic,'inbox.md'),body);
    return true;
   },
-  /** Marks everything in the inbox as read (the agent read inbox.md). */
-  readAll(){for(const s of seqs(fresh))try{renameSync(join(fresh,name(s)),join(seen,name(s)))}catch{}},
+  /** For an agent without a hook: a tool that completed returned this. Marks the messages it holds whole as shown. */
+  output(text:string){for(const s of seqs(fresh)){const d=had.get(s);if(d&&holds(text,d))try{renameSync(join(fresh,name(s)),join(seen,name(s)))}catch{}}},
+  /** Whether a subagent runs whose hook calls do not say so (Gemini CLI): the messages wait for the main agent meanwhile. */
+  hold(on:boolean){const f=join(dir,'subagent');try{if(on)writeFileSync(f,'');else rmSync(f,{force:true})}catch{}},
   /** Messages the agent was shown since the last call. */
   read():number[]{const out=seqs(seen).filter(s=>!reported.has(s)).sort((a,b)=>a-b);for(const s of out)reported.add(s);return out},
  };

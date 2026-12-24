@@ -1670,7 +1670,13 @@ part of every handoff. Operators and the lead may create more rooms
   Gemini CLI (an AfterTool hook in its settings). OpenCode has no such hook;
   its prompt tells it to read `.kinetic/inbox.md` between steps. The node
   reports `room.delivered` events (`state: delivered`, then `read` once the
-  agent was shown it), and the board shows them under the message. A person
+  agent was shown it), and the board shows them under the message. Several
+  long messages are shown over several tool calls, oldest first, as a CLI
+  shows only so much at once; those still waiting stay `delivered`. A subagent
+  is not shown them: they wait for the main agent. `read` means handed to the
+  agent's CLI (for OpenCode: a tool returned the whole message), or, for a
+  text over 8,000 characters, its start and the call that returns the rest;
+  it does not mean that the agent understood it. A person
   talks into an agent only if they may read that task's thread.
 - **Someone always answers.** A message a person writes that reaches no
   working agent and names no other person is for the lead: its event has

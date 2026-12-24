@@ -493,7 +493,7 @@ export function runAgent(a:TaskAssign,o:RunOptions){
  let jn=0,cn=0,lastPatch:string|null='',lastOmitted='',quota:number|null=null,final:{text:string,error:boolean}|null=null,stderr='';
  const id={task:a.task,attempt:a.attempt};
  // Room messages the hub pushed: kept until the workspace has its inbox.
- let box:Inbox|null=null;const early:RoomDelivery[]=[];
+ let box:Inbox|null=null;const early:RoomDelivery[]=[],subagents=new Set<string>();
  mkdirSync(o.work,{recursive:true});
  const dir=mkdtempSync(join(o.work,`${a.repo.replace('/','-')}-${a.number}-`));
  async function run(cmd:string[],input?:string|Uint8Array,extra:Record<string,string>={}){
@@ -754,6 +754,7 @@ export function runAgent(a:TaskAssign,o:RunOptions){
  }
  function signal(x:Signal){
   if(x.kind==='tool'){
+   if(x.subagent&&x.id){subagents.add(x.id);box?.hold(true)}
    p.lastTool=x.kinetic?`mcp__kinetic__${x.kinetic}`:x.name;
    const tool=x.kinetic;
    if(tool){
@@ -762,12 +763,12 @@ export function runAgent(a:TaskAssign,o:RunOptions){
     const room=typeof x.input.room==='string'?x.input.room:undefined;p.room={tool,...room?{room}:{}};o.room?.(tool,room);
     if(isApproval(tool)&&x.id){approvals.add(x.id);p.waiting=true}
    }
-   // Reading the inbox file shows the agent what was delivered to it (one without a hook is told to). The hub's own tools
-   // never do: a room_read may fail, or return other messages, and a room's name or a post's text may hold the file's path.
-   if(!tool&&JSON.stringify(x.input).includes(`${KINETIC_DIR}/inbox`))box?.readAll();
    shown();
   }
   else if(x.kind==='tool-result'){
+   // What an agent without a hook was shown, its tool's output says. What a call names says nothing: it may fail, or read a part.
+   if(x.output!==undefined&&!x.error)box?.output(x.output);
+   if(subagents.delete(x.id)&&!subagents.size)box?.hold(false);
    if(approvals.delete(x.id))p.waiting=approvals.size>0;
    const to=handoffs.get(x.id);handoffs.delete(x.id);
    // The hub accepted the handoff and released the attempt: this agent is done with the task.

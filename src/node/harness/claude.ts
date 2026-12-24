@@ -16,7 +16,10 @@ import {verdictOf,type Verdict} from '../../shared/verdict';
 // turn and result follow when a background job ends after it (task_notification, finalPicker).
 // Room messages: --settings adds PostToolUse and Stop hooks that run the inbox hook (inbox.ts); its
 // hookSpecificOutput.additionalContext reaches the model after the tool result, also in -p mode
-// (checked against Claude Code 2.1.347).
+// (checked against Claude Code 2.1.347). A subagent's tools run it too, with its agent_id in the hook's input, which the
+// main agent's calls and its Stop lack (checked against 2.1.352). Claude Code ends the turn at the 9th Stop in a row that a
+// hook blocks, and what that one printed is lost: CLAUDE_CODE_STOP_HOOK_BLOCK_CAP raises that. Each block shows at least
+// one waiting message, so the turn still ends.
 /** Usage from stream-json: per assistant message (deduplicated by message id), then the result's totals. */
 export function usageTracker(){
  const byMessage=new Map<string,{i:number,o:number}>(),results={i:0,o:0};let total:Usage={input_tokens:0,output_tokens:0},last=JSON.stringify(total);
@@ -155,7 +158,7 @@ export const claude:Harness={
   const settings=hook?['--settings',JSON.stringify({hooks:{
    PostToolUse:[{matcher:'*',hooks:[{type:'command',command:hookCommand(hook,'PostToolUse')}]}],
    Stop:[{hooks:[{type:'command',command:hookCommand(hook,'Stop')}]}]}})]:[];
-  return {argv:[bin,'-p','--output-format','stream-json','--verbose','--dangerously-skip-permissions',...file?['--mcp-config',file,'--strict-mcp-config']:[],...model?['--model',model]:[],...effort&&claude.efforts!.includes(effort)?['--effort',effort]:[],...settings],env:{}};
+  return {argv:[bin,'-p','--output-format','stream-json','--verbose','--dangerously-skip-permissions',...file?['--mcp-config',file,'--strict-mcp-config']:[],...model?['--model',model]:[],...effort&&claude.efforts!.includes(effort)?['--effort',effort]:[],...settings],env:(hook?{CLAUDE_CODE_STOP_HOOK_BLOCK_CAP:'1000'}:{}) as Record<string,string>};
  },
  parser(now){
   const usage=usageTracker(),models=modelTracker(),pick=finalPicker();
