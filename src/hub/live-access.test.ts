@@ -1,4 +1,5 @@
 import {expect,test} from 'bun:test';
+import {createECDH,randomBytes} from 'node:crypto';
 import {codes} from '../shared/bus';
 import {access} from './access';
 import {githubApp,type GitHubApp} from './github-app';
@@ -17,6 +18,7 @@ async function world(o:{renewMs?:number}={}){
  const gh=fakeGitHub();
  gh.addRepo(7,{id:100,full_name:repo});gh.addRepo(7,{id:101,full_name:other});
  for(const r of [repo,other])for(const [login,role] of [['maint','maintain'],['second','write'],['reader','read']])gh.permissions.set(`${r} ${login}`,role!);
+ gh.accounts.set('maint',601);
  // Every permission lookup, as 'login repo'; held: what a person's lookups wait on; failing: whose are answered 502.
  const asked:string[]=[],held=new Map<string,Promise<void>>(),failing=new Set<string>();
  const fetcher=(async(url:string,init?:RequestInit)=>{
@@ -28,8 +30,11 @@ async function world(o:{renewMs?:number}={}){
   }
   return gh.fetch(url,init);
  }) as typeof fetch;
+ // Every push, as 'login need-SEQ'; nothing leaves the test.
+ const pushed:string[]=[];
+ const post=(async(url:string,init:RequestInit)=>{pushed.push(`${url.slice('https://push.test/'.length)} ${new Headers(init.headers).get('topic')}`);return new Response(null,{status:201})}) as unknown as typeof fetch;
  let skew=0;
- const h=await startHub({operators:['boss'],githubApp:githubApp({appId:1,privateKey:gh.key,fetch:fetcher}),now:()=>Date.now()+skew,...o});
+ const h=await startHub({push:{fetch:post,allowed:()=>true},operators:['boss'],githubApp:githubApp({appId:1,privateKey:gh.key,fetch:fetcher}),now:()=>Date.now()+skew,...o});
  [repo,other].forEach((full_name,i)=>{
   h.db.insert('projects',{repo_id:100+i,full_name,installation_id:7,active:1,synced_at:0});
   h.hub.coord.addProject(full_name);
@@ -38,11 +43,17 @@ async function world(o:{renewMs?:number}={}){
  h.hub.coord.open({repo:other,kind:'issue',number:9,ref:'a'.repeat(40),base:'main',role:'fix',title:'Fix the lexer',authorId:42});
  const say=(name:string,text:string,open:boolean)=>h.hub.store.write(emit=>emit('room.message',name,{from:{kind:'person',login:'someone'},kind:'message',text,mentions:[]},open)).seq;
  const topics=['public','rooms','tasks'];
- return {h,gh,asked,held,failing,task,topics,
+ return {h,gh,asked,held,failing,pushed,task,topics,
   pass:(ms:number)=>{skew+=ms},
   hold(who:string){const l=latch();held.set(who,l.wait);return ()=>{held.delete(who);l.open()}},
   // P: a private message in an item's room; L: a public one in the lobby.
   P:(text:string,r=repo)=>say(room(r),text,false),L:(text:string)=>say('#lobby',text,true),
+  // A private question to the maintainers that is the lead's until then: pushed as it reaches people (push.ts).
+  Q:(text:string,ms:number)=>h.hub.store.write(emit=>emit('room.message',room(),{from:{kind:'brain',name:'hub'},kind:'question',text,mentions:['maintainers'],for:'brain',lead_until:Date.now()+skew+ms},false)).seq,
+  async notify(b:BusClient,login:string){
+   const ecdh=createECDH('prime256v1');
+   await b.request('push.subscribe',{endpoint:`https://push.test/${login}`,keys:{p256dh:ecdh.generateKeys().toString('base64url'),auth:randomBytes(16).toString('base64url')}});
+  },
   sessions:{maint:h.signIn('maint',601),second:h.signIn('second',602),reader:h.signIn('reader',603),boss:h.signIn('boss',604)},
   // A board that is open and subscribed, its person's permissions known.
   async board(s:{cookie:string,csrf:string}|null,since?:number){
@@ -57,8 +68,9 @@ async function world(o:{renewMs?:number}={}){
 function got(b:BusClient){
  const all=b.seen('event') as {seq:number,type:string,data:any}[];
  expect(all.map(e=>e.seq)).toEqual([...new Set(all.map(e=>e.seq))].sort((x,y)=>x-y));
- return all.filter(e=>e.type==='room.message').map(e=>e.data.text as string);
+ return texts(b);
 }
+const texts=(b:BusClient)=>(b.seen('event') as any[]).filter(e=>e.type==='room.message').map(e=>e.data.text as string);
 // What the hub sent before now has arrived: this is answered at once.
 const flushed=(b:BusClient)=>b.request('work.counts',{});
 
@@ -368,6 +380,9 @@ test('access.unsettled: never asked, asking, a grant or a failure that ran out; 
   const failing=a.prepare(p('ann'),[repo.toUpperCase()]);expect(state()).toEqual([false,true]);
   fail(Error('unreachable'));await failing;expect(state()).toEqual([false,false]);
   now+=15_000;expect(state()).toEqual([false,true]);
+  // Failing again is still no refusal.
+  const twice=a.prepare(p('ann'),[repo]);fail(Error('unreachable'));await twice;expect(state()).toEqual([false,false]);
+  now+=15_000;expect(state()).toEqual([false,true]);
   answer=async()=>({status:404,body:null});
   await a.prepare(p('ann'),[repo]);expect(state()).toEqual([false,false]);
   now+=60*60_000;expect(state()).toEqual([false,false]);
@@ -380,5 +395,128 @@ test('access.unsettled: never asked, asking, a grant or a failure that ran out; 
   answer=async()=>({status:200,body:{permission:'admin'}});
   await a.prepare(p('ann'),[repo]);expect(state()).toEqual([true,false]);
   expect([a.unsettled(p('boss'),repo),a.unsettled({kind:'lead'},repo),a.unsettled({kind:'anonymous'},repo),a.unsettled({kind:'agent',task:w.task},repo)]).toEqual([false,false,false,false]);
+ }finally{await w.h.stop()}
+});
+
+// push.ts asks the same access() who maintains a project before it pushes a question that was the lead's first. What it needs to
+// know of a lookup (unsure: it failed, ask again) is not what a board needs (unsettled: it failed, and nobody was refused before).
+const maint={kind:'person' as const,login:'maint',account:601},ofRepo=(l:string[])=>l.filter(a=>a===`maint ${repo}`);
+
+test('a push that is due, an open board and one that reconnects wait on one lookup: each gets its own, in order, once',async()=>{
+ const w=await world();
+ try{
+  const live=await w.board(w.sessions.maint);
+  await w.notify(live,'maint');
+  const since=w.h.hub.store.head(),q=w.Q('Q',lapse);
+  await flushed(live);expect(got(live)).toEqual(['Q']);
+  w.pass(lapse);
+  const release=w.hold('maint'),before=w.asked.length;
+  w.h.hub.push.check();
+  w.P('P1');w.L('L1');
+  const back=await w.h.board(w.sessions.maint),sub=back.request('subscribe',{topics:w.topics,since});
+  await flushed(back);
+  w.h.hub.push.check();w.P('P2');
+  await flushed(live);await flushed(back);
+  expect([w.pushed,got(live),got(back)]).toEqual([[],['Q'],[]]);
+  release();
+  expect(await sub).toMatchObject({replayed:4,more:false});
+  await until(()=>got(live).length===4&&w.pushed.length>0);
+  w.h.hub.push.check();w.L('L2');
+  await flushed(live);await flushed(back);
+  for(const b of [live,back])expect(got(b)).toEqual(['Q','P1','L1','P2','L2']);
+  expect(w.pushed).toEqual([`maint need-${q}`]);
+  expect(ofRepo(w.asked.slice(before))).toHaveLength(1);
+ }finally{await w.h.stop()}
+});
+
+test('refused, then a lookup that fails: the push is tried again each minute, events ask nothing; confirmed, both come',async()=>{
+ const w=await world();
+ try{
+  const b=await w.board(w.sessions.maint);
+  await w.notify(b,'maint');
+  const since=w.h.hub.store.head();
+  // Refused by a lookup of the board's own.
+  w.pass(lapse);w.gh.permissions.set(`${repo} maint`,'read');
+  await b.request('rooms.list',{});
+  const q=w.Q('Q',2*60_000);
+  w.pass(2*60_000);w.failing.add('maint');
+  const before=w.asked.length;
+  // The hub's next look is set for a minute after the failure: kept here, and run when the hub's clock is there.
+  const looks:(()=>void)[]=[],set=globalThis.setTimeout;
+  globalThis.setTimeout=((f:()=>void,ms?:number,...rest:unknown[])=>{if(ms===60_000)looks.push(f);return (set as Function)(f,ms,...rest)}) as typeof setTimeout;
+  try{
+   w.h.hub.push.check();
+   await until(()=>w.h.hub.access.unsure(maint,repo));
+   await flushed(b);
+  }finally{globalThis.setTimeout=set}
+  expect(ofRepo(w.asked.slice(before))).toHaveLength(1);
+  // The failure has run out: a private event asks nothing for somebody refused, live or as a replay.
+  w.pass(16_000);
+  expect([w.h.hub.access.unsure(maint,repo),w.h.hub.access.unsettled(maint,repo)]).toEqual([true,false]);
+  w.P('P1');w.L('L1');await flushed(b);
+  expect(got(b)).toEqual(['L1']);
+  await b.request('subscribe',{topics:w.topics,since});
+  expect(texts(b)).toEqual(['L1','L1']);
+  expect(ofRepo(w.asked.slice(before))).toHaveLength(1);
+  expect(w.pushed).toEqual([]);
+  // The hub's own next look finds the person a maintainer again.
+  w.failing.clear();w.gh.permissions.set(`${repo} maint`,'maintain');
+  w.pass(44_000);
+  for(const f of looks)f();
+  await until(()=>w.pushed.length>0);
+  expect(w.pushed).toEqual([`maint need-${q}`]);
+  w.P('P2');await flushed(b);
+  expect(texts(b)).toEqual(['L1','L1','P2']);
+  expect(ofRepo(w.asked.slice(before))).toHaveLength(2);
+ }finally{await w.h.stop()}
+});
+
+test('the login is another account\'s by the time GitHub answers: no push, no record of one and no second try; one lookup, public events in order',async()=>{
+ const w=await world();
+ try{
+  const live=await w.board(w.sessions.maint);
+  await w.notify(live,'maint');
+  const since=w.h.hub.store.head();
+  w.Q('Q',lapse);w.pass(lapse);
+  const release=w.hold('maint'),before=w.asked.length;
+  w.h.hub.push.check();
+  const back=await w.h.board(w.sessions.maint),sub=back.request('subscribe',{topics:w.topics,since});
+  w.P('P1');w.L('L1');w.L('L2');
+  await flushed(back);
+  w.gh.accounts.set('maint',999);
+  release();await sub;
+  await until(()=>got(live).includes('L2'));
+  w.h.hub.push.check();await flushed(live);
+  for(const b of [live,back])expect(got(b).filter(t=>t.startsWith('L'))).toEqual(['L1','L2']);
+  expect([w.h.hub.access.otherAccount(maint,repo),w.h.hub.access.unsure(maint,repo)]).toEqual([true,false]);
+  expect(w.pushed).toEqual([]);expect(w.h.db.count('push_told')).toBe(0);
+  expect(ofRepo(w.asked.slice(before))).toHaveLength(1);
+ }finally{await w.h.stop()}
+});
+
+test('signing out while a due push and two boards wait: the boards get nothing private, the browser that asked for pushes its one',async()=>{
+ const w=await world();
+ try{
+  const live=await w.board(w.sessions.maint);
+  await w.notify(live,'maint');
+  const q=w.Q('Q',lapse),since=w.h.hub.store.head();
+  await flushed(live);
+  w.pass(lapse);
+  const release=w.hold('maint'),before=w.asked.length;
+  w.h.hub.push.check();
+  w.P('P1');w.L('L1');
+  const back=await w.h.board(w.sessions.maint),sub=back.request('subscribe',{topics:w.topics,since}).catch(e=>e);
+  await flushed(back);
+  const out=await fetch(w.h.url+'/auth/logout',{method:'POST',headers:{origin:w.h.origin,cookie:w.sessions.maint.cookie,'x-kinetic-csrf':w.sessions.maint.csrf}});
+  expect(out.status).toBe(204);
+  release();
+  for(const b of [live,back])expect((await b.closed).code).toBe(4001);
+  await until(()=>w.pushed.length>0);
+  w.h.hub.push.check();await Bun.sleep(30);
+  expect([got(live),got(back)]).toEqual([['Q'],[]]);
+  // Notifications belong to the browser, not to the session: turned off by push.unsubscribe.
+  expect(w.pushed).toEqual([`maint need-${q}`]);
+  expect(ofRepo(w.asked.slice(before))).toHaveLength(1);
+  void sub;
  }finally{await w.h.stop()}
 });

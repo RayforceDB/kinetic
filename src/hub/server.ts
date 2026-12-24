@@ -218,7 +218,7 @@ export function createHub(options:Options){
  const capacity=makeCapacity(store,coord,()=>release.latest(),{backlog:work,autofill:filler,lead:()=>bus.leadListens(),nudges:nudger,actions});
  const boardData=makeBoard(store,rooms,acl,{rules:pipeline,capacity});
  // Web Push: what is for a person, to their browsers, with no board open (push.ts).
- const push=makePushes(store,boardData,{origin,log,...options.push?{fetch:options.push.fetch,allowed:options.push.allowed}:{}});
+ const push=makePushes(store,boardData,{origin,log,access:acl,...options.push?{fetch:options.push.fetch,allowed:options.push.allowed}:{}});
  const measure=makeMetrics(options.db,now);
  const updates=options.updates&&'dir' in options.updates
   ?hostUpdater({dir:options.updates.dir,current:pkg.version,latest:()=>release.latest(),now})
@@ -336,18 +336,20 @@ export function createHub(options:Options){
  };
  return Object.assign(handle,{
   websocket:bus.websocket,
-  store,coord,rooms,bus,publish,prs,pipeline:flow,settings:projectSettings,metrics:measure,drafts:draftsApi,releases:release,github,app,access:acl,web,board:boardData,items,capacity,backlog:work,idleWatch,actions,nudges:nudger,behind,rules:pipeline,projects:switcher,pullRounds:githubRounds,findings:found,retro:retros,
+  store,coord,rooms,bus,publish,prs,pipeline:flow,settings:projectSettings,metrics:measure,drafts:draftsApi,releases:release,github,app,access:acl,web,board:boardData,items,capacity,backlog:work,idleWatch,actions,nudges:nudger,push,behind,rules:pipeline,projects:switcher,pullRounds:githubRounds,findings:found,retro:retros,
   // Once the listener is up: reconcile with GitHub, then publish what was left unpublished.
   async start(){
    void release.check();
    try{const r=await github.reconcile();if(r)log({level:'info',job:'reconcile',...r})}
    catch(e){log({level:'error',job:'reconcile',error:String((e as Error)?.message??e).slice(0,500)})}
+   // What reached people while the hub was down, after the reconciliation ended the tasks that were over by then.
+   if(!shutdown.signal.aborted)push.check();
    if(!shutdown.signal.aborted)await publish.pending();
    if(!shutdown.signal.aborted)flow.sweep();
    if(!shutdown.signal.aborted)githubRounds.recheckAll();
   },
   async stop(){
-   bus.stop();actions.stop();idleWatch.stop();nudger.stop();behind.stop();stopRetention();release.stop();publish.stop();prs.stop();githubRounds.stop();shutdown.abort();
+   bus.stop();push.stop();actions.stop();idleWatch.stop();nudger.stop();behind.stop();stopRetention();release.stop();publish.stop();prs.stop();githubRounds.stop();shutdown.abort();
    await publish.idle().catch(()=>{});
   },
  });

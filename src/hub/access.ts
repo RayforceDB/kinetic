@@ -24,8 +24,8 @@ const loginPattern=/^[A-Za-z0-9-]{1,39}$/,repoPattern=/^[A-Za-z0-9-]{1,39}\/[A-Z
 
 export function access(db:Rdb,app:GitHubApp|null,operators:ReadonlySet<string>=new Set(),options:{now?:()=>number,log?:(line:Record<string,unknown>)=>void}={}){
  const now=options.now??Date.now,log=options.log??(()=>{});
- // failed: GitHub did not answer, and had not refused the person before.
- const cache=new Map<string,{ok:boolean,until:number,failed?:boolean}>();
+ // failed: GitHub did not answer; refused: nor did it then, but it had refused the person before.
+ const cache=new Map<string,{ok:boolean,until:number,failed?:true,refused?:true,id?:number}>();
  const pending=new Map<string,Promise<boolean>>();
  const key=(login:string,repo:string)=>`${login.toLowerCase()}\n${repo.toLowerCase()}`;
  const repoOf=(task:number)=>db.get<{repo:string}>('task',{id:task},{cols:['repo']})?.repo??null;
@@ -38,15 +38,16 @@ export function access(db:Rdb,app:GitHubApp|null,operators:ReadonlySet<string>=n
   const c=cache.get(key(login,repo));
   return !!c&&c.until>now()&&c.ok;
  }
- async function ask(login:string,repo:string):Promise<boolean>{
-  if(!app||!loginPattern.test(login)||!repoPattern.test(repo))return false;
+ // id: the GitHub account that has this login now, where GitHub says.
+ async function ask(login:string,repo:string):Promise<{ok:boolean,id?:number}>{
+  if(!app||!loginPattern.test(login)||!repoPattern.test(repo))return {ok:false};
   const inst=db.get<{installation_id:number}>('projects',{full_name:ci(repo),active:1})?.installation_id;
-  if(!inst)return false;
+  if(!inst)return {ok:false};
   const r=await app.installationCall(inst,'GET',`/repos/${repo}/collaborators/${login}/permission`,undefined,64*1024);
-  if(r.status===404)return false;
+  if(r.status===404)return {ok:false};
   if(r.status!==200)throw Error(`GitHub answered ${r.status}`);
-  const b=r.body as {permission?:unknown,role_name?:unknown}|null;
-  return ['admin','write'].includes(String(b?.permission))||['admin','maintain','write'].includes(String(b?.role_name));
+  const b=r.body as {permission?:unknown,role_name?:unknown,user?:{id?:unknown}|null}|null,id=b?.user?.id;
+  return {ok:['admin','write'].includes(String(b?.permission))||['admin','maintain','write'].includes(String(b?.role_name)),...typeof id==='number'?{id}:{}};
  }
  // Whether login maintains repo, asking GitHub when the answer is not fresh.
  function maintainer(login:string,repo:string):Promise<boolean>{
@@ -54,9 +55,9 @@ export function access(db:Rdb,app:GitHubApp|null,operators:ReadonlySet<string>=n
   if(c&&c.until>now())return Promise.resolve(c.ok);
   let p=pending.get(k);
   if(!p){
-   p=ask(login,repo).then(ok=>{cache.set(k,{ok,until:now()+(ok?positiveMs:negativeMs)});return ok},e=>{
+   p=ask(login,repo).then(({ok,id})=>{cache.set(k,{ok,until:now()+(ok?positiveMs:negativeMs),...id!==undefined?{id}:{}});return ok},e=>{
     log({level:'warn',job:'permission',repo,error:String((e as Error)?.message??e).slice(0,200)});
-    cache.set(k,{ok:false,until:now()+errorMs,failed:!c||c.ok||!!c.failed});
+    cache.set(k,{ok:false,until:now()+errorMs,failed:true,...c&&!c.ok&&(!c.failed||c.refused)?{refused:true}:{}});
     return false;
    }).finally(()=>pending.delete(k));
    pending.set(k,p);
@@ -101,7 +102,16 @@ export function access(db:Rdb,app:GitHubApp|null,operators:ReadonlySet<string>=n
   unsettled(who:Who,repo:string):boolean{
    if(who.kind!=='person'||operator(who))return false;
    const c=cache.get(key(who.login,repo));
-   return !c||(c.until<=now()&&(c.ok||!!c.failed));
+   return !c||(c.until<=now()&&(c.ok||(!!c.failed&&!c.refused)));
+  },
+  // Whether the last answer about this person is missing because GitHub could not be asked: neither a yes nor a no (push.ts asks again).
+  unsure:(who:Who,repo:string)=>who.kind==='person'&&!operator(who)&&cache.get(key(who.login,repo))?.failed===true,
+  // Whether what GitHub last said of this login is not about this person's account: another's, or a yes that names none.
+  // Permissions are kept by login, a person is their account (push.ts sends nothing on such an answer).
+  otherAccount(who:Who,repo:string):boolean{
+   if(who.kind!=='person'||operator(who))return false;
+   const c=cache.get(key(who.login,repo));
+   return !!c&&(c.ok||c.id!==undefined)&&c.id!==who.account;
   },
   // Asks GitHub about the repositories given (or every active project) for this person.
   async prepare(who:Who,repos?:string[]){
