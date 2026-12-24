@@ -1,6 +1,7 @@
 import {isLeadKind} from '../shared/bus';
 import {latestRevision,liveDraft} from './drafts';
 import {correctScope,draftWaive,fixingPulls,scopeCorrectable,waivable,type FixingPull} from './fixed-elsewhere';
+import {knownClosed} from './item-events';
 import {plainQuestion,type PlainChoice} from './plain';
 import {ci,ge} from './rdb';
 import {createRoom,itemRoom,leadFirst} from './rooms';
@@ -16,7 +17,9 @@ import type {Store} from './store';
 // - A hold (pr_hold, draft_hold) older than `holdMs` is asked about in its item's room: release it, or keep it.
 //   Released when an operator, a maintainer of the project, or the lead for a lead's hold answers release; kept,
 //   it is asked about again `holdMs` after the answer. A question about a hold does not hold back work on its item
-//   (backlog.ts, pipeline.ts read questions with `about: hold` as nobody's to wait on).
+//   (backlog.ts, pipeline.ts read questions with `about: hold` as nobody's to wait on). While the hub knows the item
+//   closed there is nothing to decide: it is not asked about, and one asked already is on nobody's list (board.ts).
+//   The hold stands, and so do its times: reopened, it is asked about as if the item had been open.
 //
 // - A pull request ready to merge (backlog `ready-to-merge`: checks pass, reviews approve, nothing holds it) that has
 //   stood so for `mergeWaitMs` while agents are free: the lead merges it or says what it waits for.
@@ -137,11 +140,11 @@ export function nudges(store:Store,o:{
   for(const k of firstSeen.keys())if(!seen.has(k))firstSeen.delete(k);
  }
 
- /** Asks about each hold older than holdMs that nobody was asked about since (or since the last keep). */
+ /** Asks about each hold older than holdMs that nobody was asked about since (or since the last keep), none on an item known closed. */
  function holds(){
   const now=store.now();
   for(const h of db.find<{repo:string,number:number,by:string,by_kind:string,why:string,at:number}>('pr_hold',{},{cols:['repo','number','by','by_kind','why','at']})){
-   if(now-h.at<holdMs)continue;
+   if(now-h.at<holdMs||knownClosed(db,h.repo,h.number))continue;
    const repo=db.get<{full_name:string}>('projects',{full_name:ci(h.repo)},{cols:['full_name']})?.full_name??h.repo;
    const last=nudged(repo,h.number,'hold').find(e=>e.key===String(h.at));
    if(last){

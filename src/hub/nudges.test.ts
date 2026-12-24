@@ -1,6 +1,7 @@
 import {test,expect} from 'bun:test';
+import {createECDH,randomBytes} from 'node:crypto';
 import {createToken} from './tokens';
-import {fakeGitHub,startHub,type StartedHub} from './testing';
+import {fakeGitHub,give,startHub,type StartedHub} from './testing';
 
 // What waits on someone while agents are free is asked about (HUB.md, Nudges): a hold that has stood for long,
 // released or kept by whoever may; what only the lead takes further, once agents are free and it has waited.
@@ -132,4 +133,246 @@ test('a pull request ready to merge that stands unmerged while agents are free i
   h.hub.nudges.backlog(2,[ready]);
   expect(questions(h)).toHaveLength(1);
  }finally{await h.stop()}
+});
+
+// Holds on items the hub knows closed (#273). The hub's clock moves only by pass; webhooks carry GitHub's time (at, in seconds);
+// a lead listens, so each question is its own for leadMs before it is people's.
+const holdMs=60_000,leadMs=10_000,B='b'.repeat(40);
+async function held(o:{number?:number,hold?:'pr_hold'|'draft_hold'}={}){
+ const number=o.number??27,gh=fakeGitHub(),user={id:42,login:'maintainer'};
+ let clock=Date.now(),at=1000,pushed=0;
+ gh.addRepo(9,{id:100,full_name:repo,files:{'a.ts':'a\n'}});
+ const items=gh.items.get(repo)!;
+ items.push({number:6,title:'Crash',labels:[],user},{number:27,title:'Parallel joins',labels:[],user,pr:{head:A,headRef:'joins',mergeableState:'clean'}},
+  {number:28,title:'Parallel joins again',labels:[],user,pr:{head:B,headRef:'joins-2',mergeableState:'clean'}});
+ const h=await startHub({fake:gh,prStatus:{delayMs:0},operators:['boss'],now:()=>clock,drafts:{rounds:1},idle:{delayMs:60_000,leadWaitMs:leadMs},
+  push:{fetch:(async()=>{pushed++;return new Response(null,{status:201})}) as unknown as typeof fetch,allowed:()=>true},nudges:{holdMs,everyMs:3_600_000}});
+ await h.hub.start();
+ const lead=createToken(h.db,'morsel',Date.now(),'lead'),listening=await h.connect(lead);
+ await listening.request('subscribe',{topics:['rooms']});
+ const boss=await h.board(h.signIn('boss',5));
+ await boss.request('snapshot');   // the first look: everything so far is read
+ const w={h,lead,boss,number,
+  // The operator's browser gets notifications from here on; pushed: how many it got.
+  subscribe:()=>boss.request('push.subscribe',{endpoint:'https://push.test/boss',keys:{p256dh:createECDH('prime256v1').generateKeys().toString('base64url'),auth:randomBytes(16).toString('base64url')}}),
+  pushed:()=>pushed,
+  pass:(ms:number)=>{clock+=ms;h.hub.nudges.holds()},
+  hold:(n=number,tool:string=o.hold??'pr_hold')=>h.tool(lead,tool,{repo,number:n,why:'Waiting for the benchmark.'}),
+  // GitHub closes or reopens an item and says so.
+  async say(action:'closed'|'reopened',n=number){
+   const i=items.find(i=>i.number===n)!,state=action==='closed'?'closed':'open',p=gh.payload(action,repo,n,{sender:user}) as any;
+   i.state=state;
+   Object.assign(p.pull_request??p.issue,{state,updated_at:new Date(1000*++at).toISOString()});
+   expect((await h.webhook(p.pull_request?'pull_request':'issues',p)).status).toBe(200);
+  },
+  // A comment on a pull request that shows it in this state: it times the metadata, never the state kept.
+  async comment(state:'open'|'closed',n=number){
+   const {pull_request:pr,...p}=gh.payload('created',repo,n,{sender:user}) as any;
+   expect((await h.webhook('issue_comment',{...p,issue:{number:n,title:pr.title,state,labels:[],user,html_url:pr.html_url,pull_request:{html_url:pr.html_url},updated_at:new Date(1000*++at).toISOString()},
+    comment:{id:600+at,user,body:'A comment',html_url:pr.html_url}})).status).toBe(200);
+  },
+  item:(n=number)=>h.db.get<{state:string,meta_state:string|null}>('item',{repo,number:n},{cols:['state','meta_state']}),
+  row:(n=number)=>h.db.get<Record<string,unknown>>('pr_hold',{repo,number:n}),
+  asked:(n=number)=>events(h,'room.message').filter(e=>e.subject===`#${repo}/${n}`&&e.about==='hold').map(e=>e.seq),
+  // What people have of an item: its entries on "Needs you" (also in the snapshot) and its room's unread count.
+  async people(n=number){
+   const name=`#${repo}/${n}`,needs=(await boss.request('needs.list')).needs as any[],{board}=await boss.request('snapshot');
+   expect(board.waiting.map((x:any)=>x.request)).toEqual(needs.map(x=>x.request));
+   return {needs:needs.filter(x=>x.room===name).map(x=>x.request),unread:board.rooms.find((r:any)=>r.room===name)?.unread??0};
+  },
+  answer:(q:number,text:string,n=number)=>boss.request('room.post',{room:`#${repo}/${n}`,kind:'answer',reply_to:q,text}),
+ };
+ return w;
+}
+const nobody={needs:[],unread:0};
+
+test('a hold on a pull request closed before its first question is not asked about; reopened, it is on the next pass (#273)',async()=>{
+ const w=await held();
+ try{
+  await w.hold();
+  const row=w.row();
+  await w.say('closed');
+  for(let i=0;i<3;i++)w.pass(holdMs);
+  expect(w.asked()).toEqual([]);
+  expect(await w.people()).toEqual(nobody);
+  // The hold stands as it was: nothing released it.
+  expect(w.row()).toEqual(row);
+  expect(events(w.h,'pr.released')).toEqual([]);
+  await w.say('reopened');
+  w.pass(0);
+  expect(w.asked()).toHaveLength(1);
+  w.pass(leadMs);
+  expect(await w.people()).toEqual({needs:w.asked(),unread:1});
+ }finally{await w.h.stop()}
+});
+
+test('a hold reopened before it stood for long is asked about when it has, not later (#273)',async()=>{
+ const w=await held();
+ try{
+  await w.hold();
+  await w.say('closed');
+  await w.say('reopened');
+  w.pass(holdMs-1);
+  expect(w.asked()).toEqual([]);
+  w.pass(1);
+  expect(w.asked()).toHaveLength(1);
+ }finally{await w.h.stop()}
+});
+
+test('a hold kept, then its pull request closed, is not asked about again; reopened, it is once a while passed since the answer (#273)',async()=>{
+ const w=await held();
+ try{
+  await w.hold();
+  const row=w.row();
+  w.pass(holdMs);
+  const [q]=w.asked();
+  await w.answer(q!,'Keep it held');
+  await w.say('closed');
+  w.pass(holdMs-1);
+  await w.say('reopened');
+  // Closed and reopened meanwhile: the time still runs from the answer.
+  w.pass(0);
+  expect(w.asked()).toEqual([q!]);
+  await w.say('closed');
+  for(let i=0;i<3;i++)w.pass(holdMs);
+  expect(w.asked()).toEqual([q!]);
+  expect(await w.people()).toEqual(nobody);
+  expect(w.row()).toEqual(row);
+  expect(events(w.h,'pr.released')).toEqual([]);
+  await w.say('reopened');
+  w.pass(0);
+  expect(w.asked()).toHaveLength(2);
+ }finally{await w.h.stop()}
+});
+
+test('a hold question unanswered when its pull request closes leaves people\'s list and unread count, and is back, the same one, when it reopens (#273)',async()=>{
+ const w=await held();
+ try{
+  await w.hold();
+  const row=w.row();
+  w.pass(holdMs);
+  const [q]=w.asked();
+  expect(await w.people()).toEqual(nobody);   // the lead's first
+  await w.say('closed');
+  w.pass(leadMs);
+  expect(await w.people()).toEqual(nobody);
+  expect(w.row()).toEqual(row);
+  expect(events(w.h,'pr.released')).toEqual([]);
+  // Something else for people in the same room still counts.
+  const other=(await w.h.tool(w.lead,'ask',{who:'boss',text:'Which release is this for?',room})).question;
+  expect(await w.people()).toEqual({needs:[other],unread:1});
+  await w.answer(other,'The next one.');
+  await w.say('reopened');
+  w.pass(holdMs);
+  expect(w.asked()).toEqual([q!]);
+  expect((await w.people()).needs).toEqual([q!]);
+  // Closed once it was people's already: off again.
+  await w.say('closed');
+  expect(await w.people()).toEqual(nobody);
+  await w.say('reopened');
+  // Its answer still does what it says.
+  await w.answer(q!,'Release it');
+  for(let i=0;i<100&&w.row();i++)await Bun.sleep(5);
+  expect(w.row()).toBeNull();
+ }finally{await w.h.stop()}
+});
+
+test('a hold question the lead passed on to a person leaves their list and unread count while the pull request is closed (#273)',async()=>{
+ const w=await held();
+ try{
+  await w.hold();
+  w.pass(holdMs);
+  const [q]=w.asked();
+  const mine=(await w.h.tool(w.lead,'ask',{who:'boss',text:'Does it still wait for the benchmark?',room,passes:q})).question;
+  expect(await w.people()).toEqual({needs:[mine],unread:1});
+  await w.say('closed');
+  expect(await w.people()).toEqual(nobody);
+  w.pass(leadMs);
+  expect(await w.people()).toEqual(nobody);
+  await w.say('reopened');
+  w.pass(holdMs);
+  expect(w.asked()).toEqual([q!]);
+  expect(await w.people()).toEqual({needs:[mine],unread:1});
+ }finally{await w.h.stop()}
+});
+
+test('a hold question the lead passes on once the pull request is closed notifies nobody and is on nobody\'s list (#273)',async()=>{
+ const w=await held();
+ try{
+  await w.hold();
+  w.pass(holdMs);
+  const [q]=w.asked(),passOn=async()=>(await w.h.tool(w.lead,'ask',{who:'boss',text:'Does it still wait for the benchmark?',room,passes:q})).question as number;
+  await w.subscribe();
+  await w.say('closed');
+  const first=await passOn();
+  expect(w.pushed()).toBe(0);
+  expect(await w.people()).toEqual(nobody);
+  await w.say('reopened');
+  expect(await w.people()).toEqual({needs:[first],unread:1});
+  await passOn();
+  expect(w.pushed()).toBe(1);
+ }finally{await w.h.stop()}
+});
+
+test('a hold is asked about where the hub does not know its pull request closed: no row of it, or a later comment that showed it open (#273)',async()=>{
+ const w=await held();
+ try{
+  await w.hold();
+  await w.hold(28);
+  expect(w.item()).toBeNull();
+  await w.say('closed',28);
+  await w.comment('open',28);
+  expect(w.item(28)).toEqual({state:'closed',meta_state:'open'});
+  w.pass(holdMs);
+  expect(w.asked()).toHaveLength(1);
+  expect(w.asked(28)).toHaveLength(1);
+  w.pass(leadMs);
+  expect(await w.people()).toEqual({needs:w.asked(),unread:1});
+  expect(await w.people(28)).toEqual({needs:w.asked(28),unread:1});
+  // A comment that shows it closed too: known closed.
+  await w.comment('closed',28);
+  expect(await w.people(28)).toEqual(nobody);
+ }finally{await w.h.stop()}
+});
+
+test('a held successor of a closed pull request, and an open pull request, are asked about as before (#273)',async()=>{
+ const w=await held();
+ try{
+  await w.hold();
+  await w.hold(28);
+  await w.say('closed');
+  await w.say('reopened',28);
+  expect(w.item(28)).toEqual({state:'open',meta_state:'open'});
+  w.pass(holdMs);
+  expect(w.asked()).toEqual([]);
+  expect(w.asked(28)).toHaveLength(1);
+  w.pass(leadMs);
+  expect(await w.people()).toEqual(nobody);
+  expect(await w.people(28)).toEqual({needs:w.asked(28),unread:1});
+ }finally{await w.h.stop()}
+});
+
+test('a held live draft is asked about while its issue is open, not once it is closed (#273)',async()=>{
+ const w=await held({number:6,hold:'draft_hold'});
+ try{
+  await give(w.h,repo,6,'fix');
+  const c=await w.h.connect(w.h.pairNode({login:'alice',id:7}));
+  await c.request('ready',{agents:1,projects:'all',drafts:true});
+  const a=await c.next('task.assign');
+  await c.request('task.done',{task:a.task,attempt:a.attempt,output:'Done.',patch:'diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-a\n+b\n'});
+  await w.h.hub.publish.idle();
+  expect(w.h.hub.drafts.live(repo,6)).toMatchObject({state:'open'});
+  await w.hold();
+  const row=w.row();
+  await w.say('reopened');   // the hub knows the issue, open
+  expect(w.item()).toEqual({state:'open',meta_state:null});
+  w.pass(holdMs);
+  const [q]=w.asked();
+  expect(events(w.h,'room.message').find(e=>e.seq===q)!.text).toContain('stopped this draft from going on');
+  w.pass(leadMs);
+  expect(await w.people()).toEqual({needs:[q],unread:1});
+  await w.say('closed');
+  expect(await w.people()).toEqual(nobody);
+  expect(w.row()).toEqual(row);
+ }finally{await w.h.stop()}
 });

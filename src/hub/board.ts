@@ -5,7 +5,7 @@ import type {Access,Who} from './access';
 import {redact,type Store} from './store';
 import {defaultRole} from './github-events';
 import {catalog,catalogRole,kindOf} from './catalog';
-import {outcome} from './item-events';
+import {knownClosed,outcome} from './item-events';
 import {mainModel} from '../shared/bus';
 import type {Rules} from './rules';
 import type {Capacity} from './capacity';
@@ -155,6 +155,21 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
   const operator=access.operator(who),maintains=!!repo&&access.isMaintainer(who,repo);
   return {login,decides:operator||maintains?1:0,operators:operator?'operators':'',maintainers:maintains||operator?'maintainers':''};
  }
+ // Which of these messages are questions about a hold (nudges.ts), the hub's or the lead's that passed one on, whose
+ // item is known closed: nothing to decide now. They stay in their room, off people's lists and counts
+ // until the item is open again.
+ function shelved(ms:{seq:number,room:string,about:string|null,passes:number|null}[]):Set<number>{
+  const passed=[...new Set(ms.flatMap(m=>m.passes!==null?[m.passes]:[]))];
+  const holds=new Set(passed.length?db.find<{seq:number}>('message',{seq:oneOf(passed),about:'hold'},{cols:['seq']}).map(m=>m.seq):[]);
+  const closed=new Map<string,boolean>(),out=new Set<number>();
+  for(const m of ms){
+   if(m.about!=='hold'&&!(m.passes!==null&&holds.has(m.passes)))continue;
+   let c=closed.get(m.room);
+   if(c===undefined){const item=itemOf(m.room);closed.set(m.room,c=!!item&&knownClosed(db,item.repo,item.number))}
+   if(c)out.add(m.seq);
+  }
+  return out;
+ }
  // Rooms the viewer may read, newest activity first, with their last messages; settled ones (their
  // work is over) marked so, without them. A signed-in person also gets how far they read each room
  // (seen, a seq), how many messages since address them (unread, at most 99: a person's mention of their login
@@ -181,11 +196,12 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
   // A room's messages since seen: how many address the viewer (unread, at most 99) and whether others wrote any (new).
   // The lead's first counts once its time is over, unless the lead passed it on (a later message passes it).
   // One query over the message table's columns for every room with something new (messages.ts).
-  type Row={seq:number,room:string,kind:string,from_kind:string,from_login:string|null,lead_until:number|null,passes:number|null,options:number,mentions:string};
+  type Row={seq:number,room:string,kind:string,from_kind:string,from_login:string|null,lead_until:number|null,passes:number|null,options:number,about:string|null,mentions:string};
   const ahead=account!==null?visible.filter(r=>r.last&&r.last>(cursors.get(r.room)??0)):[];
   const byRoom=new Map<string,Row[]>();
   if(ahead.length)for(const m of db.find<Row>('message',{room:oneOf(ahead.map(r=>r.room)),seq:gt(Math.min(...ahead.map(r=>cursors.get(r.room)??0)))},
-   {cols:['seq','room','kind','from_kind','from_login','lead_until','passes','options','mentions']}))(byRoom.get(m.room)??byRoom.set(m.room,[]).get(m.room)!).push(m);
+   {cols:['seq','room','kind','from_kind','from_login','lead_until','passes','options','about','mentions']}))(byRoom.get(m.room)??byRoom.set(m.room,[]).get(m.room)!).push(m);
+  const off=shelved([...byRoom.values()].flat());
   const since=(room:string,seen:number)=>{
    const a=addressing(who,room),t=now();
    const rows=(byRoom.get(room)??[]).filter(r=>r.seq>seen);
@@ -199,7 +215,7 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
     if(r.from_kind==='person'&&(r.from_login??'').toLowerCase()===me)continue;
     fresh=true;
     if(own){if(unread<99)unread++;continue}
-    if(unread>=99||!leadOver(r.lead_until,t)||(r.lead_until!=null&&(passed.get(r.seq)??0)>r.seq))continue;
+    if(unread>=99||off.has(r.seq)||!leadOver(r.lead_until,t)||(r.lead_until!=null&&(passed.get(r.seq)??0)>r.seq))continue;
     if((r.kind==='approval.request'&&a.decides)||((r.from_kind==='person'||r.kind==='question'||r.options===1)&&to.some(x=>r.mentions.includes(x))))unread++;
    }
    return {unread,fresh};
@@ -236,11 +252,11 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
   if(who.kind!=='person')return approvals;
   const operator=access.operator(who),me=who.login.toLowerCase(),t=now();
   // The last 30 days' messages that mention the viewer (or operators, maintainers), not their own, unanswered: newest first, at most 500.
-  type M={seq:number,ts:number,subject:string,kind:string,fk:string,fl:string,m:unknown};
+  type M={seq:number,ts:number,subject:string,kind:string,fk:string,fl:string,m:unknown,about:string|null,passes:number|null};
   // The message table's columns (messages.ts): those that mention anyone, read without their JSON.
-  const msgs=db.find<{seq:number,ts:number,room:string,kind:string,from_kind:string,from_login:string|null,mentions:string}>('message',
-   {ts:gt(t-needsMs),kind:oneOf(['message','question','note']),mentions:ne(' ')},{cols:['seq','ts','room','kind','from_kind','from_login','mentions']})
-   .map(r=>({seq:r.seq,ts:r.ts,subject:r.room,kind:r.kind,fk:r.from_kind,fl:r.from_login??'',m:r.mentions.trim().split(' ')}) as M)
+  const msgs=db.find<{seq:number,ts:number,room:string,kind:string,from_kind:string,from_login:string|null,about:string|null,passes:number|null,mentions:string}>('message',
+   {ts:gt(t-needsMs),kind:oneOf(['message','question','note']),mentions:ne(' ')},{cols:['seq','ts','room','kind','from_kind','from_login','about','passes','mentions']})
+   .map(r=>({seq:r.seq,ts:r.ts,subject:r.room,kind:r.kind,fk:r.from_kind,fl:r.from_login??'',m:r.mentions.trim().split(' '),about:r.about,passes:r.passes}) as M)
    .filter(r=>['message','question','note'].includes(r.kind)&&!(r.fk==='person'&&r.fl.toLowerCase()===me)
     &&mentionsOf({mentions:r.m}).some(m=>{const l=m.toLowerCase();return l===me||l==='operators'||l==='maintainers'}));
   // What came after the oldest of them in their rooms: replies, the lead passing a question on, the viewer's own words.
@@ -259,7 +275,8 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
    if(typeof x.passes==='number'&&x.ts>t-passedMs)add(passes,x.subject,x.passes,x.seq);
    if(x.fk==='person'&&x.fl.toLowerCase()===me)wrote.set(x.subject,Math.max(wrote.get(x.subject)??0,x.seq));
   }
-  const rows=msgs.filter(r=>!later(replies,r.subject,r.seq).some(s=>s>r.seq)).sort((a,b)=>b.seq-a.seq).slice(0,500);
+  const off=shelved(msgs.map(r=>({...r,room:r.subject})));
+  const rows=msgs.filter(r=>!off.has(r.seq)&&!later(replies,r.subject,r.seq).some(s=>s>r.seq)).sort((a,b)=>b.seq-a.seq).slice(0,500);
   const data=new Map(db.find<{seq:number,data:string}>('event',{seq:oneOf(rows.map(r=>r.seq))},{cols:['seq','data']}).map(r=>[r.seq,r.data]));
   const out:Need[]=[],drafted=new Set<number>();
   for(const r of rows){
@@ -317,6 +334,7 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
    if(e.subject===`#lead/${me}`)return 'lead';
    // The lead's first: it reaches people only if the lead leaves it.
    if(!leadOver(d.lead_until,now()))return null;
+   if(shelved([{seq:0,room:e.subject,about:d.about??null,passes:d.passes??null}]).size)return null;
    const a=addressing(who,e.subject);
    if(d.kind==='approval.request')return a.decides?'you':null;
    if(from.kind!=='person'&&d.kind!=='question'&&!(Array.isArray(d.options)&&d.options.length))return null;
