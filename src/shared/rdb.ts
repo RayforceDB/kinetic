@@ -24,6 +24,8 @@ import type { Col, TableSpec } from './tables';
 const I64_NULL = -9223372036854775808n;
 /** Keys a `select` reads as its own: a column of that name cannot be projected by name. */
 const QUERY_WORDS = new Set(['by', 'from', 'where', 'take', 'asc', 'desc']);
+/** A parameter in source: `@name`. */
+const PARAM = /@([A-Za-z_][A-Za-z0-9_]*)/g;
 
 export type Param = number | string | boolean | null | bigint | readonly (number | string)[];
 export type Params = Record<string, Param>;
@@ -128,7 +130,6 @@ export class Rdb {
   private readonly checkpointEvery: number;
   private closed = false;
   private readonly sources = new Map<string, string>();
-  private paramSeq = 0;
   private readonly encoder = new TextEncoder();
   private readonly decoder = new TextDecoder();
 
@@ -187,7 +188,7 @@ export class Rdb {
       out = src.replace(/\$([a-z_]+)/g, (_, t) => this.t(t));
       this.sources.set(src, out);
     }
-    return out.replace(/@([A-Za-z_][A-Za-z0-9_]*)/g, (m, k) => {
+    return out.replace(PARAM, (m, k) => {
       if (!(k in names)) throw new Error(`parameter @${k} was not given`);
       return names[k]!;
     });
@@ -231,8 +232,11 @@ export class Rdb {
     return this.all<T>(src, params, hint)[0] ?? null;
   }
 
-  /** The Rayfall selecting the rows of `table` that `where` admits. */
-  select(table: string, where: Where = {}, cols?: string[]): { src: string; params: Params } {
+  /**
+   * The Rayfall selecting the rows of `table` that `where` admits. Private: its parameters are named
+   * within the one query, so the source of two results put together would share names.
+   */
+  private select(table: string, where: Where = {}, cols?: string[]): { src: string; params: Params } {
     // A partitioned table has the virtual column `date`: rows are read with the table's own columns.
     if ((!cols || !cols.length) && this.parted(table)) cols = this.spec(table).cols.map((c) => c.name);
     const { cond, params } = this.compileWhere(table, where);
@@ -271,8 +275,15 @@ export class Rdb {
     const spec = this.spec(table);
     const parts: string[] = [];
     const params: Params = {};
+    // Conditions are numbered within the query: a bound name stays in the engine for good, so there are
+    // as many as the widest query needs, not more with each query. A name the raw condition gives or
+    // mentions is not taken, nor one whose list (bound as NAME_v, bindParam) would take it.
+    const own = where.$raw as { src: string; params?: Params } | undefined;
+    const taken = new Set(own ? [...Object.keys(own.params ?? {}), ...Array.from(own.src.matchAll(PARAM), (m) => m[1]!)] : []);
+    let seq = 0;
     const p = (v: Param): string => {
-      const name = `w${this.paramSeq++ % 1_000_000}`;
+      let name: string;
+      do name = `w${seq++}`; while (taken.has(name) || taken.has(`${name}_v`));
       params[name] = v;
       return `@${name}`;
     };

@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { mkdtempSync, mkdirSync, rmSync, readFileSync, existsSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
-import { Rdb, ci, oneOf, noneOf, like, isNull, notNull, gt, lt, ne, raw, ConstraintError, likePattern } from './rdb';
+import { Rdb, ci, oneOf, noneOf, like, isNull, notNull, gt, lt, ne, raw, ConstraintError, likePattern, type Where } from './rdb';
 
 const task = (o: Record<string, unknown> = {}) => ({ repo: 'Ray/A', kind: 'issue', number: 1, ref: 'main', role: 'fix', title: 't', state: 'open', created_at: 1, ...o });
 
@@ -93,6 +93,64 @@ describe('rdb in memory', () => {
     const rows = db.all('(select {from: $task where: (== state @s) n: number})', { s: 'done' });
     expect(rows).toEqual([{ n: 2 }]);
     expect(db.num('(count $task)')).toBe(2);
+    db.close();
+  });
+
+  test('the values of conditions take no more engine globals as queries go by', () => {
+    const db = new Rdb();
+    db.insert('task', task());
+    const globals = () => db.num('(count (env 0))')!;
+    db.find('task', { number: 0, title: 'warm' });
+    const before = globals();
+    for (let i = 1; i <= 2000; i++) db.find('task', { number: i, title: `t${i}` });
+    expect(globals() - before).toBeLessThanOrEqual(5);
+    db.close();
+  });
+
+  test('a raw condition keeps its own parameters beside column conditions, whichever comes first', () => {
+    const db = new Rdb();
+    for (let i = 1; i <= 4; i++) db.insert('task', task({ number: i, priority: i * 10, title: i === 4 ? 'other' : 't' }));
+    const both = (r: Where, cols: Where): Where[] => [{ ...r, ...cols }, { ...cols, ...r }];
+    const numbers = (where: Where) => { const rows = db.find('task', where, { order: 'number' }).map((r) => r.number); expect(db.count('task', where)).toBe(rows.length); return rows; };
+    // Values of one type: one taking the place of another gives other rows, not an error.
+    for (const w of both(raw('(and (>= number @w0) (<= number @w1))', { w0: 2, w1: 3 }), { priority: lt(30), created_at: 1 })) expect(numbers(w)).toEqual([2]);
+    for (const w of both(raw('(or (== title @w1) (== title @w0))', { w1: 'other', w0: 'none' }), { state: 'open', ref: 'main' })) expect(numbers(w)).toEqual([4]);
+    // A list is bound through a second name, NAME_v: a parameter of that name is the caller's too.
+    for (const w of both(raw('(>= number @w0_v)', { w0_v: 2 }), { priority: oneOf([10, 20, 40]) })) expect(numbers(w)).toEqual([2, 4]);
+    for (const w of both(raw('(in number @w0)', { w0: [1, 2, 4] }), { priority: oneOf([20, 30, 40]) })) expect(numbers(w)).toEqual([2, 4]);
+    db.close();
+  });
+
+  test('a raw parameter that was not given fails, and takes no value from a column condition', () => {
+    const db = new Rdb();
+    db.insert('task', task());
+    for (const where of [{ ...raw('(== number @w0)'), id: 1 }, { id: 1, ...raw('(== number @w0)') }, { id: 1, ...raw('(== number @w1)', { w0: 1 }) }]) {
+      expect(() => db.find('task', where)).toThrow(/parameter @w[01] was not given/);
+      expect(() => db.count('task', where)).toThrow(/parameter @w[01] was not given/);
+    }
+    db.close();
+  });
+
+  test('a condition takes values of another type from one query to the next', () => {
+    const db = new Rdb();
+    for (let i = 1; i <= 3; i++) db.insert('task', task({ number: i, title: `t${i}` }));
+    const ids = (where: Where) => db.find('task', where, { order: 'id' }).map((r) => r.id);
+    for (let i = 0; i < 3; i++) {
+      expect(ids({ number: 2 })).toEqual([2]);
+      expect(ids({ title: 't3' })).toEqual([3]);
+      expect(ids({ number: oneOf([1, 3]) })).toEqual([1, 3]);
+      expect(ids({ title: oneOf(['t1', 't2']) })).toEqual([1, 2]);
+      expect(ids({ number: lt(2.5) })).toEqual([1, 2]);
+      expect(ids({ title: like('t_'), number: gt(2) })).toEqual([3]);
+      expect(db.count('task', { number: 3 })).toBe(1);
+    }
+    db.close();
+  });
+
+  test('select is not for callers: the parameters of two of its results have the same names', () => {
+    const db = new Rdb();
+    // @ts-expect-error private: the typecheck fails here if select can be called from outside.
+    expect(db.select('task', { id: 1 }).params).toEqual({ w0: 1 });
     db.close();
   });
 
