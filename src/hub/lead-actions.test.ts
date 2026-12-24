@@ -177,3 +177,27 @@ test('lead actions: read again by itself at intervals while events keep coming, 
   }finally{mine.stop()}
  }finally{await h.stop()}
 });
+
+test('lead actions: a change heard during a read by itself is read once the interval has passed, not sooner and not never',async()=>{
+ const {h}=await world();
+ try{
+  await h.hub.start();
+  const {store,coord,actions,backlog}=h.hub;
+  actions.stop();
+  const report=await backlog.list(),at:number[]=[];
+  const work={...backlog,list:async()=>{
+   at.push(performance.now());
+   if(at.length===1){await Bun.sleep(5);store.write(emit=>emit('graph.changed','item:x/y#1',{},false))}
+   return report;
+  }};
+  const mine=leadActions(store,coord,work,()=>{},{settleMs:60,everyMs:400});
+  try{
+   // The first read is void for the change and made anew at once.
+   await Bun.sleep(350);
+   expect(at).toHaveLength(2);
+   await Bun.sleep(400);
+   expect(at).toHaveLength(3);
+   expect(at[2]!-at[1]!).toBeGreaterThanOrEqual(390);
+  }finally{mine.stop()}
+ }finally{await h.stop()}
+});

@@ -453,8 +453,13 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
   if(timer&&due<=at)return;
   if(timer)clearTimeout(timer);
   due=at;
-  timer=setTimeout(()=>{timer=undefined;due=Infinity;void list().catch(error=>log({level:'warn',job:'lead-actions',error:String(error)}))
-   .finally(()=>schedule(60_000))},at-now);
+  timer=setTimeout(()=>{
+   timer=undefined;due=Infinity;
+   // A read ended since this was set (a change came during it, or somebody asked): the interval counts from that one.
+   if(Date.now()<read+everyMs)return schedule(0);
+   void list().catch(error=>log({level:'warn',job:'lead-actions',error:String(error)}))
+    .finally(()=>schedule(60_000));
+  },at-now);
   timer.unref();
  }
  // The items an event is about: named in it, its subject's, or its task's.
