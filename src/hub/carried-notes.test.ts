@@ -194,6 +194,69 @@ test('a full context: the request says which findings are not attached and who h
  }finally{await w.h.stop()}
 });
 
+// Ten entries are the most a task takes: a source task the lead selected is one of them, not one more (#317).
+for(const at of ['new','running'] as const)for(const n of [1,2]){
+ const start=async(w:Awaited<ReturnType<typeof world>>)=>{
+  if(at==='running')return w.running();
+  await w.ready();
+  const sources=w.retire(n);
+  // The hub knows the head before the give, so that a refused one has nothing to learn from GitHub.
+  await w.h.webhook('pull_request',w.gh.payload('opened',repo,4));
+  return {id:null,sources};
+ };
+ const others=(w:Awaited<ReturnType<typeof world>>,k:number)=>Array.from({length:k},(_,i)=>({message:w.post(`Decision ${i}.`)}));
+
+ test(`ten entries with ${n===1?'the source task':'both source tasks'} among them fit a ${at} review: the lead's notes stay, each disposition is asked for once`,async()=>{
+  const w=await world(n);
+  try{
+   const {id:had,sources}=await start(w),rest=others(w,10-n);
+   const context=[rest[0]!,...sources.map(s=>({task:s,note:`Check the locale of ${s} first.`})),...rest.slice(1)];
+   const given=await w.give({context}),id=Number(given.task);
+   expect(given.opened).toBe(at==='new');
+   if(had!==null)expect(id).toBe(had);
+   let heard:string;
+   if(at==='new'){
+    const a=await w.node.next('task.assign');
+    expect(a.task).toBe(String(id));
+    expect(a.context).toEqual(JSON.parse(w.row(id).context));
+    heard=a.instructions+JSON.stringify(a.context);
+   }else{
+    const said=[await w.note(),await w.note()];
+    for(const s of sources)expect(times(said[0]!,`### task ${s}: `)).toBe(1);
+    heard=said.join('\n');
+   }
+   await w.quiet();
+   expect(w.refs(id)).toEqual(context.map(e=>'task' in e?`task ${e.task}`:`message ${e.message} in #lobby`));
+   for(const s of sources){
+    expect(JSON.parse(w.row(id).context).find((e:any)=>e.ref===`task ${s}`).note).toBe(`Check the locale of ${s} first.`);
+    expect(times(w.row(id).instructions,ask(s))).toBe(1);
+    expect(times(heard,ask(s))).toBe(1);
+   }
+   const was=w.record(id);
+   await w.give({context});await w.give({context});await w.give();
+   expect(w.record(id)).toBe(was);
+   expect(w.h.db.count('task',{repo,number:4,role:'review'})).toBe(1);
+   await w.quiet();
+  }finally{await w.h.stop()}
+ });
+
+ test(`an eleventh entry is refused for a ${at} review, naming the source task${n===1?'':' that is not selected, not the one that is'}: nothing is stored or sent`,async()=>{
+  const w=await world(n);
+  try{
+   const {id,sources}=await start(w),missing=sources.at(-1)!,context=[...sources.slice(0,-1).map(s=>({task:s})),...others(w,11-n)];
+   expect(context).toHaveLength(10);
+   const stored=()=>JSON.stringify([w.h.db.find('task',{},{order:'id'}),w.h.db.num('(max (at $event \'seq))')]),was=stored();
+   const refused=await w.give({context,instructions:'Look at the lexer.',priority:7,why:'Its findings.',requires:['bun']}).then(()=>'',(e:Error)=>e.message);
+   expect(refused).toContain(`is given task ${missing} (carried findings) as context; with yours that is more than 10 entries: give at most 9`);
+   expect(stored()).toBe(was);
+   if(id===null)expect(w.h.db.count('task',{repo,number:4,role:'review'})).toBe(0);
+   for(const t of ['pending_instructions','pending_priority','pending_why','pending_requires'])expect(w.h.db.count(t)).toBe(0);
+   await w.quiet();
+   expect(w.node.seen('task.assign')).toEqual([]);
+  }finally{await w.h.stop()}
+ });
+}
+
 test('neither the context nor the instructions have room: the give is refused, says what to shorten, and stores nothing; then it works',async()=>{
  const w=await world(1);
  try{
