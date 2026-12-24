@@ -156,10 +156,12 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
  // Live delivery: a message meant for a running agent goes to its node at once, which puts it in
  // front of the agent at its next step and says so (room.delivered).
  rooms.onDeliver((m:RoomMessage,to:Recipient[])=>{
+  let sent=true;
   for(const a of to){
    const ws=nodes.get(a.node);
-   if(ws)send(ws,notify('room.message',{task:String(a.task),attempt:a.attempt,seq:m.seq,room:m.room,from:m.from,kind:m.kind,text:m.text,...m.reply_to!==undefined?{reply_to:m.reply_to}:{}}));
+   sent=!!ws&&send(ws,notify('room.message',{task:String(a.task),attempt:a.attempt,seq:m.seq,room:m.room,from:m.from,kind:m.kind,text:m.text,...m.reply_to!==undefined?{reply_to:m.reply_to}:{}}))&&sent;
   }
+  return sent;
  });
  // Whether the lead is listening: a token client subscribed to rooms. Boards hear when that changes
  // (presence {lead}; brain, the same, for boards of 1.1).

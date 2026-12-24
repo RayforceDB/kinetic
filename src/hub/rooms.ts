@@ -340,7 +340,7 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
  const recent=new Map<string,number[]>();
  // Rooms and speakers told that @brain is @lead now.
  const hinted=new Set<string>();
- const deliverers=new Set<(m:Message,to:Recipient[])=>void>();
+ const deliverers=new Set<(m:Message,to:Recipient[])=>boolean>();
  const room=(name:string)=>db.get<{name:string,public:number,task:number|null,settled_at:number|null}>('room',{name},{cols:['name','public','task','settled_at']});
  // #task/ID of a task that talks in its item's room (an older node names its room so) is that room.
  const resolve=(name:string)=>{const t=taskOf(name);return t!==null&&!room(name)&&db.exists('task',{id:t})?roomOfTask(db,t):name};
@@ -715,10 +715,15 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
  }
 
  return {canRead,post,read,list,answer,room,waiting,message,recipients,live,route,ask,decides,resolve,settle,topic,
-  /** Hears every message posted with the running attempts it goes to (the bus pushes it to their nodes). */
-  onDeliver(f:(m:Message,to:Recipient[])=>void){deliverers.add(f);return ()=>{deliverers.delete(f)}},
-  /** Pushes a message already in the log to running attempts (the coordinator's instructions to a working agent). */
-  deliver(m:Message,to:Recipient[]){if(to.length)for(const f of deliverers)try{f(m,to)}catch{}},
+  /** Hears every message posted with the running attempts it goes to (the bus pushes it to their nodes); true when it was sent to all. */
+  onDeliver(f:(m:Message,to:Recipient[])=>boolean){deliverers.add(f);return ()=>{deliverers.delete(f)}},
+  /** Pushes a message already in the log to running attempts (the coordinator's instructions to a working agent).
+   * True when it was sent to their nodes; that it arrived and was shown, they say themselves (room.delivered). */
+  deliver(m:Message,to:Recipient[]){
+   let sent=false;
+   if(to.length)for(const f of deliverers)try{sent=f(m,to)||sent}catch{}
+   return sent;
+  },
   create:(name:string,isPublic:boolean)=>{
    if(!isRoom(name)||reservedRoom(name))throw new RoomError('invalid','Room names look like #name; #task/ID and #owner/repo/N rooms are made with their task');
    return store.write(emit=>createRoom(emit,store,name,isPublic));

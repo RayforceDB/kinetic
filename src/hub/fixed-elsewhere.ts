@@ -66,7 +66,7 @@ export const correctableScopes=['tests','docs','docs-tests','part'] as const;
 export type CorrectableScope=typeof correctableScopes[number];
 const eventsOf=(db:Rdb,type:string,subject?:string)=>db.find<{data:string}>('event',subject===undefined?{type}:{type,subject},{order:'seq',cols:['data']})
  .map(e=>JSON.parse(e.data) as Record<string,any>);
-const pullOf=(url:string)=>{
+export const pullOf=(url:string)=>{
  const m=/^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)$/i.exec(url);
  return m?{repo:m[1]!,number:Number(m[2])}:null;
 };
@@ -177,18 +177,19 @@ export function correctScope(store:Store,a:Ask&{why:string,by:Record<string,unkn
 // merged, then the issue was reopened with a new goal, and a new draft does what is asked now. The merged pull
 // request stays a fix (its task's scope, merged_at, pull_url and credit are not touched); an operator (or a lead
 // proposal an operator approves) waives it for that one draft, after this reopen: draft_waive {task, pull_url, why}.
-// The evidence is the hub's own: the task's result.merged and the issue's item.opened (action reopened) after it,
-// with no item.closed since. A waiver holds for that draft across its revisions while that reopen is the issue's
-// latest; another close or reopen ends it (and the draft, which closes with the issue). It covers that one pull
+// The evidence is the hub's own: its earliest record of the merge (mergesOf) and the issue's item.opened (action reopened)
+// after it, by sequence, with no item.closed since. When that record is only the merge found by the recovery of a lost
+// publication (found, #283) and the reopen came before it, which came first is not known: refused, and another reopen counts.
+// A waiver holds for that draft across its revisions while that reopen is the issue's latest; another close or reopen ends it (and the draft, which closes with the issue). It covers that one pull
 // request only: open fixes, other merged ones, pull requests on GitHub's timeline and every other blocker stay;
 // each revision still needs its required approvals, given after the reopen (drafts.ts). One waiver per draft and
 // reopen. One write: a private draft.waived, the action.draft_waive audit and a note in the issue's room.
 //
-// draft.waived  subject OWNER/REPO#N, data {repo, number, draft, task, pull_url, merged {seq, ts, at}, reopened {seq, ts, by}, why, by}
+// draft.waived  subject OWNER/REPO#N, data {repo, number, draft, task, pull_url, merged {seq, ts, at, found?}, reopened {seq, ts, by}, why, by}
 type Seen={seq:number,ts:number,data:Record<string,any>};
 const seen=(db:Rdb,where:Where):Seen[]=>db.find<{seq:number,ts:number,data:string}>('event',where,{order:'seq',cols:['seq','ts','data']})
  .map(e=>({seq:e.seq,ts:e.ts,data:JSON.parse(e.data) as Record<string,any>}));
-export type ReopenWaiver={repo:string,number:number,draft:number,task:string,pull_url:string,merged:{seq:number,ts:number,at:number},
+export type ReopenWaiver={repo:string,number:number,draft:number,task:string,pull_url:string,merged:{seq:number,ts:number,at:number,found?:true},
  reopened:{seq:number,ts:number,by:string|null},why:string,by:Record<string,unknown>};
 // The issue's latest reopen as the hub recorded it, and whether it was closed since; null when never reopened.
 export function lastReopen(db:Rdb,repo:string,number:number):{seq:number,ts:number,by:string|null,closed:boolean}|null{
@@ -198,18 +199,31 @@ export function lastReopen(db:Rdb,repo:string,number:number):{seq:number,ts:numb
  const closed=seen(db,{type:'item.closed',subject,seq:gt(r.seq)}).some(e=>e.data.kind==='issue');
  return {seq:r.seq,ts:r.ts,by:typeof r.data.by==='string'?r.data.by:null,closed};
 }
-const mergeOf=(db:Rdb,task:number)=>seen(db,{type:'result.merged',subject:String(task)}).at(-1)??null;
+// The hub's records of the merge of a pull request, in the order it wrote them (#283). A pull request merges once, so the first
+// is the one that says before what it merged. mergeTold: the webhook's own (item.closed), also of a pull request no task had yet.
+// mergeResults: the task's result.merged, but one that names another pull request.
+export const mergeTold=(db:Rdb,repo:string,number:number)=>seen(db,{type:'item.closed',subject:ci(`${repo}#${number}`)}).filter(e=>e.data.kind==='pr'&&e.data.merged===true);
+type Pulled={id:number,pull_url:string|null};
+export function mergeResults(db:Rdb,t:Pulled):Seen[]{
+ const pull=pullOf(t.pull_url??'');
+ return seen(db,{type:'result.merged',subject:String(t.id)}).filter(e=>!pull||e.data.number===undefined||e.data.number===pull.number&&same(e.data.repo,pull.repo));
+}
+function mergesOf(db:Rdb,t:Pulled):Seen[]{
+ const pull=pullOf(t.pull_url??'');
+ return [...mergeResults(db,t),...pull?mergeTold(db,pull.repo,pull.number):[]].sort((a,b)=>a.seq-b.seq);
+}
 const same=(a:string|null|undefined,b:string|null|undefined)=>!!a&&!!b&&a.toLowerCase()===b.toLowerCase();
 // The waiver in force for a draft, or null: the latest draft.waived for it, its draft still unpublished, the
-// reopen it names still the issue's latest and not closed since, and the merge it names still the task's.
+// reopen it names still the issue's latest and not closed since, and the merge it names one of the task's (mergesOf; any, as an
+// older hub named the last result.merged).
 export function reopenWaiver(db:Rdb,d:{id:number,repo:string,number:number,state:string}):ReopenWaiver|null{
  if(d.state!=='open')return null;
  const w=seen(db,{type:'draft.waived',subject:ci(`${d.repo}#${d.number}`)}).filter(e=>e.data.draft===d.id).at(-1)?.data as ReopenWaiver|undefined;
  if(!w)return null;
  const r=lastReopen(db,d.repo,d.number);
  if(!r||r.closed||r.seq!==w.reopened?.seq)return null;
- const t=db.get<{pull_url:string|null,merged_at:number|null,closed_at:number|null}>('task',{id:Number(w.task)},{cols:['pull_url','merged_at','closed_at']});
- if(!t||!same(t.pull_url,w.pull_url)||!t.merged_at||t.closed_at!==null||mergeOf(db,Number(w.task))?.seq!==w.merged?.seq)return null;
+ const t=db.get<Pulled&{merged_at:number|null,closed_at:number|null}>('task',{id:Number(w.task)},{cols:['id','pull_url','merged_at','closed_at']});
+ if(!t||!same(t.pull_url,w.pull_url)||!t.merged_at||t.closed_at!==null||!mergesOf(db,t).some(e=>e.seq===w.merged?.seq))return null;
  return w;
 }
 /** What draftWaive checks, also before a lead's proposal (proposals.ts): the draft, the task, the evidence; or Refused with why. */
@@ -227,10 +241,14 @@ export function waivable(db:Rdb,a:{task:number,pull_url:string}){
  if(d.state!=='open')throw new Refused('invalid',`The draft of ${t.repo}#${t.number} is ${d.state}${d.pull_url?` as ${d.pull_url}`:''}: only a draft not published yet is waived; nothing written`);
  const item=db.get<{state:string}>('item',{repo:ci(t.repo),number:t.number},{cols:['state']});
  if(item?.state==='closed')throw new Refused('invalid',`${t.repo}#${t.number} is closed; nothing written`);
- const merged=mergeOf(db,t.id);
- if(!merged)throw new Refused('invalid',`The hub has no record of ${t.pull_url} being merged (result.merged): without it the reopen cannot be placed after the merge; nothing written`);
+ const merged=mergesOf(db,t)[0];
+ if(!merged)throw new Refused('invalid',`The hub has no record of ${t.pull_url} being merged (item.closed or result.merged): without it the reopen cannot be placed after the merge; nothing written. `+
+  `To go on, redeliver the pull_request webhook of its merge from the GitHub App's settings (GitHub does so for 3 days), then close and reopen ${t.repo}#${t.number}: that reopen is after the merge on record, and its new draft can be waived. `+
+  'Once GitHub no longer redelivers it, this cannot be waived: open a new issue for what is still to do');
  const r=lastReopen(db,t.repo,t.number);
- if(!r||r.seq<merged.seq)throw new Refused('invalid',`The hub recorded no reopen of ${t.repo}#${t.number} after ${t.pull_url} was merged${r?` (its latest reopen came before the merge)`:''}: a fix that was merged stands; nothing written`);
+ if(r&&r.seq<merged.seq&&merged.data.found===true)throw new Refused('invalid',`The hub has no webhook of the merge of ${t.pull_url} from before it found it merged, and it had recorded the latest reopen of ${t.repo}#${t.number} by then: `+
+  `which came first is not known, and GitHub's dates do not decide it; nothing written. If there is still something to do that ${t.pull_url} did not, close and reopen ${t.repo}#${t.number}: the merge is on record now, so that reopen counts, and its new draft can be waived`);
+ if(!r||r.seq<merged.seq)throw new Refused('invalid',`The hub recorded no reopen of ${t.repo}#${t.number} after ${t.pull_url} was merged${r?` (its latest reopen came before the merge)`:''}: a fix that was merged stands; nothing written${r?`. If its webhook only came late, or there is more to do, close and reopen the issue: that reopen counts`:''}`);
  if(r.closed)throw new Refused('invalid',`${t.repo}#${t.number} was closed again after its latest reopen; nothing written`);
  const had=reopenWaiver(db,d);
  if(had)throw new Refused('stale',`The draft of ${t.repo}#${t.number} already has a waiver since this reopen (${had.pull_url}, by ${String(had.by?.login??had.by?.token??'an operator')}): one per draft and reopen; nothing written`);
@@ -240,7 +258,9 @@ export function draftWaive(store:Store,a:{task:number,pull_url:string,why:string
  const {db}=store;
  return store.write(emit=>{
   const {t,d,merged,reopened}=waivable(db,a);
-  const data:ReopenWaiver={repo:d.repo,number:d.number,draft:d.id,task:String(t.id),pull_url:t.pull_url!,merged:{seq:merged.seq,ts:merged.ts,at:t.merged_at!},
+  // A lost publication's merged_at is when it was recovered, which may be after the merge was told, and the reopen (#283).
+  const result=mergeResults(db,t)[0],at=result&&result.data.found!==true?t.merged_at!:Math.min(t.merged_at!,merged.ts);
+  const data:ReopenWaiver={repo:d.repo,number:d.number,draft:d.id,task:String(t.id),pull_url:t.pull_url!,merged:{seq:merged.seq,ts:merged.ts,at,...merged.data.found===true?{found:true as const}:{}},
    reopened:{seq:reopened.seq,ts:reopened.ts,by:reopened.by},why:a.why,by:a.by};
   emit('draft.waived',`${d.repo}#${d.number}`,data,false);
   emit('action.draft_waive',`${d.repo}#${d.number}`,data,false);

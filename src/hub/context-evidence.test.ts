@@ -23,7 +23,7 @@ test('PR evidence pins the recorded pair and preserves the report end within the
  expect(e.text).not.toMatch(/private brief|�/);
 });
 
-test('selected project evidence stays a snapshot on retry; automatic writers get the brief and only their revision’s correction',async()=>{
+test('selected project evidence stays a snapshot on retry; automatic writers get the brief, their revision’s correction and the evidence last selected',async()=>{
  const gh=fakeGitHub();
  for(const [id,name] of [[100,repo],[101,other]] as const){
   gh.addRepo(9,{id,full_name:name,files:{'a.txt':'one\n'}});
@@ -67,7 +67,9 @@ test('selected project evidence stays a snapshot on retry; automatic writers get
    await c.request('task.done',{task:review.task,attempt:review.attempt,output:`Finding ${n}.\nVERDICT: changes`,patch:''});
    writer=await c.next('task.assign');
    expect(writer.instructions).toContain(brief);
-   expect(writer.context).toHaveLength(1);
+   // The current review first, then the lead's last selection as it was saved.
+   expect(writer.context).toHaveLength(2);
+   expect(writer.context[1]).toEqual(refreshed[0]);
    expect(writer.context[0].ref).toBe(`task ${review.task}`);
    const text=writer.context[0].text;
    expect(text).toContain('octo/a#6');

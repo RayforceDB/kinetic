@@ -83,7 +83,7 @@ Event types (the `data` field is JSON):
 | `result.merged` / `result.closed` / `result.reviewed` / `result.checks` | task id | `{task, repo, number, url, role, item, item_kind, ...}` (private): what became of the pull request Kinetic opened for the task |
 | `action.item_give` / `action.item_withdraw` | `OWNER/REPO#N` | work given or withdrawn on the hub (1.5.0): `{repo, number, role, task, opened, origin, context?, scope?, why?}` or `{cancelled}`, with `by {token, scope}`, or `by {login}` and `via: board` from the board (private) |
 | `action.item_comment` / `action.item_merge` / `action.item_close` / `action.item_reopen` / `action.item_review` / `action.item_labels` / `action.item_update_branch` / `action.labels_cleanup` | `OWNER/REPO#N` (`OWNER/REPO` for `labels_cleanup`) | what a token asked of GitHub, with `by {token, scope}` (private) |
-| `task.context` | task id | `{context: [{kind, ref, title, text, url?, note?}], scope?, by?}` (private): the work a task's instructions refer to, and its given scope, as it opens or when `task_instruct`/`item_give` change it |
+| `task.context` | task id | `{context: [{kind, ref, title, text, url?, note?}], scope?, selected, by?}` (private): the work a task's instructions refer to, and its given scope, as it opens or when `task_instruct`/`item_give` change it; `selected`: the lead or a person chose the context (also `[]`), so a draft's later automatic rounds carry it (absent on events before it was kept) |
 
 ## Bus: `wss://HUB/bus/v1`
 
@@ -638,7 +638,13 @@ events), so they are ordered, replayable and remembered.
   inside a surrogate pair, and followed by the call that returns that message
   alone and whole: `room_read {room, since: SEQ-1, limit: 1}`. The hub records
   both states as private
-  `room.delivered {seq, task, attempt, state}` events in the room.
+  `room.delivered {seq, task, attempt, state}` events in the room. A node
+  ignores a `room.message` whose text is over 16 KiB. So `Coordinator.instruct`
+  and `setContext` refuse a change whose note, heading included, would be
+  longer, when their caller pushes it (`push`: `task_instruct`, `item_give`).
+  Those tools make all of a call's changes in one `store.write` and push its
+  notes (`rooms.deliver`) after the commit; their `delivered` is that push's
+  answer: sent to the node, not yet in the inbox or read.
 - **Someone always answers.** A `room.message` event carries `for` when the
   lead is the one expected to answer: a person's message (a message, question
   or answer) that reaches no working agent, mentions no other person and does
@@ -739,7 +745,24 @@ People are peers in the rooms: they post, answer and approve in place.
 - **Data.** One bus connection. The first paint is `snapshot` (its `board`
   part: who, counts, live rooms, what waits; no task cards); everything after
   is events (`task.*`, `room.message`, `hub.capacity`). After a reconnect it
-  subscribes `since` the last event it saw. Each view asks for what it shows:
+  subscribes `since` the last event it saw. Whether a question that is the
+  lead's first, was passed on or is about a hold waits on the viewer now is
+  the hub's to say, not the board's: it asks `needs.list` and `rooms.list`
+  when such a question comes, at its `lead_until`, after a reconnect and every
+  five minutes, once for all that happens within a second. On `project.items`
+  (an item may have closed) it asks `needs.list` alone, and `rooms.list` only
+  if that list changed; the same for the hub's note in a room where a question
+  waits (its hold was released, perhaps). A room of which the hub has newer
+  messages than the board is taken whole; one the board has newer messages of,
+  or that was read there since, stays, and is asked for again. How far a room
+  is read is the hub's word (`room.seen`) or a reading on the board, never
+  taken from the viewer's own messages. An open room is read only as far as its
+  thread lacks nothing (`followRoom`): a maintainer's board may not have been
+  sent a message, and nothing in the next one says so, so in an item's or a
+  task's room it asks `room.read` for what came since, while somebody looks, at
+  most once a second and a few times after a failure, before it says
+  `room.seen`. An operator's board, and a public room, are sent everything and
+  ask nothing. Each view asks for what it shows:
   `work.list` (its task cards, kept current by events), `rooms.list`,
   `room.read`, `task.get`, `messages.by`, and the public REST API for totals.
 - **Rooms by column.** Every `room.message` event also writes a row of the
