@@ -191,6 +191,12 @@ export const leftNotice=(n:number,error:string)=>`Revision ${n} of this draft is
 export const unsettledAbout='publish-unsettled';
 export const unsettledNotice=(n:number,branch:string,head:string|null)=>`GitHub gave no clear answer (none, or a server error) to the hub's request to open the pull request of revision ${n} of this draft (${branch}${head?` at ${head}`:''}), and shows none. It may open yet, so the hub publishes no newer revision: that could make two. `+
  `@lead: have an operator settle it on GitHub (HUB.md, Left to a person). A pull request from ${branch}, open, closed or merged: draft_publish records it. None: the operator first keeps the commit under another branch, checks again, and only then deletes ${branch}, so that none can open from it any more; draft_publish then checks that itself and publishes the latest revision.`;
+// The same of a draft closed since (#261, #268), which holds back the issue's new draft: also when what GitHub has is unclear.
+// seen: head is what the branch had when this hub first looked, not a commit on record as the one proposed.
+export const unsettledClosedAbout='publish-unsettled-closed';
+export const unsettledClosedNotice=(n:number,task:number,branch:string,line:string,head:string|null,seen:boolean,error:string)=>`The new draft of this issue is not published while an earlier one, closed since, may still get a pull request: that could make two. Of its revision ${n} (task ${task}, ${branch}${!head?'':seen?`, which was at ${head} when this hub first looked: an older hub sent the request and did not record its commit`:` at ${head}`}): ${error}. `+
+ `@lead: have an operator settle it on GitHub (HUB.md, Left to a person). A pull request from ${branch}, open, closed or merged, that Kinetic's App opened and whose description has \`${line}\` as a line of its own: delete nothing, draft_publish records it. Any other settles nothing while ${branch} is there: do not add the line to one. `+
+ `None that the App opened: the operator first keeps the commit under another branch (kept/task-${task}), checks again some minutes later, and only then deletes ${branch}, so that none can open from it any more. draft_publish then checks that itself, and publishes the new draft if GitHub has no pull request of ${branch} or its commit. If others of ${branch} are still listed, it stays refused until the operator, with ${branch} gone, puts the line on exactly one that is not merged (a merged one counts as the fix, and refuses the new draft). The hub never deletes or recreates a branch for this.`;
 // The hub cannot look for it by itself, or found one it does not take for Kinetic's proposal (publish.ts, missed).
 export const unlookedAbout='publish-unlooked';
 export const unlookedNotice=(n:number,branch:string,error:string)=>`A newer revision of this draft waits for the pull request of revision ${n} (${branch}), which the hub could not settle: ${error}. It does not look again before its next start. `+
@@ -199,7 +205,8 @@ export const unlookedNotice=(n:number,branch:string,error:string)=>`A newer revi
 export const leftOpenAbout='supersedes-left-open';
 export const leftOpenNotice=(url:string,failed:{number:number,error:string}[])=>`${url} is recorded as this draft's pull request, but not all it was to replace is closed: ${failed.map(f=>`#${f.number} (${f.error})`).join('; ')}. `+
  '@lead: the hub does not try again. Close each by hand only once its work is in a pull request that stays; until then leave it open.';
-// The lead told once per draft, revision and about (deniedAbout, forbiddenAbout, stuckAbout, unsettledAbout, unlookedAbout, leftOpenAbout), in the issue's room.
+// The lead told once per draft, revision and about (deniedAbout, forbiddenAbout, stuckAbout, unsettledAbout, unsettledClosedAbout, unlookedAbout,
+// leftOpenAbout), in the issue's room.
 const toldOf=(db:Rdb,d:Draft,n:number,about:string)=>eventsOf(db,{subject:itemRoom(d.repo,d.number),type:'room.message',data:like(`%"about":"${about}"%`)})
  .some(m=>m.data?.about===about&&m.data.draft===d.id&&m.data.revision===n);
 export function tellOnce(db:Rdb,store:Store,emit:Emit,d:Draft,n:number,about:string,text:string){

@@ -230,6 +230,7 @@ export function fakeGitHub(){
   if(limits.fail&&limits.fail.times>0&&`${method} ${path}${url.search}`.startsWith(limits.fail.call)){limits.fail.times--;return json({message:'Server Error'},limits.fail.status)}
   let m:RegExpExecArray|null;
   if((m=/^\/app\/installations\/(\d+)\/access_tokens$/.exec(path)))return json({token:'ghs_'+m[1],expires_at:new Date(Date.now()+3600_000).toISOString()},201);
+  if(path==='/app')return json({id:1,slug:'kinetic',name:'Kinetic'});
   if(path==='/app/installations')return json(page([...installations.keys()].map(id=>({id})),url));
   if(path==='/installation/repositories'){
    const id=Number(String((init.headers as Record<string,string>).Authorization).replace('token ghs_',''));
