@@ -21,7 +21,7 @@ import {stats} from './api';
 import {ci,oneOf} from './rdb';
 import {graph,itemOf as graphItem,planOf,planRef} from './graph';
 import type {Access,Who} from './access';
-import {backAfterMs,type Board} from './board';
+import {backAfterMs,readTo,type Board} from './board';
 import {ItemsError,type ProjectItems} from './project-items';
 import type {PrStatus,PrStatusApi} from './prs';
 import type {MetricsApi} from './metrics';
@@ -312,7 +312,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   const head=store.head();
   const at=Math.min(seq,head);
   db.upsert('room_read',{account:p.account!,room,seq:at,at:store.now()},(old,row)=>({seq:Math.max(old.seq,row.seq),at:row.at}));
-  const now=db.get<{seq:number}>('room_read',{account:p.account!,room},{cols:['seq']})!.seq;
+  const now=readTo(db,p.account!,[room]).get(room)!;
   const boards=[...sockets].filter(ws=>ws.data.kind==='person'&&ws.data.account===p.account&&ws.data.topics);
   if(boards.length){
    const m=notify('room.seen',{room,seq:now,...options.board?.unread(who(p),room,now)});
@@ -358,7 +358,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   if(method==='rooms.list'){
    if(!check['rooms.list'](params)||!options.board)throw new Refused('invalid','rooms.list takes no arguments');
    const w=who(p);
-   return (w.kind==='person'&&options.access?options.access.prepare(w):Promise.resolve()).then(()=>({rooms:options.board!.rooms(w)}));
+   return (w.kind==='person'&&options.access?options.access.prepare(w):Promise.resolve()).then(()=>({rooms:options.board!.rooms(w),viewer:options.board!.viewer(w)}));
   }
   if(method==='work.counts'){
    if(!check['work.counts'](params)||!options.board)throw new Refused('invalid','work.counts takes no arguments');
@@ -638,7 +638,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
     const read=()=>{
      const messages=rooms.read(speaker??{kind:'anonymous'},r.room,r.since,200,r.last);
      if(!speaker||p.kind==='node')return {messages};
-     const seen=p.kind==='person'?db.get<{seq:number}>('room_read',{account:p.account??-1,room:r.room},{cols:['seq']})?.seq??null:null;
+     const seen=p.kind==='person'?readTo(db,p.account??-1,[r.room]).get(r.room)??null:null;
      return {messages,deliveries:deliveries(r.room,messages),...p.kind==='person'?{seen}:{},lead:{online:leadOnline()},brain:{online:leadOnline()}};
     };
     if(options.access&&speaker?.kind==='person'&&(task!==null||item))return (item?options.access.prepare(who(p),[item.repo]):options.access.prepareTask(who(p),task!)).then(read);
