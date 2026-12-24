@@ -22,14 +22,20 @@ const exists={message:'Validation Failed',errors:[{resource:'PullRequest',code:'
 // The hubs whose databases are opened. v1.11.25 kept neither the scope nor the message of a revision, a4fd11f both.
 const olds=['v1.11.25','a4fd11f'] as const;
 type Old=typeof olds[number];
-// What GitHub does with a call: a status, accepted with its answer lost, not answered (accepted later, or never), or another body.
-type Answer=number|'lost'|'unanswered'|{body:unknown};
+// What GitHub does with a call: a status, accepted with its answer lost, not answered (accepted later, or never), refused for the App's
+// permissions, or another body.
+type Answer=number|'lost'|'unanswered'|'denied'|{body:unknown};
+// Where GitHub refuses a try for the App's permissions, before its pull request is asked for (#335).
+const gits=['blobs','trees','commits','refs'] as const;
+type Git=typeof gits[number];
 // What became of a revision's publication under the older hub: its request accepted with the answer lost, or not answered, or none,
-// as that hub refused it itself, for its patch or its base, or GitHub failed for a while where its branch is made (502).
-type Sent='lost'|'unanswered'|'patch'|'base'|'branch';
+// as that hub refused it itself, for its patch or its base, or GitHub failed for a while where its branch is made (502), or denied a write.
+type Sent='lost'|'unanswered'|'patch'|'base'|'branch'|Git;
 // settleMs: how long an unanswered request is waited for before the lead is told, and before a look that failed is made again. Long,
-// so that no timer comes in between, unless a test needs the wait over. patch: revision 1's, instead of rev1.
-type Options={old?:Old,repo?:string,first?:Sent,second?:Sent|null,settleMs?:number,autopublish?:boolean,sources?:number[],patch?:string};
+// so that no timer comes in between, unless a test needs the wait over. patch: revision 1's, instead of rev1. by: who had the older hub
+// publish revision 1. again: what the older hub was asked for after that, each answered so.
+type Options={old?:Old,repo?:string,first?:Sent,second?:Sent|null,settleMs?:number,autopublish?:boolean,sources?:number[],patch?:string,
+ by?:'draft_publish'|'the hub itself',again?:['draft_publish'|'task_republish',Sent][]};
 
 async function world(o:Options={}){
  const repo=o.repo??plain,base=repo===ray?'dev':'main',old=o.old??'v1.11.25',first=o.first??'lost',second=o.second===undefined?'base':o.second,gh=fakeGitHub();
@@ -55,6 +61,7 @@ async function world(o:Options={}){
   const a=answers.get(call)??always.get(call);
   answers.delete(call);
   if(a==='lost'){await send(input,init);throw Error('connection reset')}
+  if(a==='denied')return Response.json({message:'Resource not accessible by integration'},{status:403});
   if(a==='unanswered'){if(call===post)late.set(JSON.parse(String(init.body)).head,()=>send(input,init));throw Error('timed out')}
   if(typeof a==='object')return Response.json(a.body);
   if(a)return Response.json({message:'Server Error'},{status:a});
@@ -71,7 +78,7 @@ async function world(o:Options={}){
  // The older hub's timers are never to fire: none looks for what it sent.
  const start=(db?:StartedHub['db'],autopublish=o.autopublish??false,delays:number[]=[])=>startHub({githubApp:githubApp({appId:1,privateKey:gh.key,fetch}),operators:['boss'],catalog:true,rules:true,autopublish,
   prStatus:{delayMs:0},publish:{delays,settleMs:o.settleMs??600_000},...db?{db}:{}});
- let h=await start(undefined,false,[60_000]);
+ let h=await start(undefined,o.by==='the hub itself',[60_000]);
  await h.hub.start();
  const lead=createToken(h.db,'morsel',Date.now(),'lead','morsel-ray'),node=h.pairNode({login:'alice',id:7});
  const connect=async()=>{const c=await h.connect(node);await c.request('ready',{agents:1,projects:'all',drafts:true});return c};
@@ -89,12 +96,16 @@ async function world(o:Options={}){
  }
  const broken=(patch:string)=>patch.replace('-export const a=1;','-export const a=0;');
  const publish=(supersedes?:number[])=>ask(h.tool(lead,'draft_publish',{repo,number:6,why:'Reviewed.',...supersedes?{supersedes}:{}}));
+ const arm=(sent:Sent)=>{
+  if(sent==='branch')answers.set(`POST /repos/${repo}/git/refs`,502);
+  else if((gits as readonly string[]).includes(sent))answers.set(`POST /repos/${repo}/git/${sent}`,'denied');
+  else if(sent!=='patch'&&sent!=='base')answers.set(post,sent as Answer);
+ };
  // The older hub's publication of the revision task t wrote.
  const older=async(t:number,sent:Sent,supersedes?:number[])=>{
   const ref=h.db.get<{ref:string}>('task',{id:t},{cols:['ref']})!.ref;
   if(sent==='base')h.db.update('task',{id:t},{ref:'main'});
-  else if(sent==='branch')answers.set(`POST /repos/${repo}/git/refs`,502);
-  else if(sent!=='patch')answers.set(post,sent);
+  else arm(sent);
   const got=await publish(supersedes);
   expect(got.e).toBe('');
   expect(got.a).toMatchObject({published:false});
@@ -108,8 +119,15 @@ async function world(o:Options={}){
  };
  await give(h,repo,6,'fix');
  const t1=await finish('Fixed.',first==='patch'?broken(rev1):o.patch??rev1);
+ // Published by itself once approved.
+ if(o.by==='the hub itself')arm(first);
  await finish(approve);
- await older(t1,first,o.sources);
+ if(o.by!=='the hub itself')await older(t1,first,o.sources);
+ for(const [how,sent] of o.again??[]){
+  if(how==='draft_publish'){await older(t1,sent);continue}
+  arm(sent);
+  expect((await ask(h.tool(lead,'task_republish',{task:String(t1)}))).a).toMatchObject({published:false});
+ }
  let t2=0;
  if(second!==null){
   t2=await write('Docs too.',second==='patch'?broken(rev2):rev2);
@@ -705,7 +723,7 @@ run('a look that fails now and then is not told: an answer between starts the wa
   w.answers.set(w.list,502);
   expect((await w.publish()).e).toContain('GitHub response 502');
   await Bun.sleep(350);
-  if(!i)expect((await w.publish()).e).toContain('got no clear answer');
+  if(!i)expect((await w.publish()).e).toContain('records do not show whether one was requested');
  }
  untouched(w,n,w.t2);
  expect(w.told('publish-unread')).toEqual([]);
@@ -717,7 +735,7 @@ run('a look that fails now and then is not told: an answer between starts the wa
 each('revision 1\'s branch gone, its commit known since a look: revision 3 opens its own once GitHub has none of either',async w=>{
  await w.begin();
  await w.third();
- expect((await w.publish()).e).toContain('got no clear answer');
+ expect((await w.publish()).e).toContain('records do not show whether one was requested');
  const sha=w.drop(w.t1),n=w.log.length;
  expect((await w.publish()).a).toMatchObject({published:true,revision:3,kind:'pull_request'});
  expect(w.log.slice(n)).toContain(`GET /repos/${w.repo}/commits/${sha}/pulls`);
@@ -736,7 +754,7 @@ each('revision 1\'s branch gone before its commit was known stays refused, howev
  }
  expect(w.told('publish-unsettled')).toHaveLength(1);
  w.gh.refs.set(`${w.repo} ${w.branch(w.t1)}`,sha);
- expect((await w.publish()).e).toContain('got no clear answer');
+ expect((await w.publish()).e).toContain('records do not show whether one was requested');
  untouched(w,n,w.t2);
  w.drop(w.t1);
  expect((await w.publish()).a).toMatchObject({published:true,revision:3,kind:'pull_request'});
@@ -932,3 +950,144 @@ each('on Rayforce dev a replaced head is refused, and a commit the older hub pre
  expect((await w.publish()).a).toMatchObject({published:true,revision:3,kind:'pull_request'});
  expect(w.log).toContain(`GET /repos/${w.repo}/commits/${sha}/pulls`);
 },{repo:ray});
+
+// ---- Refused for the App's permissions before the request (#335) ----
+
+const count=(w:World,type:string)=>events(w.h,type).length;
+// Edits the older hub's events of a type, the i-th only when given; null removes it.
+const edit=(w:World,type:string,f:(data:any)=>any,i?:number)=>events(w.h,type).forEach(({seq,...data},k)=>{
+ if(i!==undefined&&k!==i)return;
+ const now=f(data);
+ if(now===null)w.h.db.delete('event',{seq});else w.h.db.update('event',{seq},{data:JSON.stringify(now)});
+});
+// This hub started and revision 2 ready, with revision 1 not tried again by the start: held meanwhile.
+async function newer(w:World){
+ await w.hold();
+ await w.begin();
+ await w.third();
+ await w.release();
+ await settle(w.h);
+}
+// The newer revision opens the only pull request, with nothing said of revision 1; another start writes nothing.
+async function opens(w:World){
+ await w.begin();
+ await w.third();
+ if(!w.draft().published_rev)expect((await w.publish()).a).toMatchObject({published:true,revision:2,kind:'pull_request'});
+ own(w,2,w.t3);
+ expect(w.posts()).toBe(1);
+ for(const about of ['publish-unsettled','publish-unlooked','publish-unread'])expect(w.told(about)).toEqual([]);
+ const n=w.log.length;
+ await w.restart();
+ expect(w.writes(n)).toEqual([]);
+ own(w,2,w.t3);
+}
+for(const at of gits)for(const by of ['draft_publish','the hub itself'] as const)each(`revision 1 denied at git/${at}, asked by ${by}: revision 2 opens its own`,async w=>{
+ expect([count(w,'draft.publish_denied'),count(w,by==='draft_publish'?'action.draft_publish':'action.autopublish')]).toEqual([1,1]);
+ expect(w.head(w.t1)).toBeUndefined();
+ await opens(w);
+},{first:at,by,second:null,settleMs:0});
+for(const repo of [plain,ray])run(`every start denied, by draft_publish and task_republish, on ${repo}: revision 2 opens its own`,async w=>{
+ expect([count(w,'draft.publishing'),count(w,'task.republish'),count(w,'draft.publish_denied')]).toEqual([2,2,4]);
+ await opens(w);
+},{repo,first:'blobs',again:[['task_republish','trees'],['draft_publish','commits'],['task_republish','refs']],second:null,settleMs:0});
+run('revision 1 denied: a hub that publishes by itself opens revision 2\'s own',opens,{first:'trees',second:null,settleMs:0,autopublish:true});
+run('two revisions denied: the third opens its own',async w=>{
+ await w.begin();
+ await w.third();
+ expect((await w.publish()).a).toMatchObject({published:true,revision:3,kind:'pull_request'});
+ own(w,3,w.t3);
+ expect(w.told('publish-unsettled')).toEqual([]);
+},{first:'trees',second:'refs',settleMs:0});
+run('a denied revision 1 whose branch a hub saw before: the commit it had is no request',async w=>{
+ w.h.db.insert('event',{ts:Date.now(),type:'task.proposal_sent',subject:String(w.t1),data:JSON.stringify({attempt:1,revision:1,sha:'a'.repeat(40),found:true}),public:0});
+ w.always.set(`GET /repos/${w.repo}/commits/${'a'.repeat(40)}/pulls`,404);
+ await opens(w);
+},{first:'trees',second:null,settleMs:0});
+
+// Anything missing, unclear or in conflict: refused, and nothing is written, also after starts. The lead is told once what is known.
+const unclear:[string,Options,(w:World)=>void][]=[
+ ['its outcome missing',{},w=>{edit(w,'task.publish_failed',()=>null);edit(w,'draft.publish_denied',()=>null)}],
+ ['the failure missing',{},w=>edit(w,'task.publish_failed',()=>null)],
+ ['only its text, no refusal with a path',{},w=>edit(w,'draft.publish_denied',()=>null)],
+ ['its answer missing',{},w=>edit(w,'action.draft_publish',()=>null)],
+ ['the answer of the hub itself missing',{by:'the hub itself'},w=>edit(w,'action.autopublish',()=>null)],
+ ['answered by the hub itself with another error',{by:'the hub itself'},w=>edit(w,'action.autopublish',e=>({...e,error:'Denied by GitHub: another'}))],
+ ['answered by the hub itself with another outcome',{by:'the hub itself'},w=>edit(w,'action.autopublish',e=>({...e,error:'Patch rejected: another'}))],
+ ['a retry timer set',{},w=>edit(w,'task.publish_failed',e=>({...e,retry_at:1}))],
+ ['a failure of no kind',{},w=>edit(w,'task.publish_failed',e=>({...e,failure:undefined}))],
+ ['another 403',{},w=>edit(w,'task.publish_failed',e=>({...e,failure:'forbidden'}))],
+ ['a refusal with another status',{},w=>edit(w,'draft.publish_denied',e=>({...e,status:502}))],
+ ['a refusal of the request itself',{},w=>edit(w,'draft.publish_denied',e=>({...e,path:w.post.slice(5)}))],
+ ['a refusal of a path below one',{},w=>edit(w,'draft.publish_denied',e=>({...e,path:`${e.path}/main`}))],
+ ['a refusal in another repository',{},w=>edit(w,'draft.publish_denied',e=>({...e,path:'/repos/octo/other/git/trees'}))],
+ ['a refusal of a later push',{},w=>edit(w,'draft.publish_denied',e=>({...e,step:'commit'}))],
+ ['a refusal of another revision',{},w=>edit(w,'draft.publish_denied',e=>({...e,revision:9}))],
+ ['a refusal of another draft',{},w=>edit(w,'draft.publish_denied',e=>({...e,draft:99}))],
+ ['a refusal of another task',{},w=>edit(w,'draft.publish_denied',e=>({...e,task:99}))],
+ ['a second refusal of no failure',{},w=>{
+  const {seq,...e}=events(w.h,'draft.publish_denied')[0];
+  w.h.db.insert('event',{ts:Date.now(),type:'draft.publish_denied',subject:`${w.repo}#6`,data:JSON.stringify(e),public:0});
+ }],
+ ['a 502 at git/refs before it',{first:'branch',again:[['draft_publish','trees']]},()=>{}],
+ ['a 502 at git/refs after it',{again:[['draft_publish','branch']]},()=>{}],
+ ['a try cut off before it, only the later one answered',{again:[['draft_publish','trees']]},w=>{
+  edit(w,'draft.publish_denied',()=>null,0);edit(w,'task.publish_failed',()=>null,0);edit(w,'action.draft_publish',()=>null,0);
+ }],
+ ['the first of two starts without its answer, the later one with one',{again:[['draft_publish','trees']]},w=>edit(w,'action.draft_publish',()=>null,0)],
+ ['a task_republish without its answer',{again:[['task_republish','trees']]},w=>edit(w,'action.task_republish',()=>null)],
+ ['a task_republish without its outcome',{again:[['task_republish','trees']]},w=>{edit(w,'draft.publish_denied',()=>null,1);edit(w,'task.publish_failed',()=>null,1)}],
+];
+for(const [what,o,change] of unclear)run(`revision 1 denied at git/trees, ${what}: revision 2 stays refused, over starts`,async w=>{
+ change(w);
+ const n=w.log.length;
+ await newer(w);
+ for(let i=0;i<3;i++){
+  if(i)await w.restart();
+  const {a,e}=await w.publish();
+  expect(a).toBeNull();
+  expect(e).toContain(`revision 1 (task ${w.t1}, ${w.branch(w.t1)}): the older hub's records do not show whether one was requested, and GitHub shows none, its branch is gone and its commit is not known; `);
+  expect(e).not.toMatch(/its request|no clear answer/);
+  untouched(w,n,w.t1);
+ }
+ expect(w.posts()).toBe(0);
+ // Nothing is on GitHub to keep or delete.
+ const notes=w.told('publish-unsettled');
+ expect(notes).toHaveLength(1);
+ expect(notes[0].text).toContain('its records do not show whether a pull request was requested');
+ expect(notes[0].text).toContain('its absence proves nothing');
+ expect(notes[0].text).toContain('Its commit is not known');
+ expect(notes[0].text).toContain(`push it to ${w.branch(w.t1)} and run draft_publish once`);
+ expect(notes[0].text).not.toMatch(/keeps|deletes|the hub's request/);
+},{first:'trees',second:null,settleMs:0,...o});
+
+// The request of revision 1 an older hub did not record, or on record here; its branch there or gone, its commit known or not.
+const sentOn=(w:World)=>w.h.db.insert('event',{ts:Date.now(),type:'task.proposal_sent',subject:String(w.t1),data:JSON.stringify({attempt:1,revision:1,sha:w.head(w.t1)}),public:0});
+for(const recorded of [false,true])for(const branch of ['there','gone'] as const)run(`revision 1 not answered, ${recorded?'its request on record':'as an older hub left it'}, its commit known, its branch ${branch}: the notice says what is known and what to do`,async w=>{
+ if(recorded)sentOn(w);
+ const n=w.log.length,sha=w.head(w.t1)!,of=`GET /repos/${w.repo}/commits/${sha}/pulls`;
+ if(branch==='gone'){
+  if(!recorded)w.h.db.insert('event',{ts:Date.now(),type:'task.proposal_sent',subject:String(w.t1),data:JSON.stringify({attempt:1,revision:1,sha,found:true}),public:0});
+  w.drop(w.t1);
+  w.always.set(of,404);
+ }
+ await newer(w);
+ const {e}=await w.publish();
+ expect(e).toContain(recorded?'its request got no clear answer and GitHub shows no pull request of it yet, ':'the older hub\'s records do not show whether one was requested, and GitHub shows none, ');
+ if(branch==='gone')expect(e).toContain(`its branch is gone and GitHub does not find its commit ${sha}`);
+ untouched(w,n,w.t1);
+ const notes=w.told('publish-unsettled'),{text}=notes[0];
+ expect(notes).toHaveLength(1);
+ expect(text.startsWith(recorded?`GitHub gave no clear answer (none, or a server error) to the hub's request to open the pull request of revision 1 of this draft (${w.branch(w.t1)} at ${sha}), and shows none. `
+  :`An older hub began to publish revision 1 of this draft (${w.branch(w.t1)} at ${sha}), and its records do not show whether a pull request was requested. `)).toBe(true);
+ if(branch==='there')expect(text).toContain(`first keeps the commit under another branch, checks again, and only then deletes ${w.branch(w.t1)}`);
+ else{
+  expect(text).not.toMatch(/keeps|deletes/);
+  expect(text).toContain('its absence proves nothing');
+  expect(text).toContain(`Its commit is known: draft_publish asks GitHub for the pull requests of ${sha}`);
+  expect(text).toContain(`under kept/task-${w.t1}`);
+  // As it says: the commit found again, with no pull request of it.
+  w.always.delete(of);
+  expect((await w.publish()).a).toMatchObject({published:true,revision:2,kind:'pull_request'});
+  own(w,2,w.t3);
+ }
+},{first:'unanswered',second:null,settleMs:0});

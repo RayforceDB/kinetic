@@ -4206,16 +4206,31 @@ must cover every start of that publication (`draft.publishing`,
 - one outcome that ends a try before its request: `task.patch_rejected` (a patch
   that does not apply, an invalid `BREAKING CHANGE:` line), or
   `task.publish_skipped` as `unproven-base`, `displaced-base`,
-  `already-applied`, `fixed-elsewhere` or `consolidation`;
+  `already-applied`, `fixed-elsewhere` or `consolidation`; or GitHub's refusal of
+  an earlier write for the App's permissions (#335): `task.publish_failed` with
+  `failure: denied` and no `retry_at`, and recorded right with it
+  `draft.publish_denied` of that draft, revision and task, `step: pull_request`,
+  `status: 403` and as `path` exactly `/repos/OWNER/REPO/git/` and `blobs`,
+  `trees`, `commits` or `refs`. Hubs since 1.11.24 record both;
 - the answer to that start, published: false (`action.draft_publish`,
   `action.autopublish` with that outcome's error, `action.task_republish`). Only
   the hub that made the try writes it. Without it that hub may have stopped with
   a request sent, and a later start's refusal says nothing of that one.
 
-A start that lacks either, a `task.publish_failed`, another reason (such as
+A start that lacks either, any other `task.publish_failed` (a retry timer, a 5xx,
+no answer, a refusal with no path recorded), another reason (such as
 `superseded` or `too-old`), or a refusal for what an earlier try left makes the
-whole publication not known, whatever its other tries say. A missing branch is
-no such evidence.
+whole publication not known, whatever its other tries say: a denial at
+`git/trees` says nothing of an earlier try that timed out. An error's text, the
+last error alone or a missing branch is no such evidence.
+
+For one not known, the refusal and the note to the lead (`publish-unsettled`) say
+that the older hub's records do not show whether a pull request was requested,
+not that one was (#335). Only a `task.proposal_sent` recorded as sent, not one
+with `found: true`, is called a request that got no clear answer. When the branch
+is gone the note does not say to keep or delete it, but what to do with its
+commit known, or not. A note sent before stays as it is: each is sent once per
+revision.
 
 For one not known, an empty list is taken as for a request that got no answer,
 with the ten minutes counted from this hub's start. Its branch, while it exists,
@@ -4253,9 +4268,14 @@ reviewed credits: put that pull request's branch back, then `draft_publish`.
 
 *Left to a person.*
 
-- A request that got no clear answer and shows no pull request. GitHub has no way
-  to ask about it or take it back, so an operator settles it on GitHub, with ID
-  the earlier task (the note to the lead names the branch and its commit):
+- A request that got no clear answer and shows no pull request, or a publication
+  an older hub began whose records do not show whether it made one (*Upgrading*,
+  above). GitHub has no way to ask about it or take it back, so an operator
+  settles it on GitHub, with ID the earlier task (the note to the lead names the
+  branch and its commit). These steps are for a branch that is there. One that is
+  absent proves nothing, and there is nothing to keep or delete: do step 1, then
+  with its commit known step 4, and with none known see *A request of an open
+  draft whose branch is gone*, below.
   1. Look for accepted work first: pull requests of any state from the branch
      (search `is:pr head:kinetic/task-ID`, closed and merged ones too). If there
      is one, delete nothing: `draft_publish` records it. A closed draft's counts
@@ -4321,7 +4341,9 @@ reviewed credits: put that pull request's branch back, then `draft_publish`.
   activity on GitHub lists deleted branches, or a clone may still have it. Push it
   back to `kinetic/task-ID`, run `draft_publish` once (still refused, but the hub
   now knows the commit), then do steps 2 to 4. If the commit is lost, the draft
-  stays refused: the hub cannot tell that no pull request will come.
+  stays refused: the hub cannot tell that no pull request will come. Closing and
+  reopening the issue begins a new draft, which goes on after its own wait
+  (*Upgrading*, above). That does not prove that no old request exists either.
 - Two pull requests of one open draft, of different revisions, as an older hub
   opened a second. Compare them, reviews and later pushes too, and choose the one
   that stays. Close the other on GitHub, unmerged, then `draft_publish`: the hub

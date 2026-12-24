@@ -66,9 +66,11 @@ class Unwritten extends Error{}
 class Others extends PatchError{constructor(readonly numbers:number[],text:string){super(text)}}
 // None is there, but GitHub gave no clear answer to a request to open it (none, or a 5xx), so it may still open (#264):
 // no newer revision opens another. until: when the hub looks once more by itself, and tells the lead if that is still so
-// (settleMs; late). head: the commit it is of; gone: why its branch being gone does not settle it.
-class Undecided extends Error{constructor(readonly until:number,readonly late:boolean,readonly head:string|null,gone?:string){
- super(`its request got no clear answer and GitHub shows no pull request of it yet, ${gone??'which it may still open'}; `+
+// (settleMs; late). head: the commit it is of; sent: a request is on record, else an older hub's records only do not rule one out
+// (#335); gone: why its branch being gone does not settle it, null while it is there.
+class Undecided extends Error{constructor(readonly until:number,readonly late:boolean,readonly head:string|null,readonly sent:boolean,readonly gone:string|null=null){
+ super((sent?`its request got no clear answer and GitHub shows no pull request of it yet, ${gone??'which it may still open'}; `
+  :`the older hub's records do not show whether one was requested, and GitHub shows none, ${gone??'but one may still open'}; `)+
   (late?'a person settles it (HUB.md, Left to a person)':`the hub looks again after ${new Date(until).toISOString()}`))}}
 // What a try tells the request that started it (run): the refusal it stopped on before its next write, when the draft a first
 // publication opens was closed (#261) or held (draft_hold, #218), or a writer started on it or finished a newer revision (#259).
@@ -95,6 +97,9 @@ export const settleMs=600_000;
 const unsentOutcome=(e:{type:string,data:any})=>!/existing (?:branch|PR) |an earlier try /.test(String(e.data?.error??e.data?.detail??''))&&
  (e.type==='task.patch_rejected'?e.data?.step==='pull_request'
  :e.type==='task.publish_skipped'&&['unproven-base','displaced-base','already-applied','fixed-elsewhere','consolidation'].includes(e.data?.reason));
+// Where a first publication writes before it asks for the pull request (openPull), each the exact path of the write: GitHub's refusal of
+// one for the App's permissions ended that try with nothing asked for (#335).
+const beforeRequest=(repo:string)=>['blobs','trees','commits','refs'].map(x=>`/repos/${repo}/git/${x}`);
 // Reading a commit, a directory or a file of the repository: larger than the API's usual limit.
 export const bigBytes=32*1024*1024;
 export const marker=(id:number)=>`<!-- kinetic:task:${id} -->`;
@@ -2118,47 +2123,66 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  // was sent (task.proposal_sent) and the next thing recorded is not GitHub's refusal of it. What an older hub sent is not
  // recorded (its draft.publishing has no tracked): it was before this one began, unless its own records rule that out (neverSent);
  // its commit is the one its branch had (found), or one it prepared (task.proposal_prepared, Rayforce dev; #268). seen: only the
- // branch told it, which may have moved since that request.
- function unanswered(d:Draft,t:Task):{until:number,heads:string[],seen:boolean}|null{
+ // branch told it, which may have moved since that request. sent: a request with no clear answer is on record, not only not ruled out.
+ function unanswered(d:Draft,t:Task):{until:number,heads:string[],seen:boolean,sent:boolean}|null{
   const log=db.find<{seq:number,ts:number,type:string,data:string}>('event',{subject:String(t.id),type:oneOf(['task.proposal_sent','task.proposal_refused','task.proposal_prepared','task.publish_skipped'])},
    {order:'seq',cols:['seq','ts','type','data']}).map(e=>({...e,data:JSON.parse(e.data)}));
   // None can come of any request before this (receipt, #261; a newer revision over it, skip).
   const end=log.findLastIndex(e=>e.data.settled===true),since=end<0?0:log[end]!.seq;
   log.splice(0,end+1);
   const asked=log.filter(e=>e.type==='task.proposal_sent'||e.type==='task.proposal_refused');
-  const open=asked.filter((e,i)=>e.type==='task.proposal_sent'&&asked[i+1]?.type!=='task.proposal_refused'),at=open.map(e=>e.ts);
   const old=!neverSent(d,t,since);
+  // The commit a branch had (found) is no request: it counts only while an older hub's records rule none out.
+  const open=asked.filter((e,i)=>e.type==='task.proposal_sent'&&(old||e.data.found!==true)&&asked[i+1]?.type!=='task.proposal_refused'),at=open.map(e=>e.ts);
   const told=[...open,...old?log.filter(e=>e.type==='task.proposal_sent'||e.type==='task.proposal_prepared'):[]].filter(e=>sha40(e.data.sha)!==null);
   const heads=[...new Set(told.map(e=>e.data.sha as string))];
   if(!at.length&&old)at.push(began);
-  return at.length?{until:Math.max(...at)+settling,heads,seen:told.length>0&&told.every(e=>e.data.found===true)}:null;
+  return at.length?{until:Math.max(...at)+settling,heads,seen:told.length>0&&told.every(e=>e.data.found===true),sent:open.some(e=>e.data.found!==true)}:null;
  }
  // Whether the records of an older hub, which did not record its requests, show that none of its tries of t's first publication
  // came to ask for a pull request. Each of its starts must be followed by the one outcome of a try that ends before that request
- // (unsentOutcome), and then by the answer to that start, which only the hub that made the try records: a hub stopped meanwhile
- // leaves none, and what a later one resumed and refused says nothing of what the first had sent. Anything else (no outcome or
- // answer, a failure, another outcome) is not known. What this hub starts (tracked) has its requests recorded: not looked at here.
+ // (unsentOutcome, or a refusal of an earlier write for the App's permissions: denialOf), and then by the answer to that start,
+ // which only the hub that made the try records: a hub stopped meanwhile leaves none, and what a later one resumed and refused says
+ // nothing of what the first had sent. Anything else (no outcome or answer, another failure or outcome) is not known. What this hub
+ // starts (tracked) has its requests recorded: not looked at here.
  // since: the event that settled all before it (unanswered), or 0: after one, no start at all is none sent.
  function neverSent(d:Draft,t:Task,since:number):boolean{
   const item=ci(`${d.repo}#${d.number}`),n=revisionOf(d,t),starts=eventsOf(db,{subject:item,type:'draft.publishing'}).filter(e=>e.data?.sha===undefined);
+  const failed=eventsOf(db,{subject:String(t.id),type:'task.publish_failed'});
+  const denials=eventsOf(db,{subject:item,type:'draft.publish_denied'}).filter(e=>e.data?.task===t.id);
+  // A failure is one of a write before the request only as recorded: with no retry timer, which may have tried again with no start of its
+  // own, and in the same write (the next event) as the refusal's status and exact path. Its text says nothing (#335).
+  const denialOf=(e:{seq:number,data:any})=>e.data?.failure==='denied'&&e.data.retry_at===undefined?denials.find(x=>x.seq===e.seq+1&&
+   x.data.draft===d.id&&x.data.revision===n&&x.data.step==='pull_request'&&x.data.status===403&&beforeRequest(t.repo).includes(x.data.path)):undefined;
+  const paired=new Set(failed.map(e=>denialOf(e)?.seq));
+  // The hub's own answer to a refused try has its error.
+  const answersDenied=(e:{seq:number,data:any})=>{
+   const last=failed.findLast(x=>x.seq<e.seq);
+   return !!last&&!!denialOf(last)&&e.data.error===(deniedPrefix+last.data.error).slice(0,300);
+  };
+  // s, r: a start (draft_publish or the hub's own, task_republish), t: one of this hub's; o: an outcome before the request, d: a denial
+  // before it, x: any other; a: draft_publish's answer, p, q: the hub's own to an o, a d; b: task_republish's.
   const log=[
    ...starts.filter(e=>e.data?.task===t.id).map(e=>({seq:e.seq,is:e.data.tracked===true?'t':'s'})),
    ...eventsOf(db,{subject:String(t.id),type:'task.republish'}).map(e=>({seq:e.seq,is:e.data?.tracked===true?'t':'r'})),
-   ...eventsOf(db,{subject:String(t.id),type:oneOf(['task.publish_failed','task.patch_rejected','task.publish_skipped'])}).filter(e=>e.data?.settled!==true).map(e=>({seq:e.seq,is:unsentOutcome(e)?'o':'x'})),
+   ...eventsOf(db,{subject:String(t.id),type:oneOf(['task.patch_rejected','task.publish_skipped'])}).filter(e=>e.data?.settled!==true).map(e=>({seq:e.seq,is:unsentOutcome(e)?'o':'x'})),
+   ...failed.map(e=>({seq:e.seq,is:denialOf(e)?'d':'x'})),
+   ...denials.filter(e=>!paired.has(e.seq)).map(e=>({seq:e.seq,is:'x'})),
    // draft_publish's, or the hub's own: that one also records a refusal before anything starts, which has another error. Neither
    // names its task: it answers the last start on the issue, which may be a new draft's of the same revision number (#268).
    ...eventsOf(db,{subject:item,type:oneOf(['action.draft_publish','action.autopublish'])}).filter(e=>e.data?.revision===n&&e.data.published===false&&starts.findLast(s=>s.seq<e.seq)?.data.task===t.id&&
-    (e.type==='action.draft_publish'||e.data.draft===d.id&&/^(?:Patch rejected: |Skipped \()/.test(String(e.data.error)))).map(e=>({seq:e.seq,is:'a'})),
+    (e.type==='action.draft_publish'||e.data.draft===d.id&&/^(?:Patch rejected: |Skipped \(|Denied by GitHub: )/.test(String(e.data.error))))
+    .map(e=>({seq:e.seq,is:e.type==='action.draft_publish'?'a':!String(e.data.error).startsWith(deniedPrefix)?'p':answersDenied(e)?'q':'x'})),
    ...eventsOf(db,{subject:String(t.id),type:'action.task_republish'}).filter(e=>e.data?.published===false).map(e=>({seq:e.seq,is:'b'})),
   ].filter(e=>e.seq>since).sort((a,b)=>a.seq-b.seq).map(e=>e.is).join('');
   // Answers before the first are to what was settled.
-  return since>0&&/^[ab]*$/.test(log)||/^[ab]*(?:soa|rob|t[oxab]*)+$/.test(log);
+  return since>0&&/^[abpq]*$/.test(log)||/^[abpq]*(?:so[ap]|sd[aq]|r[od]b|t[odxabpq]*)+$/.test(log);
  }
  // An unanswered request, still not known: looked at once more at the end of its wait, then the lead is told, once.
  function undecided(d:Draft,t:Task,e:Undecided,also:string){
   if(!e.late)return lookAt(d.pull_task??t.id,e.until);
   const n=revisionOf(d,t);
-  if(n!==null)store.write(emit=>tellLead(db,store,emit,d,n,unsettledAbout,unsettledNotice(n,branchName(t.id),e.head)+also));
+  if(n!==null)store.write(emit=>tellLead(db,store,emit,d,n,unsettledAbout,unsettledNotice(n,branchName(t.id),e.head,{sent:e.sent,gone:e.gone!==null})+also));
  }
  // A look for the pull request of t, which a newer revision waits for, that failed says nothing of it: it is looked for again
  // after as long (settleMs), until GitHub answers. One it will not answer by itself (no permission, not as Kinetic proposed it)
@@ -2205,16 +2229,16 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  }
  // GitHub lists no pull request of t, whose requests to open one (open) got no clear answer: returns when none can open any more,
  // its branch (ref, read before that list) being gone and GitHub having none of its commits, but people's own (others). Throws Undecided else.
- async function ruledOut(t:Proposal,open:{until:number,heads:string[]},ref:{status:number,body:unknown},inst:number,others:number[]=[]){
+ async function ruledOut(t:Proposal,open:{until:number,heads:string[],sent:boolean},ref:{status:number,body:unknown},inst:number,others:number[]=[]){
   const branch=branchName(t.id),late=store.now()>=open.until;
   if(ref.status!==404){
    const sha=sawBranch(t,open,ref);
-   throw new Undecided(open.until,late,open.heads.at(-1)??sha);
+   throw new Undecided(open.until,late,open.heads.at(-1)??sha,open.sent);
   }
-  if(!open.heads.length)throw new Undecided(open.until,late,null,'its branch is gone and its commit is not known');
+  if(!open.heads.length)throw new Undecided(open.until,late,null,open.sent,'its branch is gone and its commit is not known');
   for(const head of open.heads){
    const not=await ofCommit(t,inst,head,others);
-   if(not)throw new Undecided(open.until,late,head,`its branch is gone and GitHub ${not}`);
+   if(not)throw new Undecided(open.until,late,head,open.sent,`its branch is gone and GitHub ${not}`);
   }
  }
  // Why GitHub does not rule out a pull request of t for its commit head, or null when it has none but others.
@@ -2281,7 +2305,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   const head=sha40(record(found.head)?.sha);
   if(pullState(db,t.repo,found).state===null){
    const sha=sawBranch(t,open,ref);
-   throw Object.assign(new Undecided(open.until,due,open.heads.at(-1)??sha),{message:contradiction(found)});
+   throw Object.assign(new Undecided(open.until,due,open.heads.at(-1)??sha,open.sent),{message:contradiction(found)});
   }
   // The commit Kinetic proposed, not what someone pushed on it since.
   const sha=head&&open.heads.includes(head)?head:open.heads.at(-1)??head;

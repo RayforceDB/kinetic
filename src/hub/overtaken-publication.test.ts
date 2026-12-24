@@ -310,9 +310,19 @@ for(const cut of [false,true])run(`a request ${cut?'the hub stopped waiting for'
  both(w);
 });
 
-// The lead is told once, naming the branch, and revision 2 stays unpublished.
-function unsettled(w:World){
- expect(events(w.h,'room.message').filter(e=>e.about==='publish-unsettled')).toEqual([expect.objectContaining({mentions:['lead'],revision:1,text:expect.stringContaining(`only then deletes kinetic/task-${w.t1}`)})]);
+// The lead is told once, naming the branch, and revision 2 stays unpublished. legacy: an older hub's, with no request on record (#335), its
+// branch there or gone.
+function unsettled(w:World,legacy?:'there'|'gone'){
+ const branch=`kinetic/task-${w.t1}`,head=w.gh.refs.get(`${w.repo} ${branch}`),at=`revision 1 of this draft (${branch}${head?` at ${head}`:''})`;
+ const [note]=w.told('publish-unsettled');
+ expect(w.told('publish-unsettled')).toEqual([expect.objectContaining({mentions:['lead'],revision:1})]);
+ // As it was before #335 for a request on record.
+ if(!legacy)expect(note.text).toBe(`GitHub gave no clear answer (none, or a server error) to the hub's request to open the pull request of ${at}, and shows none. It may open yet, so the hub publishes no newer revision: that could make two. `+
+  `@lead: have an operator settle it on GitHub (HUB.md, Left to a person). A pull request from ${branch}, open, closed or merged: draft_publish records it. None: the operator first keeps the commit under another branch, checks again, and only then deletes ${branch}, so that none can open from it any more; draft_publish then checks that itself and publishes the latest revision.`);
+ else{
+  expect(note.text).toContain(`An older hub began to publish ${at}, and its records do not show whether a pull request was requested. `);
+  if(legacy==='there')expect(note.text).toContain(`only then deletes ${branch}`);else expect(note.text).not.toMatch(/keeps|deletes/);
+ }
  expect(w.log.filter(c=>c===w.post)).toHaveLength(1);
  expect(w.opened).toEqual([]);
  expect(w.draft()).toMatchObject({state:'open',pull_task:w.t1,published_rev:null});
@@ -506,8 +516,8 @@ for(const kept of [true,false])run(`what an older hub sent is not recorded: an e
  w.h.db.delete('event',{type:'task.proposal_sent'});w.h.db.delete('event',{type:'task.proposal_refused'});
  for(const e of w.h.db.find<{seq:number,data:string}>('event',{type:'draft.publishing'},{cols:['seq','data']}))w.h.db.update('event',{seq:e.seq},{data:JSON.stringify({...JSON.parse(e.data),tracked:undefined})});
  if(!kept)deleted(w);
- expect((await w.publish()).e).toContain(kept?'got no clear answer':'its commit is not known');
- unsettled(w);
+ expect((await w.publish()).e).toContain(`the older hub's records do not show whether one was requested, and GitHub shows none, ${kept?'but one may still open':'its branch is gone and its commit is not known'}; `);
+ unsettled(w,kept?'there':'gone');
  if(!kept)return;
  deleted(w);
  expect((await w.publish()).a).toMatchObject({published:true,revision:2,kind:'pull_request'});
