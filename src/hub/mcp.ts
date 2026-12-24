@@ -11,7 +11,8 @@ import {api as restApi} from './api';
 import {Refused,type Attempt,type Coordinator} from './coordinator';
 import {correctableScopes,correctScope,draftWaive} from './fixed-elsewhere';
 import {mediaType,readText} from './http';
-import {createRoom,itemOf,itemRoom,RoomError,roomOfTask,toMessage,type Message,type Recipient,type Rooms,type Speaker} from './rooms';
+import type {Given} from './carried';
+import {createRoom,itemOf,itemRoom,RoomError,roomOfTask,toMessage,type Message,type Noted,type Rooms,type Speaker} from './rooms';
 import type {HubEvent,Store} from './store';
 import {ci,lt,oneOf,type Where} from './rdb';
 import {createTokenLogged,mute,revokeTokenLogged,scopeOf,setTokenGithubLogged,tokenName,tokenScope,unmute,type TokenScope} from './tokens';
@@ -87,7 +88,7 @@ export type McpOptions={origin:string,
 // Why a lead gives work (item_give why): the request, event or revision it answers.
 const whyLimit=500;
 // item_give and task_instruct on a live task: what is refused while an agent works on it, and what delivered says.
-const deliveredHelp='While an agent works on the task, its note (heading included) must fit the 16384 bytes a node takes: over that the whole call is refused with the sizes and nothing is changed (shorten, or give the first part and append the rest with task_instruct; for context, fewer entries or shorter notes). delivered: true means the note was sent to the agent\'s node, no more; false, that no agent works on it or it could not be sent (the next attempt gets it all). The room.delivered events in the task\'s room say that it is in the agent\'s inbox (state delivered) and that it was shown to the agent (read), not that the agent understood it.';
+const deliveredHelp='While an agent works on the task, its note (heading included) must fit the 16384 bytes a node takes: over that the whole call is refused with the sizes and nothing is changed (shorten, or give the first part and append the rest with task_instruct; for context, fewer entries or shorter notes). delivered: true means the note was sent to the agent\'s node, no more; false, that no agent works on it, it could not be sent (the next attempt gets it all) or the same was given before (nothing is stored or sent again). The room.delivered events in the task\'s room say that it is in the agent\'s inbox (state delivered) and that it was shown to the agent (read), not that the agent understood it.';
 // item_give and task_instruct: referenced work, resolved into excerpts the agent gets with the task (context.ts).
 const contextSchema={type:'array',maxItems:10,description:'Work the instructions refer to, which the agent cannot see otherwise (it reads only its own item\'s room): {task: N} (a task: its role, state, verdict and the end of its final report), {message: SEQ} (a room message: its author and text), {item: "owner/repo#N"} (an issue or pull request of a project: its title and body). Each may have note: why it matters, in a sentence. At most 10. The hub resolves each into an excerpt sent with the assignment. On a draft\'s writer, later automatic rounds carry the list last given; [] ends that.',
  items:{type:'object',properties:{task:{type:['integer','string']},message:{type:'integer'},item:{type:'string'},note:{type:'string'}},additionalProperties:false}};
@@ -199,13 +200,6 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
  const instructionsArg=(v:unknown,blank=false)=>{
   if(typeof v!=='string'||(!blank&&!v.trim())||Buffer.byteLength(v.trim())>limits.instructions)throw new ToolError(`instructions are ${blank?'':'1 to '}${limits.instructions} bytes of text`);
   return v;
- };
- // The notes of a change to a live task (coord.instruct and coord.setContext with push), pushed to the agent working on
- // it: only once the whole change is committed. True when there was a note and all were sent to its node.
- type Noted={to?:Recipient,message?:HubEvent}|null;
- const push=(...changes:Noted[])=>{
-  const sent=changes.flatMap(r=>r?.to&&r.message?[rooms.deliver(toMessage(r.message),[r.to])]:[]);
-  return sent.length>0&&sent.every(Boolean);
  };
  // context as asked, resolved (context.ts); refused with the reason when a reference is unknown.
  const contextOf=async(v:unknown):Promise<ContextEntry[]>=>{
@@ -470,9 +464,11 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     let instructions:{task:string,delivered:boolean}|{pending:true}|undefined;
     let whyAt:{task:string}|{pending:true}|undefined;
     let live:number|undefined;
+    // The notes to the agent at work on it: what is given here, then the findings carried to it (carried.ts, handCarried).
     const noted:Noted[]=[];
     // What a live task is given (or the next one, pending): in one write with the opening, so a refusal changes nothing.
-    let apply=()=>{};
+    // Its instructions, context and scope are answered, for the opening to hand over with the findings carried to it.
+    let apply=():Given|undefined=>undefined;
     let refused:GateRefusal|undefined;
     const origin=c.kind==='brain'&&c.scope==='operator'?'operator':'lead';
     // A writer on a draft in conflict starts on the newer base with the draft merged into it, told what conflicts.
@@ -494,7 +490,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
      live=t?.id;
      apply=()=>{
       if(why!==undefined){
-       if(t){coord.explain(t.id,why,by(c));whyAt={task:String(t.id)}}
+       if(t){if(t.why!==why)coord.explain(t.id,why,by(c));whyAt={task:String(t.id)}}
        else{coord.pendWhy(repo,number,role,why);whyAt={pending:true}}
       }
       if(a.priority!==undefined){
@@ -506,12 +502,13 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
        else{coord.pendRequires(repo,number,role,needs);requires={pending:true}}
       }
       if(text!==undefined){
-       if(t){noted.push(coord.instruct(t.id,text,{by:by(c),push:true}));instructions={task:String(t.id),delivered:false}}
+       if(t)instructions={task:String(t.id),delivered:false};
        else{coord.pendInstructions(repo,number,role,text);instructions={pending:true}}
       }
-      if(t&&(context!==undefined||scope!==undefined))noted.push(coord.setContext(t.id,context,scope,by(c),true));
+      if(t&&(text!==undefined||context!==undefined||scope!==undefined))
+       return {...text!==undefined?{instructions:text}:{},...context!==undefined?{context}:{},...scope!==undefined?{scope}:{},by:by(c)};
      };
-    },{origin,handoff:<T extends {id:number}>(open:()=>T)=>store.write(()=>{apply();return c.kind==='brain'&&c.plan?plansApi.handoff(c.plan,open):open()}),...context!==undefined?{context}:{},...scope?{scope}:{},...start?{refresh:start.refresh}:{}})).catch(e=>{
+    },{origin,noted,handoff:<T extends {id:number}>(open:(given?:Given)=>T)=>store.write(()=>{const given=apply();return c.kind==='brain'&&c.plan?plansApi.handoff(c.plan,()=>open(given)):open(given)}),...context!==undefined?{context}:{},...scope?{scope}:{},...start?{refresh:start.refresh}:{}})).catch(e=>{
      if(e instanceof Already)return {already:e.value};
      // What the hub refused, in the audit trail: duplicates refused count as discarded work (metrics).
      if(refused)audit('action.item_give',`${repo}#${number}`,{repo,number,role,refused,...why?{why}:{}},c);
@@ -533,7 +530,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     const opened=given.task;
     if(start&&given.created&&coord.task(opened)?.ref===start.refresh.ref)coord.instruct(opened,start.text,{append:!!coord.task(opened)?.instructions,by:by(c),round:true});
     // A live task at an older head was superseded by the new one, which opened with what was given: no agent is told.
-    const delivered=live===opened&&push(...noted);
+    const delivered=rooms.push(noted.filter(n=>n.to?.task===opened));
     if(instructions&&'task' in instructions)instructions={task:String(opened),delivered};
     const settled=(x:{task:string}|{pending:true}|undefined)=>x&&('pending' in x)?{task:String(opened)}:x;
     const note=a.note!==undefined?await github(()=>items().comment(given.repo,number,String(a.note))):null;
@@ -696,7 +693,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
      required:needs!==undefined?coord.require(n,needs,by(c)):null,
      told:text!==undefined?coord.instruct(n,text,{append:a.append===true,by:by(c),push:true}):null,
      given:context!==undefined?coord.setContext(n,context,undefined,by(c),true):null}));
-    const delivered=push(told,given),message=(told??given)?.message;
+    const delivered=rooms.push([told,given].filter(x=>x!==null)),message=(told??given)?.message;
     const all=coord.task(n)!;
     const notes=[...checkInstructions(all.instructions??'',context??parseContextOf(all.context)),
      ...historyNotes(db,all.repo,all.number,{instructions:all.instructions??'',context:context??parseContextOf(all.context)??[],exclude:n})];

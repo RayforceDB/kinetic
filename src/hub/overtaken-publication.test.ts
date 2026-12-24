@@ -56,7 +56,7 @@ async function world(o:Options={}){
   if(typeof a==='object')return Response.json(a.body,{status:a.status??200});
   if(a)return Response.json({message:'Server Error'},{status:a});
   // The list of a branch's pull requests, as GitHub gives it now.
-  if(call===list)return Response.json(items.filter(i=>!hidden&&i.pr?.headRef===url.searchParams.get('head')?.split(':')[1]).map(i=>({number:i.number,title:i.title,body:i.body,
+  if(call===list)return Response.json(items.filter(i=>!hidden&&i.pr?.headRef===url.searchParams.get('head')?.split(':')[1]).map(i=>({number:i.number,title:i.title,body:i.body,user:i.user,
    state:i.state??'open',merged_at:i.pr!.merged?'2026-12-02T00:00:00Z':null,
    html_url:`https://github.com/${repo}/pull/${i.number}`,head:{ref:i.pr!.headRef,sha:i.pr!.head},base:{ref:i.pr!.base}})));
   // The pull requests of a commit: open and merged ones only.
@@ -760,17 +760,53 @@ run('a source that moved since revision 1 was first sent stays open when revisio
  leftOpen(w,[900],'what was pushed since is not in it');
 },{sources:[900]});
 
-run('a consolidation someone pushed on is recorded for revision 1 asked for again, and closes nothing',async w=>{
+// Someone's pull request from revision 1's branch, at the commit Kinetic sent, while its own request is not answered (#272).
+for(const repo of [plain,ray])for(const base of ['release','its target'] as const)for(const marked of [false,true])for(const names of [true,false])
+run(`on ${repo}, the only pull request of a ${marked?'marked ':''}consolidation's branch is one into ${base} ${names?'a person opened':'GitHub names no author of'}: it is not adopted and nothing closes; Kinetic's, accepted late, is and does`,async w=>{
+ await sent(w,'unanswered',[900]);
+ const headRef=`kinetic/task-${w.t1}`,into=base==='release'?base:repo===ray?'dev':'main';
+ w.items.push({number:77,title:'Mine',body:'See #6.',labels:[],user:(names?{id:5,login:'carol'}:undefined) as typeof user,pr:{head:w.gh.refs.get(`${w.repo} ${headRef}`)!,headRef,base:into,mergeableState:'clean'}});
+ const n=w.log.length;
+ for(let i=0;i<2;i++){
+  await w.restart();
+  expect((await w.publish()).e).toContain(base==='release'?`is into release, not ${repo===ray?'dev':'main'}`:"was not opened by Kinetic's App (kinetic[bot])");
+  expect(w.writes(n)).toEqual([]);
+  expect(w.closed()).toEqual([]);
+  expect(w.draft()).toMatchObject({state:'open',pull_task:w.t1,pull_url:null,published_rev:null});
+  expect(events(w.h,'draft.superseded')).toEqual([]);
+ }
+ expect(w.told('publish-unlooked')).toHaveLength(1);
+ const theirs=w.items.splice(w.items.findIndex(i=>i.number===77),1)[0]!;
+ await w.accept();
+ w.items.push(theirs);
+ expect((await w.publish()).a).toMatchObject({published:true,revision:2,kind:'commit',pull_url:w.opened[0]!});
+ both(w);
+ expect(w.closed()).toEqual([900]);
+},{repo,sources:[900],marked});
+
+// The commit it sent is on record: another, though of the same base and tree, is not it (#272).
+for(const same of [false,true])run(`a consolidation whose head ${same?'is the commit Kinetic sent is recorded for revision 1 asked for again, and closes what it replaces':'someone replaced is not recorded for revision 1 asked for again, and closes nothing'}`,async w=>{
  await w.release();
  w.answers.set(w.post,'lost');
  await w.publish([900]);
+ if(same){
+  expect((await w.publish([900])).a).toMatchObject({published:true,revision:1,superseded:[900]});
+  expect(w.closed()).toEqual([900]);
+  return;
+ }
  const pr=w.items.find(i=>i.pr?.headRef===`kinetic/task-${w.t1}`)!.pr!,sha='e'.repeat(40);
  w.gh.commits.set(sha,{...w.gh.commits.get(pr.head)!});
  pr.head=sha;w.gh.refs.set(`${w.repo} ${pr.headRef}`,sha);
  const n=w.log.length;
- expect((await w.publish([900])).a).toMatchObject({published:true,revision:1,superseded:[]});
+ for(let i=0;i<2;i++){
+  expect((await w.publish([900])).a).toMatchObject({published:false,error:expect.stringContaining(`its head is ${sha.slice(0,12)}, not `)});
+  await w.restart();
+ }
  expect(w.writes(n)).toEqual([]);
- leftOpen(w,[900],'is at the commit Kinetic proposed');
+ expect(w.closed()).toEqual([]);
+ expect(w.draft()).toMatchObject({state:'open',pull_url:null,published_rev:null});
+ expect(w.gh.refs.get(`${w.repo} ${pr.headRef}`)).toBe(sha);
+ expect(events(w.h,'draft.superseded')).toEqual([]);
 },{sources:[900]});
 
 for(const [how,change] of Object.entries<(w:World)=>void>({

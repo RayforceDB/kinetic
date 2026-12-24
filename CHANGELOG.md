@@ -5,6 +5,20 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+- **A review at work hears of a retired role's findings (#296).** When `review`
+  was given while one was running, the hub stored the carried findings and the
+  request for a `DISPOSITION`, but never sent them: the review finished without
+  knowing and still counted as asked. Now both go to the agent once saved, once
+  per source task, from `item_give` and the board. Repeating an `item_give`,
+  also with `instructions` or `context`, says nothing more to the agent, and no
+  longer takes from a writer the section of its conflict round; a changed one
+  does not send the findings again. Instructions with no room for the request no
+  longer fail the give, or keep a rule's review from opening: the related work
+  asks instead, after the lead's own note on a source task. A note too long
+  names the source tasks it leaves out, each with the `room_read` that returns
+  its report, or `@lead` when the review may not read it (a draft and its pull
+  request have separate rooms). A task with no room for either refuses the give,
+  saying what to shorten. See HUB.md, *Pull request status*.
 - **A newer mention stays unread when an earlier reading reaches the hub late
   (#290).** You read a message, left the room, and another came before the hub
   had heard of the reading: every open board then dropped the new one from its
@@ -13,6 +27,27 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   carries `last`, `unread` and `new`), and each keeps that. A reading never raises
   a count or notifies, and says nothing of a room the person may not read. An
   open page from before the upgrade works as it did until it is reloaded.
+- **No second pull request for an open draft an older hub had moved on (#272).**
+  Up to 1.11.25, and in the first builds after it, a newer revision took over a
+  draft while an earlier one's request, accepted with its answer lost, was still
+  open: the draft then got a second pull request, from `draft_publish`,
+  `task_republish`, a start or the hub's own publication. Now the hub settles
+  what every revision of the draft had sent before it records or writes anything,
+  one publication of a draft at a time. The one pull request it finds is recorded
+  at its own revision and the latest revision goes on it. While any attempt is not
+  known nothing is written, also when another attempt's pull request is found;
+  that one is kept as evidence (`draft.pull_seen`). A hold released while a start
+  or a retry reads GitHub does not get around this. Two pull requests of two
+  revisions are both named to the lead, once, and neither is taken nor closed.
+  A pull request is taken only when Kinetic's App opened it, into the target
+  branch, and, like a leftover branch, only at the commit the hub recorded or,
+  from an older hub, with exactly the reviewed patch on its base, file modes too.
+  Someone else's, or a head someone replaced, is refused and left alone, and
+  closes nothing. When GitHub cannot be read for ten minutes the lead is told,
+  once. An empty list no longer lets the same revision open another when the hub or
+  GitHub knows of an earlier one, such as one merged since. After an upgrade this can hold back a draft until a person
+  settles an old request; no time that passes does. Closing and reopening the
+  issue is not a safe way around it. See HUB.md, *Left to a person*.
 - **A closed issue or a hold stops a publication under way (#261).** Closing the
   issue while its draft was being published still let the rest go out, up to the
   pull request, and `draft_hold` did not stop a later revision's push. Now the

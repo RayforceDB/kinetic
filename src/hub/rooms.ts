@@ -51,6 +51,8 @@ export type Message={seq:number,ts:number,room:string,from:Record<string,unknown
 // question of that kind the lead puts to a person instead (ask {passes}); the person's answer answers both.
 // A running attempt a message goes to: the task, the attempt and the node that runs it.
 export type Recipient={task:number,attempt:number,node:string};
+// A change to a live task (coordinator.ts, instruct and setContext): its note and the attempt it is for, when one runs.
+export type Noted={to?:Recipient,message?:HubEvent};
 // proposal: what a question proposes, for the hub to apply once answered (proposals.ts); the hub's own, never a client's.
 export type Post={kind?:MessageKind,mentions?:string[],reply_to?:number,decision?:'approve'|'deny',task?:number,options?:(string|Choice)[],choice?:string,proposal?:Record<string,unknown>,passes?:number};
 export class RoomError extends Error{constructor(readonly code:'not-found'|'denied'|'muted'|'busy'|'invalid',message:string){super(message)}}
@@ -714,7 +716,7 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
   return task;
  }
 
- return {canRead,post,read,list,answer,room,waiting,message,recipients,live,route,ask,decides,resolve,settle,topic,
+ const api={canRead,post,read,list,answer,room,waiting,message,recipients,live,route,ask,decides,resolve,settle,topic,
   /** Hears every message posted with the running attempts it goes to (the bus pushes it to their nodes); true when it was sent to all. */
   onDeliver(f:(m:Message,to:Recipient[])=>boolean){deliverers.add(f);return ()=>{deliverers.delete(f)}},
   /** Pushes a message already in the log to running attempts (the coordinator's instructions to a working agent).
@@ -724,10 +726,17 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
    if(to.length)for(const f of deliverers)try{sent=f(m,to)||sent}catch{}
    return sent;
   },
+  /** Pushes the notes of changes to live tasks (Noted), in order: only once the write that made them is committed.
+   * True when there was a note and all were sent to their nodes. */
+  push(changes:Noted[]){
+   const sent=changes.flatMap(r=>r.to&&r.message?[api.deliver(toMessage(r.message),[r.to])]:[]);
+   return sent.length>0&&sent.every(Boolean);
+  },
   create:(name:string,isPublic:boolean)=>{
    if(!isRoom(name)||reservedRoom(name))throw new RoomError('invalid','Room names look like #name; #task/ID and #owner/repo/N rooms are made with their task');
    return store.write(emit=>createRoom(emit,store,name,isPublic));
   },
  };
+ return api;
 }
 export type Rooms=ReturnType<typeof rooms>;

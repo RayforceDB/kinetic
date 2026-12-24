@@ -48,6 +48,13 @@ export function contextArg(v:unknown):Ask[]{
  });
 }
 
+const snapshot=(stale:boolean)=>`Snapshot at selection: ${stale?'marked stale':'staleness not flagged'}; not authority.`;
+// Whether two entries quote the same: a source task marked stale since the first was taken is no other evidence.
+export const sameExcerpt=(a:ContextEntry,b:ContextEntry)=>{
+ const of=(e:ContextEntry)=>JSON.stringify([e.kind,e.ref,e.title,e.url,e.kind==='task'?e.text.replace(snapshot(true),snapshot(false)):e.text]);
+ return of(a)===of(b);
+};
+
 // A task of this hub as a context entry: its role, state, verdict and the end of its final report.
 export function taskEntry(db:Rdb,id:number,note?:string):ContextEntry{
  const t=db.get<{id:number,repo:string,number:number,kind:string,ref:string,base:string|null,draft:number|null,draft_rev:number|null,attempts:number,stale_at:number|null,role:string,state:string,title:string,why:string|null,output:string|null,pull_url:string|null,comment_url:string|null,verdict:string|null}>(
@@ -57,7 +64,7 @@ export function taskEntry(db:Rdb,id:number,note?:string):ContextEntry{
  const done=t.state==='done';
  const verdict=done?t.verdict:null;
  // draft_rev is the input, not the revision this attempt may have produced (0 means no input).
- const source=[`Snapshot at selection: ${t.stale_at!=null?'marked stale':'staleness not flagged'}; not authority.`];
+ const source=[snapshot(t.stale_at!=null)];
  if(t.attempts>0)source.push(`${t.state==='open'?'last ':''}attempt ${t.attempts}`);
  if(t.kind==='pr'){
   if(t.ref)source.push(`PR head ${head(t.ref,80)}`);

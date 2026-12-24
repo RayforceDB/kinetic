@@ -8,7 +8,7 @@ import {latestRevision,liveDraft,draftOfPull,draftById,roundsUsed,type Draft,typ
 import {ruleOff,rulesOffHubWide} from './settings';
 import {catalogRule} from './rule-catalog';
 import {ci,ne,oneOf} from './rdb';
-import {carriedFor,handCarried} from './carried';
+import {carriedFor,handCarried,type Carried} from './carried';
 import {currentPull} from './item-events';
 
 // Only a writer can satisfy a rule with its own correction. Whether a role writes is its kind in
@@ -180,6 +180,12 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
   if(r.instructions)coord.instruct(t.id,r.instructions,{by:{token:`rule ${rule.name}`,scope:'lead'}});
   if(t.created)coord.explain(t.id,`rule ${rule.name}${rule.project?` of ${rule.project}`:''} on ${trigger}${revision!==null?` (revision ${revision})`:''}`,{token:`rule ${rule.name}`,scope:'lead'});
  }
+ // Hands a task a rule just opened the findings carried to its role. No agent has it before this write commits, so there is
+ // no note to push. Refused, it changed nothing: the review opens without them, and they stay unasked (carried.ts).
+ function carry(id:number,carried:Carried[]){
+  try{handCarried(db,coord,id,carried)}
+  catch(e){if(!(e instanceof Refused))throw e;log({level:'warn',job:'rules',task:id,carried:carried.map(c=>c.task),error:e.message.slice(0,300)})}
+ }
  // Opens a rule's roles on an item, each once per head (told.late: once per pull request), but none the lead decided against (told.decided). Returns the rule.fired data, or null when it did nothing worth telling.
  function open(emit:Emit,rule:Rule,trigger:string,i:RuleItem,told?:Told){
   const head=i.kind==='pr'?i.head??i.opening.ref:'';
@@ -219,7 +225,7 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
      :{...plain,role:r.role,...!ours&&context?{context}:{}});
     db.insert('rule_task',{repo:i.repo.toLowerCase(),number:i.number,role:r.role,head:key2,task:t.id,rule:key(rule),created_at:store.now()},{or:'ignore'});
     configure(t,writer?{...r,instructions:undefined}:r,rule,trigger,rev.n);
-    if(!isWriter(r.role))handCarried(db,coord,t.id,carriedFor(db,i.repo,i.number,r.role));
+    if(!isWriter(r.role))carry(t.id,carriedFor(db,i.repo,i.number,r.role));
     opened.push(String(t.id));
     continue;
    }
@@ -236,7 +242,7 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
    db.insert('rule_task',{repo:i.repo.toLowerCase(),number:i.number,role:r.role,head,task:t.id,rule:key(rule),created_at:store.now()},{or:'ignore'});
    configure(t,r,rule,trigger,null);
    // A retired role's findings carried to this role (carried.ts): the review that opens at this head answers them.
-   if(!isWriter(r.role))handCarried(db,coord,t.id,carriedFor(db,i.repo,i.number,r.role,i.kind==='pr'&&head?{head}:undefined));
+   if(!isWriter(r.role))carry(t.id,carriedFor(db,i.repo,i.number,r.role,i.kind==='pr'&&head?{head}:undefined));
    opened.push(String(t.id));
   }
   if(!opened.length&&!skipped.some(s=>s.reason!=='exists'))return null;

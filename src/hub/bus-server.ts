@@ -284,11 +284,15 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
  }
 
  async function snapshot(p:Peer){
+  const w=who(p);
+  await options.board?.prepare(w);
+  // No await from here on: subscribe {since: seq} replays what came after seq, so everything here must be as old as seq.
+  // Read later than seq, an event is counted here and replayed; read earlier, it is in neither.
   const tasks=db.find<Record<string,unknown>>('task',{state:oneOf(['open','assigned'])},{order:[['priority','desc'],['id','asc']],limit:500,
    cols:['id','repo','kind','number','role','title','state','priority','attempts','created_at']});
   const roles=coord.roles().map(r=>p.kind==='token'?r:{name:r.name,version:r.version});
   const seq=store.head();
-  const extra=options.board?{board:await options.board.snapshot(who(p))}:{};
+  const extra=options.board?{board:options.board.snapshot(w)}:{};
   return {seq,stats:stats(db),tasks,roles,lead:{online:leadOnline(),...leadWho(),...leadActivity?{activity:leadActivity}:{},...leadStatus?{status:leadStatus}:{}},brain:{online:leadOnline()},...extra};
  }
 
@@ -759,7 +763,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
    if(method==='needs.list'){
     if(!check['needs.list'](params))throw new Refused('invalid','needs.list takes no arguments');
     const w=who(p);
-    return (w.kind==='person'&&options.access?options.access.prepare(w):Promise.resolve()).then(()=>({needs:options.board!.needs(w)}));
+    return (w.kind==='person'&&options.access?options.access.prepare(w):Promise.resolve()).then(()=>({needs:options.board!.needs(w),viewer:options.board!.viewer(w)}));
    }
    const r=check['needs.dismiss'](params);
    if(!r)throw new Refused('invalid','needs.dismiss takes {seq}');

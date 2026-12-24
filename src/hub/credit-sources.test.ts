@@ -353,6 +353,27 @@ test('cannot record when the published revision is not the latest',async()=>{
  }finally{await w.h.stop()}
 });
 
+test('#296: a review at work on the published draft revision is told of a retired role\'s findings, once',async()=>{
+ const w=await published();
+ const {gh,h,lead,pull}=w;
+ try{
+  await h.webhook('pull_request',gh.payload('opened',repo,pull.number));
+  const c=await h.connect(h.pairNode({login:'erin',id:11}));
+  await c.request('ready',{agents:1,projects:'all',drafts:true,context:true});
+  h.hub.coord.reopen(w.early);
+  expect(await c.next('task.assign')).toMatchObject({task:String(w.early),kind:'issue',draft:{revision:1}});
+  const id=h.db.insert('task',{repo,kind:'issue',number:6,ref:'main',role:'old-check',title:'old',state:'done',created_at:1,ended_at:2,
+   output:'Missing test.\nVERDICT: changes',verdict:'changes',draft:h.hub.drafts.live(repo,6)!.id,draft_rev:1}).id;
+  for(let i=0;i<2;i++)expect(await h.tool(lead,'item_give',{repo,number:6,role:'review',why:'Its findings.'})).toMatchObject({task:String(w.early),opened:false});
+  const got=[await c.next('room.message'),await c.next('room.message')];
+  expect(got.map(m=>[m.task,m.attempt])).toEqual([[String(w.early),2],[String(w.early),2]]);
+  expect(got[0].text).toContain(`### task ${id}: old`);
+  expect(got[1].text).toContain(`DISPOSITION: ${id} addressed|obsolete|outstanding — why`);
+  await Bun.sleep(30);
+  expect(c.seen('room.message')).toEqual([]);
+ }finally{await h.stop()}
+});
+
 test('coverage approval cannot dispose of a retired role’s carried finding, even after credit',async()=>{
  const w=await published();
  const {h,lead,pull}=w;

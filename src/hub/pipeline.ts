@@ -45,8 +45,9 @@ import {ci,ne,notNull,type Rdb} from './rdb';
 //
 // draft.conflict      subject OWNER/REPO#N, data {repo, number, draft, revision, base, base_sha, source: pull|draft, head?, detail?}
 //                     head: with source pull, the pull request's head GitHub said it of (none as an older hub recorded it)
-// action.autopublish  subject OWNER/REPO#N, data {repo, number, draft, revision, why, published, pull_url?, kind?, sha?, error?, failure?, head?, by}
-//                     failure: denied|transient|forbidden (publish.ts, Failure); head: the branch head a refusal was said of (#198)
+// action.autopublish  subject OWNER/REPO#N, data {repo, number, draft, revision, why, published, pull_url?, kind?, sha?, error?, failure?, head?, unsettled?, by}
+//                     failure: denied|transient|forbidden (publish.ts, Failure); head: the branch head a refusal was said of (#198);
+//                     unsettled: what another revision had sent is not settled (#272)
 // action.automerge    subject OWNER/REPO#N, data {repo, number, kind: pr, head, method?, sha?, error?, not_run?, by}
 // review.delivered    subject OWNER/REPO#N, data {repo, number, head, task, role, verdict, event, url?, review?, error?}
 
@@ -379,11 +380,14 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
    // before its next write. The release (#218), or that writer's end (#259), publishes what is ready then.
    if(e instanceof HeldRefused)return;
    // What failed (drafts.ts, Failure): refused by GitHub's own word, GitHub not answering, or of no known kind.
-   const x=e as {failure?:string|null,head?:string},failure=x.failure??null,head=typeof x.head==='string'?x.head:null;
+   const x=e as {failure?:string|null,head?:string,unsettled?:boolean},failure=x.failure??null,head=typeof x.head==='string'?x.head:null;
    // Refused for a commit on its branch the hub was refused for before: read, and nothing more to record or say.
    if(head&&prev&&!prev.published&&prev.head===head)return;
+   // Refused while what a revision had sent before is not settled (publish.ts, reconcile; #272), at every start until it is: recorded
+   // and said once for this revision. The publisher tells the lead what a person has to do.
+   if(x.unsettled&&tries.some(e=>e.data.unsettled))return;
    store.write(emit=>{
-    emit('action.autopublish',subject,{repo:d.repo,number:d.number,draft:d.id,revision:s.revision,why,published:false,error,...failure?{failure}:{},...head?{head}:{},by:hub},false);
+    emit('action.autopublish',subject,{repo:d.repo,number:d.number,draft:d.id,revision:s.revision,why,published:false,error,...failure?{failure}:{},...head?{head}:{},...x.unsettled?{unsettled:true}:{},by:hub},false);
     // The App's permissions: said to the lead once with the refusal (publish.ts).
     if(failure==='denied')return;
     // Someone's commit on the branch: once per head.

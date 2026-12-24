@@ -29,6 +29,8 @@ export const backAfterMs=24*3600_000;
 // project). to: how it addresses them. request: the message's seq.
 export type Need={kind:'approval'|'question'|'mention',request:number,ts:number,room:string,task:number|null,repo?:string,number?:number,role?:string,
  from:Record<string,unknown>,text:string,options?:Choice[],derived?:true,to?:'you'|'operators'|'maintainers',
+ // passes: the question the lead passed on as this one (its seq).
+ passes?:number,
  // back: a question the viewer put aside then (ms), back on the list because nobody answered it since.
  back?:number};
 // A card: the task's columns, and from its attempts the live one, who and which agents worked on it, its handoffs and usage.
@@ -129,10 +131,12 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
   for(const a of working){const r=repoOfTask.get(a.task);if(r&&a.login&&!of(r).working.includes(a.login))of(r).working.push(a.login)}
   return {...all,working:[...new Set(Object.values(by).flatMap(c=>c.working))],by_repo:by};
  }
- // Who the board is showing things to, and which projects they decide approvals on.
- function viewer(who:Who,projects:{repo:string}[]){
+ // Who the board is showing things to, and which projects they decide approvals on. unconfirmed: those GitHub has not said
+ // yes or no about now (it is slow, or the lookup failed), so their not being in maintains means nothing.
+ function viewer(who:Who,projects:{repo:string}[]=activeProjects().map(p=>({repo:p.full_name}))){
   if(who.kind!=='person')return {kind:who.kind,operator:who.kind==='lead',maintains:[] as string[]};
-  return {kind:'person',login:who.login,operator:access.operator(who),maintains:projects.map(p=>p.repo).filter(r=>access.maintains(who,r))};
+  const repos=projects.map(p=>p.repo),unconfirmed=repos.filter(r=>!access.certain(who,r));
+  return {kind:'person',login:who.login,operator:access.operator(who),maintains:repos.filter(r=>access.maintains(who,r)),...unconfirmed.length?{unconfirmed}:{}};
  }
  // The repository a room belongs to: an item's, a task thread's task's, or a project's.
  function repoOf(room:string):string|null{
@@ -328,7 +332,7 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
    const about=aboutOf(r.subject);
    if(d.about||hold!==undefined)drafted.add(r.seq);
    out.push({kind,request:r.seq,ts:r.ts,room:r.subject,task:taskOfMessage(m),...about?{repo:about.repo,number:about.number}:{},from:m.from,text:m.text,...m.options?{options:m.options,...m.derived?{derived:true as const}:{}}:{},to,
-    ...put?{back:put.at}:{}});
+    ...r.passes!==null?{passes:r.passes}:{},...put?{back:put.at}:{}});
   }
   // An agent's, the lead's or the hub's question for a task that has ended: nobody waits on the answer any more
   // (the work went on without it), so it stays in its room, marked unanswered, and leaves the list. A person's stays.
@@ -372,9 +376,13 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
    const mentions=(Array.isArray(d.mentions)?d.mentions:[]).map((x:unknown)=>String(x).toLowerCase());
    return [me,a.operators,a.maintainers].filter(Boolean).some(x=>mentions.includes(x))?'you':null;
   },
-  // The board's first paint, after which events keep it current.
-  async snapshot(who:Who){
+  /** Asks GitHub what a person may see, before their snapshot: at most 2.5 s, after which it leaves out what is not known. */
+  async prepare(who:Who){
    if(who.kind==='person')await Promise.race([access.prepare(who),new Promise(r=>setTimeout(r,2500))]);
+  },
+  // The board's first paint, after which events keep it current. Never async: it must be as old as the seq it is sent with
+  // (bus-server.ts, snapshot).
+  snapshot(who:Who){
    const day=dayStart();
    // paused: an operator turned the project off (HUB.md, Projects on and off).
    const projects=activeProjects().map(p=>({repo:p.full_name,paused:p.paused===1}));
@@ -486,6 +494,7 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
    return out;
   },
   needs,
+  viewer:(who:Who)=>viewer(who),
   // Takes an entry off a person's "Needs you" (bus-server.ts checks it is on it).
   // For good, or (later) until backAfterMs from now; again after it came back: from now on.
   dismiss(account:number,seq:number,later=false){db.upsert('need_dismissed',{account,seq,at:now(),until:later?now()+backAfterMs:null})},

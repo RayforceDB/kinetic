@@ -23,6 +23,7 @@ import {scopeKey,scopeOf,scopeStored,type Scope} from './scope';
 // draft.revised   subject OWNER/REPO#N, data {repo, number, draft, revision, task, base_ref}
 // draft.kept      subject the task id, data {repo, number, draft?, reason}: a result that is not a revision
 // draft.published subject OWNER/REPO#N, data {repo, number, draft, revision, url, kind: pull_request|commit, sha?, why?, by?}
+// draft.pull_seen subject OWNER/REPO#N, data {repo, number, draft, revision, task, url, head, state}: found while another revision's is not known (#272)
 // draft.granted   subject OWNER/REPO#N, data {repo, number, draft, granted, by}
 // draft.asked     subject OWNER/REPO#N, data {repo, number, draft, question, room}
 // draft.closed    subject OWNER/REPO#N, data {repo, number, draft, why}
@@ -199,14 +200,24 @@ export const unsettledClosedNotice=(n:number,task:number,branch:string,line:stri
  `None that the App opened: the operator first keeps the commit under another branch (kept/task-${task}), checks again some minutes later, and only then deletes ${branch}, so that none can open from it any more, and leaves it deleted. draft_publish then checks that itself, and publishes the new draft if GitHub has no pull request of ${branch} or its commit. If others of ${branch} are still listed, it stays refused until the operator, with ${branch} gone, puts the line on exactly one that is not merged (a merged one counts as the fix, and refuses the new draft). The hub never deletes or recreates a branch for this.`;
 // The hub cannot look for it by itself, or found one it does not take for Kinetic's proposal (publish.ts, missed).
 export const unlookedAbout='publish-unlooked';
-export const unlookedNotice=(n:number,branch:string,error:string)=>`A newer revision of this draft waits for the pull request of revision ${n} (${branch}), which the hub could not settle: ${error}. It does not look again before its next start. `+
+export const unlookedNotice=(n:number,branch:string,error:string)=>`The publication of this draft waits for the pull request of revision ${n} (${branch}), which the hub could not settle: ${error}. It does not look again before its next start. `+
  '@lead: once that is put right on GitHub (HUB.md, Left to a person), draft_publish looks again and goes on. No second pull request was opened.';
+// Every look for it failed for as long as an unanswered request is waited for (publish.ts, missed; #272): GitHub did not answer, or its
+// list contradicts itself. The hub goes on looking.
+export const unreadAbout='publish-unread';
+export const unreadNotice=(n:number,branch:string,error:string)=>`The publication of this draft waits for what GitHub has of revision ${n} (${branch}), which the hub still cannot read: ${error}. Nothing is written meanwhile, and the hub goes on looking. `+
+ `@lead: if GitHub is not down, have an operator look at the pull requests of ${branch} (HUB.md, Left to a person), and delete nothing: draft_publish looks again.`;
+// Two or more pull requests of one open draft, of different revisions (publish.ts, reconcile; #272): an older hub asked for each. Which
+// one stays is a person's to say, and the hub closes none.
+export const severalAbout='publish-several';
+export const severalNotice=(list:string)=>`GitHub has more than one pull request of this draft: ${list}. The hub closes none, records none as published and publishes nothing before a person decides. `+
+ '@lead: have a maintainer compare them and close the one that is not wanted on GitHub (HUB.md, Left to a person). With one left that is not closed, draft_publish records that one and goes on.';
 // What a first publication was to replace and did not close (publish.ts, retire).
 export const leftOpenAbout='supersedes-left-open';
 export const leftOpenNotice=(url:string,failed:{number:number,error:string}[])=>`${url} is recorded as this draft's pull request, but not all it was to replace is closed: ${failed.map(f=>`#${f.number} (${f.error})`).join('; ')}. `+
  '@lead: the hub does not try again. Close each by hand only once its work is in a pull request that stays; until then leave it open.';
 // The lead told once per draft, revision and about (deniedAbout, forbiddenAbout, stuckAbout, unsettledAbout, unsettledClosedAbout, unlookedAbout,
-// leftOpenAbout), in the issue's room.
+// unreadAbout, severalAbout, leftOpenAbout), in the issue's room.
 const toldOf=(db:Rdb,d:Draft,n:number,about:string)=>eventsOf(db,{subject:itemRoom(d.repo,d.number),type:'room.message',data:like(`%"about":"${about}"%`)})
  .some(m=>m.data?.about===about&&m.data.draft===d.id&&m.data.revision===n);
 export function tellOnce(db:Rdb,store:Store,emit:Emit,d:Draft,n:number,about:string,text:string){

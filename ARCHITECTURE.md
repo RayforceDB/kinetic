@@ -142,7 +142,7 @@ exist. Nothing polls.
 | method | params | meaning |
 | --- | --- | --- |
 | `subscribe` | `{topics:['public'\|'tasks'\|'nodes'\|...], since?}` | Stream `event` notifications, starting after `since`. A topic is an event family (`tasks`, `rooms`, `roles`, `projects`, `nodes`); `items` and `results` (the `item.*` and `result.*` events) `capacity` (`hub.*`) and `rules` (`rule.*`) are for tokens and operators signed in on the board only. |
-| `snapshot` | `{}` | Stats, open tasks and roles, for a first render; `board` adds what the board shows, filtered for the caller. |
+| `snapshot` | `{}` | Stats, open tasks and roles, for a first render; `board` adds what the board shows, filtered for the caller. `seq` is the moment all of it was read: `subscribe {since: seq}` goes on from there with nothing missed or counted twice. For a person the hub first asks GitHub what they may see, for at most 2.5 s; when the answer comes later, private rooms are left out, and what was said in them up to `seq` is not replayed: `rooms.list` and `needs.list` have it. |
 | `task.get` | `{task}` | One task as the caller may see it. |
 | `room.read` | `{room, since?, last?}` | A room's messages. |
 | `messages.by` | `{login, limit?}` | A person's recent messages, in rooms the caller may read. |
@@ -661,7 +661,7 @@ events), so they are ordered, replayable and remembered.
   and `setContext` refuse a change whose note, heading included, would be
   longer, when their caller pushes it (`push`: `task_instruct`, `item_give`).
   Those tools make all of a call's changes in one `store.write` and push its
-  notes (`rooms.deliver`) after the commit; their `delivered` is that push's
+  notes (`rooms.push`) after the commit; their `delivered` is that push's
   answer: sent to the node, not yet in the inbox or read.
 - **Someone always answers.** A `room.message` event carries `for` when the
   lead is the one expected to answer: a person's message (a message, question
@@ -697,7 +697,9 @@ events), so they are ordered, replayable and remembered.
   for an operator, `@maintainers` for a maintainer of the room's project, an
   approval request they decide); other news is `new`. `needs.list` gives
   their approvals, questions and mentions until answered, decided or
-  dismissed (`needs.dismiss`, the `need_dismissed` table).
+  dismissed (`needs.dismiss`, the `need_dismissed` table). A question the lead
+  passed on names the original (`passes`): a board that showed the person a
+  notification of that one (`notify.ts`) shows no other.
 - **Approvals.** An agent can ask a person to approve before it does
   something (`approval.request {text}` with the MCP tool
   `approval_request`). The task enters the state `waiting`
@@ -771,9 +773,20 @@ People are peers in the rooms: they post, answer and approve in place.
   five minutes, once for all that happens within a second. On `project.items`
   (an item may have closed) it asks `needs.list` alone, and `rooms.list` only
   if that list changed; the same for the hub's note in a room where a question
-  waits (its hold was released, perhaps). A room of which the hub has newer
-  messages than the board is taken whole; one the board has newer messages of,
-  or that was read there since, stays, and is asked for again. How far a room
+  waits (its hold was released, perhaps). A snapshot waits at most 2.5 s for
+  GitHub to say what the person maintains and names the projects still open
+  (`viewer.unconfirmed`, `access.certain`). The board then asks the same two once
+  it has subscribed: `needs.list` waits for the lookup and says who the viewer
+  is, which the board takes before it asks for the rooms, so that a message
+  between the answers counts; the lists bring the private rooms and what was said
+  in them meanwhile, which no event does. The cursor stays where it is. Each
+  later answer of `needs.list` sets the viewer too: a project still unconfirmed
+  stays as the board had it for the same person, one GitHub refused goes. That
+  is for counting and showing only; the hub filters by its own answer. A board
+  that reconnects with another session, or none, starts from a snapshot. A room
+  of which the hub has newer messages than the board is taken whole; one the
+  board has newer messages of, or that was read there since, stays, and is asked
+  for again. How far a room
   is read is the hub's word (`room.seen`) or a reading on the board, never
   taken from the viewer's own messages. Messages may have come before the hub
   heard of a reading, so `room.seen` says what the room still has after `seq`:

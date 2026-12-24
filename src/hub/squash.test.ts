@@ -117,7 +117,7 @@ for(const existing of [false,true])test(`retry a legacy subject with an existing
   if(existing){
    const body=['Fixes #6.',`Proposed by the coding agents of [alice](https://github.com/alice) through Kinetic (task ${task}, role fix). Review it like any contribution.`,
     `Reviewed inside Kinetic at draft revision 1: review approve ([alice](https://github.com/alice)'s agent).`,`<!-- kinetic:task:${task} -->`].join('\n\n');
-   const item={number:1000,title:docs,body,labels:[],user,pr:{head,headRef}};
+   const item={number:1000,title:docs,body,labels:[],user:{id:99,login:'kinetic[bot]',type:'Bot'},pr:{head,headRef}};
    gh.items.get(repo)!.push(item);
    expect(await h.tool(lead,'draft_publish',publish)).toMatchObject({published:false,error:expect.stringContaining('existing PR')});
    item.title=`fix: ${docs}`;
