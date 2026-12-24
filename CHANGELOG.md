@@ -22,6 +22,15 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   is. The merge guard of #310 agrees: a fix carried to a writer after a partial
   report no longer stops the merge of the "Part of #N" pull request. See
   HUB.md, *Publishing*.
+- **A later draft revision says on GitHub who reviewed it (#312).** The pull
+  request's description names the review of the revision that opened it, and
+  nothing named those since. Now the commit each later revision adds, also on
+  Rayforce `dev`, says it before its trailers: `Reviewed inside Kinetic at
+  draft revision 3: review approve (LOGIN's agent, task 3016).` The
+  description is not rewritten, no comment is posted, and reviewers are still
+  no co-authors. Commits already pushed stay as they are, and a squash merge
+  may drop the line from the base branch: look in the pull request's *Commits*
+  tab. See HUB.md, *Who reviewed what is on GitHub*.
 
 ## 1.11.26
 

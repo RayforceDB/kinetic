@@ -86,8 +86,9 @@ export function raySubject(t:Task,scope:Scope,format:'current'|'legacy'='current
 }
 
 type Person={login:string,account:number};
-export function commitMessage(t:Task,subject:string,people:Person[],notes=breakingOf(t.output),link?:string){
- return [subject.slice(0,200),'',`Kinetic ${t.role} task ${t.id}, written by volunteer coding agents.`,'',
+// review: the reviews of the revision this commit publishes (reviewLine), a paragraph of its own: never among the trailers.
+export function commitMessage(t:Task,subject:string,people:Person[],notes=breakingOf(t.output),link?:string,review?:string){
+ return [subject.slice(0,200),'',`Kinetic ${t.role} task ${t.id}, written by volunteer coding agents.`,'',...review?[review,'']:[],
   ...link?[link]:[],...notes.map(breakingTrailer),...people.map(trailer)].join('\n');
 }
 

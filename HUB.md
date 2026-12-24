@@ -4559,7 +4559,8 @@ pull request when the work is ready, and later only ready revisions of it.
   revision (see Publishing: credit, scope, retries), its pull request's
   description listing the verdicts. After that each newer revision goes to
   that pull request's branch as one commit whose tree is the base with the
-  revision's whole patch, on top of the head Kinetic last wrote: the branch
+  revision's whole patch and whose message names that revision's reviews
+  (below), on top of the head Kinetic last wrote: the branch
   only moves forward, and only from that head (a push by someone else
   meanwhile is refused, `someone pushed meanwhile`); the commit is kept
   (`pending_sha`, `pending_rev`) before the branch moves, so a lost answer
@@ -4680,9 +4681,36 @@ pull request when the work is ready, and later only ready revisions of it.
   credits the attempts of its task up to the one that wrote it and its
   subtasks (at any depth) started before it was recorded, and only
   attempts that did work (as for any task); reviewers are never co-authors,
-  they are named on the "Reviewed inside Kinetic" line. Retries, a restart
-  and a lost answer give the same credit: it is read from the stored
+  they are named on the "Reviewed inside Kinetic" line (next). Retries, a
+  restart and a lost answer give the same credit: it is read from the stored
   revisions and attempts.
+- **Who reviewed what is on GitHub (#312).** Each revision that goes out names
+  its own reviews, once:
+  - the pull request's description names the review of the revision that
+    opened it. It is history: the hub never rewrites it for a later
+    revision, so what people edited there stays;
+  - each later revision's commit names its own, in a plain paragraph before
+    the trailers: `Reviewed inside Kinetic at draft revision 3: review
+    approve (LOGIN's agent, task 3016).` It lists every role with a verdict
+    at that revision (`approve`, `changes` or `comment`), as it was when the
+    revision was found ready; a review that ends later is not added. The
+    login is plain text, which notifies nobody, and is left out when it is
+    not known. Without any verdict there is no such paragraph.
+
+  So the current review is on the pull request's *Commits* tab, in the full
+  message of the newest commit with that line: a `draft_credit` or
+  `draft_breaking` commit on top changes no file and names no review, nor
+  does someone else's commit. The line says its revision; a newer revision's
+  commit without one had no verdict. No comment or GitHub review is posted. A push
+  whose answer was lost keeps the commit it wrote, with its line. Commits
+  pushed before the hub did this are not rewritten and lack it.
+
+  A squash merge writes one message for the base branch, and what it keeps
+  depends on the repository's squash setting and on who merges: the whole
+  commit messages (Rayforce `dev`), the pull request's description (which
+  names the first review only) or neither. Where the commit messages are not
+  kept, the line is not on the base branch; the merged pull request's
+  *Commits* tab still has it.
 - **A draft's base moves with it.** Every revision is a commit of the
   default branch (`draft_status` `base_ref`, the one the draft began at)
   with the revision's whole patch, and so is every commit `draft_publish`
