@@ -3626,25 +3626,67 @@ or the closure. A write already sent keeps the answer it gets.
 - *Closed*: for good. The issue reopened, also while a write was waiting, begins
   a new draft. What GitHub accepted for the closed one is recorded on it, once
   (`pull_url`, `published_rev`, `draft.published`), and it stays `closed`; the
-  hub does not close that pull request. A consolidation's closes none of those it
-  was to replace, and the lead is told which stay open (below).
+  hub does not close that pull request. An earlier revision's is recorded as that
+  revision's (`pull_task`), or on its task only when the draft has another's. A
+  consolidation's closes none of those it was to replace, and the lead is told
+  which stay open (below).
 
 After a closure the hub only reads. A pull request asked for with its answer
 lost is looked for by the task's retry timer and at each start, and recorded as
 GitHub has it, also when someone closed it or pushed to it since. While GitHub
 shows none, a request without a clear answer may still open one (as below for a
-newer revision): the task's error stays and each start looks again, until the
-branch `kinetic/task-ID` is gone and GitHub has no pull request of its commit
-(`task.proposal_refused` with `settled: true`). No one is told. A later
+newer revision): each start looks again, whether or not the task still has an
+error, until the branch `kinetic/task-ID` is gone and GitHub has no pull request
+of its commit (`task.proposal_refused` with `settled: true`, which holds from
+then on). No one is told, unless a new draft waits for it. A later
 revision's commit is looked for at each start on the branch and at the pull
 request's head; one in neither, ten minutes or more after it was sent, never
 landed, and its `pending_sha` is cleared.
 
 The first publication of a new draft of that issue settles this first, so that
-the issue closed and reopened gets no second pull request. One found blocks the
-new draft as any other (`fixed-elsewhere`). While it is not known the new draft
-is refused for now, but not for a request that still shows none ten minutes
-after it was sent.
+the issue closed and reopened gets no second pull request (#268). It looks at
+every task that started a publication of an earlier, closed draft, not only the
+last: what became of a newer revision says nothing of what an older one sent.
+
+- *Found*: it is recorded on the closed draft, and blocks the new one as any
+  other (`fixed-elsewhere`). While the branch is there, only the one pull request
+  of it that this hub's own App opened (`SLUG[bot]`, as `GET /app` names it) and
+  whose description has `<!-- kinetic:task:ID -->` as a line of its own is taken,
+  also when GitHub lists no other. The text in a sentence or a quote does not
+  count, nor does the line on one that a person or another App opened: anyone can
+  write it, and the commit is the same, so it does not say what became of the
+  hub's request. When several have the line, the App's goes first, whether or not
+  the branch is there: it is taken when exactly one of them is the App's. Once the
+  branch is gone, one that a person or another App opened is taken too (*Left to a
+  person*, below), but only when no other has the line and the App has none in the
+  list. One the App opened that lost its line refuses that: the refusal names it.
+  In every other case, or while GitHub does not say who the App is, the new draft
+  stays refused. Only a lone pull request with the line, its branch gone, is taken
+  without asking who the App is.
+- *None, and none can come*: no request was sent, GitHub refused each (a 4xx, as
+  below), or the branch is gone and GitHub has no pull request of it nor of its
+  commit. The new draft goes on at once. A commit not known is another case, with
+  a wait of ten minutes (*Upgrading*, below).
+- *Not known*: the new draft is refused for now, with nothing written, however
+  long ago the request was sent and whatever restarted since. An empty list is no
+  answer while the branch is there, nor is a lookup that failed or that GitHub
+  garbled. Once the ten minutes after the request are over, or at once when only
+  a person can put it right, the lead is told, once, naming the branch, its commit
+  and what to do (*Left to a person*, below). A pull request GitHub opens later is
+  recorded by the next `draft_publish` or start.
+
+This is checked when `draft_publish` (or the hub) starts, and again by any try,
+a start's too, right before the first write of a new draft's publication. The hub
+never deletes, moves or recreates a closed draft's branch.
+
+What is taken because the branch is gone needs it gone twice: before the list of
+its pull requests and after everything else was read, the pull requests of its
+commit too. A branch that is back by then, or a second read that fails, settles
+nothing. What the hub cannot see is a branch put back after that last read, or
+put back and deleted again between the two. After `settled: true` it does not look
+at that request again, so GitHub could still accept it from a branch put back
+later, beside the new draft's pull request: do not put `kinetic/task-ID` back once
+the new draft waits for it to be gone, nor afterwards.
 
 The hub knows of a closure once GitHub told it. These do not check it, or a hold,
 again: `draft_credit`, `draft_breaking`, a correction pushed to a pull request,
@@ -3796,11 +3838,29 @@ no such evidence.
 
 For one not known, an empty list is taken as for a request that got no answer,
 with the ten minutes counted from this hub's start. Its branch, while it exists,
-tells the commit, which the hub then records (`task.proposal_sent` with `found: true`):
-let it look once (`draft_publish`) before anyone deletes the branch. With the
-branch gone before that, nothing can be ruled out: close and reopen the issue
-for a new draft. A draft whose newer revision an older hub made its publishing
-task already is not looked at again: a second pull request that hub opened stays.
+tells the commit, which the hub then records (`task.proposal_sent` with `found: true`).
+That is the commit the branch had when this hub first looked, which is not the
+one the older hub sent if someone moved the branch in between. Let the hub look
+once (`draft_publish`) before anyone deletes the branch. On Rayforce `dev` the
+commits the older hub prepared are known too (`task.proposal_prepared`). With the
+branch gone before the commit was known, nothing can be ruled out: close and
+reopen the issue for a new draft.
+
+A closed draft's publication is looked at the same way (#268), also when the
+older hub took its error off after the closure. Only there, and only when no
+record and no branch tells the commit, a new draft goes on without knowing it:
+ten minutes or more after this hub's start, when the branch is absent, the whole
+list of its pull requests, in any state, is empty, and the branch is still
+absent when read again. The ten minutes begin again with each start of the hub.
+This lets the work go on; it does not prove that GitHub refused the old request.
+So nothing is recorded, and the next publication or start looks again. With the
+commit known there is no such wait, and no such way out: GitHub has to answer for
+the commit.
+
+An open draft whose newer revision an older hub made its publishing task already
+is not looked at for what the earlier revision sent. If that was accepted with
+its answer lost, the draft gets a second pull request, from that hub or this one:
+before publishing it, look for one of `kinetic/task-ID` of each earlier revision.
 A consolidation whose publication an older hub started has no heads recorded, and
 none are taken from a later try: once this hub opens or finds its pull request,
 it closes nothing, marked or not, and the lead is told. On Rayforce `dev`, if
@@ -3814,24 +3874,64 @@ reviewed credits: put that pull request's branch back, then `draft_publish`.
   the earlier task (the note to the lead names the branch and its commit):
   1. Look for accepted work first: pull requests of any state from the branch
      (search `is:pr head:kinetic/task-ID`, closed and merged ones too). If there
-     is one, delete nothing: `draft_publish` records it.
-  2. If there is none, keep the original commit under another branch, so that it
-     can be looked up and restored: `git fetch origin kinetic/task-ID`, then
+     is one, delete nothing: `draft_publish` records it. A closed draft's counts
+     only when Kinetic's App opened it and its description has Kinetic's line
+     (below).
+  2. If there is none, make sure the hub knows the commit: the note names it. If
+     it does not, run `draft_publish` once while the branch is there. Then keep
+     the original commit under another branch, so that it can be looked up and
+     restored: `git fetch origin kinetic/task-ID`, then
      `git push origin FETCH_HEAD:refs/heads/kept/task-ID`. Compare it with the
-     commit in the note.
+     commit in the note. For a request an older hub sent, that may be only the
+     commit the branch had when this hub first looked, not the original.
   3. Look once more as in 1, some minutes later, as GitHub's lists can lag, then
      delete `kinetic/task-ID`: no pull request can open from it any more.
   4. `draft_publish`. The hub does not take the missing branch for proof: it
      looks for pull requests of any state from the branch, then for those of the
      commit. Only with none of either does the newer revision open its own. A
-     failed or unclear lookup, or a commit GitHub does not find, still refuses
-     it. Delete `kept/task-ID` afterwards.
+     failed or unclear lookup, or a commit GitHub does not find (push it back as
+     `kept/task-ID`), still refuses it. Delete `kept/task-ID` afterwards.
+
+  The same settles what a draft closed since had sent, when a new draft of the
+  issue waits for it; that one then opens its own pull request, unless GitHub
+  still lists others of the branch (next item). An older hub's plain 422 or 5xx
+  that left a branch needs this too, as its records do not tell the two apart.
 
   A pull request that opened just before step 3 is closed by GitHub with its
-  branch. The hub records it and opens no other: push `kept/task-ID` back to
-  `kinetic/task-ID`, reopen the pull request, then `draft_publish`.
+  branch. What follows depends on the draft it is of:
+  - *A newer revision of the same, open draft waited*: the hub records it and
+    opens no other. Push `kept/task-ID` back to `kinetic/task-ID`, reopen the pull
+    request, then `draft_publish`.
+  - *A new draft waited for a closed one*: the hub records it on the closed draft,
+    and the same `draft_publish` opens the new draft's own. Leave the old one
+    closed and do not push its branch back: reopened, it would be a second open
+    pull request for the issue.
+- Pull requests of a closed draft's branch, but not exactly one that Kinetic's App
+  opened and that has `<!-- kinetic:task:ID -->` as a line of its own in its
+  description. GitHub shows who opened each.
+  - *The App opened one*: it had the line then. Put it back there if someone edited
+    it out, then `draft_publish`, also when the branch is gone. The line on another
+    does not stand in for it: the hub refuses that and names the App's. With the
+    line back, the App's is taken, whoever else's has it. If the App opened more
+    than one, leave the line only on the one of the closed draft's request.
+  - *The App opened none*: its request may still open one, and nothing on the others
+    says otherwise. Do not add the line to one while the branch is there: the hub
+    does not take it. Do steps 2 and 3 first, and look again for one the App opened.
+    Check that the branch is gone. If there is still none of the App's, put the line
+    on exactly one of those there that is not merged, and take it off any other,
+    then `draft_publish`: the hub records that one as the closed draft's, on the
+    operator's word and not as proof of what became of the request, and the new
+    draft goes on. A merged one with the line counts as the fix, and the new draft
+    is refused for it. When all are merged, a person decides whether the issue still
+    needs the new draft.
+  - *Another App opened it for this hub*, before the hub was given the App it has
+    now, or GitHub no longer says who did: the hub cannot tell that it is Kinetic's
+    while the branch is there. Deleting the branch closes it. If it is open and its
+    work is wanted, leave both as they are: the new draft stays refused. Else go on
+    as when the App opened none.
 - A pull request found closed or merged. It is recorded and takes no revision:
-  reopen it, or close and reopen the issue for a new draft.
+  reopen it, or close and reopen the issue for a new draft. Do not reopen a closed
+  draft's once a new draft has its own.
 - A second pull request an older hub opened: close the older one.
 - A pull request that is there but refused as not Kinetic's proposal: undo what
   was changed (move its branch back, restore its text), then `draft_publish`.

@@ -15,6 +15,28 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   reopened. What GitHub had accepted, also with its answer lost, is recorded on
   the closed draft by reading only, and the issue given again gets no second pull
   request. See HUB.md, *The pipeline*.
+- **No second pull request after an upgrade or a long wait (#268).** An issue
+  closed and given again could still get one when the first draft's request had
+  no clear answer: after an upgrade, as an older hub did not record the request;
+  when a newer revision had been refused since; and with any request ten minutes
+  old. Now the new draft is refused, with nothing written, until the first
+  one's pull request is found (recorded by reading only), or its branch is gone,
+  also when read again last, and GitHub has none of the branch or its commit.
+  When no record and no branch tells the commit an older hub sent, the new draft
+  goes out ten minutes after this hub's start at the earliest, with the branch
+  gone before and after an empty list; that is no proof of a refusal.
+  While the branch is there, only one that this hub's own App opened, with
+  Kinetic's line in its description, is taken for it: not one opened by hand or by
+  another App, also when it quotes that line or has it. Of several with the line
+  the App's goes first. Once the branch is gone, an operator can put the line on
+  another, but not while one the App opened is there without it: the refusal names
+  that one. What an older hub refused itself, and a 4xx this hub recorded, still
+  let the new draft out at once. When an old request may still open one, the lead
+  is told once how an operator settles it. The hub never deletes the branch, and
+  cannot see one put back after its last look: leave it deleted, as GitHub could
+  then still open a second pull request. After an upgrade this can hold back an
+  issue whose first publication failed under the older hub and left its branch.
+  See HUB.md, *Left to a person*.
 - **A newer revision no longer opens a second pull request (#264).** It did when
   the draft's first one was accepted with its answer lost, or was still in
   flight. Now the hub settles that first: the pull request it finds is recorded
