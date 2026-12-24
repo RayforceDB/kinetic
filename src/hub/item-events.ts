@@ -5,7 +5,7 @@ import type {GitHubApp} from './github-app';
 import type {Emit,Store} from './store';
 import {watchesCi} from './registry';
 import {skipOver} from './turns';
-import {mergeResults,mergeTold} from './fixed-elsewhere';
+import {closeResults,mergeResults,mergeTold,pullOf} from './fixed-elsewhere';
 import {ci,notNull,type Rdb} from './rdb';
 
 // Every issue and pull request of a project, labelled or not, as the lead
@@ -82,6 +82,51 @@ export const knownClosed=(db:Rdb,repo:string,number:number)=>{
  const row=db.get<{state:string,meta_state:string|null}>('item',{repo:ci(repo),number},{cols:['state','meta_state']});
  return !!row&&closedRow(row);
 };
+
+// A date as GitHub writes one, in ms, or null. Date.parse takes 31 February for a day in March: it has to read back the same.
+function dateOf(v:unknown):number|null{
+ const at=typeof v==='string'&&/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z$/.test(v)?Date.parse(v):NaN;
+ return Number.isFinite(at)&&new Date(at).toISOString().slice(0,19)===(v as string).slice(0,19)?at:null;
+}
+export type PullState='open'|'merged'|'closed'|null;
+// What the hub was told of a pull request (webhooks, its own reads); null: nothing. Merged is for good. last: open or closed, as said
+// last, at GitHub's time of it (at). state: that, when it tells what became of it: null when two observations of one second disagree
+// (conflict: two webhooks, or one and a comment), or only a comment told the closing, not whether it was merged. unmergedAt: when an
+// observation had it closed without merging.
+type Told={state:PullState,last:string,at:number|null,unmergedAt:number|null,conflict:boolean};
+function toldState(db:Rdb,repo:string,number:number):Told|null{
+ const row=db.get<{state:string,merged:number,head_at:number|null,meta_at:number|null,meta_state:string|null,pr_observation:string|null}>('item',{repo:ci(repo),number,kind:'pr'},
+  {cols:['state','merged','head_at','meta_at','meta_state','pr_observation']});
+ if(row?.merged===1||mergeTold(db,repo,number).length)return {state:'merged',last:'closed',at:null,unmergedAt:null,conflict:false};
+ if(!row)return null;
+ const obs=row.pr_observation?JSON.parse(row.pr_observation) as {at:number|null,state:string|null,merged:boolean|null,conflict?:boolean}:null;
+ const last=row.meta_state??row.state,unmergedAt=obs&&!obs.conflict&&obs.state==='closed'&&obs.merged===false?obs.at:null;
+ const conflict=!!obs&&(obs.conflict===true||obs.state!==null&&row.meta_state!==null&&obs.state!==row.meta_state&&obs.at===row.meta_at);
+ return {state:conflict?null:last==='open'?'open':unmergedAt!==null?'closed':null,last,at:Math.max(obs?.at??0,row.head_at??0,row.meta_at??0)||null,unmergedAt,conflict};
+}
+// What became of pull request p of repo, as GitHub's list gives it, beside what the hub was told of that very one (#283, #284): the one
+// answer for every recovery of a lost publication, of an open draft and of a closed one. A merge the hub was told of holds whatever
+// the list says, which may lag. Else the entry has to say it plainly: closed at a date there is, or not merged with merged_at null (not
+// absent, nor another value). Where the two disagree, the one GitHub's updated_at says is later holds; where what the hub was told
+// disagrees with itself, which came last says nothing, and only an entry later than it holds. null: not known, also when it
+// does not say, or when the entry's URL is not that of its own number in repo. dated: the entry itself proves the merge.
+// made: p is GitHub's answer to the request that opened it, so what the hub was told of it came later.
+export function pullState(db:Rdb,repo:string,p:Record<string,any>,made=false):{state:PullState,dated:boolean}{
+ const at=pullOf(String(p.html_url)),none={state:null,dated:false};
+ if(!at||at.repo.toLowerCase()!==repo.toLowerCase()||!made&&p.number!==at.number)return made?{state:'open',dated:false}:none;
+ const told=toldState(db,repo,at.number);
+ if(made)return {state:told?told.state:'open',dated:false};
+ const dated=p.state==='closed'&&p.merged!==false&&dateOf(p.merged_at)!==null;
+ if(told?.state==='merged')return {state:'merged',dated};
+ const says:PullState=dated?'merged':p.merged_at===null&&p.merged!==true&&(p.state==='open'||p.state==='closed')?p.state:null;
+ if(says===null||!told)return {state:says,dated};
+ const listed=dateOf(p.updated_at),order=listed===null||told.at===null?0:Math.sign(listed-told.at);
+ if(told.conflict)return order>0?{state:says,dated}:none;
+ // Nothing comes after a merge but comments and the like: not a closing without one, nor being open.
+ if(says==='merged')return (told.unmergedAt===null||listed!==null&&listed>told.unmergedAt)&&!(told.last==='open'&&order<0)?{state:says,dated}:none;
+ if(order>0||says===told.last&&(says==='open'||told.unmergedAt!==null||order===0))return {state:says,dated};
+ return order<0?{state:told.state,dated}:none;
+}
 
 export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line:Record<string,unknown>)=>void=()=>{}){
  const {db}=store;
@@ -169,7 +214,8 @@ export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:
    const merged=s.merged===true;
    // Merged is for good: not closed unmerged by a webhook that comes late, nor told twice, as when a lost publication was found
    // merged before its webhook came (publish.ts, receipt; #283).
-   if(merged?mergeResults(db,t).length>0:t.merged_at!==null)continue;
+   // Nor is a closing without a merge that such a recovery told (#284).
+   if(merged?mergeResults(db,t).length>0:t.merged_at!==null||t.closed_at!==null&&closeResults(db,t).at(-1)?.data.found===true)continue;
    db.update('task',{id:t.id},merged?{merged_at:t.merged_at??store.now(),closed_at:null}:{closed_at:store.now()});
    // Where it was merged, so metrics tell a fix on the default branch from a step of a stack.
    const into=merged&&typeof i.base?.ref==='string'?{base:i.base.ref,...typeof record(p.repository)?.default_branch==='string'?{default_branch:p.repository.default_branch}:{}}:{};

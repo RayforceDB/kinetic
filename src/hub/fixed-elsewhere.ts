@@ -203,12 +203,14 @@ export function lastReopen(db:Rdb,repo:string,number:number):{seq:number,ts:numb
 }
 // The hub's records of the merge of a pull request, in the order it wrote them (#283). A pull request merges once, so the first
 // is the one that says before what it merged. mergeTold: the webhook's own (item.closed), also of a pull request no task had yet.
-// mergeResults: the task's result.merged, but one that names another pull request.
+// mergeResults: the task's result.merged, but one that names another pull request. closeResults: its result.closed, the same way.
 export const mergeTold=(db:Rdb,repo:string,number:number)=>seen(db,{type:'item.closed',subject:ci(`${repo}#${number}`)}).filter(e=>e.data.kind==='pr'&&e.data.merged===true);
 type Pulled={id:number,pull_url:string|null};
-export function mergeResults(db:Rdb,t:Pulled):Seen[]{
+export const mergeResults=(db:Rdb,t:Pulled)=>resultsOf(db,t,'result.merged');
+export const closeResults=(db:Rdb,t:Pulled)=>resultsOf(db,t,'result.closed');
+function resultsOf(db:Rdb,t:Pulled,type:string):Seen[]{
  const pull=pullOf(t.pull_url??'');
- return seen(db,{type:'result.merged',subject:String(t.id)}).filter(e=>!pull||e.data.number===undefined||e.data.number===pull.number&&same(e.data.repo,pull.repo));
+ return seen(db,{type,subject:String(t.id)}).filter(e=>!pull||e.data.number===undefined||e.data.number===pull.number&&same(e.data.repo,pull.repo));
 }
 function mergesOf(db:Rdb,t:Pulled):Seen[]{
  const pull=pullOf(t.pull_url??'');
