@@ -2,7 +2,7 @@ import {createHash,randomBytes} from 'node:crypto';
 import {ci,gt,ne,notNull,oneOf,type Rdb} from './rdb';
 import {effortRank,isAgent,isEffort,isRepo,isRequires,isRoleName,isTier,limits,mainModel,PROTOCOL,runsNeeds,tierRank,unmet,type AgentDetail,type Effort,type Offer,type RunNeeds,type Tier,type Tools,type JournalEntry,type Kind,type TaskAssign,type TaskCheckpoint,type TaskDone,type TaskFail,type TaskJournal,type TaskYield,type TaskUsage,type TaskSpawn,type TaskHandoff,check,spawnLimits} from '../shared/bus';
 import {createRoom,ensureRoom,itemOf,itemRoom,projectRoom,roomOfTask,taskRoom,textLimit} from './rooms';
-import {consolidationText,coverageFor,eventsOf,type CreditSources,creditSourcesText,type Draft,draftById,latestRevision,pinned,publishedWriter,revise,reviewsDraft,revisionAt,startFrom,type Refresh} from './drafts';
+import {consolidationText,coverageFor,eventsOf,type CreditSources,creditSourcesText,type Draft,draftById,latestRevision,partialReported,pinned,publishedWriter,revise,reviewsDraft,revisionAt,startFrom,type Refresh} from './drafts';
 import {acceptanceSaid,evidenceSaid,triageOf} from './quality';
 import {kindOf} from './catalog';
 import {scopeSaid} from './scope';
@@ -199,11 +199,17 @@ const contextsOf=(db:Rdb,id:number)=>db.find<{seq:number,data:string}>('event',{
 // The scope last given to a writer itself: as it opened, or at work, also the one it had (task.scope_given). An older hub kept
 // of the latter only a change (task.context), and did not say of a scope that it was carried: that one counts as given.
 function grantTo(db:Rdb,t:Scoped):Grant{
- const given=contextsOf(db,t.id),of=(scope:unknown,seq:number):Grant=>scope==='partial'||scope==='fix'?{scope,source:t.id,seq}:null;
- let last:Grant=null;
- for(const [n,e] of given.entries())if(e.by?!automatic(e.by)&&e.scope!==given[n-1]?.scope:!e.scope_from)last=latest(last,of(e.scope,e.seq));
- for(const e of db.find<{seq:number,data:string}>('event',{type:'task.scope_given',subject:String(t.id)},{order:'seq',cols:['seq','data']}))last=latest(last,of(JSON.parse(e.data).scope,e.seq));
- return last??(given.length?null:of(t.scope_given,0));
+ const last=grantsTo(db,t.id).reduce<Grant>(latest,null);
+ return last??(contextsOf(db,t.id).length?null:t.scope_given==='partial'||t.scope_given==='fix'?{scope:t.scope_given,source:t.id,seq:0}:null);
+}
+// Every scope given to a writer itself that the hub recorded (grantTo), in order: a context-only change repeats the scope it
+// has and gives none, nor does one an automatic round or a carry (scope_from) wrote. Also for drafts.ts (unsafeFix, #309).
+export function grantsTo(db:Rdb,task:number):NonNullable<Grant>[]{
+ const given=contextsOf(db,task),out:NonNullable<Grant>[]=[];
+ const of=(scope:unknown,seq:number)=>{if(scope==='partial'||scope==='fix')out.push({scope,source:task,seq})};
+ for(const [n,e] of given.entries())if(e.by?!automatic(e.by)&&e.scope!==given[n-1]?.scope:!e.scope_from)of(e.scope,e.seq);
+ for(const e of db.find<{seq:number,data:string}>('event',{type:'task.scope_given',subject:String(task)},{order:'seq',cols:['seq','data']}))of(JSON.parse(e.data).scope,e.seq);
+ return out.sort((a,b)=>a.seq-b.seq);
 }
 // The writer whose scope a task was last said to carry (scope_from), as it opened or was reopened; null: none.
 function carriedFrom(db:Rdb,id:number):number|null{
@@ -527,6 +533,13 @@ export function coordinator(store:Store,origin?:string){
   if(t.instructions)out.push({name:'brief',text:t.instructions});
   const scope=scopeOf(t);
   if(scope&&!context)out.push({name:'scope',text:renderContext([],scope)});
+  // A writer whose revision, saying nothing of its scope, would be kept as the partial work reported before it (drafts.ts, #309):
+  // the node's prompt tells it to leave the line out for a whole fix, so it is told here how to say one.
+  const report=t.parent===null&&t.kind==='issue'&&t.draft!=null&&t.draft_rev!=null&&kindOf(t.role)==='writes'&&scope!=='partial'?partialReported(db,t.draft,t.draft_rev+1,grantOf(db,[t])):null;
+  // Once the draft's pull request is open it says what it says (#310): the writer is not told it does not close the issue.
+  if(report)out.push({name:'reported',text:`## The scope reported so far\n\n${report.lost?`The final message of revision ${report.revision} of this draft (task ${report.task}) is not kept any more, so it is taken as partial work`
+   :report.granted?`Revision ${report.revision} of this draft (task ${report.task}) was made as partial work (its writer was given the scope \`partial\`)`
+   :`Revision ${report.revision} of this draft (task ${report.task}) was reported as partial work (\`SCOPE: partial\`)`}, and that stands for your revision: one that says nothing of its scope ${draftById(db,t.draft!)?.pull_url?'is taken as part of the issue':'is published as part of the issue, and its pull request does not close it'}. If your revision resolves the whole issue, end your final message with a line \`SCOPE: fix\`; if it does not, write \`SCOPE: partial\` and say what remains.`});
   // Done is agreed before code: the issue's triage's acceptance criteria, for its writers and reviews.
   if(t.parent===null&&t.kind==='issue'&&t.role!=='triage'){
    const tr=triageOf(db,t.repo,t.number),accept=acceptanceSaid(tr?.output);
@@ -1076,7 +1089,7 @@ export function coordinator(store:Store,origin?:string){
    const ctx=parseContext(t.context),scope=scopeOf(t);
    let related='';
    const rest=(...of:Section['name'][])=>packed.instructions.filter(s=>of.includes(s.name)).map(s=>s.text);
-   const text=()=>joined([...rest('incomplete','credit_sources','brief','scope'),related,...rest('criteria','consolidation')]);
+   const text=()=>joined([...rest('incomplete','credit_sources','brief','scope','reported'),related,...rest('criteria','consolidation')]);
    if(context){if(ctx.length)assign.context=ctx;if(scope)assign.scope=scope}
    else if(ctx.length){
     // The reviews that asked for changes and still stand, first in a round's context: no notice of what is left out displaces them.
@@ -1168,7 +1181,7 @@ export function coordinator(store:Store,origin?:string){
     }
     // An issue's result becomes its draft's next revision (drafts.ts), in this same write, so whatever
     // hears task.done sees the revision.
-    revise(emit,db,store.now(),{...t,patch:p.patch,output:p.output});
+    revise(emit,db,store.now(),{...t,patch:p.patch,output:p.output,grant:t.parent===null&&t.kind==='issue'?grantOf(db,[t]):null});
     // A review of a revision the draft has moved past is stale, as work for an older head is.
     if(reviewsDraft(t)&&t.stale_at===null){
      const n=db.get<{n:number}>('draft_revision',{draft:t.draft!},{order:[['n','desc']],cols:['n']})?.n??null;

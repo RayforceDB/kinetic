@@ -20,6 +20,23 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   is published by the hub itself, where `autopublish` is on**: hold it
   (`draft_hold`) before the upgrade to keep it back. See HUB.md, *An older hub's
   link without its outcome*.
+- **A silent correction no longer closes work reported partial (#309).** With no
+  scope given, a writer whose report said `SCOPE: partial`, followed by an
+  automatic round whose writer left the line out, was published as "Fixes #N"
+  and closed unfinished work. Now a revision that says nothing of its scope
+  keeps the draft's last report: partial stays "Part of #N" until a later
+  writer says `SCOPE: fix` or the lead gives `scope: "fix"` after the report.
+  The report is not a scope given, and a partial scope given still wins. Writers
+  continuing such a draft are told to write `SCOPE: fix` when their revision
+  resolves the whole issue: one that leaves the line out now leaves the issue
+  open. A documentation-only or tests-only revision made under a partial scope
+  given, withdrawn since, counts as partial work too. An unpublished revision
+  an older hub, 1.11.25 included, left as a fix this way is refused at its
+  first publication, saying why, with nothing written to GitHub: give a writer
+  for a new revision. A pull request an earlier try opened is recorded as it
+  is. The merge guard of #310 agrees: a fix carried to a writer after a partial
+  report no longer stops the merge of the "Part of #N" pull request. See
+  HUB.md, *Publishing*.
 
 ## 1.11.26
 

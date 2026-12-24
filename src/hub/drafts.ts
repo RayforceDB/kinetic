@@ -10,8 +10,9 @@ import {describeFixing,fixingPulls,reopenWaiver,type FixingPull,type ReopenWaive
 import {markerOurs} from './merge3';
 import {carriedFor,unasked} from './carried';
 import {migrationLines,type MigrationFix} from './squash';
-import {scopeKey,scopeOf,scopeStored,type Scope} from './scope';
+import {scopeKey,scopeOf,scopeSaid,scopeStored,type Scope} from './scope';
 import {decisionHolds,scopeConflict,draftScope,type LiveText,type ScopeConflict,type ScopeDecision} from './scope-conflict';
+import {grantsTo} from './coordinator';
 
 // Drafts (HUB.md, Drafts): work on an issue is iterated inside Kinetic before GitHub sees it. A
 // writer's result on an issue is not published when it finishes: it becomes the next revision of the
@@ -22,7 +23,9 @@ import {decisionHolds,scopeConflict,draftScope,type LiveText,type ScopeConflict,
 // person decides. Nothing here waits or polls: revisions are recorded with task.done, the rest
 // answers events.
 //
-// draft.revised   subject OWNER/REPO#N, data {repo, number, draft, revision, task, base_ref}
+// draft.revised   subject OWNER/REPO#N, data {repo, number, draft, revision, task, base_ref, report}
+//                 report: the earlier revision whose report of partial work this one, saying nothing itself, was kept as (#309),
+//                 or null; absent where an older hub made it
 // draft.kept      subject the task id, data {repo, number, draft?, reason}: a result that is not a revision
 // draft.published subject OWNER/REPO#N, data {repo, number, draft, revision, url, kind: pull_request|commit, sha?, why?, by?}
 // draft.pull_seen subject OWNER/REPO#N, data {repo, number, draft, revision, task, url, head, state}: found while another revision's is not known (#272), or let go as closed unmerged beside the one taken (#284)
@@ -370,6 +373,65 @@ export function scopeAt(db:Rdb,r:Revision):Scope|undefined{
  const scope_given=givenAt(db,r.task,made);
  return scope_given===undefined?undefined:scopeOf({kind:'issue',patch:r.patch,output,scope_given});
 }
+// What the revisions of a draft before revision n said of its scope (#309), for one that says nothing itself: the newest
+// that said partial or fix. Partial: its SCOPE: line, or the scope its writer had then (kept with it, or given by then);
+// one whose message an older hub replaced is partial too, unless it was kept as a fix, as nobody can tell what it said.
+// Fix: its SCOPE: line. A revision that said neither is passed over (its patch's paths are no report), and so is one kept as
+// the report before it (draft.revised, report). seq: when it was made
+// (draft.revised), Infinity when the hub cannot tell. A report is no scope given: nothing is recorded of it on any task.
+// granted: partial by the scope its writer had, not by its own word.
+export type Report={revision:number,task:number,scope:'partial'|'fix',seq:number,lost?:true,granted?:true};
+export function reportBefore(db:Rdb,draft:number,n:number):Report|null{
+ const made=new Map(eventsOf(db,{type:'draft.revised',data:like(`%"draft":${draft}%`)}).filter(e=>e.data?.draft===draft).map(e=>[e.data.revision as number,e]));
+ for(const r of db.find<Revision>('draft_revision',{draft},{order:[['n','desc']]}).filter(r=>r.n<n)){
+  // One kept as the report before it says nothing itself: that report is the one.
+  if(typeof made.get(r.n)?.data.report==='number')continue;
+  const seq=made.get(r.n)?.seq,at={revision:r.n,task:r.task,seq:seq??Infinity},output=outputOf(db,r);
+  if(output===undefined)return {...at,scope:r.scope==='fix'?'fix':'partial',lost:true};
+  // The scope its writer had also where its paths alone made it docs or tests: a partial given overrode its SCOPE: fix.
+  const said=scopeSaid(output),given=givenAt(db,r.task,seq);
+  if(said==='partial')return {...at,scope:'partial'};
+  // Partial by the scope its writer had: that word dates from when it was given, so a fix given after it still wins.
+  if(r.scope==='part'||given==='partial'||r.scope==null&&given===undefined&&!said)return {...at,seq:partialSince(db,r.task,seq),scope:'partial',granted:true};
+  if(said==='fix')return {...at,scope:'fix'};
+ }
+ return null;
+}
+// When the partial scope task had at seq was given it: the event that made it partial, or gave it partial again (task.scope_given);
+// as it opened when the hub kept no such event.
+function partialSince(db:Rdb,task:number,seq:number|undefined):number{
+ let since:number|null=null;
+ for(const e of eventsOf(db,{subject:String(task),type:oneOf(['task.opened','task.context','task.scope_given'])}).filter(e=>seq===undefined||e.seq<seq)){
+  if(e.type==='task.opened')since??=e.seq;
+  else if(e.data?.scope!=='partial')since=null;
+  else if(since===null||e.type==='task.scope_given')since=e.seq;
+ }
+ return since??0;
+}
+// The report of partial work a writer's next revision n of a draft is kept as when it says nothing of its scope (#309): none
+// where a fix was given since the report (grant: the one the writer has, with when it was given), or partial is given anyway.
+export function partialReported(db:Rdb,draft:number,n:number,grant:{scope:'partial'|'fix',seq:number}|null|undefined):Report|null{
+ if(grant?.scope==='partial')return null;
+ const r=reportBefore(db,draft,n);
+ return r?.scope==='partial'&&!(grant?.scope==='fix'&&grant.seq>r.seq)?r:null;
+}
+// A revision an older hub made that says nothing of its scope and was kept as a fix, or that the last release kept no scope of
+// and is a fix by its message and grant (scopeAt), after an earlier one reported partial work (#309): its first publication
+// would close the issue, so it is refused (publish.ts, reviewedAs). Not where this hub made it (draft.revised says report),
+// nor where its writer was given fix in so many words after the report and before it (grantsTo: a context-only change that
+// repeats the scope it had gives none).
+export function unsafeFix(db:Rdb,r:Revision):Report|null{
+ const scope=scopeAt(db,r);
+ if(!scope||scope.partial)return null;
+ const e=eventsOf(db,{type:'draft.revised',data:like(`%"draft":${r.draft}%`)}).find(e=>e.data?.draft===r.draft&&e.data.revision===r.n);
+ if(e&&'report' in e.data)return null;
+ const output=outputOf(db,r);
+ if(output===undefined||scopeSaid(output)!==null)return null;
+ const report=reportBefore(db,r.draft,r.n),made=e?.seq??Infinity;
+ if(report?.scope!=='partial')return null;
+ const fixed=grantsTo(db,r.task).some(g=>g.seq>report.seq&&g.seq<made&&g.scope==='fix');
+ return fixed?null:report;
+}
 // The writer rounds a draft used: its revisions after the first, without those that only brought it up to its base.
 export const roundsUsed=(db:Rdb,draft:number)=>db.count('draft_revision',{draft,n:gt(1),refresh:0});
 // The draft a pull request publishes (its pull_url), not closed, or null.
@@ -434,8 +496,10 @@ export function startFrom(db:Rdb,o:{repo:string,kind:string,number:number,role:s
 // continues the latest revision does: a writer that started from it. Anything else is kept on its task
 // and said why (draft.kept): a role that reviews revisions, a writer that started from an older
 // revision or before the draft, or no change to the latest revision.
+// grant: the scope the lead or a person gave that its writer has (coordinator.ts, grantOf), with when it was given.
 export function revise(emit:Emit,db:Rdb,now:number,t:{id:number,repo:string,kind:string,number:number,ref:string,base:string|null,target:string|null,
- role:string,parent:number|null,patch:string,output:string|null,scope_given?:string|null,attempts:number,draft?:number|null,draft_rev?:number|null}):{draft:number,revision:number}|null{
+ role:string,parent:number|null,patch:string,output:string|null,scope_given?:string|null,attempts:number,draft?:number|null,draft_rev?:number|null,
+ grant?:{scope:'partial'|'fix',seq:number}|null}):{draft:number,revision:number}|null{
  if(t.parent!==null||t.kind!=='issue'||!t.patch.trim())return null;
  const subject=`${t.repo}#${t.number}`;
  const kept=(reason:string,draft?:number)=>{emit('draft.kept',String(t.id),{repo:t.repo,number:t.number,...draft?{draft}:{},reason},false);return null};
@@ -455,11 +519,15 @@ export function revise(emit:Emit,db:Rdb,now:number,t:{id:number,repo:string,kind
   d=draftById(db,id)!;
  }
  const n=(latestRevision(db,d.id)?.n??0)+1;
- db.insert('draft_revision',{draft:d.id,n,task:t.id,attempt:t.attempts,patch:t.patch,files:JSON.stringify(patchFiles(t.patch).slice(0,1000)),created_at:now,base_ref:t.ref,refresh:d.refresh_task===t.id?1:0,scope:scopeKey(scopeOf(t))});
+ // One that says nothing of its scope is what the draft was last reported to be (#309): partial work stays partial until a
+ // writer says SCOPE: fix or a fix is given since. The report is not made a scope given (scope_given): no later writer has it.
+ const own=scopeOf(t),report=!own.partial&&scopeSaid(t.output)===null?partialReported(db,d.id,n,t.grant):null;
+ const scope=report?scopeOf({...t,scope_given:'partial'}):own;
+ db.insert('draft_revision',{draft:d.id,n,task:t.id,attempt:t.attempts,patch:t.patch,files:JSON.stringify(patchFiles(t.patch).slice(0,1000)),created_at:now,base_ref:t.ref,refresh:d.refresh_task===t.id?1:0,scope:scopeKey(scope)});
  // The draft's base is its current revision's: a round that started on a newer commit moves it there.
  db.update('draft',{id:d.id},r=>({base_ref:t.ref,refresh_task:r.refresh_task===t.id?null:r.refresh_task,updated_at:now}));
  d=draftById(db,d.id)!;
- emit('draft.revised',subject,{repo:t.repo,number:t.number,draft:d.id,revision:n,task:t.id,base_ref:d.base_ref},false);
+ emit('draft.revised',subject,{repo:t.repo,number:t.number,draft:d.id,revision:n,task:t.id,base_ref:d.base_ref,report:report?.revision??null},false);
  // What was said about an older revision is stale now, as results for an older head of a pull request are.
  for(const r of db.find<{id:number,role:string,draft_rev:number}>('task',Object.assign(raw('(and (not (nil? draft_rev)) (< draft_rev @n))',{n}),{draft:d.id,kind:'issue',parent:null,
   state:'done',stale_at:null,id:ne(t.id)}),{cols:['id','role','draft_rev']}).filter(r=>!isWriter(r.role))){
