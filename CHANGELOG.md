@@ -5,6 +5,23 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+- **A lost pull request found merged or closed is recorded so, for an open draft
+  too (#284).** When the reply to the request that opened a draft's pull request
+  was lost, and it was merged or closed before the hub found it, the hub recorded
+  it as open: an operator could not waive the merged one after the issue was closed
+  and reopened, a dead one blocked the issue, and a consolidation closed unmerged
+  could close the pull requests it was to replace. Now the retry timer, a start and
+  `draft_publish`, of the same revision or a newer one, record the outcome with the
+  pull request and close its draft in one write, as the webhook does, whenever that
+  webhook comes. The next writer on an open issue starts a new draft; a newer
+  revision of the old one is refused as `closed (merged)`, where it said the pull
+  request `is merged`. A merge the hub was told of holds against GitHub's list,
+  also when another revision has a pull request: neither is taken before a person
+  decides, and once one was taken, a merge told later of the other stops every
+  further write to it. When it is not known what became of one, as when two
+  webhooks of one second disagree, nothing is recorded, opened, closed or waived. One whose head or base is in another repository is refused.
+  Pull requests an earlier version recorded wrongly are not corrected. See HUB.md,
+  *What became of it*.
 - **A scope that changes after the pull request opened stops its merge (#310).**
   A draft opened as a fix and then given `partial` still said `Fixes #N` and
   closed unfinished work; the reverse left a finished issue open. Now `pr_status`
@@ -195,6 +212,20 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   be established, nothing opens. A `task.done` chain follows a retargeted pull
   request to its new base. `item.*` events carry up to 100 labels (was 30). See
   HUB.md, *Rules*.
+- **Partial work stays partial through a draft's corrections (#306).** A writer
+  given `scope: "partial"` and followed by an automatic round (requested
+  changes, a conflict, failed checks, a person's review), or by a writer given
+  no scope, could be published as "Fixes #N" and close unfinished work. Now the
+  scope last given goes to every later writer of the draft until another is
+  given; one given to a writer withdrawn since does not count, also where a
+  round carried it. A reopened writer that only carried its scope is assigned
+  the one that counts then. To let such a draft close its issue, give `scope: "fix"`
+  before it is first published. Revisions and pull requests made before keep
+  the scope they have. On a pull request opened as a fix, a carried `partial`
+  keeps the `scope-mismatch` (#310) also when the writer's report says
+  `SCOPE: fix`: give `scope: "fix"` and publish that revision, or settle it with
+  `draft_scope`. A carried scope never clears one. See HUB.md, *Instructions and
+  context* and *A scope that changed*.
 
 ## 1.11.25
 

@@ -85,7 +85,8 @@ Event types (the `data` field is JSON):
 | `result.merged` / `result.closed` / `result.reviewed` / `result.checks` | task id | `{task, repo, number, url, role, item, item_kind, ...}` (private): what became of the pull request Kinetic opened for the task |
 | `action.item_give` / `action.item_withdraw` | `OWNER/REPO#N` | work given or withdrawn on the hub (1.5.0): `{repo, number, role, task, opened, origin, context?, scope?, why?}` or `{cancelled}`, with `by {token, scope}`, or `by {login}` and `via: board` from the board (private) |
 | `action.item_comment` / `action.item_merge` / `action.item_close` / `action.item_reopen` / `action.item_review` / `action.item_labels` / `action.item_update_branch` / `action.labels_cleanup` | `OWNER/REPO#N` (`OWNER/REPO` for `labels_cleanup`) | what a token asked of GitHub, with `by {token, scope}` (private) |
-| `task.context` | task id | `{context: [{kind, ref, title, text, url?, note?}], scope?, selected, from?, by?}` (private): the work a task's instructions refer to, and its given scope, as it opens or when `task_instruct`/`item_give` change it; `selected`: the lead or a person chose the context (also `[]`), so a draft's later automatic rounds carry it (absent on events before it was kept); `from`: the replaced issue writer whose selection or scope the new task keeps |
+| `task.context` | task id | `{context: [{kind, ref, title, text, url?, note?}], scope?, selected, from?, scope_from?, reopened?, by?}` (private): the work a task's instructions refer to, and its given scope, as it opens or when `task_instruct`/`item_give` change it, or as it is reopened (`reopened`, just before `task.reopened`) where the scope it carries changed; `selected`: the lead or a person chose the context (also `[]`), so a draft's later automatic rounds carry it (absent on events before it was kept); `from`: the replaced issue writer whose selection or scope the new task keeps; `scope_from`, as it opens or is reopened: the writer the scope was given to, when this task only carries it (an event with `by` repeats the scope without it) |
+| `task.scope_given` | task id | `{scope}` (private): `item_give` named a scope for a live task, also the one it had: its own from then on, whatever `scope_from` says. The latest scope given to a draft's writers, by `seq` of this or of a `task.context` it was given with, is what the next one carries |
 
 ## Bus: `wss://HUB/bus/v1`
 
@@ -329,8 +330,9 @@ socket that misses two pings is closed. A closed socket is the event
   compared with it in `scope-conflict.ts`, from the revisions, their reports and
   `task.context` and `task.reopened` (no state of its own; one that agrees again
   counts only once its revision is published, and a writer reopened with one that
-  does not agree says it again, as evidence and no grant; a `task.scope_given` or
-  a `scope_from`, where a hub records them, are read as #306 defines them): the one
+  does not agree says it again, as evidence and no grant; `task.scope_given` says
+  a scope, a `task.context` with `scope_from` only carries one, which counts
+  against the merge and never for it): the one
   predicate behind
   `pr_status`'s `scope-mismatch`, `draft_status` and the merge gate in
   `project-items.ts`, which every merge the hub sends goes through.
@@ -712,7 +714,9 @@ events), so they are ordered, replayable and remembered.
   for an operator, `@maintainers` for a maintainer of the room's project, an
   approval request they decide); other news is `new`. `needs.list` gives
   their approvals, questions and mentions until answered, decided or
-  dismissed (`needs.dismiss`, the `need_dismissed` table).
+  dismissed (`needs.dismiss`, the `need_dismissed` table). A question the lead
+  passed on names the original (`passes`): a board that showed the person a
+  notification of that one (`notify.ts`) shows no other.
 - **Approvals.** An agent can ask a person to approve before it does
   something (`approval.request {text}` with the MCP tool
   `approval_request`). The task enters the state `waiting`

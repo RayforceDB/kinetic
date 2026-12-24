@@ -121,7 +121,7 @@ export function draftBrief(db:Rdb,draft:number):{text:string|null,from:number,un
 // The saved excerpts the lead or a person last selected for one writer, [] included; what a rule or the hub attached, and
 // a scope given alone, are none (task.context, selected). context undefined: none was selected. Events from before the
 // hub said which are selections are read by who gave them; unclear: they cannot tell a selection of nothing from none made.
-type Given={context?:unknown,scope?:string,selected?:boolean,by?:unknown};
+type Given={context?:unknown,scope?:string,selected?:boolean,by?:unknown,scope_from?:string,reopened?:true};
 const people=(origin:string|null|undefined)=>origin==='lead'||origin==='operator'||origin==='maintainer';
 function selectionOf(db:Rdb,t:{id:number,origin?:string|null}):{context?:ContextEntry[],unclear:boolean}{
  const entries=(e?:Given)=>isContext(e?.context)?e.context:[];
@@ -144,7 +144,7 @@ function selectionOf(db:Rdb,t:{id:number,origin?:string|null}):{context?:Context
   if(s===undefined)unclear=true;
  }
  // Given by an older hub's item_give, which recorded no context at all, also when it was [] (draft_round takes none).
- if(people(t.origin)&&!given.some(e=>!e.by)&&!db.exists('draft_round',{task:t.id}))unclear=true;
+ if(people(t.origin)&&!given.some(e=>!e.by&&!e.reopened)&&!db.exists('draft_round',{task:t.id}))unclear=true;
  return {unclear};
 }
 // The draft's evidence (HUB.md, Instructions and context): the selection an automatic round's writer carries with the
@@ -175,15 +175,50 @@ export function outdatedAt(db:Rdb,d:Draft,n:number,e:ContextEntry):boolean{
  if(t.kind==='issue')return t.draft===d.id&&t.draft_rev!=null&&t.draft_rev<n;
  return t.repo.toLowerCase()===d.repo.toLowerCase()&&t.number===Number(/\/pull\/(\d+)$/.exec(d.pull_url??'')?.[1])&&(t.stale_at!==null||d.published_rev!==n);
 }
+// The scope a next writer has unless it is given one (HUB.md, Instructions and context): the one the lead or a person last
+// gave to any of these writers, by when it was given (seq), whichever writer opened last; source is the writer they gave it
+// to. A writer that only carries a scope gives none: the one it names (carriedFrom) is asked for what it was given last. A
+// writer withdrawn since is passed over, whatever revisions it made. Where all are and one was of an earlier draft (keptOf),
+// that draft's writers are asked.
+type Scoped=Pick<Task,'id'|'role'|'state'|'scope_given'|'draft'>;
+type Grant={scope:'partial'|'fix',source:number,seq:number}|null;
+const latest=(a:Grant,b:Grant):Grant=>!a||b&&b.seq>a.seq?b:a;
+function grantOf(db:Rdb,writers:Scoped[]):Grant{
+ let last:Grant=null;
+ const earlier=new Set<number>();
+ for(const w of writers){
+  const from=grantTo(db,w)?null:carriedFrom(db,w.id),source=from===null?w:db.get<Scoped>('task',{id:from});
+  if(!source)continue;
+  if(source.state!=='cancelled')last=latest(last,grantTo(db,source));
+  else if(source.draft!==w.draft&&source.draft!=null)earlier.add(source.draft);
+ }
+ return last??[...earlier].map(d=>draftScope(db,d)).reduce(latest,null);
+}
+const draftScope=(db:Rdb,draft:number):Grant=>grantOf(db,db.find<Scoped>('task',{draft,parent:null},{order:[['id','desc']],cols:['id','role','state','scope_given','draft']}).filter(w=>kindOf(w.role)==='writes'));
+const contextsOf=(db:Rdb,id:number)=>db.find<{seq:number,data:string}>('event',{type:'task.context',subject:String(id)},{order:'seq',cols:['seq','data']}).map(e=>({...JSON.parse(e.data) as Given,seq:e.seq}));
+// The scope last given to a writer itself: as it opened, or at work, also the one it had (task.scope_given). An older hub kept
+// of the latter only a change (task.context), and did not say of a scope that it was carried: that one counts as given.
+function grantTo(db:Rdb,t:Scoped):Grant{
+ const given=contextsOf(db,t.id),of=(scope:unknown,seq:number):Grant=>scope==='partial'||scope==='fix'?{scope,source:t.id,seq}:null;
+ let last:Grant=null;
+ for(const [n,e] of given.entries())if(e.by?!automatic(e.by)&&e.scope!==given[n-1]?.scope:!e.scope_from)last=latest(last,of(e.scope,e.seq));
+ for(const e of db.find<{seq:number,data:string}>('event',{type:'task.scope_given',subject:String(t.id)},{order:'seq',cols:['seq','data']}))last=latest(last,of(JSON.parse(e.data).scope,e.seq));
+ return last??(given.length?null:of(t.scope_given,0));
+}
+// The writer whose scope a task was last said to carry (scope_from), as it opened or was reopened; null: none.
+function carriedFrom(db:Rdb,id:number):number|null{
+ const from=contextsOf(db,id).findLast(e=>!e.by)?.scope_from;
+ return from?Number(from):null;
+}
 // What an issue's running writer leaves to the one that replaces it on a new first revision, past its brief: the evidence
 // and the scope the lead or a person last gave it. One whose draft closed (merged or not) may have been given neither
-// itself, an automatic round's above all: then the draft's, from the writers before it, a withdrawn one's not counted.
-function keptOf(db:Rdb,t:Task):{context?:ContextEntry[],scope?:'partial'|'fix'}{
+// itself, an automatic round's above all: then the evidence of the writers before it, a withdrawn one's not counted. The scope
+// is the one last given on the draft.
+function keptOf(db:Rdb,t:Task):{context?:ContextEntry[],scope?:Grant}{
  const own=selectionOf(db,t).context,d=t.draft==null?null:draftById(db,t.draft);
- if(!d)return {context:own,scope:t.scope_given??undefined};
+ if(!d)return {context:own,scope:grantOf(db,[t])};
  const before=own?[]:draftEvidence(db,d.id,t.id).context.filter(e=>!outdatedAt(db,d,t.draft_rev??0,e));
- const scoped=db.find<Pick<Task,'id'|'role'|'scope_given'>>('task',{draft:d.id,parent:null,state:ne('cancelled'),scope_given:notNull},{order:[['id','desc']],cols:['id','role','scope_given']}).find(w=>w.id<=t.id&&kindOf(w.role)==='writes');
- return {context:own??(before.length?before:undefined),scope:scoped?.scope_given??undefined};
+ return {context:own??(before.length?before:undefined),scope:draftScope(db,d.id)};
 }
 // hub: auto-fill opened it from the backlog (autofill.ts).
 export type Origin='lead'|'operator'|'maintainer'|'rule'|'label-legacy'|'hub';
@@ -609,8 +644,11 @@ export function coordinator(store:Store,origin?:string){
     if(from)o={...o,ref:from.ref};
     const old=db.get<Task>('task',{repo:ci(o.repo),number:o.number,role:o.role,state:live,parent:null});
     // A writer at work on this revision is the one writer, also one that started on the newer base the draft moves to.
-    if(old&&from?.writer&&old.draft===from.draft&&old.draft_rev===from.rev)return {id:old.id,created:false};
-    if(old&&(old.credit_selection??null)===selection&&old.ref===o.ref&&(!from||from.writer||(old.draft===from.draft&&old.draft_rev===from.rev)))return {id:old.id,created:false};
+    // A scope given with it (item_give), also the one it has, is its own from then on, not one it carries (grantTo). One
+    // that is superseded below was not given it: the new one is.
+    const goesOn=(t:Task)=>{if(o.scope)emit('task.scope_given',String(t.id),{scope:o.scope},false);return {id:t.id,created:false}};
+    if(old&&from?.writer&&old.draft===from.draft&&old.draft_rev===from.rev)return goesOn(old);
+    if(old&&(old.credit_selection??null)===selection&&old.ref===o.ref&&(!from||from.writer||(old.draft===from.draft&&old.draft_rev===from.rev)))return goesOn(old);
     // Heads only move forward (item-events.ts, keep): an opening for a head the pull request has moved
     // past never supersedes the live work, and opens nothing.
     const head=o.kind==='pr'?currentHead(o.repo,o.number):null;
@@ -635,7 +673,9 @@ export function coordinator(store:Store,origin?:string){
     const replaced=old&&!from&&o.kind==='issue'&&kindOf(o.role)==='writes'?old:null;
     const left=replaced?keptOf(db,replaced):{};
     const keptContext=o.context===undefined?left.context:undefined,keptScope=o.scope===undefined?left.scope:undefined;
-    const context=o.context??keptContext,scope=o.scope??keptScope;
+    // A writer on a draft carries the scope last given to its writers, unless given another; its evidence is the round's (pipeline.ts).
+    const carriedScope=keptScope??(from?.writer&&o.scope===undefined?draftScope(db,from.draft):null);
+    const context=o.context??keptContext,scope=o.scope??carriedScope?.scope;
     if(old)stop(emit,old,'superseded','superseded');
     const title=clip(o.title,1024)||`${o.repo}#${o.number}`,body=o.body==null?null:clip(o.body,60*1024);
     const {id}=db.insert('task',{repo:o.repo,kind:o.kind,number:o.number,ref:o.ref,base:o.base??null,target:o.target??null,role:o.role,title,body,author_id:o.authorId??null,state:'open',
@@ -644,9 +684,9 @@ export function coordinator(store:Store,origin?:string){
     if(from?.refresh)db.update('draft',{id:from.draft},{refresh_task:id});
     emit('task.opened',String(id),{repo:o.repo,kind:o.kind,number:o.number,ref:o.ref,...o.base?{base:o.base}:{},role:o.role,title,origin:o.origin??'rule',...from?{draft:from.draft,revision:from.rev}:{}},true);
     // selected: the lead or a person chose this context, also when it is [] (draftEvidence). Said of every writer they give on a draft.
-    // from: the replaced writer whose selection or scope it keeps.
+    // from: the replaced writer whose selection or scope it keeps. scope_from: the writer the scope it carries was given to.
     const selected=!!keptContext||people(o.origin)&&o.context!==undefined;
-    if(context?.length||scope||selected||from?.writer&&people(o.origin))emit('task.context',String(id),{context:context??[],...scope?{scope}:{},selected,...keptContext||keptScope?{from:String(replaced!.id)}:{}},false);
+    if(context?.length||scope||selected||from?.writer&&people(o.origin))emit('task.context',String(id),{context:context??[],...scope?{scope}:{},selected,...keptContext||keptScope?{from:String(replaced!.id)}:{},...carriedScope?{scope_from:String(carriedScope.source)}:{}},false);
     if(old)emit('task.superseded',String(old.id),{by:String(id)},true);
     ensureRoom(emit,store,{id,repo:o.repo,number:o.number,parent:null});
     // Why it was given (item_give from the lead), kept until the webhook opened it.
@@ -705,6 +745,15 @@ export function coordinator(store:Store,origin?:string){
      throw new Refused('invalid',`${t.repo}#${t.number} already has a live ${t.role} task`);
     // The earlier result's verdict and changed are not the next one's (prs.ts); task.done sets them again.
     db.update('task',{id},{state:'open',failures:0,ended_at:null,verdict:null,changed:0});
+    // An issue's writer that was not given a scope itself has, as a new one would, the one last given that still stands: what
+    // it carried may have been withdrawn or changed since. Its revisions keep theirs.
+    if(t.parent===null&&t.kind==='issue'&&kindOf(t.role)==='writes'&&!grantTo(db,t)){
+     const now=t.draft==null?grantOf(db,[t]):draftScope(db,t.draft);
+     if((now?.scope??null)!==scopeOf(t)||(now?.source??null)!==carriedFrom(db,id)){
+      db.update('task',{id},{scope_given:now?.scope??null});
+      emit('task.context',String(id),{context:parseContext(t.context),...now?{scope:now.scope,scope_from:String(now.source)}:{},selected:false,reopened:true},false);
+     }
+    }
     // said: the SCOPE: line of a writer's last result. The next result's message replaces it, and one that made no draft
     // revision is kept nowhere else (scope-conflict.ts).
     const said=t.draft!=null&&t.parent===null&&kindOf(t.role)==='writes'?scopeSaid(t.output):null;

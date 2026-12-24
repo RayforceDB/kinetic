@@ -1771,8 +1771,13 @@ part of every handoff. Operators and the lead may create more rooms
   "Needs you", the lead's model failing, while the board is in another tab
   or another room is open. A click opens the room. An open board counts a
   question that is [the lead's first](#rooms), and tells of it, when the
-  lead's time is over, not before (one the lead passes on after that is told
-  of again, as the lead's); when its issue or pull request closes or
+  lead's time is over, not before. One the lead passes on after that shows in
+  the lead's words in "Needs you", and alerts only a person the board
+  showed no notification of the original: one already listed as the board
+  opened, or that came while its room was open or the bell off, does not
+  count. For that the browser remembers, with who was signed in, the last 500
+  questions it showed one of (where it cannot store them, only until the page
+  is loaded again). When a question's issue or pull request closes or
   reopens, or its hold is released, the board follows the hub within seconds.
   Some things an open board has only when it asks the hub again, every five
   minutes: a question it was opened before the time of, unless that is among
@@ -2119,7 +2124,7 @@ methods it uses, open to any client and filtered for the caller:
 | `plans.list {repo, number}` | An item's planned steps not given yet, or refused, with what each waits for, to those who may read its room |
 | `decisions.list {room?}` | What was recorded as decided in the rooms this viewer may read, newest first (at most 100) |
 | `room.ask {room, who, text, options?, task?}` | Ask a person (`who`: a login, `operators` or `maintainers`): a `question` on their "Needs you". `task`, for the lead only: the live task that waits on the answer |
-| `needs.list {}` | "Needs you": approvals the caller decides, questions put to them, mentions (`kind`, `request` (the message's seq), `room`, `task`, `repo`, `number`, `from`, `text`, `options`, `to`: `you`, `operators` or `maintainers`), and `viewer`, as in the snapshot, after GitHub's answer |
+| `needs.list {}` | "Needs you": approvals the caller decides, questions put to them, mentions (`kind`, `request` (the message's seq), `room`, `task`, `repo`, `number`, `from`, `text`, `options`, `to`: `you`, `operators` or `maintainers`, `passes`: on a question the lead passed on, the seq of the original), and `viewer`, as in the snapshot, after GitHub's answer |
 | `needs.dismiss {seq}` | Take an entry off the caller's list (their other boards hear `needs.dismissed`) |
 | `roles.list {}` | Every role: `name`, `project` (null: hub-wide), `prompt`, `version`, `updated_at`, `builtin`, `default_for`, `tasks {total, live}`; the `defaults` per kind, the hub's `projects`, and whether the caller may change roles (`can_edit`) |
 | `role.history {name, project?}` | The role's `role.defined` and `role.removed` events, newest first, with each version's prompt and who changed it |
@@ -2378,7 +2383,7 @@ anyone else. Long texts are cut to an excerpt of 1000 characters
 | `item.commented` | `OWNER/REPO#N` | the item, `action`, `by`, `comment {id, author, excerpt, truncated, length, url, kinetic}`; `kinetic` is true for the App's own comments |
 | `item.reviewed` | `OWNER/REPO#N` | the item, `action`, `by`, `review {id, author, state, excerpt, truncated, length, url}`; `state` is `approved`, `changes_requested`, `commented` or `dismissed` |
 | `item.checks` | `OWNER/REPO#N` | the item, `action: completed`, `check {name, conclusion, sha, url?, source}` (`source`: `check_suite` or `status`), `checks` (`success` or `failure` over every check finished at that head), `failing [names]` |
-| `result.merged` / `result.closed` | task id | `{task, repo, number, url, role, item, item_kind, by, base?, default_branch?}`: Kinetic's pull request `number` for the task, opened for `item`, was merged (into `base`; the repository's default branch is `default_branch`), or closed without merging. A merge is told once per task. `found: true` (`by` null, `github_merged_at?` what GitHub says, for people only): the hub found it merged when it recovered a closed draft's lost publication, at some time after the merge |
+| `result.merged` / `result.closed` | task id | `{task, repo, number, url, role, item, item_kind, by, base?, default_branch?}`: Kinetic's pull request `number` for the task, opened for `item`, was merged (into `base`; the repository's default branch is `default_branch`), or closed without merging. A merge is told once per task. `found: true` (`by` null, `github_merged_at?` what GitHub says, for people only): the hub found it so when it recovered a lost publication, at some time after it was merged or closed (#283, #284) |
 | `result.reviewed` | task id | the same, and `review {...}` as above |
 | `result.checks` | task id | the same, and `check`, `checks`, `failing` as above |
 
@@ -2397,7 +2402,9 @@ merge is then told as any other (`item.closed`, with the item as the later
 webhook set it, and `result.merged`), and its live tasks and draft end. A merge
 is told once: the same webhook sent again writes nothing. So does an `opened`
 sent again after a newer comment. A task's merged pull request stays merged: a
-`closed` without a merge that comes late does not make it closed unmerged. A late `opened` changes nothing here, but the
+`closed` without a merge that comes late does not make it closed unmerged. Nor is
+a merge or a closing told again that the recovery of a lost publication told
+first (`found: true`). A late `opened` changes nothing here, but the
 rules on the opening may still open their work (see [Rules](#rules)).
 
 A pull request's title, labels and draft move forward the same way: the hub
@@ -3495,7 +3502,12 @@ else, and the work they refer to travels with them.
   private `task.context` event records each change, with `selected`: whether
   the lead or a person chose that context (also `[]`), or it was attached by
   a rule or the hub, or left as it was by a `scope` given alone. `from` names
-  the replaced writer whose selection or scope a new one keeps.
+  the replaced writer whose selection or scope a new one keeps, `scope_from`
+  the writer a scope was given to, on a task that opens carrying it. Reopening
+  such a writer records what it has then where that changed, with `reopened`:
+  `scope` and `scope_from`, or neither. A scope `item_give` gives a live task,
+  also the same, is a private `task.scope_given`; a `task.context` with `by` only
+  repeats the scope the task has.
 - **Carrying a decision forward.** As lead, check which constraints still
   bind this project and put them and their rationale in the writer's
   instructions, e.g. “Must not change: keep the old field name because
@@ -3538,7 +3550,8 @@ else, and the work they refer to travels with them.
     scope itself (an automatic round's, for one), that is the one last given to
     a writer of that draft before it: the evidence by the rules above (a
     clearing or another brief ends it, reports the draft had moved past are left
-    out), the scope whatever brief came since. Writers withdrawn from the draft
+    out), the scope by when it was given, whatever brief came since (*Carrying
+    the scope forward*, below). Writers withdrawn from the draft
     do not count: their scope is passed over, and their evidence is not kept,
     nor is the evidence it had replaced.
   - Only a writer still running leaves anything to the next: after one that
@@ -3565,6 +3578,63 @@ else, and the work they refer to travels with them.
   or the agent's `SCOPE:` line wins. Refused on a read role or a pull
   request. Once the pull request is open, another scope does not change it: see
   [A scope that changed](#a-scope-that-changed).
+- **Carrying the scope forward.** The scope last given to a draft's writers goes
+  to each later writer of that draft that is not given one: an automatic round's
+  (reviews, conflicts, failed checks, people's reviews) and one the lead gives
+  without `scope`. It is in the writer's first assignment and every retry.
+  - Only another `scope` changes it, `fix` or `partial`, given with a new writer
+    or to one at work; later rounds then carry that one. When it was given
+    counts, not which writer opened last: `partial` given to a reopened writer
+    goes before the `fix` a later writer has, and the reverse. Leaving it out, or
+    giving only `instructions` or `context`, does not. It is not selected
+    evidence, and another draft has it only through a running writer replaced
+    (above).
+  - It is never read from a report's `SCOPE:` line or from paths. A report of
+    partial work makes its own revision partial and binds no later writer; with a
+    `partial` carried, a report of `SCOPE: fix` does not close the issue: give
+    `scope: "fix"` for that. With a `fix` carried, a revision of documentation or
+    tests only is a fix.
+  - A scope is *given* to a writer (`item_give` names it, also the one it has) or
+    *carried* by it. Only a given one counts, for as long as the writer it was
+    given to is not withdrawn. Writer A is given `partial`, B comes after it:
+
+    | Then | The next writer has |
+    | --- | --- |
+    | B is given nothing | `partial`, carried from A, as B has |
+    | B is given `fix` | `fix`, carried from B |
+    | B is given `fix`, then A, reopened, `partial` | `partial`: given last |
+    | B carries `partial`; A is withdrawn | What was given before A's, or none |
+    | B is given `partial` itself; A is withdrawn | `partial`, carried from B |
+    | B is given `fix` and withdrawn | `partial`, carried from A |
+    | B is given `fix` and withdrawn, then reopened | `fix`: B is not withdrawn any more |
+
+    A writer that ended is withdrawn by reopening it first. Revisions and pull
+    requests keep the scope they have.
+  - `task_reopen` gives nothing. A writer that only carried its scope, or had
+    none, is assigned what the next writer would have then, or none. One given its
+    scope itself has that again, also where another was given a different one
+    since: give it the `scope` it should have.
+  - A writer that is replaced (superseded, above) is not withdrawn. With A
+    replaced by B on a new draft:
+
+    | B is given | Then | The next writer on B's draft has |
+    | --- | --- | --- |
+    | nothing: it carries A's `partial` | B is withdrawn | `partial`, carried from A |
+    | nothing | A is withdrawn | What still stands on A's draft, or none |
+    | `fix` | B is withdrawn | None: B kept nothing of A's draft |
+  - With none left the next writer has no scope, and its code change is a fix
+    unless its report says partial: withdrawing a `partial` does not say the
+    work is complete, so give the next writer its `scope`.
+  - After an upgrade, a writer an older hub opened without the draft's scope is
+    passed over too, so the next writer has it again. What that hub left is not
+    changed: a revision keeps the scope it was stored with, and a writer still at
+    work has none. Before such a draft's first publication, give the writer at
+    work its `scope`, or a new writer for another revision. A pull request
+    already opened keeps its title and description, whatever is given later (see
+    [A scope that changed](#a-scope-that-changed)).
+    Where an older hub's replacement kept a scope, whom it was given to was not
+    recorded: it counts as given to that writer, also once the writer it
+    came from is withdrawn. Give the next writer its `scope` then.
 - **Delivery.** `task.assign` carries `context: [{kind, ref, title, text,
   url?, note?}]` and `scope` to nodes that say `context: true` in `ready`
   (1.5 and later); the node renders them in the prompt after the
@@ -3865,19 +3935,13 @@ last: what became of a newer revision says nothing of what an older one sent.
   In every other case, or while GitHub does not say who the App is, the new draft
   stays refused. Only a lone pull request with the line, its branch gone, is taken
   without asking who the App is.
-- *Found already merged* (#283): recorded merged, with one `result.merged` for its
-  task (`found: true`). It blocks the new draft until an operator waives it
-  (`draft_waive`, *Fixed elsewhere*). A merge a webhook told stays one, also when
-  GitHub's list still shows the pull request open or closed without a date. With
-  no webhook, the list has to say `closed` with a valid `merged_at` (31 February
-  is none).
-- *Found, but the list contradicts itself* (#283): *not known*, as below, and
-  nothing is recorded. That is an entry whose `html_url` is not that of its own
-  `number` in this repository, in any state and whatever a webhook told; and,
-  for a merge no webhook told, one that has neither a merge as above nor `open` or
-  `closed` with `merged_at: null` (a `merged_at` that is absent or another value
-  does not say it is not merged). Delete nothing: once GitHub lists it plainly,
-  the next `draft_publish` or start records it.
+- *Found already merged* (#283): recorded merged. It blocks the new draft until an
+  operator waives it (`draft_waive`, *Fixed elsewhere*). Closed unmerged, it is
+  recorded closed and blocks nothing. What tells the two is under *What became of
+  it*, below.
+- *Found, but what became of it is not known* (#283): as *not known*, below, and
+  nothing is recorded. Delete nothing: once GitHub lists it plainly, the next
+  `draft_publish` or start records it.
 - *None, and none can come*: no request was sent, GitHub refused each (a 4xx, as
   below), or the branch is gone and GitHub has no pull request of it nor of its
   commit. The new draft goes on at once. A commit not known is another case, with
@@ -3890,7 +3954,38 @@ last: what became of a newer revision says nothing of what an older one sent.
   and what to do (*Left to a person*, below). A pull request GitHub opens later is
   recorded by the next `draft_publish` or start.
 
-This is checked when `draft_publish` (or the hub) starts, and again by any try,
+*What became of it (#283, #284).* A lost pull request, of a closed draft or of an
+open one, whoever recovers it (a timer, a start, `draft_publish` of the same or a
+newer revision), is recorded with its outcome in the same write: `merged_at` or
+`closed_at` on its task and one `result.merged` or `result.closed` (`found:
+true`). If its draft is still open, that write also closes it, as the webhook
+would have (`draft.closed`, `why` `merged` or `pull request closed`): that draft
+only, and once, whether the webhook comes before, during or after the recovery,
+again, or never. An approved newer revision of it is not published: the next
+writer on the issue, if that is still open, starts a new draft. Nothing is waived
+by itself.
+
+- A merge the hub was told of, for that repository and number, holds, also when
+  GitHub's list, which may lag, says open or closed.
+- Else the list has to say it plainly: `closed` with a valid `merged_at` (31
+  February is none) is merged, and `closed` or `open` with `merged_at: null` is
+  that. A `merged_at` that is absent, empty or `false` does not say it is not
+  merged.
+- Where the list and what the hub was told disagree (one says open, the other
+  closed unmerged), the one GitHub's `updated_at` says is later holds. That
+  orders these two observations only, never a merge and a reopening of the issue.
+- Where what the hub was told disagrees with itself (two webhooks of one second,
+  or one and a comment, say open and closed), which came last says nothing. Only a
+  list of a later `updated_at` holds then, also for a merge.
+- Anything else is not known: a list that does not say it plainly, that is of the
+  same second as what it contradicts or has no `updated_at`, or whose `html_url`
+  is not that of its own `number` in this repository. Then nothing is recorded,
+  waived, opened or closed, and the draft waits.
+
+A pull request whose head or base is in another repository, such as a fork's
+branch of the same name, is not Kinetic's: it is refused, naming it.
+
+What an earlier draft had sent is checked when `draft_publish` (or the hub) starts, and again by any try,
 a start's too, right before the first write of a new draft's publication. The hub
 never deletes, moves or recreates a closed draft's branch.
 
@@ -3905,7 +4000,8 @@ the new draft waits for it to be gone, nor afterwards.
 
 The hub knows of a closure once GitHub told it. These do not check it, or a hold,
 again: `draft_credit`, `draft_breaking`, a correction pushed to a pull request,
-and closing what a consolidation replaces once its pull request is recorded.
+and closing what a consolidation replaces once its pull request is recorded
+(which what was decided after *No more rounds* does stop, before each write).
 
 When the writer is cancelled, abandoned or ends without a revision, the hub
 publishes the revision it stopped, if it is still ready and the hub publishes
@@ -3950,7 +4046,9 @@ the branch is deleted since:
 
 - *Found*: it is recorded as published at its own revision (`draft.published`),
   and the newer revision goes on it as a commit, with every check of a later
-  revision (one closed or merged meanwhile takes none, and no other opens). If
+  revision. One closed or merged meanwhile takes none, and no other opens: the
+  draft closes with it, and the newer revision is refused as `closed (merged)` or
+  `closed (pull request closed)` (*What became of it*, above). If
   it recorded `supersedes`, those pull requests are closed, once, but for the
   ones it does not cover (below). `supersedes` that only the newer revision
   names closes nothing: it is refused with the pull request named, and
@@ -4012,7 +4110,15 @@ earlier one's request.
   is the answer to its own `draft_publish`. No time that passes settles it.
 - *Two pull requests, of two revisions*: the refusal and one note to the lead name
   both. The hub picks none, closes none and writes nothing, until all but one are
-  closed unmerged (*Left to a person*, below).
+  closed unmerged (*Left to a person*, below). One the hub was told is merged is
+  not, whatever GitHub's list says, nor is one whose outcome is not known (#284):
+  the other is not taken, and no revision goes on it. This is read again right
+  before one is recorded, as a webhook may come meanwhile. One let go as closed
+  unmerged is kept as evidence (`draft.pull_seen`) before the other is taken. If
+  the hub is told later that it was merged, nothing more is written to the other,
+  however long ago that was published: no revision, `draft_credit` or
+  `draft_breaking` commit, and none of what it was to replace closes. It is asked
+  right before each write. The refusal names both, and the lead is told once.
 - *None, and none can come of any*: the latest revision opens its own, at once.
 
 A pull request, or a branch an earlier try left, is taken for a draft's only by
@@ -4054,9 +4160,13 @@ written to them:
 - one whose head at the start is not recorded, as an older hub started the
   publication. What this hub read when it tried that one again is no
   substitute: it may have moved before;
-- all of them, when the consolidation's own pull request is closed unmerged, or
-  is not known to be at the commit Kinetic proposed, or when its draft was closed
-  before that was recorded (#261).
+- all of them, when the consolidation's own pull request is closed unmerged, as
+  recorded (also when GitHub's list still says open) or as a webhook says while
+  these are read, or when webhooks of one second do not tell whether it is, or
+  when it is not known to be at the commit Kinetic proposed. Nor when another
+  revision's was merged beside it, or its draft was closed before that was
+  recorded (#261). Found merged, which closes the draft in that same write, it
+  replaces them.
 
 The consolidation is recorded all the same, so no second one opens, and the lead
 is told once which stay open and why. The hub does not close them later: close
@@ -4085,8 +4195,9 @@ A draft's `task.republish` has `tracked: true` too, and the
 `task.publish_skipped` of an earlier revision known to have no pull request
 `settled: true` (or `task.proposal_refused` with it, when the draft's task was
 another by then). `draft.pull_seen {repo, number, draft, revision, task, url,
-head, state}` keeps a pull request found while the draft is refused, once as it
-is: evidence, not a publication. `task.proposal_unread {attempt, revision, error}`
+head, state}` keeps a pull request found while the draft is refused, or let go
+beside the one taken, once as it is (`state` null: not known): evidence, not a
+publication. `task.proposal_unread {attempt, revision, error}`
 is the first look for an open draft's request that failed, and with `answered:
 true` the next that GitHub answered.
 No table changes. An older hub ignores these events, and does not write them.
@@ -4176,9 +4287,11 @@ reviewed credits: put that pull request's branch back, then `draft_publish`.
 
   A pull request that opened just before step 3 is closed by GitHub with its
   branch. What follows depends on the draft it is of:
-  - *A newer revision of the same, open draft waited*: the hub records it and
-    opens no other. Push `kept/task-ID` back to `kinetic/task-ID`, reopen the pull
-    request, then `draft_publish`.
+  - *A newer revision of the same, open draft waited*: push `kept/task-ID` back to
+    `kinetic/task-ID` and reopen the pull request, then `draft_publish`: the newer
+    revision goes on it. If the hub looks before that, it records the pull request
+    closed, and the draft closes with it (#284): give a writer, which begins a new
+    draft.
   - *A new draft waited for a closed one*: the hub records it on the closed draft,
     and the same `draft_publish` opens the new draft's own. Leave the old one
     closed and do not push its branch back: reopened, it would be a second open
@@ -4219,12 +4332,18 @@ reviewed credits: put that pull request's branch back, then `draft_publish`.
   records the one left at its own revision and the latest revision goes on it. The
   hub closes neither by itself. If one is merged, close the other: the merged one
   is recorded and takes no revision.
-- A pull request found closed or merged. It is recorded and takes no revision:
-  reopen it if it was closed. If it was merged, a person decides whether the issue
-  still needs work. Do not reopen a closed draft's once a new draft has its own.
-- The same of a draft that is published already: the hub does not look for a second
-  one then. Close the one that is not the draft's (`draft_status` names its own),
-  once nothing on it is wanted.
+- A pull request found closed or merged. It is recorded, its draft closes, and no
+  revision goes on it, also if it is reopened. If the issue still needs work, give
+  a writer: that begins a new draft. A merged one that fixes the issue blocks that
+  draft until the issue is closed and reopened and an operator waives it. Do not
+  reopen a closed draft's once a new draft has its own.
+- Two pull requests of a draft that is published already: the hub does not look for
+  a second one then. Close the one that is not the draft's (`draft_status` names its
+  own), once nothing on it is wanted. If that one was merged, close the draft's
+  own instead: that ends the draft. When the hub had found the merged one before
+  and let it go as closed unmerged, it refuses to publish more until then (#284).
+  If the issue still needs work, give a writer: that begins a new draft, which the
+  merged one blocks as above.
 - Someone else's pull request from `kinetic/task-ID` of an open draft, which the
   refusal names as not opened by Kinetic's App. Do not merge it or push on it for
   Kinetic. The hub's own request may still open one: then that one is taken and
@@ -4525,7 +4644,9 @@ pull request when the work is ready, and later only ready revisions of it.
   pull request fires no pull request rules, and `pr_status` wants no roles of
   it (they ran on the draft).
   The pull request merged or closed, or the issue closed, closes the draft
-  (`draft.closed`); a later writer starts a new one.
+  (`draft.closed`); a later writer starts a new one. So does a pull request found
+  merged or closed when its lost publication is recovered (#284): the
+  `draft_publish` that found it answers with `pull_state` (`merged` or `closed`).
 - **Credit on a draft.** A draft's patch is cumulative, so its pull request
   credits every writer of the revisions it publishes, not only the one that
   wrote the current revision: the "Proposed by" line and the
@@ -4601,9 +4722,13 @@ pull request when the work is ready, and later only ready revisions of it.
   publishes it (`draft.ready` says `autopublish: false`) nor merges its pull
   request (`automerge`): no more rounds is no word to publish it. A try or a
   merge under way stops before its next write, and a first publication's timer
-  or a start only looks for what an earlier try left. After *Publish it as it
-  is* all of that goes on, but no writer starts on what a review or the checks
-  ask for.
+  or a start only looks for what an earlier try left. A lost pull request it
+  finds merged or closed ends the draft and this question
+  (*What became of it*, [The pipeline](#the-pipeline)), with nothing written to GitHub: what a
+  consolidation was to replace stays open, and the lead is told. One still open
+  that was to replace others is not recorded before the stop ends, as with a
+  hold. After *Publish it as it is* all of that goes on, but no writer starts
+  on what a review or the checks ask for.
   An explicit call is somebody's own decision, so what it may do depends on
   whose it is. While the question is open, or the lead itself decided, the
   lead's `draft_publish`, `task_republish` and `item_merge` work as ever.
@@ -4631,7 +4756,7 @@ pull request when the work is ready, and later only ready revisions of it.
   `draft.granted`, `draft.undecided`, `draft.decided`, `draft.publishing`, `draft.settled` (what an earlier
   revision's first publication had sent is known: `{task, revision}`, the
   latest revision), `draft.pull_seen` (a pull request found while another
-  revision's is not known), `draft.published` and `draft.closed` (private, subject
+  revision's is not known, or let go beside it), `draft.published` and `draft.closed` (private, subject
   `OWNER/REPO#N`) go to the bus topic `items`, which lead tokens and operators
   may subscribe to. `draft.ready {repo, number, draft,
   revision, verdicts, pull_url?}` comes once per revision, the moment nothing
@@ -5533,19 +5658,33 @@ stops the merge instead (#310):
   while that writer works, when it is withdrawn, when its result changed
   nothing, when its review asks for changes and until its revision is published.
   A writer withdrawn after it was given the other scope clears nothing either,
-  though it wrote nothing: settle it with `draft_scope`. (What a replacement
-  writer inherits is another matter: see Instructions and context.)
+  though it wrote nothing: settle it with `draft_scope`. (What the next writer
+  has is another matter: see *Carrying the scope forward* under Instructions
+  and context.)
+- **A report does not undo a `partial` that is carried.** The writers after one
+  given `partial` carry it, and a partial said by either wins: with
+  `SCOPE: fix` in its report such a writer still makes a partial revision, so
+  on a pull request opened as a fix the mismatch stays. Give the next writer
+  `scope: "fix"` and publish its revision, or settle it with `draft_scope`. A
+  `partial` that was only reported is not carried, so a later report of `fix`
+  clears it once delivered; so does a report of `partial` by a writer that
+  carries `fix`, on a pull request opened as partial work.
 - **A writer reopened goes on with its scope.** `task_reopen` of a writer whose
   last word was the other scope (`partial` it was given, else what it was given
   or its report said last) stops the merge again from then, also after
   `draft_scope` settled it: the decision is stale, whether or not `item_give`
   says the scope again, until it is settled once more after that writer ended.
   Reopening gives nobody a scope. A writer reopened with the scope the pull
-  request has stops nothing and clears nothing: its report has to say `SCOPE:`,
-  or settle it with `draft_scope`. (Giving it the same scope once more changes
-  that only on a hub that records such a repeat, `task.scope_given`.) A scope
-  carried to a writer from another, which nobody said to it, counts the same
-  way: against a merge, never for one.
+  request has stops nothing and clears nothing: give it that scope once more
+  (`task.scope_given`), or its report has to say `SCOPE:`, or settle it with
+  `draft_scope`.
+- **A carried scope counts against a merge, never for one**, as nobody said it to
+  that writer (`scope_from` in its `task.context`), as it opens or is reopened. A
+  writer reopened with another carried scope than before, or none, goes on with
+  that; a `partial` its own report said still counts. `draft_scope` settles the
+  pull request and gives no writer a scope: where the other one was given, the
+  next writer carries it and the mismatch is back, unless it is given the `scope`
+  that was settled.
 - Everything is read from the hub's record, so a restart changes nothing and
   a mismatch from before this check is seen, as is a scope said before the pull
   request opened that a later, silent round did not repeat. When an older hub

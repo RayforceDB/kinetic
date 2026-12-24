@@ -418,7 +418,7 @@ export function fakeGitHub(){
   if(rest==='/pulls'&&method==='GET'){
    const head=url.searchParams.get('head')?.split(':')[1];
    return json([...pulls.filter(p=>p.repo===name&&p.head===head).map(p=>({number:p.number,html_url:p.html_url,state:'open',merged_at:null,body:p.body,user:{id:99,login:'kinetic[bot]',type:'Bot'},head:{ref:p.head,sha:refs.get(`${name} ${p.head}`)},base:{ref:p.base}})),
-    ...list.filter(i=>i.pr&&(i.pr.headRef??'feature')===head).map(i=>pullJson(repo,i))]);
+    ...list.filter(i=>i.pr&&(i.pr.headRef??'feature')===head).map(i=>({...pullJson(repo,i),merged_at:i.pr!.merged?i.pr!.updatedAt??'2026-12-02T00:00:00Z':null}))]);
   }
   if(rest==='/pulls'&&method==='POST'){
    const number=1000+pulls.length,html_url=`https://github.com/${name}/pull/${number}`;

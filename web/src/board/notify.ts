@@ -144,20 +144,38 @@ export const senderName = (f: From | undefined): string =>
 
 const clip = (t: string, n = 180) => { const s = t.replace(/\s+/g, " ").trim(); return s.length > n ? s.slice(0, n - 1) + "…" : s; };
 
-// What was told already, so a reconnect or a second change of the same thing tells nothing again.
+// What was told already, by person, so a reconnect or a second change of the same thing tells nothing again.
 const told = new Set<string>();
+const whom = () => currentState().viewer.login?.toLowerCase() ?? "";
+
+// The questions this browser showed a person a notification of, newest last: one the lead passes on after that (passes) tells
+// them nothing again. Kept over a reload, which may find only the passed one listed; in the page too, for when storing fails.
+const ASKED_KEY = "kinetic.notify.asked";
+const askedMax = 500;
+let askedHere: string[] = [];
+function askedOf(): string[] {
+  try { const v = JSON.parse(localStorage.getItem(ASKED_KEY) ?? "[]"); return Array.isArray(v) ? v : []; } catch { return []; }
+}
+function keepAsked(question: number) {
+  const key = `${whom()} ${question}`, and = (had: string[]) => [...had.filter((k) => k !== key), key].slice(-askedMax);
+  askedHere = and(askedHere);
+  try { localStorage.setItem(ASKED_KEY, JSON.stringify(and(askedOf()))); } catch { /* private mode, or full */ }
+}
+const wasAsked = (question: number) => { const key = `${whom()} ${question}`; return askedHere.includes(key) || askedOf().includes(key); };
 let primed = false;
 let prev: State | null = null;
 
-/** Tells the system, unless the person looks at it now. */
-function tell(tag: string, title: string, body: string, to: string) {
-  if (told.has(tag)) return;
-  told.add(tag);
+/** Tells the system, unless the person looks at it now. question: the message, when it is one the lead may pass on later. */
+function tell(tag: string, title: string, body: string, to: string, question?: number) {
+  const key = `${whom()} ${tag}`;
+  if (told.has(key)) return;
+  told.add(key);
   if (!notifyOn() || pushing) return;
   if (!document.hidden && location.pathname === to) return;
   try {
     const n = new Notification(title, { body, tag, icon: favicon ?? undefined });
     n.onclick = () => { window.focus(); go(to); n.close(); };
+    if (question !== undefined) keepAsked(question);
   } catch { /* some browsers only notify from a service worker: the title and the dot still say it */ }
 }
 
@@ -169,8 +187,8 @@ function check(s: State) {
     primed = true;
     // Notifications on here: the subscription is given to the hub again (it may have dropped a gone one).
     void preparePush().then(() => { if (notifyOn()) void subscribePush(); });
-    for (const w of s.waiting) told.add(`need-${w.request}`);
-    for (const r of s.rooms.values()) if (r.last) told.add(`room-${r.room}-${r.last}`);
+    for (const w of s.waiting) told.add(`${whom()} need-${w.request}`);
+    for (const r of s.rooms.values()) if (r.last) told.add(`${whom()} room-${r.room}-${r.last}`);
     prev = s;
     return;
   }
@@ -189,8 +207,10 @@ function check(s: State) {
   for (const w of s.waiting) {
     if (was.waiting.some((x) => x.request === w.request)) continue;
     asked.add(w.room);
+    // Passed on by the lead after they were told of the question it came from: its words are on the list, with no second alert (as push.ts).
+    if (w.passes !== undefined && wasAsked(w.passes)) continue;
     const what = w.kind === "approval" ? "asks you to approve" : w.kind === "question" ? "asks you" : "mentions you";
-    tell(`need-${w.request}`, `${senderName(w.from)} ${what}`, clip(w.text), roomPath(w.room));
+    tell(`need-${w.request}`, `${senderName(w.from)} ${what}`, clip(w.text), roomPath(w.room), w.kind === "question" && w.passes === undefined ? w.request : undefined);
   }
   for (const r of s.rooms.values()) {
     const before = was.rooms.get(r.room);

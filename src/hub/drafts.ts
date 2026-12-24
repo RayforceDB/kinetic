@@ -28,7 +28,7 @@ import {decisionHolds,scopeConflict,draftScope,type LiveText,type ScopeConflict,
 // draft.revised   subject OWNER/REPO#N, data {repo, number, draft, revision, task, base_ref}
 // draft.kept      subject the task id, data {repo, number, draft?, reason}: a result that is not a revision
 // draft.published subject OWNER/REPO#N, data {repo, number, draft, revision, url, kind: pull_request|commit, sha?, why?, by?}
-// draft.pull_seen subject OWNER/REPO#N, data {repo, number, draft, revision, task, url, head, state}: found while another revision's is not known (#272)
+// draft.pull_seen subject OWNER/REPO#N, data {repo, number, draft, revision, task, url, head, state}: found while another revision's is not known (#272), or let go as closed unmerged beside the one taken (#284)
 // draft.granted   subject OWNER/REPO#N, data {repo, number, draft, granted, by}
 // draft.asked     subject OWNER/REPO#N, data {repo, number, draft, question, room}
 // draft.undecided subject OWNER/REPO#N, data {repo, number, draft, revision, since, question, room, lead?}: what becomes of it after "No more rounds" was asked
@@ -222,12 +222,16 @@ export const unreadNotice=(n:number,branch:string,error:string)=>`The publicatio
 export const severalAbout='publish-several';
 export const severalNotice=(list:string)=>`GitHub has more than one pull request of this draft: ${list}. The hub closes none, records none as published and publishes nothing before a person decides. `+
  '@lead: have a maintainer compare them and close the one that is not wanted on GitHub (HUB.md, Left to a person). With one left that is not closed, draft_publish records that one and goes on.';
+// A published draft beside whose pull request an earlier revision's, let go as closed unmerged, was merged after all (publish.ts,
+// mergedBeside; #284): refused is what the publication said.
+export const mergedBesideAbout='publish-merged-beside';
+export const mergedBesideNotice=(refused:string)=>`${refused}. @lead: the hub closes neither and pushes nothing more; have a maintainer decide.`;
 // What a first publication was to replace and did not close (publish.ts, retire).
 export const leftOpenAbout='supersedes-left-open';
 export const leftOpenNotice=(url:string,failed:{number:number,error:string}[])=>`${url} is recorded as this draft's pull request, but not all it was to replace is closed: ${failed.map(f=>`#${f.number} (${f.error})`).join('; ')}. `+
  '@lead: the hub does not try again. Close each by hand only once its work is in a pull request that stays; until then leave it open.';
 // The lead told once per draft, revision and about (deniedAbout, forbiddenAbout, stuckAbout, unsettledAbout, unsettledClosedAbout, unlookedAbout,
-// unreadAbout, severalAbout, leftOpenAbout), in the issue's room.
+// unreadAbout, severalAbout, mergedBesideAbout, leftOpenAbout), in the issue's room.
 const toldOf=(db:Rdb,d:Draft,n:number,about:string)=>eventsOf(db,{subject:itemRoom(d.repo,d.number),type:'room.message',data:like(`%"about":"${about}"%`)})
  .some(m=>m.data?.about===about&&m.data.draft===d.id&&m.data.revision===n);
 export function tellOnce(db:Rdb,store:Store,emit:Emit,d:Draft,n:number,about:string,text:string){
@@ -894,6 +898,18 @@ export function drafts(store:Store,o:{rounds?:number,leadFirst?:()=>number,acces
   return t&&(selection!==null||!unasked(carriedFor(db,repo,number,role)).length)?{already:{task:String(t.id),verdict:t.verdict,revision:last.n}}:null;
  }
 
+ // Closes draft d, once: for good. Its pull request merged or closed, as a webhook told or the recovery of a lost publication found
+ // (publish.ts, savePull; #284), or its issue closed. Whether it was open until now.
+ function end(d:Draft,why:'merged'|'pull request closed'|'issue closed'){
+  return store.write(emit=>{
+   if(draftById(db,d.id)?.state==='closed')return false;
+   withdraw(d,`No answer is needed any more: ${why==='issue closed'?'the issue is closed':`the draft's pull request is ${why==='merged'?'merged':'closed'}`}.`);
+   db.update('draft',{id:d.id},{state:'closed',updated_at:store.now()});
+   emit('draft.closed',`${d.repo}#${d.number}`,{repo:d.repo,number:d.number,draft:d.id,why},false);
+   return true;
+  });
+ }
+
  // A person's answer to the question about rounds grants one more, when that person may decide (a
  // maintainer of the project or an operator, as for approvals); "No more rounds" asks what becomes of the draft. An issue closed, or the pull request
  // that published the draft closed or merged, closes the draft. The draft's pull request opened (its
@@ -951,16 +967,12 @@ export function drafts(store:Store,o:{rounds?:number,leadFirst?:()=>number,acces
    if(typeof repo!=='string'||!Number.isSafeInteger(number))return;
    const d=e.data.kind==='pr'?draftOfPull(db,repo,number):liveDraft(db,repo,number);
    if(!d)return;
-   withdraw(d,`No answer is needed any more: ${e.data.kind==='pr'?`the draft's pull request is ${e.data.merged?'merged':'closed'}`:'the issue is closed'}.`);
-   store.write(emit=>{
-    db.update('draft',{id:d.id},{state:'closed',updated_at:store.now()});
-    emit('draft.closed',`${d.repo}#${d.number}`,{repo:d.repo,number:d.number,draft:d.id,why:e.data.kind==='pr'?(e.data.merged?'merged':'pull request closed'):'issue closed'},false);
-   });
+   end(d,e.data.kind==='pr'?(e.data.merged?'merged':'pull request closed'):'issue closed');
   }
  });
 
  return {
-  status,gate,stopped,ask,grant,withdraw,markUndecided,askUndecided,askRefresh,refreshAgain,spent,rounds,
+  status,gate,stopped,ask,grant,withdraw,end,markUndecided,askUndecided,askRefresh,refreshAgain,spent,rounds,
   live:(repo:string,number:number)=>liveDraft(db,repo,number),
   scopeOn,
   ofPull:(repo:string,number:number)=>draftOfPull(db,repo,number),
