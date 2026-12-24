@@ -5,6 +5,7 @@ import {closesIssue} from './scope';
 import {neutralSquash,textProblems} from './scope-conflict';
 import {fixingPulls} from './fixed-elsewhere';
 import {fakeGitHub,give,startHub,type BusClient,type StartedHub} from './testing';
+import type {Later} from './prs';
 
 // A scope that changes after the draft's pull request was opened (#310, HUB.md, A scope that changed): the pull request goes
 // on saying Fixes #N, or Partial work on #N. Both directions, by item_give, item_plan, a live writer and a SCOPE: line, on
@@ -18,7 +19,9 @@ const events=(h:StartedHub,type:string)=>h.db.find<{subject:string,data:string}>
 const contexts=(w:World,task:unknown)=>events(w.h,'task.context').filter(e=>e.subject===String(task));
 const diff=(n:number)=>`diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-export const a=1;\n+export const a=${n};\n`;
 const approve='Sound.\nRAN: bun test\nVERDICT: approve';
-const settled=async(h:StartedHub)=>{for(let i=0;i<4;i++){await h.hub.publish.idle();await h.hub.pipeline.idle();await h.hub.pullRounds.idle();await h.hub.prs.idle();await Bun.sleep(5)}};
+// What runs now ended, and with settled what its timers started too.
+const idle=async(h:StartedHub)=>{await h.hub.publish.idle();await h.hub.pipeline.idle();await h.hub.pullRounds.idle();await h.hub.prs.idle()};
+const settled=async(h:StartedHub)=>{for(let i=0;i<4;i++){await idle(h);await Bun.sleep(5)}};
 async function finish(h:StartedHub,c:BusClient,output:string,patch=''){
  const a=await c.next('task.assign');
  await c.request('task.done',{task:a.task,attempt:a.attempt,output,patch});
@@ -39,6 +42,19 @@ async function world(scope:Say,o:{repo?:string,earlier?:boolean}={}){
  const sent:Record<string,any>[]=[];
  // before: run once, as a call that starts so reaches GitHub (the nth of them). skew: how far the App's clock is ahead.
  const net={before:null as null|{call:string,run:()=>unknown,nth?:number},down:null as string|null,skew:0};
+ // The hub's own status checks (prs.ts, soon): run as timers would, or kept back while parked, until alone lets them go.
+ // A timer not yet run when they are parked is parked with them.
+ const due=new Set<{run:()=>void,timer?:ReturnType<typeof setTimeout>}>(),parked:(()=>void)[]=[];
+ let parking=false;
+ const later:Later=(run,ms)=>{
+  const t:{run:()=>void,timer?:ReturnType<typeof setTimeout>}={run};
+  if(parking)parked.push(()=>{if(due.delete(t))run()});
+  else t.timer=setTimeout(()=>{if(due.delete(t))run()},ms);
+  due.add(t);
+  return {cancel(){due.delete(t);clearTimeout(t.timer)}};
+ };
+ const park=()=>{parking=true;for(const t of due)if(t.timer!==undefined){clearTimeout(t.timer);t.timer=undefined;parked.push(()=>{if(due.delete(t))t.run()})}};
+ const unpark=()=>{parking=false;for(const run of parked.splice(0))run()};
  const fetch=(async(input:string,init:RequestInit={})=>{
   const call=`${init.method??'GET'} ${new URL(input).pathname}`;
   if(net.down&&call.startsWith(net.down))throw Error('connection reset');
@@ -46,7 +62,7 @@ async function world(scope:Say,o:{repo?:string,earlier?:boolean}={}){
   if(/^PUT .*\/merge$/.test(call))sent.push(JSON.parse(String(init.body)));
   return gh.fetch(input,init);
  }) as typeof globalThis.fetch;
- const start=(db?:StartedHub['db'])=>startHub({githubApp:githubApp({appId:1,privateKey:gh.key,fetch,now:()=>Date.now()+net.skew}),operators:['boss'],catalog:true,rules:true,autopublish:false,prStatus:{delayMs:0},publish:{delays:[]},...db?{db}:{}});
+ const start=(db?:StartedHub['db'])=>startHub({githubApp:githubApp({appId:1,privateKey:gh.key,fetch,now:()=>Date.now()+net.skew}),operators:['boss'],catalog:true,rules:true,autopublish:false,prStatus:{delayMs:0,later},publish:{delays:[]},...db?{db}:{}});
  let h=await start();
  await h.hub.start();
  const lead=createToken(h.db,'morsel',Date.now(),'lead'),op=createToken(h.db,'ops',Date.now(),'operator');
@@ -99,6 +115,24 @@ async function world(scope:Say,o:{repo?:string,earlier?:boolean}={}){
    return id;
   },
   status:()=>h.hub.prs.check(repo,p.number),
+  // before armed for act alone: net.before is one-shot and takes the first call that matches, so a status check of the hub's
+  // own reading the same pull request could take it instead (#327). Checks due from now on wait until act has answered, those
+  // running end first (until a pass reaches GitHub no more); the hook must have been used, then the parked ones run.
+  async alone<T>(before:NonNullable<typeof net.before>,act:()=>Promise<T>){
+   park();
+   try{
+    for(let n=-1;n!==gh.calls.length;){n=gh.calls.length;await idle(h)}
+    net.before=before;
+    const out=await act();
+    expect(net.before).toBeNull();
+    return out;
+   }finally{
+    // Unused, it is not left for the released checks to take.
+    net.before=null;
+    unpark();
+    await idle(h);
+   }
+  },
   async blocker(){return (await h.tool(lead,'pr_status',{repo,number:p.number})).blockers.find((b:any)=>b.kind==='scope-mismatch')},
   async fresh(){await w.status();return w.blocker()},
   mismatch:async()=>(await h.tool(lead,'draft_status',{repo,number:6})).scope_mismatch,
@@ -538,18 +572,18 @@ for(const published of ['fix','partial'] as const){
   const id=String((await w.next()).task);
   await w.h.tool(w.op,'task_cancel',{id,reason:'Not needed.'});
   expect(await w.settle(published)).toMatchObject({scope:published});
-  w.net.before={call:`GET /repos/${w.repo}/commits/${w.item.pr!.head}/check-runs`,run:()=>w.h.tool(w.op,'task_reopen',{id})};
-  expect((await w.merge({force:true})).error).toMatch(/was not merged: its scope .*was reopened with it/);
-  expect(w.net.before).toBeNull();
+  // A status check of its own on the way as the hook is armed (#327): it is not the merge, and takes no hook of the merge's.
+  const check=w.status();
+  const out=await w.alone({call:`GET /repos/${w.repo}/commits/${w.item.pr!.head}/check-runs`,run:()=>w.h.tool(w.op,'task_reopen',{id})},()=>w.merge({force:true}));
+  await check;
+  expect(out.error).toMatch(/was not merged: its scope .*was reopened with it/);
   expect(w.sent).toEqual([]);
  });
  on('a decision does not hold while a push is on its way, and none is made then',async w=>{
   await w.correct(given);
   const pending=(sha:string|null)=>w.h.db.update('draft',{id:w.draft().id},{pending_sha:sha,pending_rev:sha&&2});
   // As draft_scope reads the pull request.
-  w.net.before={call:`GET /repos/${w.repo}/pulls/${w.pull}`,run:()=>pending('1'.repeat(40))};
-  expect((await w.settle(published)).error).toMatch(/is not settled yet: .*nothing recorded/);
-  expect(w.net.before).toBeNull();
+  expect((await w.alone({call:`GET /repos/${w.repo}/pulls/${w.pull}`,run:()=>pending('1'.repeat(40))},()=>w.settle(published))).error).toMatch(/is not settled yet: .*nothing recorded/);
   expect((await w.settle(published)).error).toContain('is not settled yet');
   expect(events(w.h,'draft.scope_settled')).toEqual([]);
   pending(null);
@@ -562,8 +596,7 @@ for(const published of ['fix','partial'] as const){
   expect(events(w.h,'action.automerge')).toEqual([]);
   pending(null);
   // And one that begins as the merge is on its way.
-  w.net.before={call:`GET /repos/${w.repo}/commits/${w.item.pr!.head}/check-runs`,run:()=>{pending('3'.repeat(40))}};
-  expect((await w.merge({force:true})).error).toMatch(/was not merged: its scope .*is stale/);
+  expect((await w.alone({call:`GET /repos/${w.repo}/commits/${w.item.pr!.head}/check-runs`,run:()=>{pending('3'.repeat(40))}},()=>w.merge({force:true}))).error).toMatch(/was not merged: its scope .*is stale/);
   expect(w.sent).toEqual([]);
  });
  on('silent corrections raise nothing and change nothing of a merge',async w=>{
@@ -660,9 +693,7 @@ for(const published of ['fix','partial'] as const){
  on('a scope given while the merge is on its way stops it',async w=>{
   // While the pull request is read, and as the last thing before the request.
   for(const call of [`GET /repos/${w.repo}/pulls/${w.pull}`,`GET /repos/${w.repo}/commits/${w.item.pr!.head}/check-runs`]){
-   w.net.before={call,run:()=>w.give(given)};
-   expect((await w.merge({force:true})).error).toMatch(/was not merged: its scope/);
-   expect(w.net.before).toBeNull();
+   expect((await w.alone({call,run:()=>w.give(given)},()=>w.merge({force:true}))).error).toMatch(/was not merged: its scope/);
    const live=w.h.db.find<{id:number}>('task',{role:'fix',state:'assigned'});
    for(const t of live)await w.h.tool(w.op,'task_cancel',{id:String(t.id),reason:'Not needed.'});
    // Settled again, so the next one is stopped by the scope given then.
@@ -675,17 +706,15 @@ for(const published of ['fix','partial'] as const){
   await w.give();
   const {task}=await w.next();
   await settled(w.h);
-  const n=w.gh.calls.length;
-  let reads=0;
+  let n=0,reads=0;
   // Past what the hub keeps an installation token for: every request fetches its own, the merge request's after the last read.
   w.net.skew=58*60_000;
   // Partial work has its commits read between the two reads of the pull request.
-  w.net.before={call:`GET /repos/${w.repo}/pulls/${w.pull}`,nth:published==='partial'?3:2,run:()=>{w.net.before={call:'POST /app/installations/9/access_tokens',run(){
+  const out=await w.alone({call:`GET /repos/${w.repo}/pulls/${w.pull}`,nth:published==='partial'?3:2,run:()=>{w.net.before={call:'POST /app/installations/9/access_tokens',run(){
    reads=w.gh.calls.slice(n).filter(c=>c===`GET /repos/${w.repo}/pulls/${w.pull}`).length;
    w.h.hub.coord.setContext(Number(task),undefined,given);
-  }}}};
-  expect((await w.merge({force:true})).error).toMatch(/was not merged: its scope/);
-  expect(w.net.before).toBeNull();
+  }}}},()=>{n=w.gh.calls.length;return w.merge({force:true})});
+  expect(out.error).toMatch(/was not merged: its scope/);
   expect(reads).toBe(2);
   expect(w.sent).toEqual([]);
  });
@@ -693,8 +722,7 @@ for(const published of ['fix','partial'] as const){
   await w.correct(given);
   w.edit(given);
   expect(await w.settle(given)).toMatchObject({scope:given});
-  w.net.before={call:`GET /repos/${w.repo}/commits/${w.item.pr!.head}/check-runs`,run:()=>{w.edit(published)}};
-  expect((await w.merge()).error).toContain(published==='fix'?'its description closes #6':'its description does not close #6');
+  expect((await w.alone({call:`GET /repos/${w.repo}/commits/${w.item.pr!.head}/check-runs`,run:()=>{w.edit(published)}},()=>w.merge())).error).toContain(published==='fix'?'its description closes #6':'its description does not close #6');
   expect(w.sent).toEqual([]);
  });
  on('the lead is told once',async w=>{
