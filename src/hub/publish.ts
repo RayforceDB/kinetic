@@ -15,7 +15,7 @@ import {linkedIssues} from './prs';
 import {isWriter} from './rules';
 import {isPaused} from './registry';
 import type {Emit,Store} from './store';
-import {baseAbout,baseRefusal,breakingCorrections,deniedAbout,deniedAt,deniedNotice,deniedPrefix,forbiddenAbout,forbiddenNotice,maxTries,rejectedPrefix,retriedPrefix,stuckAbout,stuckNotice,taskFailure,tellOnce as tellLead,leftOpenAbout,leftOpenNotice,mergedBesideAbout,mergedBesideNotice,severalAbout,severalNotice,unreadAbout,unreadNotice,unlookedAbout,unlookedNotice,unsettledAbout,unsettledNotice,unsettledClosedAbout,unsettledClosedNotice,tellSpent,usedUp,type Failure,refusedPublication,consolidationOf,covers,migrationFixes,coverageFormat,creditedFor,creditSourcesOf,draftById,eventsOf,latestRevision,liveDraft,oursLabel,pinned,revisionAt,sourceList,overtaken,outputOf,scopeAt,unsafeFix,writersOn,type Consolidation,type CreditSources,type Draft,type Drafts,type Revision} from './drafts';
+import {baseAbout,baseRefusal,breakingCorrections,deniedAbout,deniedAt,deniedNotice,deniedPrefix,forbiddenAbout,forbiddenNotice,maxTries,rejectedPrefix,retriedPrefix,stuckAbout,stuckNotice,taskFailure,tellOnce as tellLead,leftOpenAbout,leftOpenNotice,mergedBesideAbout,mergedBesideNotice,severalAbout,severalNotice,unreadAbout,unreadNotice,unlookedAbout,unlookedNotice,unsettledAbout,unsettledNotice,unsettledClosedAbout,unsettledClosedNotice,tellSpent,usedUp,type Failure,refusedPublication,consolidationOf,covers,migrationFixes,coverageFormat,creditedFor,creditSourcesOf,draftById,eventsOf,latestRevision,liveDraft,oursLabel,pinned,revisionAt,sourceList,overtaken,outputOf,scopeAt,unsafeFix,writersOn,type Consolidation,type CreditSources,type Draft,type Drafts,type DraftStatus,type Revision} from './drafts';
 import {mergePatch,type Merged} from './merge3';
 import {Ancestry,draftBases,onTarget,parentIs,startsOn,type Get} from './ancestry';
 
@@ -1128,7 +1128,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
 
  // For Rayforce dev every append replaces the squash footer. Validate the actual
  // history plus the outgoing message against the original scope and all writers.
- function squashAppend(d:Draft,n:number,t:Task,pr:Record<string,any>,commits:Record<string,any>[],extra:{login:string,account:number}[],subject?:string,migration?:string,head=d.pushed_sha){
+ function squashAppend(d:Draft,n:number,t:Task,pr:Record<string,any>,commits:Record<string,any>[],extra:{login:string,account:number}[],subject?:string,migration?:string,head=d.pushed_sha,review?:string){
   if(pr.base?.ref!=='dev'||pr.head.sha!==head||typeof pr.title!=='string'||typeof pr.body!=='string')throw new PatchError('Rayforce dev: cannot verify the PR base, head, title or body');
   const scope=scopeStored(coord.task(d.pull_task!)!),notes=migrationNotes(d,n);
   let expected=plus(coord.draftContributors(d.id,0,n),extra);
@@ -1147,7 +1147,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    return prior;
   });
   if(migration&&!notes.includes(migration))notes.push(migration);
-  const message=commitMessage(t,subject??pr.title,expected,notes,references(t,scope).body);
+  const message=commitMessage(t,subject??pr.title,expected,notes,references(t,scope).body,review);
   previewSquash(t,scope,pr.title,pr.body,[...history,message],notes,expected);
   return message;
  }
@@ -2596,6 +2596,13 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   if(!st||!current.length)return [];
   return [`Reviewed inside Kinetic at draft revision ${st.revision}: ${current.map(v=>`${v.role} ${v.verdict??'no verdict'}${v.by?` (${profile(v.by)}'s agent)`:''}`).join(', ')}.`];
  }
+ // What a later revision's commit says of its reviews (#312), as the description names only those of the revision that opened
+ // the pull request: the verdicts in the status that let this revision out, not those known when the commit is written. Plain
+ // text, no mention or link; a result without a verdict is no review. undefined when there is none.
+ const reviewLine=(st:DraftStatus)=>{
+  const said=st.verdicts.filter(v=>v.current&&v.verdict!==null);
+  return said.length?`Reviewed inside Kinetic at draft revision ${st.revision}: ${said.map(v=>`${v.role} ${v.verdict} (${v.by?`${v.by}'s agent, `:''}task ${v.task})`).join(', ')}.`:undefined;
+ };
  // A later revision of a published draft: one commit on its pull request's branch whose tree is the draft's
  // base with the revision's whole patch (so a change dropped since an earlier revision is dropped there too),
  // on top of the head Kinetic last wrote. The branch moves only forward and only from that head: work pushed
@@ -2603,8 +2610,8 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  // retry after a lost answer finds it on the branch instead of writing a second one, even when a newer revision
  // is published first: the earlier one is recorded at its own revision (once) and the newer one goes on top of it,
  // or is refused when someone pushed on top of it meanwhile. The commit credits the writers of the revisions it
- // adds (after published_rev, up to n), not those of revisions published before.
- async function pushRevision(d:Draft,n:number,inst:number,lead=false):Promise<{sha:string,url:string}>{
+ // adds (after published_rev, up to n), not those of revisions published before. review: its reviews (reviewLine), said in it.
+ async function pushRevision(d:Draft,n:number,inst:number,lead=false,review?:string):Promise<{sha:string,url:string}>{
   const rev=revisionAt(db,d.id,n)!,t=reviewedAs(coord.task(rev.task)!,rev),repo=d.repo,branch=branchName(d.pull_task!),number=Number(/\/pull\/(\d+)$/.exec(d.pull_url??'')?.[1]);
   if(!Number.isSafeInteger(number))throw new Refused('invalid','The draft has no pull request');
   const got=await call(inst,'GET',`/repos/${repo}/pulls/${number}`,undefined,[200,404]);
@@ -2692,15 +2699,16 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   });
   const {tree}=await commitAt(inst,repo,d.base_ref);
   const people=coord.draftContributors(d.id,d.published_rev??0,n);
-  let message:string|undefined;
+  // The scope is the pull request's: a commit on one that leaves the issue open does not close it either.
+  const subject=`${references(t,scopeStored(coord.task(d.pull_task!)!)).subject} (revision ${n})`;
+  let message=commitMessage(t,subject,people,undefined,undefined,review);
   if(rayforceDev(repo,d.base)||rayforceDev(repo,pr.base?.ref)){
    const original=coord.task(d.pull_task!)!;
    if(!people.length)throw new PatchError('Rayforce dev: missing revision writer credit');
    const extra=await inheritedOf(original,inst);
-   message=squashAppend(d,n,t,pr,await pullCommits(inst,repo,number,pr),extra,undefined,undefined,now);
+   message=squashAppend(d,n,t,pr,await pullCommits(inst,repo,number,pr),extra,undefined,undefined,now,review);
   }
-  // The scope is the pull request's: a commit on one that leaves the issue open does not close it either.
-  const {sha:made}=await commit(t,inst,people,reader(inst,repo),now,tree,`${references(t,scopeStored(coord.task(d.pull_task!)!)).subject} (revision ${n})`,
+  const {sha:made}=await commit(t,inst,people,reader(inst,repo),now,tree,subject,
    // The draft moved to a newer commit of its base since the branch was last written: the commit merges it, as git merge would.
    revisionAt(db,d.id,d.published_rev??0)?.base_ref===d.base_ref?undefined:d.base_ref,message,ready);
   // Building the commit takes a while (blobs, trees, the commit itself): the branch, its pull request and the draft are
@@ -2933,6 +2941,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   if(!app)throw new Refused('invalid','This hub does not act as a GitHub App');
   const inst=installation(d.repo);
   if(inst===null)throw new Refused('invalid','The project is not registered');
+  const reviewed=reviewLine(st);
   const done=await serial(`${d.repo.toLowerCase()}#${number}`,async()=>{
    const now=draftById(db,d.id);
    if(now?.state==='closed')throw closedRefusal(now);
@@ -2943,7 +2952,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    // stopped from here on tries it, or records it, as any interrupted publication (drafts.ts, deniedAt and triedOut).
    const again=!!refusedPublication(db,now,last);
    if(again)store.write(emit=>emit('draft.publish_retry',`${now.repo}#${now.number}`,at,false));
-   try{return await pushRevision(now,last.n,inst,o.lead===true)}
+   try{return await pushRevision(now,last.n,inst,o.lead===true,reviewed)}
    catch(e){
     // Stopped before its next write by the draft closed or held (#261), a writer or a newer revision (#259): no failure.
     if(e instanceof HeldRefused)throw e;
