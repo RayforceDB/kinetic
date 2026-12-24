@@ -5,6 +5,22 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+- **A late or renewed yes from GitHub counts and alerts as one in time
+  (#319).** A maintainer whose board opened before GitHub answered, after a
+  failed lookup, or with a no that later turned to yes had every earlier
+  message of the private room counted as unread, in the hub's own counts too,
+  and old mentions alerted as new, also by Web Push. Now a first look also
+  keeps where it was, and such a room counts from there; what was there before
+  the board opened is on "Needs you" without an alert (a question put aside for
+  later that came back before too, and also when the connection ends before the
+  rooms come or GitHub cannot be asked again then), and a question whose lead
+  time ends, or that comes back, after that alerts once. So does an answer or
+  approval reply to the maintainers or the login that came after the board
+  opened, in public rooms too. A no now takes the private rooms and their
+  counts from the open board at its next refresh or reconnect, as from a fresh
+  snapshot; a contributor keeps the rooms they may read, and a failed lookup
+  takes nothing. Accounts that looked before keep their counts. See HUB.md,
+  *When GitHub is slow to say who you are*.
 - **Pull requests an earlier version left open are repaired at start (#285).** When
   1.11.25 or older recovered a lost pull request that was merged or closed by
   then, it linked it to its task as open, for good: an operator could not waive

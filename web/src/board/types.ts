@@ -81,7 +81,10 @@ export type RoomItem = { repo: string; number: number; kind: string; title: stri
 /** last: the seq of its newest message; seen: how far this viewer read it; unread: messages since that address the viewer (at most 99);
  * new: others wrote something since; settled: its work is over (no live task, nothing unanswered). */
 export type RoomInfo = { room: string; public: boolean; task: number | null; item?: RoomItem | null; settled?: boolean; messages: number; last?: number | null; last_ts: number | null; recent: Message[];
-  seen?: number; unread?: number; new?: boolean };
+  seen?: number; unread?: number; new?: boolean;
+  /** With any unread, as the hub last listed them: which (their seqs), but those taken off "Needs you" and those that were
+   * the lead's first. An older hub does not say. */
+  unread_seqs?: number[] };
 /** What became of a message meant for a running agent: in its inbox (delivered), shown to it (read). */
 export type Delivery = { seq: number; task: number; attempt: number; state: "delivered" | "read" };
 /** Who a message would reach (room.route). settled: the room's work is over (a message wakes it). */
@@ -105,6 +108,10 @@ export type Waiting = {
   passes?: number;
   /** A question the viewer put aside then, back because nobody answered it since. */
   back?: number;
+  /** Since when it is back (ms, the hub's clock). An older hub does not say. */
+  back_since?: number;
+  /** A question that was the lead's first until then (ms, the hub's clock): it came to the viewer then. An older hub does not say. */
+  lead_until?: number;
 };
 /** unconfirmed: the projects GitHub has not answered about now (an older hub does not say). */
 export type Viewer = { kind: "anonymous" | "person" | "lead" | "agent"; login?: string; operator: boolean; maintains: string[]; unconfirmed?: string[] };
@@ -120,6 +127,8 @@ export type Snapshot = {
     projects: { repo: string; paused?: boolean }[];
     rooms: RoomInfo[];
     waiting: Waiting[];
+    /** The hub's clock when it made the snapshot (ms). An older hub does not say. */
+    now?: number;
   };
 };
 export type HubEvent = { seq: number; ts: number; type: string; subject: string; data: any };

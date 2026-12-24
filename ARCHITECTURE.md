@@ -794,8 +794,36 @@ People are peers in the rooms: they post, answer and approve in place.
   between the answers counts; the lists bring the private rooms and what was said
   in them meanwhile, which no event does. The cursor stays where it is. Each
   later answer of `needs.list` sets the viewer too: a project still unconfirmed
-  stays as the board had it for the same person, one GitHub refused goes. That
-  is for counting and showing only; the hub filters by its own answer. A board
+  stays as the board had it for the same person, one GitHub refused goes, and
+  with it each private item or task room the board showed that the hub's
+  `rooms.list` no longer has: not while either answer has its project
+  unconfirmed (`rooms.list` asks GitHub again when its answer expired, and
+  says so in its own `viewer`), one of no known project only while nothing is,
+  and never a room that does not depend on GitHub (`#lead/LOGIN`). That
+  is for counting and showing only; the hub filters by its own answer. A first
+  look keeps the log's head at its snapshot beside its cursors (a `room_read`
+  row with no room): a room the person could not read then has no cursor of
+  its own, or one older than that (`room.seen` of an older seq), and counts
+  from there, in the snapshot, `rooms.list`, `room.seen`, `room.read`'s
+  `seen` and Web Push. The board's notifications take its first paint as
+  what was there already: the change that brings a late yes (`granted`) does
+  not alert an entry of "Needs you" that came before that paint, whoever it
+  addresses, unless its lead time ended after it (`lead_until` in
+  `needs.list`, the snapshot's `now`) or it came back after being put aside
+  after it (`back_since`; from an older hub, which does not say, any that is
+  back). An entry on that list that alerts tells its room too, once. A room
+  otherwise alerts for its newest unread message that came after that paint and
+  the board has not told or looked at yet (`unread_seqs`, from the hub: a
+  room's last three messages may not have it): a person's answer or approval
+  reply counts as unread and is never on "Needs you". What the person took off
+  that list is not in `unread_seqs`, nor is what was the lead's first. A yes
+  whose rooms the connection ended before, or whose next answer was again
+  unconfirmed, is still owed, by project: the next `rooms.list` or snapshot that
+  has GitHub's word on it (not in its `viewer.unconfirmed`) brings it. So does
+  the first snapshot after a connection without a session, for the same person.
+  When `rooms.list` has another word of GitHub than the `needs.list` before it,
+  the board takes neither list and asks for both again. A room that left and
+  comes back is compared with how the board last had it. A board
   that reconnects with another session, or none, starts from a snapshot. A room
   of which the hub has newer messages than the board is taken whole; one the
   board has newer messages of, or that was read there since, stays, and is asked

@@ -21,6 +21,11 @@ export type State = {
   counts: Counts;
   /** Bumped by each snapshot: the views ask for their cards again. */
   generation: number;
+  /** The snapshot the board shows: its seq and the hub's clock then (this computer's, from an older hub). */
+  painted: { seq: number; at: number };
+  /** Bumped by the change that brings what a project the viewer was not known to maintain opens to them: GitHub's
+   * late yes. What was there before the first paint comes with it, not as news (notify.ts). */
+  granted: number;
   projects: string[];
   /** Projects an operator paused (lowercase): Kinetic takes in no work there until it is on again. */
   paused: Set<string>;
@@ -49,6 +54,8 @@ const empty = (): State => ({
   work: new Map(),
   counts: { todo: 0, doing: 0, waiting: 0, done: 0, working: [], by_repo: {} },
   generation: 0,
+  painted: { seq: 0, at: 0 },
+  granted: 0,
   projects: [],
   paused: new Set(),
   rooms: new Map(),
@@ -392,6 +399,19 @@ let retries = 0;
 const gone = new Set<number>(); // entries taken off since the list was asked for: an answer on its way may still hold them
 let roomsAsked = 0; // rooms.list calls and snapshots, in the order asked
 let roomsTaken = 0; // the newest of them the board shows
+// The projects of a late yes the board knows of and has not shown the rooms of yet (the connection ended between needs.list
+// and rooms.list, or the hub's next answer was again not GitHub's word): the change that shows them still brings it
+// (granted), by ask() or by a snapshot (load), for the same person. A project is settled once an answer has GitHub's word on it.
+let owed: { login: string; repos: Set<string> } | null = null;
+let lastLogin: string | null = null; // the last person the board was for: a connection without a session may come between two of theirs
+const owes = (login?: string) => !!owed && owed.login === login && owed.repos.size > 0;
+/** Takes from owed the projects these answers of the hub know GitHub's word on (not unconfirmed in any of them). */
+function settle(...viewers: (Viewer | undefined)[]) {
+  if (!owed) return;
+  const unsure = new Set(viewers.flatMap((v) => v?.unconfirmed ?? []).map((r) => r.toLowerCase()));
+  for (const r of owed.repos) if (!unsure.has(r)) owed.repos.delete(r);
+  if (!owed.repos.size) owed = null;
+}
 
 /** Asks the hub soon what waits on the viewer. Without rooms, their unread counts (a heavy answer) only if the list changed. */
 function reconcile(rooms = true) {
@@ -421,6 +441,14 @@ function confirmed(v: Viewer): Viewer {
   return kept.length ? { ...v, maintains: [...v.maintains, ...kept] } : v;
 }
 
+/** Whether a room is one the viewer reads only as GitHub allows it, and GitHub has not answered about its project (unsure;
+ * one of no project known: about any): the hub leaves it out then, which is no refusal. Null: not such a room. */
+function unanswered([room, r]: [string, RoomInfo], ...viewers: Viewer[]): boolean | null {
+  if (r.public || !(itemOfRoom(room) || r.task !== null)) return null;
+  const unsure = viewers.flatMap((v) => v.unconfirmed ?? []).map((x) => x.toLowerCase()), repo = repoOfRoom(r)?.toLowerCase();
+  return repo ? unsure.includes(repo) : unsure.length > 0;
+}
+
 const liveRooms = 40; // as many of the newest live rooms as a snapshot has (the hub's board.ts, roomList)
 
 async function ask() {
@@ -437,13 +465,23 @@ async function ask() {
     const maintained = state.viewer.maintains;
     // At once, before the rooms: a message that comes before they do is counted by it.
     if (viewer) set({ viewer: confirmed(viewer) });
-    const gained = state.viewer.maintains.some((r) => !maintained.includes(r));
+    const login = state.viewer.login, more = state.viewer.maintains.filter((r) => !maintained.includes(r));
+    if (more.length && login) {
+      if (owed?.login !== login) owed = { login, repos: new Set() };
+      for (const r of more) owed.repos.add(r.toLowerCase());
+    }
+    const gained = owes(login);
+    const lost = maintained.some((r) => !state.viewer.maintains.includes(r));
     const moved = needs.length !== had.size || needs.some((n) => !had.has(n.request));
-    if (!full && !moved && !gained) return;
-    const nth = ++roomsAsked;
-    const { rooms } = await call<{ rooms: RoomInfo[] }>("rooms.list");
+    if (!full && !moved && !gained && !lost) return;
+    const nth = ++roomsAsked, shown = new Set(state.rooms.keys());
+    // The hub asks GitHub again here when its answer has expired meanwhile: what it cannot say then, it says (viewer).
+    const { rooms, viewer: again } = await call<{ rooms: RoomInfo[]; viewer?: Viewer }>("rooms.list");
     // A snapshot came meanwhile: it is newer.
     if (generation !== state.generation) return;
+    // GitHub's word changed between the two answers: what waits on the viewer is from before it. Both are asked for again.
+    const { maintains } = state.viewer;
+    if (viewer && again && (again.maintains.some((r) => !maintains.includes(r)) || maintains.some((r) => !again.maintains.includes(r) && !again.unconfirmed?.includes(r)))) return reconcile();
     const listed = new Set(needs.map((n) => n.request));
     // What came or went while the hub was answering stays so.
     const waiting = [...needs.filter((n) => !gone.has(n.request)), ...state.waiting.filter((w) => !had.has(w.request) && !listed.has(w.request))];
@@ -461,8 +499,18 @@ async function ask() {
       else if (newer(r, mine, nth)) next.set(r.room, r);
       else passing = true;
     }
+    // A private item's or task's room the board showed when it asked and the hub no longer lists is one GitHub said no
+    // about: it goes, with its count, as from a fresh snapshot. Not while GitHub has not answered about its project, by
+    // either answer (one of no project known: about any), for then the hub leaves out what it cannot say yet; nor by an
+    // older hub's word, which does not tell that. Other rooms (the viewer's own with the lead) do not depend on GitHub.
+    if (viewer && again) {
+      const listed = new Set(rooms.map((r) => r.room));
+      for (const e of next) if (shown.has(e[0]) && !listed.has(e[0]) && unanswered(e, state.viewer, again) === false) next.delete(e[0]);
+    }
     roomsTaken = Math.max(roomsTaken, nth);
-    set({ waiting, rooms: next });
+    // A room kept as the board has it is not shown as of the yes: that is still owed, to the answer asked for next.
+    if (gained && !passing) settle(viewer, again);
+    set({ waiting, rooms: next, ...(gained ? { granted: state.granted + 1 } : {}) });
     if (!passing) retries = 0;
     else if (retries++ < 3) reconcile();
     else retries = 0;
@@ -653,6 +701,8 @@ export function useAllRooms(): boolean {
         const mine = next.get(x.room);
         // Something this board was not sent: its count and its entry of "Needs you" come in one change, told once.
         if (state.viewer.kind === "person" && (mine ? (x.last ?? 0) > (mine.last ?? 0) : x.unread && !x.settled)) { reconcile(); continue; }
+        // So do those of what it was sent and did not know to be for the viewer: a yes this answer knows of first.
+        if (state.viewer.kind === "person" && mine && newer(x, mine, nth) && (x.unread ?? 0) > (mine.unread ?? 0)) { reconcile(); continue; }
         // What was read or came here meanwhile stays (reconcile).
         next.set(x.room, !mine || newer(x, mine, nth) ? x : (x.last ?? 0) === (mine.last ?? 0) ? { ...x, seen: mine.seen, unread: mine.unread, new: mine.new } : mine);
       }
@@ -665,25 +715,37 @@ export function useAllRooms(): boolean {
   return got === generation;
 }
 
-function load(s: Snapshot) {
+function load(s: Snapshot, asked: number) {
   const b = s.board;
   const rooms = asSeen(b.rooms, b.viewer);
+  const viewer = confirmed(b.viewer);
+  // A later snapshot of the same person that knows them for a maintainer of more: what that opens comes with it.
+  // One after a connection without a session brings back all they had, too.
+  const here = state.ready && state.viewer.login === viewer.login, same = !!viewer.login && lastLogin === viewer.login;
+  const gained = same && (!here || viewer.maintains.some((r) => !state.viewer.maintains.includes(r)) || owes(viewer.login));
+  // What it has GitHub's word on it shows; what it has not is still owed, to the next answer that has.
+  if (same) settle(b.viewer); else if (viewer.login) owed = null;
+  if (viewer.login) lastLogin = viewer.login;
+  // Nor does a lookup that failed for this snapshot take a room the board showed them (ask).
+  const kept = here && viewer.kind === "person" ? [...state.rooms].filter((e) => !b.rooms.some((r) => r.room === e[0]) && unanswered(e, b.viewer)) : [];
   set({
     ready: true,
     lead: !!s.lead?.online,
     leadWho: { ...(s.lead?.name ? { name: s.lead.name } : {}), ...(s.lead?.github ? { github: s.lead.github } : {}) },
     leadActivity: s.lead?.activity ?? null,
     leadStatus: s.lead?.status ?? null,
-    viewer: confirmed(b.viewer),
+    viewer,
     agents: b.agents,
     today: b.today,
     // The cards are the views' to ask for again (useCards): a new snapshot may follow a gap in the events.
     work: new Map(),
     counts: b.counts,
     generation: state.generation + 1,
+    painted: { seq: s.seq, at: b.now ?? asked },
+    granted: state.granted + (gained ? 1 : 0),
     projects: b.projects.map((p) => p.repo),
     paused: new Set(b.projects.filter((p) => p.paused).map((p) => p.repo.toLowerCase())),
-    rooms: new Map(rooms.map((r) => [r.room, r])),
+    rooms: new Map([...rooms.map((r): [string, RoomInfo] => [r.room, r]), ...kept]),
     waiting: b.waiting,
   });
   roomsTaken = ++roomsAsked;
@@ -748,8 +810,8 @@ async function open() {
       const me = sess.user?.login ?? null;
       const resume = state.ready && seq > 0 && loadedFor === me;
       if (!resume) {
-        const snap = await call<Snapshot>("snapshot");
-        load(snap);
+        const asked = Date.now() + skew, snap = await call<Snapshot>("snapshot");
+        load(snap, asked);
         seq = snap.seq;
         loadedFor = me;
       }
@@ -758,8 +820,8 @@ async function open() {
       const r = await call<{ seq: number; more: boolean }>("subscribe", { topics, since: seq });
       if (r.more) {
         // Too much was missed to replay: start from a fresh snapshot.
-        const snap = await call<Snapshot>("snapshot");
-        load(snap);
+        const asked = Date.now() + skew, snap = await call<Snapshot>("snapshot");
+        load(snap, asked);
         seq = snap.seq;
         await call("subscribe", { topics, since: seq });
       }

@@ -1718,8 +1718,13 @@ part of every handoff. Operators and the lead may create more rooms
   lead is connected.
 - Read marks: the board keeps how far each signed-in person read each room
   (`room.seen` on the bus, the `room_read` table); a first look counts
-  everything as read. All their open boards follow, and what came after the
-  last message read stays unread on each. Signed out, the browser keeps it.
+  everything as read, also in the rooms the person may read only later
+  (GitHub answered late, could not be asked, or said yes after a no): those
+  count from where the first look was (a `room_read` row with no room), as on
+  a board that knew in time, also when a board says it read less there. An
+  account whose first look came before that counts such a room from its start,
+  as before. All their open boards follow, and what came after the last message
+  read stays unread on each. Signed out, the browser keeps it.
 - **Unread is what is meant for you.** A room's unread count, and the board's,
   counts only messages since that address the viewer: a mention of their
   login, `@operators` for an operator, `@maintainers` for a maintainer of the
@@ -1822,11 +1827,27 @@ part of every handoff. Operators and the lead may create more rooms
   than 2.5 seconds for GitHub to say which projects you maintain: it opens with
   what everybody signed in sees. Once GitHub answers, the private rooms, the
   unread counts and "Needs you" follow within seconds, with what came
-  meanwhile, and no reload. When GitHub cannot be asked, the board asks again
-  with its next refresh (every five minutes) or when it reconnects, and until
-  then goes on showing you as a maintainer where it did; only GitHub's answer
-  ends that. What you may see and do is the hub's to say each time, whatever
-  the board shows.
+  meanwhile, and no reload. What was there before the board opened comes as
+  on a board that knew in time: read, and on "Needs you" without a
+  notification, in the browser and by Web Push, also a question put aside for
+  later that came back before; a question whose lead time ends, or that comes
+  back, after the board opened alerts once. So does a person's answer or
+  approval reply that names you and came after the board opened, though it is
+  not on "Needs you"; a room with several new messages alerts once, or once for
+  each that is on "Needs you". That holds when the connection ends before the
+  rooms come, or GitHub cannot be asked again just then. When GitHub cannot be
+  asked, the board asks again with its next refresh (every five minutes) or
+  when it reconnects, and until then goes on showing you as a maintainer where
+  it did, with the private rooms and their counts; only GitHub's answer ends
+  that. Until then what waits on the maintainers may be missing from "Needs
+  you" and from a public room's count; it comes back with GitHub's yes, without
+  another alert. A no takes the issues', pull requests' and tasks' private rooms you may
+  no longer read, with their counts, from the open board at its next refresh or
+  reconnect, as from a fresh snapshot (a room you may still read as a
+  contributor stays). When the yes comes back, what came meanwhile counts and
+  alerts once; what came before does not alert again, also where you dismissed
+  it from "Needs you". What you may see and do is the hub's to say each time,
+  whatever the board shows.
 - **Web Push.** Where the browser has a push service (desktop browsers, and
   the board added to an iPhone's or iPad's Home Screen, iOS 16.4 and later:
   the board has a manifest, icons and a service worker), the bell subscribes
@@ -2140,10 +2161,10 @@ methods it uses, open to any client and filtered for the caller:
 
 | Method | Returns |
 | --- | --- |
-| `snapshot {}` | As before, plus `board`: the viewer (and the projects they maintain), agents online, today's totals, `counts` (tasks to do, doing, waiting, done in the last week, and who works now: the hub's and `by_repo`), projects, the live rooms (the 40 newest, and any with something for the viewer) with their last messages, and what waits on the viewer. `viewer.unconfirmed`, only when there are any: the projects GitHub has not answered about now (slower than 2.5 s, or it could not be asked), so that they are not in `maintains` is no refusal; `needs.list` waits for the answer. No task cards: a view asks for its own |
+| `snapshot {}` | As before, plus `board`: the viewer (and the projects they maintain), agents online, today's totals, `counts` (tasks to do, doing, waiting, done in the last week, and who works now: the hub's and `by_repo`), projects, the live rooms (the 40 newest, and any with something for the viewer) with their last messages, and what waits on the viewer. `viewer.unconfirmed`, only when there are any: the projects GitHub has not answered about now (slower than 2.5 s, or it could not be asked), so that they are not in `maintains` is no refusal; `needs.list` waits for the answer. `board.now`: the hub's clock then. No task cards: a view asks for its own |
 | `work.list {live?, recent?, repo?, number?, ids?, limit?}` | Task cards for a view: the live ones, those ended in the last seven days, a project's, an item's, or by id; newest first, at most 1000 |
 | `work.counts {}` | The snapshot's `counts` again, as tasks move |
-| `rooms.list {}` | Every room the viewer may read, settled ones too (the 200 newest of those), with unread counts |
+| `rooms.list {}` | Every room the viewer may read, settled ones too (the 200 newest of those), with unread counts (where there are any, `unread_seqs` too: which messages, the newest 99, but those the viewer took off "Needs you" and those that were the lead's first), and `viewer`, as in `needs.list` (GitHub may be asked again for this answer) |
 | `push.key {}`, `push.subscribe {endpoint, keys}`, `push.unsubscribe {endpoint}` | Signed-in people: the hub's VAPID key, and this browser's push subscription given to the hub or taken back (Web Push) |
 | `lead.status {state, reason?, retry_at?, since?}` | Lead tokens: whether the lead's model answers now (its kit reads the body's journal); told to boards as `lead.status` |
 | `task.get {task}` | One task: card, attempts, public history, subtasks, what the caller may do (`access`), and for those who may see it the thread, journal, checkpoints, `instructions` and `brief {why, origin, context, scope}` (null for others); for operators `actions`, what the lead, operators and maintainers did to its item and pull request |
@@ -2153,7 +2174,7 @@ methods it uses, open to any client and filtered for the caller:
 | `plans.list {repo, number}` | An item's planned steps not given yet, or refused, with what each waits for, to those who may read its room |
 | `decisions.list {room?}` | What was recorded as decided in the rooms this viewer may read, newest first (at most 100) |
 | `room.ask {room, who, text, options?, task?}` | Ask a person (`who`: a login, `operators` or `maintainers`): a `question` on their "Needs you". `task`, for the lead only: the live task that waits on the answer |
-| `needs.list {}` | "Needs you": approvals the caller decides, questions put to them, mentions (`kind`, `request` (the message's seq), `room`, `task`, `repo`, `number`, `from`, `text`, `options`, `to`: `you`, `operators` or `maintainers`, `passes`: on a question the lead passed on, the seq of the original), and `viewer`, as in the snapshot, after GitHub's answer |
+| `needs.list {}` | "Needs you": approvals the caller decides, questions put to them, mentions (`kind`, `request` (the message's seq), `room`, `task`, `repo`, `number`, `from`, `text`, `options`, `to`: `you`, `operators` or `maintainers`, `passes`: on a question the lead passed on, the seq of the original, `lead_until`: on one that was the lead's first, when that ended, `back` and `back_since`: on a question put aside for later that is back, when it was put aside and since when it is back), and `viewer`, as in the snapshot, after GitHub's answer |
 | `needs.dismiss {seq}` | Take an entry off the caller's list (their other boards hear `needs.dismissed`) |
 | `roles.list {}` | Every role: `name`, `project` (null: hub-wide), `prompt`, `version`, `updated_at`, `builtin`, `default_for`, `tasks {total, live}`; the `defaults` per kind, the hub's `projects`, and whether the caller may change roles (`can_edit`) |
 | `role.history {name, project?}` | The role's `role.defined` and `role.removed` events, newest first, with each version's prompt and who changed it |

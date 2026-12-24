@@ -516,6 +516,29 @@ test('while GitHub cannot say who maintains the project it is asked again, and t
  }finally{await w.stop()}
 });
 
+for(const first of ['in time','late'] as const)
+test(`a question that reached people before a first visit is not pushed after it, GitHub answering ${first}; one that comes after it is`,async()=>{
+ const w=await late();
+ try{
+  const q=await w.ask();
+  await w.at(leadMs);
+  // The first look: with GitHub's answer, the room is there and read; without it (2.5 s), it is not there.
+  const held=first==='late'?w.gh.hold(permission('mia')):null;
+  const b=await w.board('mia');
+  const {rooms}=(await b.request('snapshot')).board as {rooms:{room:string}[]};
+  await b.close();
+  expect(rooms.some(r=>r.room===room)).toBe(first==='in time');
+  held?.release();
+  await w.subscribe('mia');
+  await Bun.sleep(30);await w.check();
+  expect(w.sent).toEqual([]);
+  expect(await w.needs('mia')).toEqual([q]);
+  const next=await w.ask();
+  await w.at(leadMs);
+  expect(w.sent).toEqual([`mia ${next}`]);
+ }finally{await w.stop()}
+});
+
 test('a hub upgraded with questions under way: none an older hub pushed is repeated, one it kept back while the item was closed is pushed as it reopens',async()=>{
  const dir=mkdtempSync(join(tmpdir(),'push-'));
  // The tables of the hub before push_told.
