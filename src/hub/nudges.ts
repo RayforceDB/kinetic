@@ -29,6 +29,9 @@ import type {Store} from './store';
 //   (task_scope_correct to part, where it is a legacy one), or leave it. An answer by an operator or a maintainer of
 //   the project does it, as theirs; the hub says in the room when it may not.
 //
+// - A draft refused more rounds before the hub asked what becomes of it is asked about one at a time (`undecided`,
+//   drafts.ts askUndecided): at most one question per project per pass.
+//
 // Every question says, in plain words (plain.ts), what happened, what is needed and what each answer does.
 // Each question is a private `hub.nudged {repo, number, about, key, question, pull?}`.
 
@@ -47,6 +50,8 @@ export function nudges(store:Store,o:{
  holdMs?:number,waitMs?:number,everyMs?:number,
  // How long a pull request ready to merge waits, while agents are free, before the hub asks about it.
  mergeWaitMs?:number,
+ // Asks what becomes of the next drafts refused more rounds and not asked about yet (drafts.ts).
+ undecided?:()=>void,
  log?:(line:Record<string,unknown>)=>void,
 }){
  const {db}=store;
@@ -213,9 +218,10 @@ export function nudges(store:Store,o:{
    catch(err){log({level:'warn',job:'nudges',repo:n.repo,number:n.number,error:String((err as Error)?.message??err).slice(0,200)})}
   });
  });
- const timer=setInterval(()=>{try{holds()}catch(err){log({level:'error',job:'nudges',error:String((err as Error)?.message??err).slice(0,200)})}},o.everyMs??15*60_000);
+ const undecided=()=>o.undecided?.();
+ const timer=setInterval(()=>{for(const pass of [holds,undecided])try{pass()}catch(err){log({level:'error',job:'nudges',error:String((err as Error)?.message??err).slice(0,200)})}},o.everyMs??15*60_000);
  (timer as {unref?:()=>void}).unref?.();
- return {backlog,holds,stop(){clearInterval(timer);off()}};
+ return {backlog,holds,undecided,stop(){clearInterval(timer);off()}};
 }
 export type Nudges=ReturnType<typeof nudges>;
 // Questions that wait on nobody's work: a question about a hold leaves its item's work going.

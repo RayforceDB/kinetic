@@ -4,7 +4,7 @@ import {draftBrief,Refused,type Coordinator,type Opening,type Task} from './coor
 import type {GitHubApp} from './github-app';
 import {kindOf} from './catalog';
 import type {Emit,Store} from './store';
-import {latestRevision,liveDraft,draftOfPull,draftById,roundsUsed,type Draft,type Revision} from './drafts';
+import {latestRevision,liveDraft,draftOfPull,draftById,roundsUsed,writerStopped,type Draft,type Revision} from './drafts';
 import {ruleOff,rulesOffHubWide} from './settings';
 import {catalogRule} from './rule-catalog';
 import {ci,ne,oneOf} from './rdb';
@@ -202,9 +202,11 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
     if(any||db.exists('rule_task',{repo:i.repo.toLowerCase(),number:i.number,role:r.role})){skipped.push({role:r.role,reason:'exists',...any?{task:String(any.id)}:{}});continue}
    }
    // An issue with a draft: once per revision, the one it is at now (drafts.ts). A writer would
-   // continue the draft: never past its rounds, unless it only brings the draft up to its base.
+   // continue the draft: never past its rounds, unless it only brings the draft up to its base; nor while what becomes of it
+   // after "No more rounds" is open or stands (disposition.ts).
    const d=i.kind==='issue'?liveDraft(db,i.repo,i.number):null,rev=d?latestRevision(db,d.id):null;
    if(d&&rev){
+    if(isWriter(r.role)&&writerStopped(db,d,i.opening.refresh?.only===true)){skipped.push({role:r.role,reason:'disposition'});continue}
     if(isWriter(r.role)&&!i.opening.refresh?.only&&roundsSpent(d)){skipped.push({role:r.role,reason:'rounds'});continue}
     // Bringing it up to its base is once per attempt, which the pipeline counts (pipeline.ts), not once per revision.
     const refresh=isWriter(r.role)?i.opening.refresh:undefined;

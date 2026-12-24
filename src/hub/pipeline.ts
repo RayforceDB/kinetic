@@ -5,7 +5,7 @@ import {LEAD_WIRE,limits} from '../shared/bus';
 import {contextLimits,contextNames,type ContextEntry} from '../shared/context';
 import {resolveContext} from './context';
 import {nonBlocking} from './nudges';
-import {baseAbout,baseRefusal,baseRefused,deniedAt,deniedPrefix,draftById,draftOfPull,forbiddenAbout,forbiddenNotice,latestRevision,liveDraft,maxTries,oursLabel,stuckAbout,stuckNotice,tellOnce,triedOut,type Draft,type Drafts,type Refresh} from './drafts';
+import {baseAbout,baseRefusal,baseRefused,deniedAt,deniedPrefix,draftById,draftOfPull,forbiddenAbout,forbiddenNotice,handsOff,latestRevision,liveDraft,maxTries,oursLabel,stuckAbout,stuckNotice,tellOnce,triedOut,writerStopped,writersOn,type Draft,type Drafts,type Refresh} from './drafts';
 import {ItemsError,type ProjectItems} from './project-items';
 import type {PrStatusApi} from './prs';
 import {isPaused} from './registry';
@@ -65,11 +65,12 @@ type Publisher={publishDraft:(repo:string,number:number,why:string,by:Record<str
 
 // Whether the hub publishes a ready draft itself (the hub's own switch aside): the project's autopublish on, the
 // project active, every role its rules require approved the current revision, and it is not the first publication of
-// a consolidation (drafts.ts, pinned). draft.ready says it (autopublish), so the lead knows the event needs nothing
+// a consolidation (drafts.ts, pinned), nor a draft refused more rounds that is not to be published as it is (drafts.ts,
+// handsOff). draft.ready says it (autopublish), so the lead knows the event needs nothing
 // from it; otherwise the lead decides.
-export function willAutopublish(db:Rdb,repo:string,s:{ready:boolean,state?:string,consolidation?:unknown,required_roles:string[],verdicts:{role:string,verdict:string|null,current:boolean}[]}){
+export function willAutopublish(db:Rdb,repo:string,s:{ready:boolean,state?:string,consolidation?:unknown,disposition?:{choice?:string},required_roles:string[],verdicts:{role:string,verdict:string|null,current:boolean}[]}){
  if(!s.ready||!s.required_roles.length||isPaused(db,repo)||!settingsOf(db,repo).autopublish)return false;
- if(s.consolidation&&s.state==='open')return false;
+ if(s.consolidation&&s.state==='open'||s.disposition&&s.disposition.choice!=='publish')return false;
  return s.required_roles.every(r=>s.verdicts.some(v=>v.current&&v.verdict==='approve'&&v.role===r));
 }
 
@@ -175,7 +176,9 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
   // reviews was given. One that started on a newer base was to bring it up to date (tried: the latest).
   const writers=db.find<{id:number,role:string,ref:string,state:string}>('task',{draft:d.id,draft_rev:rev.n,parent:null},{order:'id',cols:['id','role','ref','state']}).filter(t=>isWriter(t.role));
   const tried=writers.filter(t=>t.ref!==d.base_ref).at(-1);
-  const changes=writers.length?null:await changesAt(d),conflict=conflictAt(d);
+  // Refused more rounds: what the reviews ask for is no round's until a newer revision (disposition.ts); one that only
+  // brings the draft up to its base goes on once it is published as it is.
+  const changes=writers.length||writerStopped(db,d,false)?null:await changesAt(d),conflict=conflictAt(d);
   if(!changes&&!conflict)return;
   let refresh:({base_sha:string}&Merged)|null=null;
   const still=()=>{
@@ -187,8 +190,10 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
    // Review completions and conflict retries can both advance outside auto-fill.
    const pull=pullOf(now);
    if(workHeld(db,kg,d.repo,d.number,...pull?[pull]:[]))return false;
+   if(writerStopped(db,now,!changes))return false;
    // Only bringing it up to its base is no writer round: an open question about rounds does not hold it.
-   return changes?now.question===null&&!asked(d.repo,d.number):!asked(d.repo,d.number,now.question??0);
+   // One answered with "No more rounds" for an earlier revision holds nothing either: the round asks what becomes of this one.
+   return changes?!asked(d.repo,d.number):!asked(d.repo,d.number,now.question??0);
   };
   if(!still())return;
   // The revision merged into its base branch as that is now: where the round starts, so its revision is
@@ -468,8 +473,8 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
   await o.checksSettled?.(repo,number);
   // Read afresh as a status check, so a refusal is recorded: green again is then a change, and pr.status starts this again.
   const s=await o.prs.observed(repo,number);
-  // What people may change while GitHub is read (#174): the setting, the project's pause, a hold.
-  const allowed=()=>on()&&!held(s.repo,number);
+  // What people may change while GitHub is read (#174): the setting, the project's pause, a hold, what becomes of its draft (#321).
+  const allowed=()=>{const d=draftOfPull(db,s.repo,number);return on()&&!held(s.repo,number)&&!(d&&handsOff(db,d))};
   // Only Kinetic's own pull requests (opened by its App from a kinetic/task-N branch), ready, not held (nor since that read).
   if(!s.kinetic||!s.ready_to_merge||s.state!=='open'||s.held||!allowed()||!s.author?.endsWith('[bot]')||!s.head.sha||!s.base.ref)return;
   const subject=`${s.repo}#${number}`,head=s.head.sha;
@@ -506,6 +511,12 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
   }
  }
 
+ // What becomes of draft d keeps the hub from publishing and merging it no more (drafts.ts, handsOff): what waited goes on.
+ const goOn=(d:Draft)=>void serial(`publish:${k(d.repo,d.number)}`,async()=>{
+  await autopublish(d.repo,d.number);
+  const pull=pullOf(draftById(db,d.id)!);
+  if(pull)void serial(`merge:${k(d.repo,pull)}`,()=>automerge(d.repo,pull));
+ });
  store.listen(e=>{
   const data=e.data??{};
   if(e.type==='draft.ready'&&typeof data.repo==='string')void serial(`publish:${k(data.repo,data.number)}`,()=>autopublish(data.repo,data.number));
@@ -526,9 +537,13 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
    const q=m&&m.about==='refresh'&&m.passes==null?{draft:m.draft as number|null}:null;
    if(q?.draft)void serial(`draft:${q.draft}`,()=>advance(q.draft!));
   }
-  else if(e.type==='draft.granted'||e.type==='draft.conflict'){
+  else if(e.type==='draft.granted'||e.type==='draft.conflict'||e.type==='draft.decided'){
    const id=Number(data.draft);
-   if(Number.isSafeInteger(id))void serial(`draft:${id}`,()=>advance(id));
+   if(Number.isSafeInteger(id))void serial(`draft:${id}`,async()=>{
+    await advance(id);
+    const d=e.type==='draft.decided'&&data.choice==='publish'||data.answer===true?draftById(db,id):null;
+    if(d&&d.state!=='closed'&&!writersOn(db,id).length)goOn(d);
+   });
   }
   else if(e.type==='task.done'||e.type==='task.cancelled'||e.type==='task.abandoned'){
    const t=coord.task(Number(e.subject));

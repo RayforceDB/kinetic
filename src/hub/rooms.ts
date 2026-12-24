@@ -5,6 +5,7 @@ import type {Access} from './access';
 import {tokenSender,type TokenScope} from './tokens';
 import {itemOf,leadRoomOf,reservedRoom,roomFor,roomOfTask,taskOf,taskRoom,type TaskRef} from './room-names';
 import {addressesPerson,repliedTo,settling} from './settle';
+import {dispositionSaid,labelOf} from './disposition';
 import {deriveChoices,findChoice,isChoices,toChoices,type Choice} from '../shared/choices';
 export {followUpsRoom,itemOf,itemRoom,leadRoom,leadRoomOf,projectRoom,roomFor,roomOfTask,roomsOfTask,taskOf,taskRoom} from './room-names';
 
@@ -43,7 +44,7 @@ export type Reader={kind:'anonymous'}|Speaker;
 // question offers to pick from; derived: the hub read them from the text (an agent on an older node
 // wrote them out in prose). choice: the option an answer picks, by its label.
 export type Message={seq:number,ts:number,room:string,from:Record<string,unknown>,kind:MessageKind,text:string,mentions:string[],reply_to?:number,decision?:'approve'|'deny',for?:typeof LEAD_WIRE,task?:number,
- options?:Choice[],derived?:true,choice?:string,lead_until?:number,passes?:number,about?:'rounds'|'refresh',undecided?:true};
+ options?:Choice[],derived?:true,choice?:string,lead_until?:number,passes?:number,about?:'rounds'|'refresh'|'disposition',undecided?:true};
 // undecided: a reply to a question of the hub's about a draft, or to one the lead put to a person, by somebody who
 // does not decide it: it is said in the room, and decides nothing.
 // about: what a question of the hub's about a draft asks (drafts.ts). lead_until: a question an agent or the hub puts to @operators or @maintainers is the lead's first, until then
@@ -308,7 +309,7 @@ export const toMessage=(e:HubEvent):Message=>{
  return {seq:e.seq,ts:e.ts,room:e.subject,from:e.data.from,kind:e.data.kind??'message',text:e.data.text,mentions:e.data.mentions??[],
  ...e.data.reply_to!==undefined?{reply_to:e.data.reply_to}:{},...e.data.decision?{decision:e.data.decision}:{},...isLeadKind(e.data.for)?{for:LEAD_WIRE}:{},
  ...typeof e.data.task==='number'?{task:e.data.task}:{},...own?{options:own,...e.data.derived===true?{derived:true as const}:{}}:derived?{options:derived,derived:true as const}:{},
- ...typeof e.data.choice==='string'?{choice:e.data.choice}:{},...typeof e.data.lead_until==='number'?{lead_until:e.data.lead_until}:{},...typeof e.data.passes==='number'?{passes:e.data.passes}:{},...e.data.about==='rounds'||e.data.about==='refresh'?{about:e.data.about}:{},...e.data.undecided===true?{undecided:true as const}:{}};
+ ...typeof e.data.choice==='string'?{choice:e.data.choice}:{},...typeof e.data.lead_until==='number'?{lead_until:e.data.lead_until}:{},...typeof e.data.passes==='number'?{passes:e.data.passes}:{},...e.data.about==='rounds'||e.data.about==='refresh'||e.data.about==='disposition'?{about:e.data.about}:{},...e.data.undecided===true?{undecided:true as const}:{}};
 };
 // What a question of the hub's to people carries while a lead listens (waitMs, else 0): the lead's first.
 export const leadFirst=(waitMs:number,now:number)=>waitMs>0?{for:LEAD_WIRE,lead_until:now+waitMs}:{};
@@ -479,6 +480,8 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
    // on. Not once it passed the question on. About a draft's rounds it answers only what is its to decide (drafts.ts).
    if(kind==='message'&&replied.lead_until!==undefined&&!roomMessages(db,name,{after:replied.seq,match:{passes:replied.seq}}).length)kind='answer';
    else if(kind==='answer'&&replied.about==='rounds'&&replied.lead_until===undefined&&sender(who).scope==='lead'){kind='message';if(opts.choice!==undefined)opts={...opts,choice:undefined}}
+   // What becomes of a draft after "No more rounds" is the lead's to decide whenever it does (disposition.ts).
+   else if(kind==='message'&&replied.about==='disposition'&&dispositionSaid(undefined,text))kind='answer';
   }
   if((kind==='answer'||kind==='approval.reply')&&!replied)throw new RoomError('invalid',`An ${kind} needs reply_to`);
   // A choice is one of the question's options (its own, or those read from its text); the answer's
@@ -529,6 +532,13 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
    const repo=itemOf(name)?.repo,named=who.kind==='person'&&!replied.about&&replied.mentions.some(x=>x.toLowerCase()===who.login.toLowerCase());
    if(who.kind!=='person'||access&&!named&&!(repo?access.maintains(who,repo):access.operator(who)))Object.assign(data,{undecided:true});
   }
+  // A draft's decision is one of three (disposition.ts): a word that picks none leaves it open, whoever says it, and the
+  // lead says why.
+  if(replied?.kind==='question'&&replied.about==='disposition'&&(kind==='answer'||kind==='message')){
+   const said=dispositionSaid(choice,text);
+   if(!said)Object.assign(data,{undecided:true});
+   else if(kind==='answer'&&!said.why&&(speaker as {scope?:unknown}).scope==='lead')throw new RoomError('invalid',`Say why: "${labelOf[said.choice]}: REASON". The reason is kept with the decision`);
+  }
   // Options: the asker's, or those its text lists (kept with the message, so everyone sees the same).
   const options=opts.options?toChoices(opts.options):derivedOptions(kind,text,mentions,speaker);
   if(options)Object.assign(data,{options},opts.options?{}:{derived:true});
@@ -563,11 +573,12 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
  }
 
  const answered=(name:string,seq:number)=>roomMessages(db,name,{after:seq,match:{reply_to:seq,kind:'answer'}}).some(e=>JSON.parse(e.data).undecided!==true);
- // A person answered what the lead passed on: the same answer, in their name, to the question it came from.
+ // A person answered what the lead passed on: the same answer, in their name, to the question it came from. Also once that
+ // is answered, when it asks what becomes of a draft, or they picked an option about one: whose answer holds is drafts.ts's to say.
  store.listen(e=>{
   if(e.type!=='room.message'||!(e.data.kind==='answer'||e.data.kind==='message'&&e.data.from?.kind==='person')||e.data.undecided||typeof e.data.reply_to!=='number')return;
   const asked=message(e.data.reply_to),q=asked?.passes!==undefined?message(asked.passes):null;
-  if(!q||answered(q.room,q.seq))return;
+  if(!q||q.about!=='disposition'&&!(q.about&&typeof e.data.choice==='string')&&answered(q.room,q.seq))return;
   const choice=typeof e.data.choice==='string'&&q.options?findChoice(q.options,e.data.choice)?.label:undefined,task=taskOfMessage(q);
   const m=toMessage(store.write(emit=>emit('room.message',q.room,{from:e.data.from,kind:'answer',text:e.data.text,mentions:[],reply_to:q.seq,...choice!==undefined?{choice}:{},...task!==null&&itemOf(q.room)?{task}:{}},room(q.room)?.public===1)));
   const to=recipients(m,undefined,q).agents;
