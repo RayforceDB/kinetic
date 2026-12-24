@@ -8,7 +8,7 @@ import {answerWhy,GitHubError,isTransient,isUnanswered,messageOf,type GitHubApp}
 import {clip,HeldRefused,Refused,type Coordinator,type Task} from './coordinator';
 import {applyPatch,blobId,parsePatch,patchContained,PatchError} from './patch';
 import {omittedText,withoutGitlinks} from '../shared/omitted';
-import {references,scopeKey,scopeStored,scopeOf,scopeWritten,type Scope} from './scope';
+import {closingDirective,closingRef,references,scopeKey,scopeStored,scopeOf,scopeWritten,type Scope} from './scope';
 import {describeFixing,fixingPulls,listFixing,mergeResults,mergeTold,pullOf,reopenWaiver} from './fixed-elsewhere';
 import {linkedIssues} from './prs';
 import {isWriter} from './rules';
@@ -1373,9 +1373,6 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  // forward: the commit stays in the branch's history, never rewritten, and pushed_sha only ever becomes the revision's
  // own commit. Anything else (a changed tree, a merge, more commits, a closed or merged pull request, another head
  // ref, a ref or head that moved, a write of Kinetic's own in flight) is refused, and nothing is recorded.
- // GitHub's closing references: #N, owner/repo#N, GH-N (any case) and links.
- const closingRef=String.raw`(?:(?:[\w.-]+\/[\w.-]+)?#\d+|\bgh-\d+\b|https?:\/\/[^\s)>\]]+)`;
- const closingDirective=new RegExp(String.raw`\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s*(${closingRef}(?:\s*(?:,|\band\b)?\s*${closingRef})*)`,'gi');
  // Any mention of a breaking change, in any form (a trailer, a list item, a heading, inside a sentence).
  const breakingWord=/BREAKING[ -]CHANGE/i;
  // A footer line that is a trailer of its own (Token: value, or GitHub's Token #value), not a continuation of the one above.

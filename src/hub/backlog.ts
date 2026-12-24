@@ -371,6 +371,8 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   if(asked)return {reason:'lead-decides',detail:`${shortWhy(asked.detail)}: a round from a person's change request is the lead's to give`};
   const run=b.find(x=>x.kind==='running');
   if(run)return {reason:'in-flight',detail:shortWhy(run.detail)};
+  const scope=b.find(x=>x.kind==='scope-mismatch');
+  if(scope)return {reason:'lead-decides',detail:shortWhy(`settle its scope (draft_scope; draft_status scope_mismatch says how): ${scope.detail}`)};
   return {reason:'waits',detail:shortWhy(b.map(x=>x.detail).join('; ')||'nothing for agents at its head')};
  }
  const shortWhy=(detail:string)=>detail.length>240?detail.slice(0,239)+'…':detail;
@@ -686,7 +688,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
  // A lead-decides without a merged part, as backlog_decide defers it (next_role lead): its evidence now (turns.ts, Seen),
  // the numbers its tasks and people's words are under, and the heads its evidence was read at.
  type Lead=Keyed&{seen:Seen,on:number[],heads:Map<number,string|null>};
- const factBlockers=new Set(['checks-failing','changes-requested','verdict-changes','findings-unresolved']);
+ const factBlockers=new Set(['checks-failing','changes-requested','verdict-changes','findings-unresolved','scope-mismatch']);
  const digest=(x:unknown)=>createHash('sha256').update(JSON.stringify(x)).digest('hex').slice(0,16);
  const itemHead=(repo:string,n:number)=>db.get<{head:string|null}>('item',{repo:ci(repo),number:n},{cols:['head']})?.head??null;
  function leadOf(repo:string,i:Known,a:Account,pass:Pass):Lead{

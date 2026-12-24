@@ -2196,6 +2196,7 @@ claude mcp add --transport http kinetic https://kinetic.example.org/mcp \
 | `draft_consolidate {repo, number, supersedes, why}` | Mark an unpublished draft as a consolidation of Kinetic's own open pull requests, pinning each one's head, before review: the hub no longer publishes it by itself, its reviews are told the sources, and `draft_publish` must name exactly them, unmoved, after a review given since approved it (see Publishing). The lead or an operator |
 | `draft_credit {repo, number, why}` | Add the verified co-author trailers of the pull requests a published consolidation replaced (or carries, as `draft_credit_sources` recorded and a review since approved), missing from its commits, as one commit that changes no file (see Publishing); `already` when nothing is missing. The lead or an operator |
 | `draft_credit_sources {repo, number, head, sources, why}` | For a consolidation published without its sources: record the Kinetic pull requests it carries and every head, checked against GitHub, for `draft_credit` after a review of their coverage; writes nothing to GitHub and closes nothing (see Publishing). The lead or an operator |
+| `draft_scope {repo, number, scope, why, head?}` | Settle whether a published draft's pull request is partial work or a fix after another scope was given or reported, once its title and description on GitHub say so; until then nothing merges it through the hub (see [A scope that changed](#a-scope-that-changed)). The lead or an operator |
 | `draft_waive {task, pull_url, why}` | For an issue reopened after Kinetic's fix of it merged: waive that merged pull request for the issue's new draft, until the issue is closed or reopened again; every other blocker stays. At once from an operator token, as a proposal the operators approve from the lead's (see Publishing) |
 
 **Manual temp removal (Linux).** Each `node_cleanup` preview scans one batch
@@ -3555,7 +3556,8 @@ else, and the work they refer to travels with them.
   not close the issue: it says "Part of #N", see Publishing) or `fix`. It is
   kept as `task.scope_given`; a partial scope said by either the coordinator
   or the agent's `SCOPE:` line wins. Refused on a read role or a pull
-  request.
+  request. Once the pull request is open, another scope does not change it: see
+  [A scope that changed](#a-scope-that-changed).
 - **Delivery.** `task.assign` carries `context: [{kind, ref, title, text,
   url?, note?}]` and `scope` to nodes that say `context: true` in `ready`
   (1.5 and later); the node renders them in the prompt after the
@@ -3909,7 +3911,9 @@ the scope it had then (by its paths, that message's `SCOPE:` line and the scope
 its writer was given), never the task that wrote it as it is now: another
 `scope` given to that task afterwards is for what it writes next. A later
 revision's commit follows the scope its pull request was opened with, so one
-that leaves the issue open is not turned into "Fix #N" by it. That task reopened
+that leaves the issue open is not turned into "Fix #N" by it; a scope that
+does not agree with the pull request stops its merge, not the revision ([A scope
+that changed](#a-scope-that-changed)). That task reopened
 (`task_reopen`) is a writer at work on the draft like any other. Once it ends,
 in whatever way, the revision is published as above; another patch it finished
 with is kept on the task and not published. `task_republish` of that task
@@ -4390,7 +4394,10 @@ pull request when the work is ready, and later only ready revisions of it.
   has the `fixed-elsewhere-github`, `timeline-unread` and
   `approval-before-reopen` blockers described there), the
   publication (`state` open, published or closed, `pull_url`,
-  `published_rev`) and the rounds. A held draft (`draft_hold`) has a `held` blocker. The hub publishes
+  `published_rev`) and the rounds. `scope_mismatch {reason, recovery}` says
+  that its pull request does not agree with the scope said since ([A scope that
+  changed](#a-scope-that-changed)); it stops a merge and no publication, so it
+  is not in `blockers`. A held draft (`draft_hold`) has a `held` blocker. The hub publishes
   a ready draft itself (see [The pipeline](#the-pipeline)); `draft_publish {repo, number, why}`
   (lead and operator tokens), for a draft it does not publish, is refused, with the blockers, unless every
   required role's result at the current revision says `VERDICT: approve`,
@@ -5279,7 +5286,9 @@ line at all, so whether it approves is unknown), `running` (Kinetic's work at
 this head is queued or running), `missing-role` (the rules want a role not
 yet run), `dependency` (a pull request it depends on is not merged; or its
 description names more than five, see below; or its base branch is not one to
-merge into, or cannot be told to be, see below).
+merge into, or cannot be told to be, see below), `scope-mismatch` (the scope
+given or reported for its draft does not agree with what it says: see [A scope
+that changed](#a-scope-that-changed)).
 
 **Findings handed to a review at work.** When `item_give` or the board gives
 `review` while one runs, the agent gets two notes once the change is saved: the
@@ -5434,6 +5443,115 @@ task's page for the pull request it worked on or opened. The bus methods are
 board; who held a merge and why is shown only to the project's maintainers and
 the operators (others get `held {by: null, by_kind: null, why: null, at}` and
 the `held` blocker without its reason).
+
+### A scope that changed
+
+A draft's pull request keeps the title, description and commits it was opened
+with. When another scope is said later (`item_give {scope}`, on a new or a live
+writer; an `item_plan` step once it is given; a `SCOPE:` line of a writer's
+report), it no longer does what it says: opened as a fix and now partial, it
+would close an unfinished issue; opened as partial work and now a fix, it would
+leave a finished one open. The hub changes neither its text nor its commits. It
+stops the merge instead (#310):
+
+- `pr_status` has a `scope-mismatch` blocker, `draft_status` a
+  `scope_mismatch {reason, recovery}`, and the lead gets it once as a
+  `lead-decides` follow-up. `item_merge`, with `force` too, and auto-merge send
+  no merge request, from the moment the scope is given: while the writer works
+  and before its revision is published. The revision itself is published as any
+  other.
+- Only a scope someone said counts. A round that says nothing, an automatic one
+  among them, neither makes a mismatch nor clears it, and nothing is guessed
+  from paths.
+- **Given is not delivered.** A scope that does not agree with the pull request
+  stops the merge as soon as it is given or reported. One that agrees with it,
+  said later, clears that only once it is delivered: a revision made by the
+  writer it was given to, or whose report says it, is on GitHub, itself or under
+  a later revision built on it. Until then the head there is still the
+  unfinished one, so the mismatch stays (its reason names the scope that waits)
+  while that writer works, when it is withdrawn, when its result changed
+  nothing, when its review asks for changes and until its revision is published.
+  A writer withdrawn after it was given the other scope clears nothing either,
+  though it wrote nothing: settle it with `draft_scope`. (What a replacement
+  writer inherits is another matter: see Instructions and context.)
+- **A writer reopened goes on with its scope.** `task_reopen` of a writer whose
+  last word was the other scope (`partial` it was given, else what it was given
+  or its report said last) stops the merge again from then, also after
+  `draft_scope` settled it: the decision is stale, whether or not `item_give`
+  says the scope again, until it is settled once more after that writer ended.
+  Reopening gives nobody a scope. A writer reopened with the scope the pull
+  request has stops nothing and clears nothing: its report has to say `SCOPE:`,
+  or settle it with `draft_scope`. (Giving it the same scope once more changes
+  that only on a hub that records such a repeat, `task.scope_given`.) A scope
+  carried to a writer from another, which nobody said to it, counts the same
+  way: against a merge, never for one.
+- Everything is read from the hub's record, so a restart changes nothing and
+  a mismatch from before this check is seen, as is a scope said before the pull
+  request opened that a later, silent round did not repeat. When an older hub
+  lost the report of a revision, its scope is unknown and has to be settled.
+- The title and description are compared with the scope as they are on GitHub
+  now, so an edit there that contradicts it blocks too: one that makes partial
+  work close the issue whenever that scope was said, one that makes a fix leave
+  it open only when a scope was said or settled after the pull request opened.
+
+**Settling it.** Publish the latest revision, edit the text on GitHub, then record
+the decision with `draft_scope {repo, number, scope, why, head?}` (the lead or an
+operator; `number` is the issue or its pull request):
+
+| The pull request | is now | On GitHub | Then |
+| --- | --- | --- | --- |
+| says `Fixes #N` | partial | Edit the title and the description so that neither closes the issue ("Part of #N") | `draft_scope {scope: "partial"}` |
+| says it is partial work | a fix | Edit the description to say `Fixes #N.`, and drop "Partial work on #N" from it and "Part of", "Docs for" or "Tests for #N" from the title | `draft_scope {scope: "fix"}` |
+| is right as it was opened | | Nothing | `draft_scope` with the scope it has |
+
+It is refused, with nothing recorded, until the title and description agree
+(it names what to edit), while a writer is at work, while the latest revision or
+a push is not on GitHub yet, and when the pull request is closed, merged or at
+another head than `head`. `#N`, `owner/repo#N`, `GH-N` and issue links after a
+closing word are all read; for a fix the issue needs a closing word of its own
+(`Fixes #5, fixes #6`, not `Fixes #5, #6`). The decision is the event
+`draft.scope_settled` and the audit `action.draft_scope`, `{repo, number, draft,
+pull_url, published, from, scope, head, base, revision, evidence, why, by}`, with
+a note in the issue's room. It
+becomes the pull request's recorded scope (`task.scope`), which later commits
+and `fixed-elsewhere` go by. It holds for that head, that base branch, that
+revision and the scopes said until then: after a new head, another base, a new
+revision, another scope or a writer reopened with one the mismatch blocks again
+until it is settled again. While a push of the hub's is on its way it does not
+hold either.
+`draft_status` shows it as `scope_decision`, with `holds`.
+
+**The merge.** For a pull request with a scope said, `item_merge` and auto-merge
+read its title, description and head once more as the last thing before the
+request, and the hub's own record as it is sent. For partial work they read
+every commit first, and send nothing when GitHub does not list them all (it
+gives at most 250). When a commit still closes the issue (those pushed while it
+was a fix do), only a squash goes out, `method` left out or `squash`, with the
+pull request's title and a message whose closing words are broken with a
+zero-width space, as in the titles Kinetic writes, and with every
+`BREAKING CHANGE:` note (all its lines, up to a blank one or the next trailer),
+co-author and commit author kept. The commits on the
+branch stay as they are. A `merge` or a `rebase`, a repository that allows no
+squash, and a `title` or `message` that closes the issue are refused. On
+Rayforce `dev`, whose squash takes the commits as they are, `draft_scope
+{scope: "partial"}` is refused instead: close the pull request and give the
+issue again with `item_give {scope: "partial"}`, which begins a new draft. The
+issue's next draft is not blocked by a pull request merged as partial
+(`fixed-elsewhere`), unless its head moved after the decision.
+
+**What the hub cannot stop.** A merge made on GitHub itself (its button, its own
+auto-merge, a merge queue, another tool) does not go through the hub and is not
+checked, so it closes or leaves open whatever the text and commits say then.
+Neither is an issue linked in the pull request's sidebar, which GitHub closes
+with no word in the text: unlink it there. GitHub closes issues only from the
+repository's default branch: a fix merged into another one leaves its issue open
+whatever its text says. The hub does not stop that; the note of a `draft_scope
+{scope: "fix"}` on such a base says so. An edit made on GitHub between the
+last read and the merge is not seen. After such a merge: when an unfinished issue
+was closed, reopen it (`item_reopen`) and give the rest (when the merged pull
+request was not settled as partial, waive it for the new draft with
+`draft_waive`, see Publishing); when a finished one stayed open, close it
+(`item_close`).
 
 ### Holding a merge
 

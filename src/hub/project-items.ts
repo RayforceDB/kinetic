@@ -11,6 +11,9 @@ import {contextLimits,type ContextEntry} from '../shared/context';
 import {carriedFor,handCarried,missingFrom,type Given} from './carried';
 import type {Noted} from './rooms';
 import {Ancestry,proposalOnTarget} from './ancestry';
+import {allCommits,closingCommits,giveAgain,liveText,neutralSquash,pullScope,scopeConflict,wanted} from './scope-conflict';
+import {closesIssue} from './scope';
+import {rayforceDev} from './squash';
 
 // A project's open issues and pull requests as the board shows them (HUB.md,
 // Giving work to agents from the board): read from GitHub with the App's
@@ -27,7 +30,8 @@ export type Item={number:number,kind:'pr'|'issue',title:string,labels:string[],a
 export type ItemState='open'|'closed'|'all';
 const freshMs=60_000,maxPages=5,perPage=100;
 // unchecked: a merge refused only because GitHub did not answer whether its base is still on the target (ancestry.ts), or
-// because the target changed after that check.
+// because the target changed after that check, or because the pull request's scope is not settled (scope-conflict.ts): it may
+// be merged at the same head once that is.
 export class ItemsError extends Error{constructor(readonly code:'denied'|'invalid'|'not-found'|'unavailable',message:string,readonly unchecked=false){super(message)}}
 // Kinetic's labels before 1.5.0 (kinetic, kinetic:ROLE): they open and cancel nothing any more.
 export const isKineticLabel=(l:string)=>/^kinetic(:.*)?$/i.test(l);
@@ -187,6 +191,11 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
  type Method=typeof methods[number];
 
  const api={
+  // A pull request and its commits as GitHub has them now, for its scope (scope-conflict.ts).
+  scopeRead:{
+   async pull(repo:string,number:number){const p=project(repo);return pull(p.installation_id,p.full_name,number)},
+   async commits(repo:string,number:number,pr:any){const p=project(repo);return allCommits(path=>call(p.installation_id,'GET',path),p.full_name,number,pr)},
+  },
   async list(repo:string,state:ItemState='open'){
    const p=project(repo);
    if(!app)throw new ItemsError('unavailable','This hub does not act as a GitHub App');
@@ -422,7 +431,9 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
   // pushed for a task (kinetic/task-N) is deleted once merged. An issue proposal of Kinetic's whose base is no longer on
   // the target branch, or cannot be proved, is refused, with force too (ancestry.ts). beforeMerge throws to refuse at the last moment:
   // nothing is awaited between it and the merge request. observedBase: the base branch the caller decided on (auto-merge): another
-  // one, now or as last read before the request, is refused as unchecked (#236).
+  // one, now or as last read before the request, is refused as unchecked (#236). A draft's pull request whose scope changed since
+  // it was opened and is not settled is refused, with force too (#310): read again as the last thing, and once more on the hub's
+  // record as the request is sent. Partial work whose commits still close the issue goes out only as a squash that closes nothing.
   async merge(repo:string,number:number,o:{method?:string,sha?:string,title?:string,message?:string,force?:boolean,base?:string,observedBase?:string,author?:string,expectedChecks?:string[],beforeMerge?:()=>void}={}){
    const p=project(repo);
    need();
@@ -443,7 +454,7 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
    const r0=await call(inst,'GET',`/repos/${full}`);
    const settings=r0.status===200?r0.body as any:{};
    const allowed=methods.filter(m=>settings?.[`allow_${m==='merge'?'merge_commit':m+'_merge'}`]!==false);
-   const method:Method=(o.method as Method|undefined)??allowed[0]??'squash';
+   let method:Method=(o.method as Method|undefined)??allowed[0]??'squash';
    if(!allowed.includes(method))throw new ItemsError('invalid',`${full} does not allow ${method} merges; it allows ${allowed.join(', ')||'none'}`);
    let checks:Awaited<ReturnType<typeof gate>>['checks']|null=null;
    if(head||kineticMain(full,pr.base?.ref)){
@@ -459,10 +470,18 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
     const busy=e.kind==='unavailable';
     throw new ItemsError(busy?'unavailable':'invalid',`${full}#${number} was not merged: ${e.message}`,busy);
    }
+   // The scope said for it on the hub, if any was (scope-conflict.ts), and for partial work every commit it would merge.
+   const unmerged=(why:string,again=true)=>new ItemsError('invalid',`${full}#${number} was not merged: ${why}`,again);
+   const scopeNow=()=>{const s=pullScope(db,full,number);return s&&{s,said:wanted(s,liveText(pr))}};
+   const scope=scopeNow();
+   let commits:Awaited<ReturnType<typeof allCommits>>=[],last=pr;
+   if(scope?.said==='partial')try{commits=await allCommits(path=>call(inst,'GET',path),full,number,pr)}
+   catch(e){throw unmerged(`whether its commits close #${scope.s.draft.number} could not be read (${String((e as Error)?.message??e).slice(0,120)}). Try again, or ${giveAgain(scope.s.draft.number)}`)}
    // Retargeted since: neither its checks nor its bases were read for the branch it would merge into (#176).
-   if(proposal||o.observedBase!==undefined){
+   if(proposal||o.observedBase!==undefined||scope?.said){
     const now=await pull(inst,full,number).catch(e=>{throw new ItemsError('unavailable',`${full}#${number} was not merged: could not check that its target is still ${pr.base?.ref} (${String((e as Error)?.message??e).slice(0,100)}). Try again at the same head`,true)});
     if(now.base?.ref!==pr.base?.ref)throw moved(now);
+    last=now;
    }
    // Re-read after the gate's network calls; beforeMerge then checks local authority as the PUT is sent.
    if(o.base!==undefined){
@@ -471,9 +490,33 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
        latest.mergeable!==true||latest.mergeable_state!=='clean'||latest.head?.sha!==head||latest.base?.ref!==o.base||
        latest.base?.repo?.full_name?.toLowerCase()!==full.toLowerCase()||typeof latest.user?.login!=='string'||latest.user.login.toLowerCase()!==o.author?.toLowerCase())
      throw new ItemsError('invalid','Self-merge requires the same clean, mergeable pull request');
+    last=latest;
+   }
+   // As the request is sent, too: a scope given, or a revision made, while GitHub was read.
+   const scopeHolds=()=>{
+    const now=scopeNow(),conflict=now&&scopeConflict(now.s,liveText(last));
+    if(conflict)throw unmerged(`${conflict.reason}. ${conflict.recovery}`);
+    if((now?.said??null)!==(scope?.said??null))throw unmerged('its scope changed while it was checked. Merge it again');
+   };
+   scopeHolds();
+   let title=o.title,message=o.message;
+   if(scope?.said){
+    if(liveText(last).head!==head)throw unmerged('its head moved while it was checked. Look at it and merge it again');
+    const n=scope.s.draft.number,closing=scope.said==='partial'?closingCommits(commits,full,n).length:0;
+    if(scope.said==='partial'&&(closesIssue(title,full,n)||closesIssue(message,full,n)))throw unmerged(`it is partial work, and the title or message given closes #${n}: leave the closing words out`,false);
+    if(closing){
+     const why=`it is partial work and ${closing} of its commits still close${closing===1?'s':''} #${n}`;
+     if(rayforceDev(full,last.base?.ref??null))throw unmerged(`${why}, which ${full} merges as they are: ${giveAgain(n)}`,false);
+     if(!allowed.includes('squash'))throw unmerged(`${why}: only a squash leaves them out, and ${full} does not allow squash merges. Allow them, or ${giveAgain(n)}`,false);
+     if(o.method!==undefined&&o.method!=='squash')throw unmerged(`${why}: a ${o.method} would close it. Merge it with method squash`,false);
+     const plain=neutralSquash(commits,number,{title:title??String(last.title??''),...message!==undefined?{message}:{}});
+     if(!plain||closesIssue(`${plain.title}\n${plain.message}`,full,n))throw unmerged(`${why}, and a squash message without that and with all its credits does not fit. ${giveAgain(n).replace(/^c/,'C')}`,false);
+     method='squash';title=plain.title;message=plain.message;
+    }
    }
    const r=await call(inst,'PUT',`/repos/${full}/pulls/${number}/merge`,{merge_method:method,...head?{sha:head}:{},
-    ...o.title!==undefined?{commit_title:String(o.title).slice(0,250)}:{},...o.message!==undefined?{commit_message:String(o.message).slice(0,16*1024)}:{}},undefined,o.beforeMerge);
+    ...title!==undefined?{commit_title:String(title).slice(0,250)}:{},...message!==undefined?{commit_message:String(message).slice(0,16*1024)}:{}},undefined,
+    ()=>{scopeHolds();o.beforeMerge?.()});
    if(r.status!==200)throw refused(r,`${full}#${number} was not merged`);
    const b=r.body as any;
    api.invalidate(full);

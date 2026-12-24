@@ -45,6 +45,7 @@ import {prStatus,type Later} from './prs';
 import {metrics as makeMetrics} from './metrics';
 import {retention} from './retention';
 import {drafts as makeDrafts,defaultRounds} from './drafts';
+import {liveText} from './scope-conflict';
 import {findings as makeFindings} from './findings';
 import {retro as makeRetro} from './retro';
 import {GITHUB_LATEST,releases as makeReleases} from './releases';
@@ -197,7 +198,8 @@ export function createHub(options:Options){
   willPublish:(d,s)=>options.autopublish!==false&&willAutopublish(options.db,d.repo,s),
   required:(d,last)=>pipeline.required({...pipeline.draftItem(d,last),kinetic:false}).then(r=>r.map(x=>x.role)),
   // A waived draft (draft_waive) is also checked against GitHub's timeline, as its publication is (publish.ts).
-  timeline:(repo,number,own)=>publish.timelineFixes(repo,number,own)});
+  timeline:(repo,number,own)=>publish.timelineFixes(repo,number,own),
+  ...app?{pullText:(repo:string,number:number)=>items.scopeRead.pull(repo,number).then(pr=>({...liveText(pr),state:String(pr.state)}))}:{}});
  const release=makeReleases({current:options.releases?.current??pkg.version,url:options.releases?(options.releases.url??GITHUB_LATEST):null,
   fetch:options.releases?.fetch,refreshMs:options.releases?.refreshMs,settleMs:options.releases?.settleMs,now,log,onChange:latest=>bus.announce(latest)});
  const items=projectItems(options.db,app,{now,log,coord,write:f=>store.write(()=>f()),push:rooms.push,seen:(repo,pr)=>github.seen(repo,pr)});

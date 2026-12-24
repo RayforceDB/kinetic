@@ -5,6 +5,7 @@ import {createRoom,ensureRoom,itemOf,itemRoom,projectRoom,roomOfTask,taskRoom,te
 import {consolidationText,coverageFor,eventsOf,type CreditSources,creditSourcesText,type Draft,draftById,latestRevision,pinned,publishedWriter,revise,reviewsDraft,revisionAt,startFrom,type Refresh} from './drafts';
 import {acceptanceSaid,evidenceSaid,triageOf} from './quality';
 import {kindOf} from './catalog';
+import {scopeSaid} from './scope';
 import {carriedTo,dispositionsOf,roleExists} from './carried';
 import {isPaused,pausedRepos} from './registry';
 import {LEAD_WIRE,REQUIREMENTS as REQ} from '../shared/bus';
@@ -704,7 +705,10 @@ export function coordinator(store:Store,origin?:string){
      throw new Refused('invalid',`${t.repo}#${t.number} already has a live ${t.role} task`);
     // The earlier result's verdict and changed are not the next one's (prs.ts); task.done sets them again.
     db.update('task',{id},{state:'open',failures:0,ended_at:null,verdict:null,changed:0});
-    emit('task.reopened',String(id),{from:t.state},true);
+    // said: the SCOPE: line of a writer's last result. The next result's message replaces it, and one that made no draft
+    // revision is kept nowhere else (scope-conflict.ts).
+    const said=t.draft!=null&&t.parent===null&&kindOf(t.role)==='writes'?scopeSaid(t.output):null;
+    emit('task.reopened',String(id),{from:t.state,...said?{said}:{}},true);
    });
   },
   // A priority for the task the item's next webhook opens with this role; replaces an earlier one.
