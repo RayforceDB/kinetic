@@ -1559,6 +1559,30 @@ test('evidence past ten entries is named to the writer and once to the lead, by 
  }finally{await h.stop()}
 });
 
+// The names of what is left out take the room the brief leaves: over: the bytes the notice with the name is too long by.
+for(const [name,over,said] of [['the name fits',0,'name'],['only a count fits',1,'count'],['not even a count fits',100,null]] as const)
+test(`evidence past ten entries never keeps a round from opening: ${name}`,async()=>{
+ const {h,lead,c}=await world();
+ try{
+  await c.request('ready',{agents:1,projects:'all',drafts:true,context:true});
+  const ids=Array.from({length:9},(_,i)=>evidence(h,`Report ${i}.`)),message=Number((await h.tool(lead,'room_post',{room:'#lobby',text:'Words.'})).seq);
+  await h.tool(lead,'item_give',{repo,number:6,role:'fix',trivial:true,why:'Crash.',instructions:brief,context:[...ids.map(task=>({task})),{message}]});
+  const {a:a2}=await round(h,c,await c.next('task.assign'),1);
+  const stored=(a:any)=>h.hub.coord.task(Number(a.task))!.instructions!;
+  const rest=Buffer.byteLength(stored(a2))-Buffer.byteLength(brief),long='b'.repeat(16*1024-rest+over);
+  await h.tool(lead,'task_instruct',{task:a2.task,instructions:long});
+  const {a:a3}=await round(h,c,a2,2);
+  expect(stored(a3)).toStartWith(long+'\n\n');
+  expect(stored(a3)).toContain('## Changes the reviews asked for');
+  expect(Buffer.byteLength(stored(a3))).toBeLessThanOrEqual(16*1024);
+  if(said)expect(stored(a3)).toContain(`so this one is without: ${said==='name'?`message ${message}`:'1 entry'}. Your`);
+  else expect(stored(a3)).not.toContain('## Related work left out');
+  // The lead is told which, whatever room the writer's instructions have.
+  expect(events(h,'room.message').filter(m=>m.about==='round-evidence').at(-1)).toMatchObject({revision:2,text:expect.stringContaining(`: message ${message}. @lead`)});
+  expect(events(h,'room.message').filter(m=>m.about==='round-brief')).toEqual([]);
+ }finally{await h.stop()}
+});
+
 test('on a node without context, related work past 16 KiB is dropped as whole entries that are named, and the acceptance criteria stay',async()=>{
  const {h,lead,c}=await world();
  try{
@@ -1665,6 +1689,13 @@ test('related work for an older node: at every size the most leading entries who
   // The first must entries stay wherever they fit; the others where what is left out can be said too.
   let n=context.length;
   while(n&&(n<=must?bytes(bare(n)):least(n))>max)n--;
+  // The first alone is too long: the second of those to stay is not lost with it.
+  const second=renderContext(context.slice(1,2));
+  if(!n&&must===2&&bytes(second)<=max){
+   expect(t).toStartWith(second);
+   expect(t.slice(second.length)).not.toContain('Private');
+   continue;
+  }
   if(!n){expect(t).not.toContain('Private');continue}
   expect(t).toStartWith(bare(n));
   const rest=t.slice(bare(n).length);

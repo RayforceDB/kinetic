@@ -53,18 +53,28 @@ export const contextNames = (left: readonly ContextEntry[]): string[] =>
 
 // renderContext in at most max bytes, for older nodes' instructions: the last entries that do not fit are dropped whole
 // and named. Names give way before an entry does: as many references as fit, then how many more. The first must entries
-// (the reviews a round is about) stay even where that count does not fit beside them.
+// (the reviews a round is about) stay even where that count does not fit beside them; when they do not all fit, as many
+// of them as do, the earlier ones first, so that a long one does not take a shorter one with it.
 export function fitContext(context: readonly ContextEntry[], scope: 'partial' | 'fix' | null, max: number, must = 0): string {
-  const text = (shown: number, named: number, s = scope) => {
-    const names = contextNames(context.slice(shown)), more = names.length - named;
-    return [renderContext(context.slice(0, shown), s), names.length
-      ? `Related work left out for lack of room: ${[...names.slice(0, named), ...more ? [`${more} more`] : []].join(', ')}.` : ''].filter(Boolean).join('\n\n');
+  const fits = (t: string) => Buffer.byteLength(t) <= max;
+  const said = (shown: readonly ContextEntry[], s = scope): string | null => {
+    const bare = renderContext(shown, s), names = contextNames(context.filter(c => !shown.includes(c)));
+    if (!fits(bare)) return null;
+    if (!names.length) return bare;
+    for (let k = names.length; k >= 0; k--) {
+      const more = names.length - k;
+      const t = [bare, `Related work left out for lack of room: ${[...names.slice(0, k), ...more ? [`${more} more`] : []].join(', ')}.`].filter(Boolean).join('\n\n');
+      if (fits(t)) return t;
+    }
+    return shown.length && shown.length <= must ? bare : null;
   };
-  const all = context.length;
-  for (let n = all; n >= 0; n--) {
-    for (let k = all - n; k >= 0; k--) { const t = text(n, k); if (Buffer.byteLength(t) <= max) return t; }
-    if (n && n <= must) { const t = renderContext(context.slice(0, n), scope); if (Buffer.byteLength(t) <= max) return t; }
-  }
-  for (let k = all; k >= 0; k--) { const t = text(0, k, null); if (Buffer.byteLength(t) <= max) return t; }
-  return '';
+  for (let n = context.length; n > 0 && n >= must; n--) { const t = said(context.slice(0, n)); if (t !== null) return t; }
+  for (let n = Math.min(must, context.length) - 1; n > 0; n--)
+    for (const shown of some(context.slice(0, must), n)) { const t = said(shown); if (t !== null) return t; }
+  return said([]) ?? said([], null) ?? '';
+}
+// Every n of the entries, in their order, those with the earlier ones first.
+function* some(of: readonly ContextEntry[], n: number): Generator<ContextEntry[]> {
+  if (!n) { yield []; return; }
+  for (let i = 0; i + n <= of.length; i++) for (const rest of some(of.slice(i + 1), n - 1)) yield [of[i]!, ...rest];
 }
