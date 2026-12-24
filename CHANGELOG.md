@@ -9,8 +9,10 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 **Upgrade the hub first, then the nodes (#225).** An older hub ignores a
 new node's warning that a checkpoint left out a nested Git repository and
-can accept an incomplete result. Keep scratch clones under `$TMPDIR`, outside
-the checkout.
+can accept an incomplete result. A run that leaves an untracked Git repository in
+its checkout now fails, where one with a commit used to finish: keep scratch
+clones under `$TMPDIR`, outside the checkout, or remove them, move them out or
+ignore them before the run finishes.
 
 - **Original attempt still running:** do not cancel it. Ask the agent to
   move the clone outside the checkout before finishing. The next complete
@@ -22,7 +24,8 @@ the checkout.
   between attempts. Then use `item_give`
   with recovery instructions. Reopening does not clear the omission.
 
-- **Working directories (#279).** New attempt directories have hidden names.
+- **Temporary directories (#279).** The private temp directory of each new
+  attempt (`$TMPDIR`) has a hidden name; checkouts keep their visible ones.
   This reduces accidental matches by shell wildcards, not access: `find` and
   explicit paths can still reach sibling workspaces. Use your own `$TMPDIR`.
   Existing directories stay in place. Older nodes may leave hidden managed
@@ -65,7 +68,7 @@ the checkout.
   a waiver; this does not repair earlier records automatically.
 - **Holds and notifications (#273, #275, #277, #278, #301, #304, #315).**
   Closing an item silences reminders without releasing the hold. Pending
-  decisions remain discoverable beyond 30 days. The board captures counts
+  decisions about a hold that stands remain discoverable beyond 30 days. The board captures counts
   and the event cursor together and refreshes after a slow permission lookup.
   A lead-first question can trigger push when it reaches people. If the board
   already alerted you at the deadline, a later handoff does not alert you again.
