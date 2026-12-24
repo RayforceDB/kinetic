@@ -3328,10 +3328,12 @@ everything it is told already set, so its first `task.assign` and every
 retry carry it and no note follows: the draft's brief (the instructions its
 latest writer had, as the lead's replacement or `append` left them), then
 the rule role's instructions and the round's own section (the findings to
-address, or the conflict to resolve), and the reviews that asked for changes
-on the current revision as context. The next round's writer carries the
-brief again, never an earlier round's section, rule text or reviews; a
-review opened by the same rule gets none of them. A round whose instructions
+address, or the conflict to resolve), and as context the reviews that asked
+for changes on the current revision, then the evidence last selected for the
+draft's writer (see *Carrying evidence forward* below). The next round's
+writer carries the brief and that evidence again, never an earlier round's
+section, rule text or reviews; a review opened by the same rule gets none of
+them. A round whose instructions
 would be over 16 KiB is not opened rather than cut: the hub tells the lead
 in the item's room, once per revision, as it does when it cannot attach the
 reviews. A replacement is all of the brief, except the round's own blocks
@@ -3383,7 +3385,9 @@ else, and the work they refer to travels with them.
   App) its title, state, author and the start of its body. Private rooms are
   fine: the lead sees everything. `task_instruct {context}` replaces a live
   task's context (`[]` clears it). The task keeps it (`task.context`), and a
-  private `task.context` event records each change.
+  private `task.context` event records each change, with `selected`: whether
+  the lead or a person chose that context (also `[]`), or it was attached by
+  a rule or the hub, or left as it was by a `scope` given alone.
 - **Carrying a decision forward.** As lead, check which constraints still
   bind this project and put them and their rationale in the writer's
   instructions, e.g. “Must not change: keep the old field name because
@@ -3399,10 +3403,31 @@ else, and the work they refer to travels with them.
   Reassignment reuses the saved excerpts. To refresh, supply the whole
   desired list again; replacing context does not append, even when adding
   to instructions. Keep applicable correction reports in that list.
-  Automatic draft writers carry the brief, not the attachments: the hub
-  selects the required change requests for that revision, not old reviews
-  or the previous round's directions. A conflict-only round needs no such
-  review. Don't leave a lasting constraint only in a note or report.
+  Don't leave a lasting constraint only in a note or report.
+- **Carrying evidence forward.** An automatic round's writer (`draft.changes`,
+  `draft.conflict` or both) has, on its first assignment and every retry, the
+  reviews that asked for changes on the current revision, then the context the
+  lead or a person last selected for the draft's writers, each reference once.
+  A conflict-only round has the selection alone. The saved excerpts are carried
+  as they are, never read again: a source changed or gone since changes nothing.
+  - A list given to a round's writer (`task_instruct`, or `item_give` on it)
+    replaces the selection for later rounds, and `[]` keeps it empty. A `scope`
+    alone neither selects nor clears, and what a rule or the hub attached is
+    never a selection. A writer given with neither `context` nor
+    `instructions` leaves the selection for the next automatic round; one given
+    new `instructions` without `context` ends it with the brief it belonged to.
+    New `instructions` for a live writer (`task_instruct`, or `item_give` on it)
+    leave its context, and so the selection, as it is: give `context` too.
+  - Selected reports on something the draft has moved past are left out: those of
+    its older revisions, and of its pull request before the current revision or
+    at an older head. Triages and designs are about the issue and stay.
+  - A task takes 10 entries. Those past them are named, by reference only, in
+    the writer's round section and in one note to the lead per revision; the
+    next round starts from the whole selection again.
+  - After an upgrade in the middle of a draft's rounds, earlier selections are
+    read from who made them. Where the older hub did not record whether an
+    `item_give` cleared the context, nothing older is carried, and the lead is
+    told which task.
 - **Scope**: `item_give {scope}` on a writer for an issue says up front how
   much of the issue the task is meant to do: `partial` (its pull request will
   not close the issue: it says "Part of #N", see Publishing) or `fix`. It is
@@ -3413,7 +3438,11 @@ else, and the work they refer to travels with them.
   url?, note?}]` and `scope` to nodes that say `context: true` in `ready`
   (1.5 and later); the node renders them in the prompt after the
   instructions, as a "Related work" section whose excerpts are quoted as data. For
-  older nodes the hub appends the same text to `instructions`. A running
+  older nodes the hub appends the same text to `instructions`, in the room that
+  the rest of them, the triage's acceptance criteria included, leaves of 16 KiB:
+  the last entries that do not fit are left out whole and named there. The names
+  are cut short, to a count if need be, before another entry is dropped, and a
+  round's current reviews stay even where that count does not fit. A running
   agent gets a change at once, as a note in its thread. The prompt's
   headings and these notes are neutral ("Instructions for this task",
   "Related work"): the note's `from` says who gave them, with the token's
@@ -3499,8 +3528,8 @@ rule hub-wide.
 | Rule | On | Opens |
 | --- | --- | --- |
 | `draft-review` | `draft.revised` | `review` on every new revision of a draft; its verdict is what publication waits for |
-| `draft-changes` | `draft.changes` | The next `fix` round on the draft: the reviews that asked for changes in its context, and an instruction to address each finding |
-| `draft-conflict` | `draft.conflict` | A `fix` round to merge the base branch's head (named, with its sha) into the draft and change nothing else; never the lead's own work |
+| `draft-changes` | `draft.changes` | The next `fix` round on the draft: the reviews that asked for changes in its context, then the evidence last selected for the draft's writer, and an instruction to address each finding |
+| `draft-conflict` | `draft.conflict` | A `fix` round to merge the base branch's head (named, with its sha) into the draft and change nothing else, with the evidence last selected for the draft's writer in its context; never the lead's own work |
 | `checks-failed` | `checks.failed` | One `fix` round per red head of a draft's pull request, the failed jobs as findings |
 | `people-pr-review` | `pull_request.opened`, `when.bots: false` | `review` of every pull request a person opens in an active project, once (its result is delivered, below). A courtesy review, not a merge gate: built-in rules never make a role required in `pr_status`, and a later push gets a review only when someone gives one or a project's own rule says so |
 

@@ -87,7 +87,7 @@ export type McpOptions={origin:string,
 // Why a lead gives work (item_give why): the request, event or revision it answers.
 const whyLimit=500;
 // item_give and task_instruct: referenced work, resolved into excerpts the agent gets with the task (context.ts).
-const contextSchema={type:'array',maxItems:10,description:'Work the instructions refer to, which the agent cannot see otherwise (it reads only its own item\'s room): {task: N} (a task: its role, state, verdict and the end of its final report), {message: SEQ} (a room message: its author and text), {item: "owner/repo#N"} (an issue or pull request of a project: its title and body). Each may have note: why it matters, in a sentence. At most 10. The hub resolves each into an excerpt sent with the assignment.',
+const contextSchema={type:'array',maxItems:10,description:'Work the instructions refer to, which the agent cannot see otherwise (it reads only its own item\'s room): {task: N} (a task: its role, state, verdict and the end of its final report), {message: SEQ} (a room message: its author and text), {item: "owner/repo#N"} (an issue or pull request of a project: its title and body). Each may have note: why it matters, in a sentence. At most 10. The hub resolves each into an excerpt sent with the assignment. On a draft\'s writer, later automatic rounds carry the list last given; [] ends that.',
  items:{type:'object',properties:{task:{type:['integer','string']},message:{type:'integer'},item:{type:'string'},note:{type:'string'}},additionalProperties:false}};
 const instructionsHelp='Plain sentences in three parts: Goal (what this task is to achieve), Must not change (what has to stay as it is), Done when (how the agent knows it is finished). They complement the role\'s prompt, never repeat it. Referenced work goes in context, never as bare numbers; scope is a field, never a SCOPE: line. The answer\'s notes point out what an agent will find hard to use.';
 class Already{constructor(readonly value:Record<string,unknown>){}}
@@ -509,7 +509,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
       else{coord.pendInstructions(repo,number,role,text);instructions={pending:true}}
      }
      if(t&&(context!==undefined||scope!==undefined))giveContext(t.id,context,scope,c);
-    },{origin,...c.kind==='brain'&&c.plan?{handoff:<T extends {id:number}>(open:()=>T)=>plansApi.handoff(c.plan!,open)}:{},...context?.length?{context}:{},...scope?{scope}:{},...start?{refresh:start.refresh}:{}})).catch(e=>{
+    },{origin,...c.kind==='brain'&&c.plan?{handoff:<T extends {id:number}>(open:()=>T)=>plansApi.handoff(c.plan!,open)}:{},...context!==undefined?{context}:{},...scope?{scope}:{},...start?{refresh:start.refresh}:{}})).catch(e=>{
      if(e instanceof Already)return {already:e.value};
      // What the hub refused, in the audit trail: duplicates refused count as discarded work (metrics).
      if(refused)audit('action.item_give',`${repo}#${number}`,{repo,number,role,refused,...why?{why}:{}},c);
@@ -679,7 +679,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     return done;
    }},
   'task_instruct':{description:'Set what one live task (open, assigned or waiting) needs past its role\'s reusable prompt: scope, branch or base, head sha, what to avoid, when it is done. Private: never posted on GitHub; shown on the board to those who see the task\'s thread. Replaces the task\'s instructions (blank clears them), or with append adds to them. Every later attempt gets them right after the role\'s prompt; an agent working now gets the change at once, as a note from you in its thread. requires replaces what the task needs on a node ([] clears it, and its role\'s apply): only nodes with those toolchains take it from then on. Give instructions, requires or both. Instructions complement the role, never replace it: a need of one task is never a new role.',
-   inputSchema:obj({task:taskId,instructions:{type:'string',description:instructionsHelp},append:B,requires:requiresSchema,context:{...contextSchema,description:contextSchema.description+' Replaces the task\'s context ([] clears it).'}},['task']),
+   inputSchema:obj({task:taskId,instructions:{type:'string',description:instructionsHelp},append:B,requires:requiresSchema,context:{...contextSchema,description:contextSchema.description+' Replaces the task\'s context ([] clears it); on a draft\'s writer, its later automatic rounds carry this list too ([]: none).'}},['task']),
    run:async(a,c)=>{
     const n=id(a.task);
     if(a.instructions===undefined&&a.requires===undefined&&a.context===undefined)throw new ToolError('Give instructions, requires, context or some of them');

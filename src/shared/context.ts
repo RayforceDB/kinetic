@@ -46,3 +46,25 @@ export function renderContext(context: readonly ContextEntry[], scope?: 'partial
   }
   return parts.join('\n\n');
 }
+
+// What names entries that were left out: their references only, never a title, an excerpt, a note or a message's room.
+export const contextNames = (left: readonly ContextEntry[]): string[] =>
+  left.map(c => c.kind === 'message' ? c.ref.replace(/ in #.*$/s, '') : c.ref);
+
+// renderContext in at most max bytes, for older nodes' instructions: the last entries that do not fit are dropped whole
+// and named. Names give way before an entry does: as many references as fit, then how many more. The first must entries
+// (the reviews a round is about) stay even where that count does not fit beside them.
+export function fitContext(context: readonly ContextEntry[], scope: 'partial' | 'fix' | null, max: number, must = 0): string {
+  const text = (shown: number, named: number, s = scope) => {
+    const names = contextNames(context.slice(shown)), more = names.length - named;
+    return [renderContext(context.slice(0, shown), s), names.length
+      ? `Related work left out for lack of room: ${[...names.slice(0, named), ...more ? [`${more} more`] : []].join(', ')}.` : ''].filter(Boolean).join('\n\n');
+  };
+  const all = context.length;
+  for (let n = all; n >= 0; n--) {
+    for (let k = all - n; k >= 0; k--) { const t = text(n, k); if (Buffer.byteLength(t) <= max) return t; }
+    if (n && n <= must) { const t = renderContext(context.slice(0, n), scope); if (Buffer.byteLength(t) <= max) return t; }
+  }
+  for (let k = all; k >= 0; k--) { const t = text(0, k, null); if (Buffer.byteLength(t) <= max) return t; }
+  return '';
+}
