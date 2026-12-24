@@ -129,10 +129,12 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
   for(const a of working){const r=repoOfTask.get(a.task);if(r&&a.login&&!of(r).working.includes(a.login))of(r).working.push(a.login)}
   return {...all,working:[...new Set(Object.values(by).flatMap(c=>c.working))],by_repo:by};
  }
- // Who the board is showing things to, and which projects they decide approvals on.
- function viewer(who:Who,projects:{repo:string}[]){
+ // Who the board is showing things to, and which projects they decide approvals on. unconfirmed: those GitHub has not said
+ // yes or no about now (it is slow, or the lookup failed), so their not being in maintains means nothing.
+ function viewer(who:Who,projects:{repo:string}[]=activeProjects().map(p=>({repo:p.full_name}))){
   if(who.kind!=='person')return {kind:who.kind,operator:who.kind==='lead',maintains:[] as string[]};
-  return {kind:'person',login:who.login,operator:access.operator(who),maintains:projects.map(p=>p.repo).filter(r=>access.maintains(who,r))};
+  const repos=projects.map(p=>p.repo),unconfirmed=repos.filter(r=>!access.certain(who,r));
+  return {kind:'person',login:who.login,operator:access.operator(who),maintains:repos.filter(r=>access.maintains(who,r)),...unconfirmed.length?{unconfirmed}:{}};
  }
  // The repository a room belongs to: an item's, a task thread's task's, or a project's.
  function repoOf(room:string):string|null{
@@ -486,6 +488,7 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
    return out;
   },
   needs,
+  viewer:(who:Who)=>viewer(who),
   // Takes an entry off a person's "Needs you" (bus-server.ts checks it is on it).
   // For good, or (later) until backAfterMs from now; again after it came back: from now on.
   dismiss(account:number,seq:number,later=false){db.upsert('need_dismissed',{account,seq,at:now(),until:later?now()+backAfterMs:null})},

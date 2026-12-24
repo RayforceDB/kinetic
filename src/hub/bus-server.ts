@@ -759,7 +759,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
    if(method==='needs.list'){
     if(!check['needs.list'](params))throw new Refused('invalid','needs.list takes no arguments');
     const w=who(p);
-    return (w.kind==='person'&&options.access?options.access.prepare(w):Promise.resolve()).then(()=>({needs:options.board!.needs(w)}));
+    return (w.kind==='person'&&options.access?options.access.prepare(w):Promise.resolve()).then(()=>({needs:options.board!.needs(w),viewer:options.board!.viewer(w)}));
    }
    const r=check['needs.dismiss'](params);
    if(!r)throw new Refused('invalid','needs.dismiss takes {seq}');

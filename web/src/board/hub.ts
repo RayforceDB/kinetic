@@ -99,6 +99,7 @@ let ws: WebSocket | null = null;
 let ids = 0;
 let seq = 0;
 let backoff = 500;
+let loadedFor: string | null = null; // whose session the last snapshot was loaded with
 let sessionRefused = false; // the hub refused this page's session: carry on signed out
 const pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
 
@@ -410,6 +411,18 @@ function deadlines(r: RoomInfo, after = 0) {
   for (const m of r.recent) if (m.seq > after && m.lead_until && m.lead_until > Date.now() + skew && addressing(m, repoOfRoom(r))) atDeadline(m.lead_until);
 }
 
+/**
+ * The hub's word on who the viewer is. A project GitHub has not answered about stays as the board had it for the same
+ * person: only a yes or a no changes it. This is what the board counts and offers; what it may see the hub decides.
+ */
+function confirmed(v: Viewer): Viewer {
+  const had = state.viewer.kind === v.kind && state.viewer.login === v.login ? state.viewer.maintains : [];
+  const kept = had.filter((r) => v.unconfirmed?.includes(r) && !v.maintains.includes(r));
+  return kept.length ? { ...v, maintains: [...v.maintains, ...kept] } : v;
+}
+
+const liveRooms = 40; // as many of the newest live rooms as a snapshot has (the hub's board.ts, roomList)
+
 async function ask() {
   // Not signed in to the hub (yet, or any more): a reconnect asks again.
   if (state.status !== "live" || state.viewer.kind !== "person") return;
@@ -419,9 +432,14 @@ async function ask() {
   roomsToo = false;
   gone.clear();
   try {
-    const { needs } = await call<{ needs: Waiting[] }>("needs.list");
+    // The hub waits for GitHub here as long as it takes, unlike for a snapshot. An older one does not say who the viewer is.
+    const { needs, viewer } = await call<{ needs: Waiting[]; viewer?: Viewer }>("needs.list");
+    const maintained = state.viewer.maintains;
+    // At once, before the rooms: a message that comes before they do is counted by it.
+    if (viewer) set({ viewer: confirmed(viewer) });
+    const gained = state.viewer.maintains.some((r) => !maintained.includes(r));
     const moved = needs.length !== had.size || needs.some((n) => !had.has(n.request));
-    if (!full && !moved) return;
+    if (!full && !moved && !gained) return;
     const nth = ++roomsAsked;
     const { rooms } = await call<{ rooms: RoomInfo[] }>("rooms.list");
     // A snapshot came meanwhile: it is newer.
@@ -431,11 +449,15 @@ async function ask() {
     const waiting = [...needs.filter((n) => !gone.has(n.request)), ...state.waiting.filter((w) => !had.has(w.request) && !listed.has(w.request))];
     const next = new Map(state.rooms);
     let passing = false; // a room moved on: this answer is not about what the board shows
+    let live = 0;
     for (const r of rooms) {
       const mine = next.get(r.room);
       if (r.seen === undefined) continue; // answered as to somebody signed out
-      if ((r.last ?? 0) > (mine?.last ?? 0)) deadlines(r, mine?.last ?? 0);
-      if (!mine) { if (r.unread && !r.settled) next.set(r.room, r); }
+      // What came before the board knew them for a maintainer did not address them then: its deadlines are new, too.
+      const after = gained ? 0 : mine?.last ?? 0;
+      if ((r.last ?? 0) > after) deadlines(r, after);
+      const top = !r.settled && live++ < liveRooms; // newest first
+      if (!mine) { if (top || (r.unread && !r.settled)) next.set(r.room, r); }
       else if (newer(r, mine, nth)) next.set(r.room, r);
       else passing = true;
     }
@@ -652,7 +674,7 @@ function load(s: Snapshot) {
     leadWho: { ...(s.lead?.name ? { name: s.lead.name } : {}), ...(s.lead?.github ? { github: s.lead.github } : {}) },
     leadActivity: s.lead?.activity ?? null,
     leadStatus: s.lead?.status ?? null,
-    viewer: b.viewer,
+    viewer: confirmed(b.viewer),
     agents: b.agents,
     today: b.today,
     // The cards are the views' to ask for again (useCards): a new snapshot may follow a gap in the events.
@@ -722,11 +744,14 @@ async function open() {
         }
       }
       for (const [room, at] of unsaid) sayRead(room, at);
-      const resume = state.ready && seq > 0;
+      // Somebody else's now (signed out, perhaps): nothing the board has is for them.
+      const me = sess.user?.login ?? null;
+      const resume = state.ready && seq > 0 && loadedFor === me;
       if (!resume) {
         const snap = await call<Snapshot>("snapshot");
         load(snap);
         seq = snap.seq;
+        loadedFor = me;
       }
       // Signed in, also the nodes this person may see (their own; an operator's, all).
       const topics = ["public", "rooms", "tasks", "roles", ...(state.viewer.kind === "person" ? ["nodes"] : [])];
@@ -741,7 +766,8 @@ async function open() {
       backoff = 500;
       set({ status: "live", error: null });
       // The replay has the messages missed, not what else changed: an item closed, a room read on another board.
-      if (resume && !r.more) reconcile();
+      // Nor has a snapshot that did not wait for GitHub what its answer opens, and no event brings that: the board asks once more.
+      if ((resume && !r.more) || state.viewer.unconfirmed?.length) reconcile();
     } catch (e) {
       set({ error: (e as Error).message });
     }

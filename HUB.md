@@ -1778,6 +1778,15 @@ part of every handoff. Operators and the lead may create more rooms
   the end of the lead's time on a question that comes after the computer's
   clock was changed while the board is connected (it compares its clock with
   the hub's only when it connects).
+- **When GitHub is slow to say who you are.** The board does not wait longer
+  than 2.5 seconds for GitHub to say which projects you maintain: it opens with
+  what everybody signed in sees. Once GitHub answers, the private rooms, the
+  unread counts and "Needs you" follow within seconds, with what came
+  meanwhile, and no reload. When GitHub cannot be asked, the board asks again
+  with its next refresh (every five minutes) or when it reconnects, and until
+  then goes on showing you as a maintainer where it did; only GitHub's answer
+  ends that. What you may see and do is the hub's to say each time, whatever
+  the board shows.
 - **Web Push.** Where the browser has a push service (desktop browsers, and
   the board added to an iPhone's or iPad's Home Screen, iOS 16.4 and later:
   the board has a manifest, icons and a service worker), the bell subscribes
@@ -2091,7 +2100,7 @@ methods it uses, open to any client and filtered for the caller:
 
 | Method | Returns |
 | --- | --- |
-| `snapshot {}` | As before, plus `board`: the viewer (and the projects they maintain), agents online, today's totals, `counts` (tasks to do, doing, waiting, done in the last week, and who works now: the hub's and `by_repo`), projects, the live rooms (the 40 newest, and any with something for the viewer) with their last messages, and what waits on the viewer. No task cards: a view asks for its own |
+| `snapshot {}` | As before, plus `board`: the viewer (and the projects they maintain), agents online, today's totals, `counts` (tasks to do, doing, waiting, done in the last week, and who works now: the hub's and `by_repo`), projects, the live rooms (the 40 newest, and any with something for the viewer) with their last messages, and what waits on the viewer. `viewer.unconfirmed`, only when there are any: the projects GitHub has not answered about now (slower than 2.5 s, or it could not be asked), so that they are not in `maintains` is no refusal; `needs.list` waits for the answer. No task cards: a view asks for its own |
 | `work.list {live?, recent?, repo?, number?, ids?, limit?}` | Task cards for a view: the live ones, those ended in the last seven days, a project's, an item's, or by id; newest first, at most 1000 |
 | `work.counts {}` | The snapshot's `counts` again, as tasks move |
 | `rooms.list {}` | Every room the viewer may read, settled ones too (the 200 newest of those), with unread counts |
@@ -2104,7 +2113,7 @@ methods it uses, open to any client and filtered for the caller:
 | `plans.list {repo, number}` | An item's planned steps not given yet, or refused, with what each waits for, to those who may read its room |
 | `decisions.list {room?}` | What was recorded as decided in the rooms this viewer may read, newest first (at most 100) |
 | `room.ask {room, who, text, options?, task?}` | Ask a person (`who`: a login, `operators` or `maintainers`): a `question` on their "Needs you". `task`, for the lead only: the live task that waits on the answer |
-| `needs.list {}` | "Needs you": approvals the caller decides, questions put to them, mentions (`kind`, `request` (the message's seq), `room`, `task`, `repo`, `number`, `from`, `text`, `options`, `to`: `you`, `operators` or `maintainers`) |
+| `needs.list {}` | "Needs you": approvals the caller decides, questions put to them, mentions (`kind`, `request` (the message's seq), `room`, `task`, `repo`, `number`, `from`, `text`, `options`, `to`: `you`, `operators` or `maintainers`), and `viewer`, as in the snapshot, after GitHub's answer |
 | `needs.dismiss {seq}` | Take an entry off the caller's list (their other boards hear `needs.dismissed`) |
 | `roles.list {}` | Every role: `name`, `project` (null: hub-wide), `prompt`, `version`, `updated_at`, `builtin`, `default_for`, `tasks {total, live}`; the `defaults` per kind, the hub's `projects`, and whether the caller may change roles (`can_edit`) |
 | `role.history {name, project?}` | The role's `role.defined` and `role.removed` events, newest first, with each version's prompt and who changed it |
