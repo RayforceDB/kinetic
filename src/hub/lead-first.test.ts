@@ -75,6 +75,12 @@ test('the lead passes a question on in its own words: people see that one only, 
   const mine=(await h.tool(token,'ask',{who:'boss',text:'#6 changes one answer at depth 10. I recommend yes.',room,passes:q})).question;
   pass(120_000);
   expect((await needs()).map(n=>[n.request,n.options.map((o:any)=>o.label)])).toEqual([[mine,['yes','no']]]);
+  // Which question it is of, for a board that told of that one already; also in the snapshot, and not on the original, back a day later (#315).
+  const passes=(ns:any[])=>ns.map(n=>[n.request,n.passes]);
+  expect(passes(await needs())).toEqual([[mine,q]]);
+  expect(passes((await board.request('snapshot')).board.waiting)).toEqual([[mine,q]]);
+  pass(24*3600_000);
+  expect(passes(await needs())).toEqual([[mine,q],[q,undefined]]);
   await board.request('room.post',{room,kind:'answer',reply_to:mine,choice:'yes'});
   expect(said(h,q)).toEqual([expect.objectContaining({kind:'answer',choice:'yes',text:'yes',from:{kind:'person',login:'boss'}})]);
   expect(h.hub.coord.task(Number(a.task))!.state).toBe('assigned');

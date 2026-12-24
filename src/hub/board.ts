@@ -29,6 +29,8 @@ export const backAfterMs=24*3600_000;
 // project). to: how it addresses them. request: the message's seq.
 export type Need={kind:'approval'|'question'|'mention',request:number,ts:number,room:string,task:number|null,repo?:string,number?:number,role?:string,
  from:Record<string,unknown>,text:string,options?:Choice[],derived?:true,to?:'you'|'operators'|'maintainers',
+ // passes: the question the lead passed on as this one (its seq).
+ passes?:number,
  // back: a question the viewer put aside then (ms), back on the list because nobody answered it since.
  back?:number};
 // A card: the task's columns, and from its attempts the live one, who and which agents worked on it, its handoffs and usage.
@@ -330,7 +332,7 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
    const about=aboutOf(r.subject);
    if(d.about||hold!==undefined)drafted.add(r.seq);
    out.push({kind,request:r.seq,ts:r.ts,room:r.subject,task:taskOfMessage(m),...about?{repo:about.repo,number:about.number}:{},from:m.from,text:m.text,...m.options?{options:m.options,...m.derived?{derived:true as const}:{}}:{},to,
-    ...put?{back:put.at}:{}});
+    ...r.passes!==null?{passes:r.passes}:{},...put?{back:put.at}:{}});
   }
   // An agent's, the lead's or the hub's question for a task that has ended: nobody waits on the answer any more
   // (the work went on without it), so it stays in its room, marked unanswered, and leaves the list. A person's stays.

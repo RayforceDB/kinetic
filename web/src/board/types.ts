@@ -101,6 +101,8 @@ export type Waiting = {
   derived?: true;
   /** How it addresses the viewer: by login, as an operator, as a maintainer of the room's project. */
   to?: "you" | "operators" | "maintainers";
+  /** The lead put it to the viewer instead of this question (its seq). An older hub does not say. */
+  passes?: number;
   /** A question the viewer put aside then, back because nobody answered it since. */
   back?: number;
 };

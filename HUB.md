@@ -1771,8 +1771,13 @@ part of every handoff. Operators and the lead may create more rooms
   "Needs you", the lead's model failing, while the board is in another tab
   or another room is open. A click opens the room. An open board counts a
   question that is [the lead's first](#rooms), and tells of it, when the
-  lead's time is over, not before (one the lead passes on after that is told
-  of again, as the lead's); when its issue or pull request closes or
+  lead's time is over, not before. One the lead passes on after that shows in
+  the lead's words in "Needs you", and alerts only a person the board
+  showed no notification of the original: one already listed as the board
+  opened, or that came while its room was open or the bell off, does not
+  count. For that the browser remembers, with who was signed in, the last 500
+  questions it showed one of (where it cannot store them, only until the page
+  is loaded again). When a question's issue or pull request closes or
   reopens, or its hold is released, the board follows the hub within seconds.
   Some things an open board has only when it asks the hub again, every five
   minutes: a question it was opened before the time of, unless that is among
@@ -2119,7 +2124,7 @@ methods it uses, open to any client and filtered for the caller:
 | `plans.list {repo, number}` | An item's planned steps not given yet, or refused, with what each waits for, to those who may read its room |
 | `decisions.list {room?}` | What was recorded as decided in the rooms this viewer may read, newest first (at most 100) |
 | `room.ask {room, who, text, options?, task?}` | Ask a person (`who`: a login, `operators` or `maintainers`): a `question` on their "Needs you". `task`, for the lead only: the live task that waits on the answer |
-| `needs.list {}` | "Needs you": approvals the caller decides, questions put to them, mentions (`kind`, `request` (the message's seq), `room`, `task`, `repo`, `number`, `from`, `text`, `options`, `to`: `you`, `operators` or `maintainers`), and `viewer`, as in the snapshot, after GitHub's answer |
+| `needs.list {}` | "Needs you": approvals the caller decides, questions put to them, mentions (`kind`, `request` (the message's seq), `room`, `task`, `repo`, `number`, `from`, `text`, `options`, `to`: `you`, `operators` or `maintainers`, `passes`: on a question the lead passed on, the seq of the original), and `viewer`, as in the snapshot, after GitHub's answer |
 | `needs.dismiss {seq}` | Take an entry off the caller's list (their other boards hear `needs.dismissed`) |
 | `roles.list {}` | Every role: `name`, `project` (null: hub-wide), `prompt`, `version`, `updated_at`, `builtin`, `default_for`, `tasks {total, live}`; the `defaults` per kind, the hub's `projects`, and whether the caller may change roles (`can_edit`) |
 | `role.history {name, project?}` | The role's `role.defined` and `role.removed` events, newest first, with each version's prompt and who changed it |

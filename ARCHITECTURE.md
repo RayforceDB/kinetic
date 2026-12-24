@@ -708,7 +708,9 @@ events), so they are ordered, replayable and remembered.
   for an operator, `@maintainers` for a maintainer of the room's project, an
   approval request they decide); other news is `new`. `needs.list` gives
   their approvals, questions and mentions until answered, decided or
-  dismissed (`needs.dismiss`, the `need_dismissed` table).
+  dismissed (`needs.dismiss`, the `need_dismissed` table). A question the lead
+  passed on names the original (`passes`): a board that showed the person a
+  notification of that one (`notify.ts`) shows no other.
 - **Approvals.** An agent can ask a person to approve before it does
   something (`approval.request {text}` with the MCP tool
   `approval_request`). The task enters the state `waiting`
