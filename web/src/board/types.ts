@@ -63,6 +63,8 @@ export type Message = {
   decision?: "approve" | "deny";
   /** The lead is the one to answer it (nobody working got it); "brain" on the wire in 1.2. */
   for?: "brain" | "lead";
+  /** A question to people that is the lead's first, until then (ms); set on a room's last messages as the hub gives them. */
+  lead_until?: number;
   /** In an item's room: the task the message is about (the board threads them). */
   task?: number;
   /** A question's choices to pick from (in older messages, labels alone: see choicesOf). */

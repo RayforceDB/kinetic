@@ -1749,7 +1749,21 @@ part of every handoff. Operators and the lead may create more rooms
   turned on (the browser asks once), the system tells them of each new
   thing: the lead's reply, a mention, a question or an approval on their
   "Needs you", the lead's model failing, while the board is in another tab
-  or another room is open. A click opens the room.
+  or another room is open. A click opens the room. An open board counts a
+  question that is [the lead's first](#rooms), and tells of it, when the
+  lead's time is over, not before (one the lead passes on after that is told
+  of again, as the lead's); when its issue or pull request closes or
+  reopens, or its hold is released, the board follows the hub within seconds.
+  Some things an open board has only when it asks the hub again, every five
+  minutes: a question it was opened before the time of, unless that is among
+  its room's last three messages; what came to a maintainer's board while the
+  hub's answer from GitHub about them was out of date (opening Rooms brings
+  that at once; a room they have open shows it, before it counts as read, with
+  the next message there); the unread count of a question about a hold that was
+  answered or dismissed but not read, when its item closes or reopens; and
+  the end of the lead's time on a question that comes after the computer's
+  clock was changed while the board is connected (it compares its clock with
+  the hub's only when it connects).
 - **Web Push.** Where the browser has a push service (desktop browsers, and
   the board added to an iPhone's or iPad's Home Screen, iOS 16.4 and later:
   the board has a manifest, icons and a service worker), the bell subscribes
@@ -1942,7 +1956,8 @@ paint comes from the bus's `snapshot`, which is small (tens of KB): who you
 are, the counts the navigation shows, the live rooms and what waits on you.
 Each view then asks for what it shows: its task cards (`work.list`), every
 room (`rooms.list`), a room's messages (`room.read`), and keeps them current
-from events, so it never polls and never needs a reload. It is part of the `kinetic-hub` binary,
+from events, so it never needs a reload (what waits on you changes also with
+time: it asks for that again when due, and every five minutes). It is part of the `kinetic-hub` binary,
 built from `web/src/board` into `board/`.
 
 ### Signing in

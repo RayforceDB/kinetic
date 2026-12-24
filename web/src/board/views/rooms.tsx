@@ -2,7 +2,7 @@ import * as L from "lucide-react";
 import { NavIcon } from "../icons";
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Lock, Send } from "lucide-react";
-import { call, callWhenLive, HubError, itemOfRoom, markRead, onEvent, signInUrl, toMessage, useAllRooms, useCards, useHub } from "../hub";
+import { call, callWhenLive, followRoom, HubError, itemOfRoom, markRead, noThread, signInUrl, useAllRooms, useCards, useHub, type RoomThread } from "../hub";
 import { ago, plannedStatus, roomTitle, speakerOf } from "../format";
 import { roomPath, taskPath } from "../route";
 import type { Card, Delivery, LeadStatus, Message, MessageKind, RoomInfo, Route } from "../types";
@@ -332,38 +332,17 @@ export function Composer({ room, replyTo, onPosted, onCancel, people = [], task 
 }
 
 /** A room's messages, read once and then kept current from events, with what became of those meant for agents. */
-export function useRoom(room: string, enabled = true) {
+export function useRoom(room: string, visible: boolean): RoomThread {
   const { status } = useHub();
-  const [messages, setMessages] = useState<Message[] | null>(null);
-  const [deliveries, setDeliveries] = useState<Delivery[]>([]);
-  // How far the viewer had read when the room opened: where "New messages" goes. It stays put while the room is open.
-  const [since, setSince] = useState<number | null>(null);
-  const [error, setError] = useState<{ code: number; message: string } | null>(null);
+  const [thread, setThread] = useState(noThread);
+  const kept = useRef(noThread);
+  const follow = useRef<ReturnType<typeof followRoom> | null>(null);
   useEffect(() => {
-    if (!enabled) return;
-    let off = false;
-    callWhenLive<{ messages: Message[]; deliveries?: Delivery[]; seen?: number | null }>("room.read", { room, last: 300 })
-      .then((r) => {
-        if (off) return;
-        setMessages(r.messages);
-        setDeliveries(r.deliveries ?? []);
-        setSince((prev) => prev ?? (r.seen !== undefined ? r.seen ?? 0 : null));
-        setError(null);
-      })
-      .catch((e: HubError) => !off && setError({ code: e.code, message: e.message }));
-    const stop = onEvent((e) => {
-      if (e.subject !== room) return;
-      if (e.type === "room.delivered") setDeliveries((d) => [...d, e.data as Delivery]);
-      if (e.type !== "room.message") return;
-      setMessages((list) => {
-        const prev = list ?? [];
-        if (prev.some((m) => m.seq === e.seq)) return prev;
-        return [...prev, toMessage(e)];
-      });
-    });
-    return () => { off = true; stop(); };
-  }, [room, enabled, status === "live"]);
-  return { messages, deliveries, since, error };
+    follow.current = followRoom(room, kept.current, (t) => { kept.current = t; setThread(t); });
+    return () => follow.current?.stop();
+  }, [room, status === "live"]);
+  useEffect(() => follow.current?.look(visible), [room, status === "live", visible]);
+  return thread;
 }
 
 /** Under a message the viewer sent: whether it reached the agent it was for, and whether anyone answered. */
@@ -573,12 +552,12 @@ function TopicHead({ t, open, onToggle, onOpen, waits = 0 }: { t: Topic; open: b
 export function Room({ room }: { room: string }) {
   useTick();
   const s = useHub();
-  const { messages, deliveries, since, error } = useRoom(room);
+  const visible = useVisible();
+  const { messages, deliveries, since, whole, error } = useRoom(room, visible);
   const [answering, setAnswering] = useState<Message | null>(null);
   const [topic, setTopic] = useState<TopicKey>("all");
   const [folds, setFolds] = useState<Map<number | "general", boolean>>(new Map());
   const end = useRef<HTMLDivElement>(null);
-  const visible = useVisible();
   const info = s.rooms.get(room);
   const taskId = /^#task\/(\d+)$/.exec(room)?.[1];
   // A person's own conversation with the lead (#lead/LOGIN).
@@ -617,8 +596,8 @@ export function Room({ room }: { room: string }) {
     // After one's own message always; otherwise only for a reader already at the bottom.
     if (posted.current || el.scrollHeight - el.scrollTop - el.clientHeight < 600 || count < 30) { posted.current = false; toBottom(); }
   }, [count]);
-  // What is on screen counts as read.
-  useEffect(() => { if (visible && lastSeq) markRead(room, Math.max(lastSeq, info?.last ?? 0)); }, [room, visible, lastSeq, info?.last]);
+  // What is on screen counts as read, as far as the thread lacks nothing.
+  useEffect(() => { if (visible && whole) markRead(room, whole); }, [room, visible, whole, info?.last]);
   const people = useMemo(() => {
     const seen = new Map<string, Message["from"]>();
     for (const m of messages ?? []) seen.set(m.from.kind === "agent" ? `a${m.from.login}${m.from.task}` : m.from.kind === "person" ? `p${m.from.login}` : `b${m.from.name}`, m.from);
