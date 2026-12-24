@@ -633,7 +633,13 @@ events), so they are ordered, replayable and remembered.
   `additionalContext`, so the model reads them at its next step; the node
   then sends `state:'read'`. An agent without such a hook (OpenCode) is told
   to read `.kinetic/inbox.md`. The hub records both as private
-  `room.delivered {seq, task, attempt, state}` events in the room.
+  `room.delivered {seq, task, attempt, state}` events in the room. A node
+  ignores a `room.message` whose text is over 16 KiB. So `Coordinator.instruct`
+  and `setContext` refuse a change whose note, heading included, would be
+  longer, when their caller pushes it (`push`: `task_instruct`, `item_give`).
+  Those tools make all of a call's changes in one `store.write` and push its
+  notes (`rooms.deliver`) after the commit; their `delivered` is that push's
+  answer: sent to the node, not yet in the inbox or read.
 - **Someone always answers.** A `room.message` event carries `for` when the
   lead is the one expected to answer: a person's message (a message, question
   or answer) that reaches no working agent, mentions no other person and does

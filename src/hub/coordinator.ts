@@ -1,7 +1,7 @@
 import {createHash,randomBytes} from 'node:crypto';
 import {ci,gt,ne,notNull,oneOf,type Rdb} from './rdb';
 import {effortRank,isAgent,isEffort,isRepo,isRequires,isRoleName,isTier,limits,mainModel,PROTOCOL,runsNeeds,tierRank,unmet,type AgentDetail,type Effort,type Offer,type RunNeeds,type Tier,type Tools,type JournalEntry,type Kind,type TaskAssign,type TaskCheckpoint,type TaskDone,type TaskFail,type TaskJournal,type TaskYield,type TaskUsage,type TaskSpawn,type TaskHandoff,check,spawnLimits} from '../shared/bus';
-import {createRoom,ensureRoom,itemOf,itemRoom,projectRoom,roomOfTask,taskRoom} from './rooms';
+import {createRoom,ensureRoom,itemOf,itemRoom,projectRoom,roomOfTask,taskRoom,textLimit} from './rooms';
 import {consolidationText,coverageFor,eventsOf,type CreditSources,creditSourcesText,draftById,latestRevision,pinned,publishedWriter,revise,reviewsDraft,revisionAt,startFrom,type Refresh} from './drafts';
 import {acceptanceSaid,evidenceSaid,triageOf} from './quality';
 import {kindOf} from './catalog';
@@ -194,6 +194,12 @@ export const clip=(text:string,max:number)=>{
 };
 const live=oneOf(['open','assigned','waiting']);
 type By={login:string}|{token:string,scope:string};
+// A node ignores a room message longer than textLimit (checkFromHub['room.message']), the heading of a note included: a
+// change that is pushed to a working agent as such a note is refused whole instead.
+function sendable(id:number,note:string,way:string){
+ const size=Buffer.byteLength(note);
+ if(size>textLimit)throw new Refused('invalid',`Nothing was changed: an agent is working on task ${id}, and the note to it would be ${size} bytes with its heading, ${size-textLimit} over the ${textLimit} a node takes. ${way}`);
+}
 // Who a note to a working agent is from, as rooms.ts records a post: a person, the hub, or a token with its
 // scope and (a lead's) GitHub login as they are now. The hub's own changes (rules, retros) name no real token
 // and keep the scope they were given.
@@ -654,8 +660,9 @@ export function coordinator(store:Store,origin?:string){
    });
   },
   // The referenced work (and scope) one live task is given with, replacing what it had: private like its
-  // instructions. An agent working now gets it at once, as a note in its thread (to and message, as instruct).
-  setContext(id:number,context:ContextEntry[]|undefined,scope:'partial'|'fix'|undefined,by?:By){
+  // instructions. An agent working now gets it at once, as a note in its thread (to, message and push, as instruct);
+  // a note that is not pushed is only the room's record, and cut to fit.
+  setContext(id:number,context:ContextEntry[]|undefined,scope:'partial'|'fix'|undefined,by?:By,push=false){
    return store.write(emit=>{
     const t=task(id);
     if(!t)throw new Refused('not-found','No such task');
@@ -668,18 +675,20 @@ export function coordinator(store:Store,origin?:string){
     if(!running)return {task:String(id)};
     const rendered=renderContext(parseContext(now.context),now.scope_given);
     const text=rendered?`${context!==undefined?'Related work':'A scope'} for this task:\n\n${rendered}`:'The related work given to this task was withdrawn.';
+    if(push)sendable(id,text,'Give context with fewer entries or shorter notes.');
     const room=roomOfTask(db,id);
-    const message=emit('room.message',room,{from:noteFrom(db,by),kind:'note',text:clip(text,16*1024-64),mentions:[],...itemOf(room)?{task:id}:{}},false);
+    const message=emit('room.message',room,{from:noteFrom(db,by),kind:'note',text:push?text:clip(text,16*1024-64),mentions:[],...itemOf(room)?{task:id}:{}},false);
     return {task:String(id),to:{task:id,attempt:running.n,node:running.node},message};
    });
   },
   // What the coordinator asks of one live task past its role: private, given to every attempt with
   // task.assign. append adds to what is there; otherwise it is replaced (blank clears it). When an
   // attempt is running, the change also goes into the task thread as a note from whoever gave it,
-  // for the bus to push to that agent (message and to; rooms.deliver).
+  // for the bus to push to that agent (message and to; rooms.deliver, once the write is committed).
+  // push: the caller will push that note, so one longer than a node takes is refused, with nothing changed.
   // round: what is added is a round's own section (item_give on a draft in conflict, a pull request's round's findings), which the draft's next writer
   // does not carry. The brief (pipeline.ts) follows the rest: a replacement is all of it, an addition is added to it.
-  instruct(id:number,text:string,opts:{append?:boolean,by?:By,round?:boolean}={}){
+  instruct(id:number,text:string,opts:{append?:boolean,by?:By,round?:boolean,push?:boolean}={}){
    const add=instructionsText(text);
    if(opts.append&&!add)throw new Refused('invalid','Give the instructions to add');
    return store.write(emit=>{
@@ -701,6 +710,7 @@ export function coordinator(store:Store,origin?:string){
      const body=!next?'The instructions for this task were withdrawn: follow your role\'s prompt and the task.'
       :opts.append&&t.instructions?`Added to the instructions for this task:\n\n${add}`
       :`${t.instructions?'The instructions for this task were replaced. They are now':'Instructions for this task'}:\n\n${next}`;
+     if(opts.push)sendable(id,body,'Shorten the text, or give its first part and append the rest (split it at a blank line).');
      const room=roomOfTask(db,id);
      message=emit('room.message',room,{from:noteFrom(db,opts.by),kind:'note',text:body,mentions:[],...itemOf(room)?{task:id}:{}},false);
     }

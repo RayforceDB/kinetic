@@ -1422,6 +1422,50 @@ test('a replacement on a round\'s writer is what later rounds carry, without rev
  }finally{await h.stop()}
 });
 
+// With the limit of a working agent's note (#293): a call refused for it selects and clears nothing.
+test('a refused mixed update of a working writer leaves the brief and evidence later rounds carry; an accepted one is sent and carried',async()=>{
+ const {h,lead,c}=await world();
+ try{
+  await c.request('ready',{agents:1,projects:'all',drafts:true,context:true});
+  const one=evidence(h,'First.'),two=evidence(h,'Second.');
+  const big=Array.from({length:10},(_,i)=>({task:evidence(h,`Long ${i}. ${'界'.repeat(500)}`),note:'n'.repeat(400)}));
+  await h.tool(lead,'item_give',{repo,number:6,role:'fix',trivial:true,why:'Crash.',instructions:brief,context:[{task:one}]});
+  const {a:a2}=await round(h,c,await c.next('task.assign'),1);
+  const draft=h.hub.drafts.live(repo,6)!.id;
+  const instruct=(task:string,a:Record<string,unknown>)=>h.tool(lead,'task_instruct',{task,...a});
+  const giveIt=(a:Record<string,unknown>)=>h.tool(lead,'item_give',{repo,number:6,role:'fix',why:'By hand.',...a});
+  const carried=()=>[draftBrief(h.db,draft).text,draftEvidence(h.db,draft).context.map(e=>e.ref)];
+  const refused=async(task:string,calls:(()=>Promise<unknown>)[])=>{
+   const state=()=>JSON.stringify([h.hub.coord.task(Number(task)),h.db.num('(max (at $event \'seq))'),carried()]),was=state();
+   for(const call of calls){
+    await expect(call()).rejects.toThrow('Nothing was changed');
+    expect(state()).toBe(was);
+   }
+  };
+  const long='b'.repeat(16_384);
+  await refused(a2.task,[
+   ()=>instruct(a2.task,{requires:['rust'],instructions:'Another brief.',context:big}),
+   ()=>giveIt({priority:9,requires:['rust'],instructions:'Another brief.',context:big,scope:'partial'}),
+   ()=>instruct(a2.task,{instructions:long,context:[]}),
+   ()=>giveIt({instructions:long,context:[]})]);
+  expect(carried()).toEqual([brief,[`task ${one}`]]);
+  expect(c.seen('room.message')).toEqual([]);
+  // Both parts fit: told at once, and what the next round carries.
+  expect(await instruct(a2.task,{instructions:'Second brief.',context:[{task:two}]})).toMatchObject({delivered:true});
+  expect((await c.next('room.message')).text).toEndWith('Second brief.');
+  expect((await c.next('room.message')).text).toContain(`### task ${two}: `);
+  const {review:r2,a:a3}=await round(h,c,a2,2);
+  expect(refsOf(h,a3.task)).toEqual([r2,`task ${two}`]);
+  expect(carried()).toEqual(['Second brief.',[`task ${two}`]]);
+  await refused(a3.task,[()=>instruct(a3.task,{instructions:long,context:[]}),()=>giveIt({instructions:long,context:[]})]);
+  // Cleared by item_give with other instructions: later rounds have only their own review.
+  expect((await giveIt({instructions:'Third brief.',context:[]})).instructions).toEqual({task:a3.task,delivered:true});
+  const {review:r3,a:a4}=await round(h,c,a3,3);
+  expect(refsOf(h,a4.task)).toEqual([r3]);
+  expect(carried()).toEqual(['Third brief.',[]]);
+ }finally{await h.stop()}
+});
+
 // A writer the lead gives by hand between two rounds. An older hub recorded [] as it did no context at all.
 for(const [name,args,kept,old] of [
  ['no context keeps the evidence',{},true,false],
