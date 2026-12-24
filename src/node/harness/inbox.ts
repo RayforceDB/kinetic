@@ -52,9 +52,11 @@ const who=(f:Record<string,unknown>)=>f.kind==='person'?`@${f.login} (a person)`
  :`${f.scope==='operator'?'an operator':'the lead'}${f.name?` (${f.name})`:''}`)
  :f.kind==='agent'?`${f.login?`@${f.login}'s agent`:'the agent'} on task ${f.task} (@agent:${f.task})`:'someone';
 const MAX=8000;
-/** How a message reads to the agent. */
+// The first MAX UTF-16 units of a longer text, one fewer where that would split a surrogate pair.
+const head=(t:string)=>t.slice(0,t.codePointAt(MAX-1)!>0xffff?MAX-1:MAX);
+/** How a message reads to the agent. A cut one names the read that returns it alone, however busy its room: room_read gives the oldest after since first. */
 export function render(d:RoomDelivery):string{
- const text=d.text.length>MAX?d.text.slice(0,MAX)+`\n[cut: read the whole message with room_read {room: "${d.room}"}]`:d.text;
+ const text=d.text.length>MAX?head(d.text)+`\n[cut: read the whole message with room_read {room: "${d.room}", since: ${d.seq-1}, limit: 1}]`:d.text;
  return `[Kinetic room message #${d.seq} in ${d.room} from ${who(d.from)}${d.kind!=='message'?`, a ${d.kind}`:''}${d.reply_to?`, answering message #${d.reply_to}`:''}]\n${text}\n`
   +`[If it needs an answer, answer in the room: room_post {room: "${d.room}", text, reply_to: ${d.seq}}.]\n\n`;
 }
@@ -77,7 +79,7 @@ export function inbox(kinetic:string){
    appendFileSync(join(kinetic,'inbox.md'),body);
    return true;
   },
-  /** Marks everything in the inbox as read (the agent read inbox.md or the room itself). */
+  /** Marks everything in the inbox as read (the agent read inbox.md). */
   readAll(){for(const s of seqs(fresh))try{renameSync(join(fresh,name(s)),join(seen,name(s)))}catch{}},
   /** Messages the agent was shown since the last call. */
   read():number[]{const out=seqs(seen).filter(s=>!reported.has(s)).sort((a,b)=>a-b);for(const s of out)reported.add(s);return out},

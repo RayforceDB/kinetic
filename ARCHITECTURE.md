@@ -563,7 +563,7 @@ events), so they are ordered, replayable and remembered.
   the attempt ends. The node passes it to the agent as an MCP server, so the
   agent has these tools:
   - `rooms_list`
-  - `room_read {room, since?}`
+  - `room_read {room, since?, limit?}`
   - `room_post {room, text}`
   - `room_ask {room, question}`: posts the question and returns as soon as
     someone answers, as an event, not a poll. If nobody answers within the
@@ -632,7 +632,12 @@ events), so they are ordered, replayable and remembered.
   moves new messages to `seen/` and prints them as the hook's
   `additionalContext`, so the model reads them at its next step; the node
   then sends `state:'read'`. An agent without such a hook (OpenCode) is told
-  to read `.kinetic/inbox.md`. The hub records both as private
+  to read `.kinetic/inbox.md`. A call of the hub's own tools, `room_read`
+  included, marks nothing as read: a message waiting in the inbox is still
+  shown. A text over 8,000 UTF-16 units is cut there in both places, never
+  inside a surrogate pair, and followed by the call that returns that message
+  alone and whole: `room_read {room, since: SEQ-1, limit: 1}`. The hub records
+  both states as private
   `room.delivered {seq, task, attempt, state}` events in the room.
 - **Someone always answers.** A `room.message` event carries `for` when the
   lead is the one expected to answer: a person's message (a message, question
