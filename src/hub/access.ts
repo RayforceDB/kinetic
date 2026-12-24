@@ -103,6 +103,12 @@ export function access(db:Rdb,app:GitHubApp|null,operators:ReadonlySet<string>=n
    const c=cache.get(key(who.login,repo));
    return !!c&&(c.ok||c.id!==undefined)&&c.id!==who.account;
   },
+  // Whether GitHub's last word on this person still holds, a yes or a no: without it, "no" above may only be for want of an answer.
+  certain(who:Who,repo:string):boolean{
+   if(who.kind!=='person'||operator(who))return true;
+   const c=cache.get(key(who.login,repo));
+   return !!c&&c.until>now()&&!c.failed;
+  },
   // Asks GitHub about the repositories given (or every active project) for this person.
   async prepare(who:Who,repos?:string[]){
    if(who.kind!=='person'||operator(who))return;

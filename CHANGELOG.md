@@ -5,6 +5,14 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+- **A newer mention stays unread when an earlier reading reaches the hub late
+  (#290).** You read a message, left the room, and another came before the hub
+  had heard of the reading: every open board then dropped the new one from its
+  unread count, until a reload or the next look at Rooms. Now the hub tells the
+  boards what the room still has after the message read (`room.seen` also
+  carries `last`, `unread` and `new`), and each keeps that. A reading never raises
+  a count or notifies, and says nothing of a room the person may not read. An
+  open page from before the upgrade works as it did until it is reloaded.
 - **No second pull request for an open draft an older hub had moved on (#272).**
   Up to 1.11.25, and in the first builds after it, a newer revision took over a
   draft while an earlier one's request, accepted with its answer lost, was still
@@ -14,7 +22,8 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   one publication of a draft at a time. The one pull request it finds is recorded
   at its own revision and the latest revision goes on it. While any attempt is not
   known nothing is written, also when another attempt's pull request is found;
-  that one is kept as evidence (`draft.pull_seen`). Two pull requests of two
+  that one is kept as evidence (`draft.pull_seen`). A hold released while a start
+  or a retry reads GitHub does not get around this. Two pull requests of two
   revisions are both named to the lead, once, and neither is taken nor closed.
   A pull request is taken only when Kinetic's App opened it, into the target
   branch, and, like a leftover branch, only at the commit the hub recorded or,

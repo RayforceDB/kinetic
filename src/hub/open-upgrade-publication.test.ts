@@ -25,8 +25,8 @@ type Old=typeof olds[number];
 // What GitHub does with a call: a status, accepted with its answer lost, not answered (accepted later, or never), or another body.
 type Answer=number|'lost'|'unanswered'|{body:unknown};
 // What became of a revision's publication under the older hub: its request accepted with the answer lost, or not answered, or none,
-// as that hub refused it itself, for its patch or its base.
-type Sent='lost'|'unanswered'|'patch'|'base';
+// as that hub refused it itself, for its patch or its base, or GitHub failed for a while where its branch is made (502).
+type Sent='lost'|'unanswered'|'patch'|'base'|'branch';
 // settleMs: how long an unanswered request is waited for before the lead is told, and before a look that failed is made again. Long,
 // so that no timer comes in between, unless a test needs the wait over. patch: revision 1's, instead of rev1.
 type Options={old?:Old,repo?:string,first?:Sent,second?:Sent|null,settleMs?:number,autopublish?:boolean,sources?:number[],patch?:string};
@@ -93,6 +93,7 @@ async function world(o:Options={}){
  const older=async(t:number,sent:Sent,supersedes?:number[])=>{
   const ref=h.db.get<{ref:string}>('task',{id:t},{cols:['ref']})!.ref;
   if(sent==='base')h.db.update('task',{id:t},{ref:'main'});
+  else if(sent==='branch')answers.set(`POST /repos/${repo}/git/refs`,502);
   else if(sent!=='patch')answers.set(post,sent);
   const got=await publish(supersedes);
   expect(got.e).toBe('');
@@ -135,6 +136,8 @@ async function world(o:Options={}){
   task:(id:number)=>h.hub.coord.task(id)!,
   writes:(n=0)=>log.slice(n).filter(x=>/^(POST|PATCH|PUT|DELETE) \/repos\//.test(x)),
   posts:()=>log.filter(x=>x===post).length,
+  hold:()=>h.tool(lead,'draft_hold',{repo,number:6,why:'Wait.'}),
+  release:()=>h.tool(lead,'draft_release',{repo,number:6}),
   republish:(t:number)=>ask(h.tool(lead,'task_republish',{task:String(t)})),
   async third(){w.t3=await write('Better docs.',rev3)},
   head:(t:number)=>gh.refs.get(key(t)),
@@ -304,6 +307,129 @@ run('the wait of a request not known ends in one note to the lead, never in a se
  expect((await w.publish()).a).toMatchObject({published:true,revision:2,kind:'commit'});
  expect(w.opened).toHaveLength(1);
 },{first:'unanswered',settleMs:700});
+
+// ---- A hold that clears while a try reads GitHub ----
+
+// Revision 1's request got no clear answer, revision 2 failed for a while before it asked for one, and the draft is held. A try of
+// revision 2, a start's or its timer's, sees the hold and settles nothing; then it reads the issue's timeline (stale), and the hold
+// changes right there, before GitHub answers. during: run at call, once.
+async function heldTry(w:World,by:'start'|'timer',during:()=>unknown,call=`GET /repos/${w.repo}/issues/6/timeline`){
+ let ran=0;
+ const arm=()=>w.before(call,async()=>{ran++;await during()});
+ await w.hold();
+ if(by==='start')arm();
+ await w.begin();
+ // What the timer runs, after a start that saw the hold all along.
+ if(by==='timer'){
+  expect(published(w)).toEqual([]);
+  arm();
+  await w.h.hub.publish.publish(w.t2,'auto');
+  await settle(w.h);
+ }
+ expect(ran).toBe(1);
+}
+// Nothing written, by the try or by requests after it, while neither revision is known: an older hub's failure to make revision 2's
+// branch does not say that no try of it asked. A person shows its commit to the hub (HUB.md, Left to a person), and that settles it.
+async function refusedThenOne(w:World,n:number,sha2:string){
+ for(let i=0;i<2;i++){
+  if(i)await w.restart();
+  untouched(w,n,w.t2);
+  const got=await w.publish();
+  expect(got.a).toBeNull();
+  expect(got.e).toContain('Nothing was written');
+  for(const [k,t] of [[1,w.t1],[2,w.t2]] as const)if(k===2||!w.opened.length)expect(got.e).toContain(`revision ${k} (task ${t}, ${w.branch(t)})`);
+  if(w.opened.length)expect(got.e).toContain(`GitHub has ${w.opened[0]} of revision 1`);
+  untouched(w,n,w.t2);
+ }
+ if(!w.opened.length)await w.accept(w.t1);
+ w.put(w.t2,sha2);
+ expect((await w.publish()).e).toContain(`revision 2 (task ${w.t2}, ${w.branch(w.t2)})`);
+ untouched(w,n,w.t2);
+ w.drop(w.t2);
+ const sha=w.head(w.t1)!;
+ expect((await w.publish()).a).toMatchObject({published:true,revision:2,kind:'commit',pull_url:w.opened[0]!});
+ expect(events(w.h,'draft.published')[0]).toMatchObject({revision:1,sha});
+ expect(w.posts()).toBe(1);
+ expect(w.opened).toHaveLength(1);
+ expect(published(w)).toEqual([{revision:1,kind:'pull_request'},{revision:2,kind:'commit'}]);
+}
+// The commit the older hub made for revision 2, on no branch.
+const unborn=(w:World)=>[...w.gh.commits.keys()].at(-1)!;
+for(const by of ['start','timer'] as const){
+ for(const first of ['unanswered','lost'] as const)for(const [what,during] of [
+  ['released',(w:World)=>w.release()],
+  ['released and held again',async(w:World)=>{await w.release();await w.hold()}],
+  ['held throughout',()=>{}],
+ ] as const)each(`${what} while the ${by}'s try reads the timeline, revision 1 ${first}: nothing is written while it is not known, then there is one pull request`,async w=>{
+  const n=w.log.length,sha2=unborn(w);
+  await heldTry(w,by,()=>during(w));
+  untouched(w,n,w.t2);
+  if(what!=='released'){
+   expect((await w.publish()).e).toContain('held by');
+   await w.release();
+   await settle(w.h);
+  }
+  await refusedThenOne(w,n,sha2);
+  // Said once for each revision not known.
+  expect(w.told('publish-unsettled').map(e=>e.revision).sort()).toEqual(first==='lost'?[2]:[1,2]);
+ },{first,second:'branch',settleMs:0});
+ // On Rayforce dev the older hub recorded revision 2's commit, so revision 1's pull request is the only one possible. Nothing found
+ // it before the try under test. The timeline may name it by then: revision 2 is not skipped for it.
+ for(const named of [false,true])for(const autopublish of [false,true])
+ run(`released while the ${by}'s try reads the timeline${named?', which names revision 1\'s pull request':''}: that is recorded, and revision 2 goes on it${autopublish?' by itself':''}`,async w=>{
+  const n=w.log.length;
+  w.always.set(w.list,502);
+  await heldTry(w,by,async()=>{
+   w.always.delete(w.list);
+   const i=w.pull(w.t1)!;
+   if(named)w.gh.timelines.set(`${w.repo}#6`,[{event:'cross-referenced',source:{issue:{number:i.number,html_url:w.url(i.number),state:'open',body:`Fixes #6.\n\n${i.body}`,pull_request:{}}}}]);
+   await w.release();
+  });
+  if(!autopublish){
+   expect(w.writes(n)).toEqual([]);
+   expect(published(w)).toEqual([{revision:1,kind:'pull_request'}]);
+   expect((await w.publish()).a).toMatchObject({published:true,revision:2,kind:'commit',pull_url:w.opened[0]!});
+  }
+  await both(w,2,w.t2);
+ },{repo:ray,second:'branch',settleMs:0,autopublish});
+ // The hold clears a moment later, while the held try looks for what was left; or after it.
+ for(const later of [false,true])
+ run(`released ${later?'after':'while'} the ${by}'s held try ${later?'recorded':'looks for'} revision 1's pull request: revision 2 goes on it by itself`,async w=>{
+  const n=w.log.length;
+  w.always.set(w.list,502);
+  await heldTry(w,by,()=>{
+   w.always.delete(w.list);
+   if(!later)w.before(w.list,()=>w.release());
+  });
+  if(later){
+   expect(w.writes(n)).toEqual([]);
+   expect(published(w)).toEqual([{revision:1,kind:'pull_request'}]);
+   await w.release();
+   await settle(w.h);
+  }
+  await both(w,2,w.t2);
+ },{repo:ray,second:'branch',settleMs:0,autopublish:true});
+ // The same of a guarded retry (draft_publish after a denial) that its hub's stop cut off: held, it only looks.
+ if(by==='timer')run('released while a held guarded retry looks for revision 1\'s pull request: revision 2 goes on it by itself',async w=>{
+  w.always.set(w.list,502);
+  w.h.db.update('task',{id:w.t2},{publish_error:'Trying again after: GitHub response 403'});
+  await heldTry(w,by,()=>{w.always.delete(w.list);return w.release()},w.list);
+  await both(w,2,w.t2);
+ },{repo:ray,second:'branch',settleMs:0,autopublish:true});
+ // Nothing in the way: the release goes on at once.
+ run(`released while the ${by}'s try reads the timeline, revision 1 never sent: revision 2 opens its own pull request`,async w=>{
+  await heldTry(w,by,()=>w.release());
+  own(w,2,w.t2);
+  expect(w.posts()).toBe(1);
+  expect(w.task(w.t2).publish_error).toBeNull();
+ },{first:'patch',second:'branch'});
+ run(`closed while the ${by}'s held try reads the timeline: nothing is written`,async w=>{
+  const n=w.log.length;
+  await heldTry(w,by,async()=>{await w.release();w.h.db.update('draft',{},{state:'closed'})});
+  expect(w.writes(n)).toEqual([]);
+  expect(w.draft().state).toBe('closed');
+ },{first:'unanswered',second:'branch',settleMs:0});
+}
 
 // ---- Settled since ----
 

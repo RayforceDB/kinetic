@@ -1,8 +1,8 @@
 import {graph} from './graph';
 import {workHeld} from './plans';
-import {draftBrief,HeldRefused,Refused,type Coordinator,type Task} from './coordinator';
+import {draftBrief,draftEvidence,HeldRefused,Refused,type Coordinator,type Task} from './coordinator';
 import {LEAD_WIRE,limits} from '../shared/bus';
-import type {ContextEntry} from '../shared/context';
+import {contextLimits,contextNames,type ContextEntry} from '../shared/context';
 import {resolveContext} from './context';
 import {nonBlocking} from './nudges';
 import {baseAbout,baseRefusal,baseRefused,deniedAt,deniedPrefix,draftById,draftOfPull,forbiddenAbout,forbiddenNotice,latestRevision,liveDraft,maxTries,oursLabel,stuckAbout,stuckNotice,tellOnce,triedOut,type Draft,type Drafts,type Refresh} from './drafts';
@@ -26,7 +26,8 @@ import {ci,ne,notNull,type Rdb} from './rdb';
 //   draft.conflict, once per base head. What GitHub says of a pull request is about the head it read: it counts for
 //   the current revision only at the head Kinetic wrote for it (seesRevision), else the hub's own merge tells.
 //   The built-in rules draft-changes and draft-conflict give a fix round
-//   on each, with the reviews as context; on a conflict the round starts on the newer base with the revision
+//   on each, with the reviews, then the evidence last selected for the draft's writer, as context;
+//   on a conflict the round starts on the newer base with the revision
 //   merged into it, conflicts marked, and its revision moves the draft there. That alone is no writer round.
 //   Never while anything runs on the item, on a held draft, in a paused project, past the writer rounds (the
 //   lead is asked, then people), or while a question to people waits there.
@@ -163,6 +164,15 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
   const rev=latestRevision(db,d.id);
   return rev?conflictsAt(d,rev.n)[0]??null:null;
  }
+ // Whether evidence selected for the draft's writer is a report on something the draft has moved past: a read of an older
+ // revision, or of its pull request before the current revision or at an older head. A triage or a design is of the issue.
+ function outdated(d:Draft,n:number,e:ContextEntry){
+  const id=e.kind==='task'?Number(/^task (\d+)$/.exec(e.ref)?.[1]):NaN;
+  const t=Number.isSafeInteger(id)?coord.task(id):null;
+  if(!t||isWriter(t.role)||t.role==='triage'||t.role==='design')return false;
+  if(t.kind==='issue')return t.draft===d.id&&t.draft_rev!=null&&t.draft_rev<n;
+  return t.repo.toLowerCase()===d.repo.toLowerCase()&&t.number===pullOf(d)&&(t.stale_at!==null||d.published_rev!==n);
+ }
  // Gives the draft its next round where one is due and nothing stands in the way.
  async function advance(id:number,blocked?:()=>boolean){
   const d=draftById(db,id);
@@ -211,13 +221,14 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
   // What the round's writer is given, all of it with the opening, so that its first assignment (and every retry) has it
   // and nothing reaches it later as a message: the draft's brief, as its latest writer had it (what the lead gave, with
   // any replacement or addition since, never an earlier round's section); the round's own section; the reviews that
-  // asked for changes as its context, those of this revision only.
+  // asked for changes as its context, those of this revision only, then the evidence last selected for the draft's writer
+  // (draftEvidence), as it was saved then: never read again, so a source changed or gone since is no matter.
   const parts:string[]=[];
-  let context:ContextEntry[]|undefined;
+  let reviews:ContextEntry[]=[];
   if(changes){
    parts.push(`## Changes the reviews asked for\n\nThe required review${changes.tasks.length===1?'':'s'} of draft revision ${changes.revision} asked for changes: ${changes.tasks.map(x=>`${x.role} (task ${x.task})`).join(', ')}. `+
     'Their reports are in this task\'s related work. Address each finding in this revision, or say in your report why it does not apply; keep the draft\'s earlier fixes.');
-   try{context=await resolveContext(db,null,changes.tasks.map(x=>({kind:'task' as const,task:x.task,note:`the ${x.role} of revision ${changes.revision} that asked for changes`})) as any)}
+   try{reviews=await resolveContext(db,null,changes.tasks.map(x=>({kind:'task' as const,task:x.task,note:`the ${x.role} of revision ${changes.revision} that asked for changes`})) as any)}
    catch(e){
     // Never a round without the reviews it is about.
     log({level:'warn',job:'pipeline',draft:d.id,context:String((e as Error)?.message??e).slice(0,200)});
@@ -226,18 +237,35 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
    }
   }
   if(refresh)parts.push(refreshText(rev.n,conflict!.base,refresh,changes!==null));
+  const evidence=draftEvidence(db,d.id);
+  const related=[...reviews];
+  for(const e of evidence.context)if(!outdated(d,rev.n,e)&&!related.some(x=>x.ref===e.ref))related.push(e);
+  const context=related.slice(0,contextLimits.entries),names=contextNames(related.slice(contextLimits.entries)),left=names.join(', ');
   const recovered=draftBrief(db,d.id);
   const brief={text:recovered.text,from:recovered.from};
   // The rules' own instructions for the writer go with them (rules.ts); what would not fit is refused whole, never cut.
-  const size=Math.max(0,...[undefined,...rules.writerInstructions(d.repo,triggers)].map(r=>Buffer.byteLength([brief.text,r,...parts].filter(Boolean).join('\n\n'))));
+  const sizeWith=(...more:string[])=>Math.max(0,...[undefined,...rules.writerInstructions(d.repo,triggers)].map(r=>Buffer.byteLength([brief.text,r,...parts,...more].filter(Boolean).join('\n\n'))));
+  const size=sizeWith();
   if(size>limits.instructions){
    tell(d,rev.n,`The hub opened no round for revision ${rev.n} of this draft: its writer's instructions (those of task ${brief.from}, the rule's and the round's) would be ${size} bytes, over the ${limits.instructions} a task takes, and the hub cuts none of them. @lead: give the round yourself (item_give fix) with shorter instructions; the draft's later rounds carry those.`);
    return;
   }
+  // The entries past a task's ten are named in the room that is left, down to a count, and never keep a round from opening:
+  // without room for that either, only the lead is told of them (below).
+  for(let k=names.length;left&&k>=0;k--){
+   const some=[...names.slice(0,k),...k<names.length?[`${names.length-k} ${k?'more':names.length===1?'entry':'entries'}`]:[]].join(', ');
+   const notice=`## Related work left out\n\nA task takes ${contextLimits.entries} entries of related work, so this one is without: ${some}. Your instructions may refer to them: ask @lead for what you need.`;
+   if(sizeWith(notice)<=limits.instructions){parts.push(notice);break}
+  }
   if(recovered.unattributed.length)tell(d,rev.n,`The round for revision ${rev.n} of this draft carries the draft's brief without the instructions of task${recovered.unattributed.length===1?'':'s'} ${recovered.unattributed.join(', ')}: ${recovered.unattributed.length===1?'it was':'they were'} opened before the hub kept a draft's brief, and the hub cannot tell which of ${recovered.unattributed.length===1?'its':'their'} instructions are the lead's and which an earlier round's, so it carries none of them (they stay on ${recovered.unattributed.length===1?'that task':'those tasks'}). @lead: if the round's writer needs any of them, give them to it (task_instruct); its later rounds carry them.`,'round-brief-unattributed');
-  const round:RuleItem={...item,opening:{...item.opening,brief,round:parts.join('\n\n'),...context?{context}:{},...refresh?{refresh:{revision:rev.n,ref:refresh.base_sha,patch:refresh.patch,only:!changes}}:{}}};
+  const round:RuleItem={...item,opening:{...item.opening,brief,round:parts.join('\n\n'),...context.length?{context}:{},...refresh?{refresh:{revision:rev.n,ref:refresh.base_sha,patch:refresh.patch,only:!changes}}:{}}};
   const fired=await rules.fire(triggers,round,()=>still()?round:null);
   const opened=fired.flatMap(x=>x.opened.map(Number)).map(t=>coord.task(t)).filter((t):t is Task=>!!t&&isWriter(t.role));
+  if(opened.length){
+   const writer=opened.map(t=>`task ${t.id}`).join(', ');
+   if(left)tell(d,rev.n,`The round for revision ${rev.n} of this draft (${writer}) is without part of the related work selected for its writer, as a task takes ${contextLimits.entries} entries: ${left}. @lead: if it needs any of them, give it the list it should have (task_instruct context); its later rounds carry that list.`,'round-evidence');
+   if(evidence.unclear.length)tell(d,rev.n,`The round for revision ${rev.n} of this draft (${writer}) carries no related work selected for earlier writers: an older hub did not record whether task${evidence.unclear.length===1?'':'s'} ${evidence.unclear.join(', ')} cleared it. @lead: if it needs any, give it the list (task_instruct context, or [] for none); its later rounds carry that.`,'round-evidence-unclear');
+  }
   if(changes&&!opened.length&&fired.some(x=>x.skipped.some(s=>s.reason==='rounds')))
    drafts.ask(draftById(db,d.id)!,`The required reviews of revision ${rev.n} asked for changes, and the built-in pipeline wants a fix round for them.`);
  }

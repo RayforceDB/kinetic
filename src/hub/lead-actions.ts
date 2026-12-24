@@ -1,6 +1,7 @@
 import {LEAD_WIRE} from '../shared/bus';
 import type {Backlog} from './backlog';
-import {agentsOf,draftsOf,takes,toolsOf,type Coordinator,type Task} from './coordinator';
+import {oversizeText} from './assignment-sections';
+import {agentsOf,contextOf,draftsOf,takes,toolsOf,type Coordinator,type Task} from './coordinator';
 import {blockingFixing,eventsOf,latestRevision,liveDraft,repliedTo,revisionAt,reviewsDraft,type Draft} from './drafts';
 import {graph,itemOf,itemRef,planRef,type Ref} from './graph';
 import {unresolvedRefusal,type Plan} from './plans';
@@ -20,14 +21,16 @@ const steps={
  'no-eligible-node':'Restore a compatible worker or correct the task requirements.',
  'node-updating':'Nothing to repair: a compatible node is draining for an update and takes the task when it is back with slots. It is update-stalled if the update lasts longer than 3 hours.',
  'update-stalled':'A compatible node has drained for an update for more than 3 hours: check it (node_get) or ask its owner. The task needs no change.',
+ 'brief-too-large':'Make it fit as said: nothing was cut and no attempt was used. The task stays open and is given as soon as it fits.',
  'hold-overtaken':'Check the held draft against the default branch as it is now, then release it, give a round that brings it up (draft_round), or keep the hold and say why.',
  'draft-blocked':'Check the approved draft against the default branch as it is now and settle what keeps it from publication (a review, a waiver, a consolidation), or give a round that brings it up.',
  'deferred-overlap':'The deferral still stands and the hub gave nothing. Compare the published pull request\'s hunks in the shared paths with what this item needs: give it (item_give) if they are independent, defer it again with why (backlog_decide), or keep it as it is.',
  'pair-testable':'The hub gave nothing and the hold or blocker stands. To test the pair, give this item a read role not yet used at this revision (item_give) with the public head pinned in its instructions, or keep it as it is.',
 };
-// Reasons whose episode, ended by work that left its inputs as they were (a read with no new revision) and opened
-// again at the same key, is no news: reconcile.ts tells it once (earlier: the ids of the same key's episodes before).
-const stable=new Set<string>(['deferred-overlap','pair-testable']);
+// Reasons whose episode, ended by what left its inputs as they were (a read with no new revision; for brief-too-large
+// a node that went, its sizes being in the key) and opened again at the same key, is no news: reconcile.ts tells it
+// once (earlier: the ids of the same key's episodes before).
+const stable=new Set<string>(['deferred-overlap','pair-testable','brief-too-large']);
 const earlierMost=20;
 // A node's update counts as stalled this long after its first draining ready: a node drains for at most 2 hours
 // before it hands its work back (update.ts drainMs), and the host's updater replaces it then. Heartbeats do not move it.
@@ -108,7 +111,7 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
   const plans=db.find<Plan>('plan',{}, {order:'id'});
   const planned=new Set(plans.filter(p=>p.state==='planned').map(p=>itemRef(p.repo,p.number)));
   const nodes=db.find<{projects:string,account:number|null,detail:string}>('node',{online:1,hold:0,agents:gt(0)})
-   .map(n=>({chosen:JSON.parse(n.projects),account:n.account,tools:toolsOf(n.detail),ready_agents:agentsOf(n.detail),drafts:draftsOf(n.detail)}));
+   .map(n=>({chosen:JSON.parse(n.projects),account:n.account,tools:toolsOf(n.detail),ready_agents:agentsOf(n.detail),drafts:draftsOf(n.detail),context:contextOf(n.detail)}));
   // Online and not held, with no slot because it drains for an update (update.state draining or updating; not paused
   // by its owner): compatibility is checked as for any node, and the task waits for it (node-updating), never assigned.
   // since: its first node.ready of this drain, ready by ready back to one that did not drain.
@@ -127,7 +130,7 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
      }
     }
     return {pin:n.pin,name:typeof d.name==='string'?d.name:null,state:u.state,...typeof u.to==='string'?{to:u.to}:{},since:since??store.now(),
-     chosen:JSON.parse(n.projects),account:n.account,tools:toolsOf(n.detail),ready_agents:agentsOf(n.detail),drafts:draftsOf(n.detail)};
+     chosen:JSON.parse(n.projects),account:n.account,tools:toolsOf(n.detail),ready_agents:agentsOf(n.detail),drafts:draftsOf(n.detail),context:contextOf(n.detail)};
    });
   const questions=(room:string)=>eventsOf(db,{type:'room.message',subject:room})
    .filter(q=>q.data.kind==='question'&&!db.exists('need_dismissed',{seq:q.seq})&&!repliedTo(db,q));
@@ -141,7 +144,7 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
    const d=liveDraft(db,repo,number);
    const head=a.head??item?.head??work.peek(repo,number)?.s?.head.sha??null;
    const revision=a.revision??(d?latestRevision(db,d.id)?.n:null)??null;
-   const key=JSON.stringify([ref,reason,head,d?.id,revision,a.task,a.plan,a.stamp]);
+   const key=JSON.stringify([ref,reason,head,d?.id,revision,a.task,a.plan,a.stamp,...reason==='brief-too-large'?[a.evidence]:[]]);
    pending.set(key,{...a,head,revision});
   }
   // An approved draft that is not published (held, or blocked by what only the lead or a person settles) and that
@@ -338,8 +341,17 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
    }
   }
   for(const t of live)if(t.state==='open'){
-   const needs=coord.needs(t),run=coord.runNeeds(t),job={...t,needs,run,reviews:reviewsDraft(t)};
+   const needs=coord.needs(t),run=coord.runNeeds(t),able={...t,needs,run,reviews:reviewsDraft(t)},job={...able,fits:coord.fits(t)};
    const role=!!coord.role(t.role,t.repo);
+   // What it must be told fits in no assignment (coordinator.ts, oversize): the lead's to shorten, whatever nodes are online.
+   // Keyed on the sizes too, so each distinct problem is an episode of its own.
+   const tooLarge=(context:boolean)=>{
+    const o=coord.oversize(t,context);
+    if(o)add({repo:t.repo,number:t.number,task:t.id,role:t.role,reason:'brief-too-large',evidence:{...o},
+     detail:`Task ${t.id} (${t.role}) waits: ${oversizeText(o)}`,head:t.kind==='pr'?t.ref:null,revision:t.draft_rev});
+    return !!o;
+   };
+   if(tooLarge(true))continue;
    if(role&&nodes.some(n=>takes(n,job)))continue;
    // Only nodes draining for an update would take it: a wait, until the latest of their drains passes the bound.
    const waits=role?draining.filter(n=>takes(n,job)):[];
@@ -351,6 +363,8 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
      head:t.kind==='pr'?t.ref:null,revision:t.draft_rev});
     continue;
    }
+   // It fits only on nodes that render the scope themselves, and those that would take it do not.
+   if(role&&[...nodes,...draining].some(n=>takes(n,able))&&tooLarge(false))continue;
    add({repo:t.repo,number:t.number,task:t.id,role:t.role,reason:'no-eligible-node',detail:`Task ${t.id} (${t.role}) needs ${needs.join(', ')||'a compatible agent'}`,
     head:t.kind==='pr'?t.ref:null,revision:t.draft_rev});
   }
@@ -396,11 +410,13 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
       // never in the item's room, which others may read.
       ||reason==='deferred-overlap'||reason==='pair-testable'
       // A node draining for an update is a wait with nothing to repair: told only if it stalls (update-stalled).
-      ||reason==='node-updating';
+      ||reason==='node-updating'
+      // The same sizes again (a node that went and came back): that was told.
+      ||reason==='brief-too-large'&&eventsOf(db,{type:'hub.actionable',subject:root}).some(m=>m.data.key===key&&m.seq<e.seq);
      if(!a.question&&!told&&!a.plan){
       createRoom(emit,store,room,false);
       emit('room.message',room,{from:{kind:LEAD_WIRE,name:'hub'},kind:'note',mentions:['lead'],for:LEAD_WIRE,action:e.seq,
-       text:`@lead ${repo}#${number}: ${reason}. ${action.next} See lead_actions #${e.seq}.`});
+       text:`@lead ${repo}#${number}: ${reason}. ${reason==='brief-too-large'?`${a.detail} `:''}${action.next} See lead_actions #${e.seq}.`});
      }
     }
     // The most recent ones only: each drain lists the episode open at it, so a told episode is among them unless
@@ -429,7 +445,7 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
  }
  const off=store.listen(e=>{
   if(!/^(task|node|project|role|plan|item|pr|draft|graph|backlog|room)\./.test(e.type)||
-   /^(task\.(journal|usage|checkpoint|instructed)|room\.created)$/.test(e.type)||(e.data?.action||e.data?.reconcile)&&e.type==='room.message')return;
+   /^(task\.(journal|usage|checkpoint)|room\.created)$/.test(e.type)||(e.data?.action||e.data?.reconcile)&&e.type==='room.message')return;
   generation++;schedule(1500);
  });
  schedule(1500);

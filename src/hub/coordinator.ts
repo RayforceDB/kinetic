@@ -1,7 +1,7 @@
 import {createHash,randomBytes} from 'node:crypto';
 import {ci,gt,ne,notNull,oneOf,type Rdb} from './rdb';
 import {effortRank,isAgent,isEffort,isRepo,isRequires,isRoleName,isTier,limits,mainModel,PROTOCOL,runsNeeds,tierRank,unmet,type AgentDetail,type Effort,type Offer,type RunNeeds,type Tier,type Tools,type JournalEntry,type Kind,type TaskAssign,type TaskCheckpoint,type TaskDone,type TaskFail,type TaskJournal,type TaskYield,type TaskUsage,type TaskSpawn,type TaskHandoff,check,spawnLimits} from '../shared/bus';
-import {createRoom,ensureRoom,itemOf,itemRoom,projectRoom,roomOfTask,taskRoom} from './rooms';
+import {createRoom,ensureRoom,itemOf,itemRoom,projectRoom,roomOfTask,taskRoom,textLimit} from './rooms';
 import {consolidationText,coverageFor,eventsOf,type CreditSources,creditSourcesText,draftById,latestRevision,pinned,publishedWriter,revise,reviewsDraft,revisionAt,startFrom,type Refresh} from './drafts';
 import {acceptanceSaid,evidenceSaid,triageOf} from './quality';
 import {kindOf} from './catalog';
@@ -10,9 +10,10 @@ import {isPaused,pausedRepos} from './registry';
 import {LEAD_WIRE,REQUIREMENTS as REQ} from '../shared/bus';
 import {tokenSender} from './tokens';
 import type {Emit,HubEvent,Store} from './store';
-import {isContext,renderContext,type ContextEntry} from '../shared/context';
+import {fitContext,isContext,renderContext,type ContextEntry} from '../shared/context';
 import {omittedPaths,omittedText,withoutGitlinks} from '../shared/omitted';
 import {verdictOf,type Verdict} from '../shared/verdict';
+import {joined,oversizeOf,pack,type Oversize,type Section} from './assignment-sections';
 
 // The coordinator: tasks, attempts, roles and nodes as one state machine over
 // the event log. Every change is a store.write, so its events commit with it.
@@ -116,8 +117,50 @@ export function draftBrief(db:Rdb,draft:number):{text:string|null,from:number,un
  };
  return {...at(0),from:writers[0]?.id??0};
 }
+// The draft's evidence (HUB.md, Instructions and context): the saved excerpts the lead or a person last selected for its
+// writers, which an automatic round's writer carries with the brief. From the latest writer back to the first explicit
+// selection, [] included; what a rule or the hub attached, and a scope given alone, are none (task.context, selected).
+// A writer given another brief and no evidence ends the search: what was selected before belonged to the brief replaced.
+// Events from before the hub said which are selections are read by who gave them; where they cannot tell a selection of
+// nothing from none made, nothing older is carried, and that task is named in unclear, for the lead to be told.
+type Given={context?:unknown,scope?:string,selected?:boolean,by?:unknown};
+const people=(origin:string|null|undefined)=>origin==='lead'||origin==='operator'||origin==='maintainer';
+export function draftEvidence(db:Rdb,draft:number):{context:ContextEntry[],unclear:number[]}{
+ const writers=db.find<{id:number,role:string,origin:string|null}>('task',{draft,parent:null},{order:[['id','desc']],cols:['id','role','origin']}).filter(t=>kindOf(t.role)==='writes');
+ const entries=(e?:Given)=>isContext(e?.context)?e.context:[];
+ const at=(i:number):{context:ContextEntry[],unclear:number[]}=>{
+  const t=writers[i];
+  if(!t)return {context:[],unclear:[]};
+  const data=<T>(type:string)=>db.find<{data:string}>('event',{type,subject:String(t.id)},{order:[['seq','desc']],cols:['data']}).map(e=>JSON.parse(e.data) as T);
+  const given=data<Given>('task.context');
+  // Whether an event is a selection; undefined: it cannot be told (nothing before it and nothing after, with a scope).
+  const selects=(e:Given,before?:Given):boolean|undefined=>{
+   if(e.selected!==undefined)return e.selected;
+   const had=entries(e);
+   // As it opened.
+   if(!e.by)return people(t.origin)&&(had.length?true:undefined);
+   if(automatic(e.by))return false;
+   // A scope given alone recorded the context the task had.
+   if(e.scope===undefined||JSON.stringify(had)!==JSON.stringify(entries(before)))return true;
+   return had.length?false:undefined;
+  };
+  let unclear=false;
+  for(const [n,e] of given.entries()){
+   const s=selects(e,given[n+1]);
+   if(s)return {context:entries(e),unclear:[]};
+   if(s===undefined)unclear=true;
+  }
+  if(data<{pending?:boolean}>('task.instructed').some(e=>e.pending))return {context:[],unclear:[]};
+  // Given by an older hub's item_give, which recorded no context at all, also when it was [] (draft_round takes none).
+  if(people(t.origin)&&!given.some(e=>!e.by)&&!db.exists('draft_round',{task:t.id}))unclear=true;
+  const before=at(i+1);
+  return unclear?{context:[],unclear:before.context.length||before.unclear.length?[t.id,...before.unclear]:[]}:before;
+ };
+ return at(0);
+}
 // hub: auto-fill opened it from the backlog (autofill.ts).
 export type Origin='lead'|'operator'|'maintainer'|'rule'|'label-legacy'|'hub';
+const scopeOf=(t:{scope_given?:string|null})=>t.scope_given==='partial'||t.scope_given==='fix'?t.scope_given:null;
 export const parseContext=(v:string|null|undefined):ContextEntry[]=>{if(!v)return [];try{const c=JSON.parse(v);return isContext(c)?c:[]}catch{return []}};
 // A result's verdict (shared/verdict.ts): the node merges late results by it (harness/claude.ts finalPicker).
 export {verdictOf,type Verdict};
@@ -153,6 +196,12 @@ export const clip=(text:string,max:number)=>{
 };
 const live=oneOf(['open','assigned','waiting']);
 type By={login:string}|{token:string,scope:string};
+// A node ignores a room message longer than textLimit (checkFromHub['room.message']), the heading of a note included: a
+// change that is pushed to a working agent as such a note is refused whole instead.
+function sendable(id:number,note:string,way:string){
+ const size=Buffer.byteLength(note);
+ if(size>textLimit)throw new Refused('invalid',`Nothing was changed: an agent is working on task ${id}, and the note to it would be ${size} bytes with its heading, ${size-textLimit} over the ${textLimit} a node takes. ${way}`);
+}
 // Who a note to a working agent is from, as rooms.ts records a post: a person, the hub, or a token with its
 // scope and (a lead's) GitHub login as they are now. The hub's own changes (rules, retros) name no real token
 // and keep the scope they were given.
@@ -176,10 +225,11 @@ function instructionsText(v:unknown):string{
 // Whether a node may take a task: it chose the task's project (or all), its owner did not ask for the
 // work, it has the toolchains the task requires (its own, or its role's: coordinator.needs), one of
 // its ready agents runs the model tier and effort the task needs (its own, or its role's: coordinator.runNeeds),
-// and, for a task that reviews a draft revision, it applies drafts (ready drafts: older nodes would take
-// the revision's changes for the reviewer's own).
-export const takes=(n:{chosen:'all'|string[],account:number|null,tools?:Tools|null,ready_agents?:readonly Offer[]|null,drafts?:boolean},t:{repo:string,author_id:number|null,needs?:readonly string[]|null,run?:RunNeeds|null,reviews?:boolean})=>
- (n.chosen==='all'||n.chosen.includes(t.repo.toLowerCase()))&&(n.account===null||n.account!==t.author_id)&&unmet(n.tools,t.needs).length===0&&runsNeeds(n.ready_agents,t.run)&&(!t.reviews||n.drafts===true);
+// for a task that reviews a draft revision, it applies drafts (ready drafts: older nodes would take
+// the revision's changes for the reviewer's own), and what the task must be told fits in an assignment to
+// it (coordinator.fits: by whether the node renders the scope itself, ready context).
+export const takes=(n:{chosen:'all'|string[],account:number|null,tools?:Tools|null,ready_agents?:readonly Offer[]|null,drafts?:boolean,context?:boolean},t:{repo:string,author_id:number|null,needs?:readonly string[]|null,run?:RunNeeds|null,reviews?:boolean,fits?:(context:boolean)=>boolean})=>
+ (n.chosen==='all'||n.chosen.includes(t.repo.toLowerCase()))&&(n.account===null||n.account!==t.author_id)&&unmet(n.tools,t.needs).length===0&&runsNeeds(n.ready_agents,t.run)&&(!t.reviews||n.drafts===true)&&(!t.fits||t.fits(n.context===true));
 // Review independence (HUB.md, Independence and evidence): of the nodes online that may take a review
 // of a draft revision, the writer's node only when no other is among them. writer: the pin of the node
 // whose attempt wrote the revision, or null. The pump and capacity both use it, so they agree.
@@ -336,7 +386,8 @@ export function coordinator(store:Store,origin?:string){
  function assignTo(id:number,n:{pin:string,account:number|null,login:string|null}):TaskAssign|null{
   const made=store.write(emit=>{
    const fresh=task(id)!;
-   if(fresh.state!=='open')return null;
+   // What it must be told does not fit (oversize): it stays open, with no attempt made of it.
+   if(fresh.state!=='open'||oversize(fresh,contextOf(nodeRow(n.pin)?.detail)))return null;
    const k=fresh.attempts+1,token='kta_'+randomBytes(24).toString('base64url');
    db.insert('attempt',{task:id,n:k,node:n.pin,account:n.account,login:n.login,assigned_at:store.now(),token:hashToken(token)});
    // A patch an older hub saved, or a draft's revision, may still have the gitlink of a nested repository: git would
@@ -393,11 +444,63 @@ export function coordinator(store:Store,origin?:string){
   hubNote(emit,roomOfTask(db,id),`Why this task: ${why}`,id);
  }
 
+ // A subtask's prompt is its role's, then what the agent that spawned it asked for.
+ const promptOf=(t:Task,r:RoleRow)=>t.prompt?clip(`${r.prompt}\n\n${t.prompt}`,limits.prompt):r.prompt;
+ // What an attempt at t must be told past its role's prompt and related work, in the order it reads it
+ // (assignment-sections.ts). missing: what its saved work lacks. context: its node renders the scope itself.
+ function sectionsOf(t:Task,missing:string[],context:boolean):Section[]{
+  const out:Section[]=[];
+  // Saved work that lacks something: said first, so nothing below hides it.
+  if(missing.length)out.push({name:'incomplete',text:omittedNote(missing)});
+  // A published draft with a credit selection not credited yet (draft_credit_sources): its reviews check coverage of
+  // those sources, which draft_credit then credits.
+  if(t.credit_selection!=null)out.push({name:'credit_sources',text:creditSourcesText(t.repo,eventsOf(db,{seq:t.credit_selection,type:'draft.credit_sources'})[0]!.data as CreditSources)});
+  if(t.instructions)out.push({name:'brief',text:t.instructions});
+  const scope=scopeOf(t);
+  if(scope&&!context)out.push({name:'scope',text:renderContext([],scope)});
+  // Done is agreed before code: the issue's triage's acceptance criteria, for its writers and reviews.
+  if(t.parent===null&&t.kind==='issue'&&t.role!=='triage'){
+   const tr=triageOf(db,t.repo,t.number),accept=acceptanceSaid(tr?.output);
+   if(tr&&accept.length)
+    out.push({name:'criteria',text:`## Acceptance criteria (from triage, task ${tr.id})\n\n${accept.map(c=>`- ${c}`).join('\n')}\n\nA writer works to these; a review checks the change against each and says which hold.`});
+  }
+  // A draft marked as a consolidation (draft_consolidate): the pull requests it replaces and their pinned heads, which
+  // its writers carry and its reviews check.
+  const marked=t.parent===null&&t.kind==='issue'&&t.draft!=null?draftById(db,t.draft):null,mark=marked?pinned(db,marked):null;
+  if(mark)out.push({name:'consolidation',text:consolidationText(marked!.repo,mark)});
+  return out;
+ }
+ // Why the next attempt at an open task cannot be told all it must be on a node that renders the scope itself (context)
+ // or one that does not; null: it can. The same sections as its assignment then has: assignTo saves what its patch lacks.
+ function oversize(t:Task,context:boolean):Oversize|null{
+  const r=role(t.role,t.repo);
+  if(!r)return null;
+  const k=t.attempts+1,cut=withoutGitlinks(t.patch).paths,had=inherited(t,k);
+  const sections=sectionsOf(t,cut.length?omittedPaths([...had,...cut]):had,context),prompt=promptOf(t,r);
+  return pack(sections,prompt)?null:oversizeOf(sections,prompt);
+ }
+ // Whether a context entry is a review that asked for changes on just what this task starts from: the draft's revision, on
+ // the issue or on the pull request it is published as, or the pull request's head. Any other verdict is evidence.
+ function currentReview(t:Task,e:ContextEntry):boolean{
+  const x=e.kind==='task'?task(Number(e.ref.slice(5))):null;
+  if(!x||x.verdict!=='changes'||x.stale_at!==null||x.parent!==null||x.credit_selection!=null||x.repo.toLowerCase()!==t.repo.toLowerCase())return false;
+  if(t.kind==='pr')return x.kind==='pr'&&x.number===t.number&&x.ref===t.ref;
+  if(t.draft==null)return false;
+  if(x.kind==='issue')return reviewsDraft(x)&&x.draft===t.draft&&x.draft_rev===t.draft_rev;
+  const d=draftById(db,t.draft);
+  return !!d&&d.published_rev===t.draft_rev&&x.ref===d.pushed_sha&&!!d.pull_url?.endsWith(`/pull/${x.number}`);
+ }
  const requiresArg=(v:unknown)=>{if(!isRequires(v))throw new Refused('invalid',`requires is a list of at most 8 of ${Object.keys(REQ).join(', ')}, or pkg:NAME (a Debian package)`);return v};
  const api={
   task,attempt,role,roleIn,contributors,draftContributors,
   // The node whose attempt wrote the draft revision a review task reviews, or null (not a draft review).
   reviewWriter:(t:Task):string|null=>reviewsDraft(t)?writerOf(t.draft!,t.draft_rev!)?.node??null:null,
+  oversize,
+  // oversize for takes, worked out once per kind of node, and only when asked.
+  fits(t:Task):(context:boolean)=>boolean{
+   const known=new Map<boolean,boolean>();
+   return context=>{if(!known.has(context))known.set(context,!oversize(t,context));return known.get(context)!};
+  },
   // What a task needs on a node: its own requires, else its role's, else nothing.
   needs(t:{requires:string|null,role:string,repo:string}):string[]{return parseRequires(t.requires)??parseRequires(role(t.role,t.repo)?.requires)??[]},
   // The model tier and effort a task runs with at least: its role's, raised by its own (a subtask's) where
@@ -501,7 +604,9 @@ export function coordinator(store:Store,origin?:string){
     if(from)db.update('task',{id},{credit_selection:selection,draft:from.draft,draft_rev:from.rev,patch:from.writer?from.patch:''});
     if(from?.refresh)db.update('draft',{id:from.draft},{refresh_task:id});
     emit('task.opened',String(id),{repo:o.repo,kind:o.kind,number:o.number,ref:o.ref,...o.base?{base:o.base}:{},role:o.role,title,origin:o.origin??'rule',...from?{draft:from.draft,revision:from.rev}:{}},true);
-    if(o.context?.length||o.scope)emit('task.context',String(id),{context:o.context??[],...o.scope?{scope:o.scope}:{}},false);
+    // selected: the lead or a person chose this context, also when it is [] (draftEvidence). Said of every writer they give on a draft.
+    const selected=people(o.origin)&&o.context!==undefined;
+    if(o.context?.length||o.scope||selected||from?.writer&&people(o.origin))emit('task.context',String(id),{context:o.context??[],...o.scope?{scope:o.scope}:{},selected},false);
     if(old)emit('task.superseded',String(old.id),{by:String(id)},true);
     ensureRoom(emit,store,{id,repo:o.repo,number:o.number,parent:null});
     // Why it was given (item_give from the lead), kept until the webhook opened it.
@@ -611,8 +716,9 @@ export function coordinator(store:Store,origin?:string){
    });
   },
   // The referenced work (and scope) one live task is given with, replacing what it had: private like its
-  // instructions. An agent working now gets it at once, as a note in its thread (to and message, as instruct).
-  setContext(id:number,context:ContextEntry[]|undefined,scope:'partial'|'fix'|undefined,by?:By){
+  // instructions. An agent working now gets it at once, as a note in its thread (to, message and push, as instruct);
+  // a note that is not pushed is only the room's record, and cut to fit.
+  setContext(id:number,context:ContextEntry[]|undefined,scope:'partial'|'fix'|undefined,by?:By,push=false){
    return store.write(emit=>{
     const t=task(id);
     if(!t)throw new Refused('not-found','No such task');
@@ -620,23 +726,25 @@ export function coordinator(store:Store,origin?:string){
     if(context!==undefined)db.update('task',{id},{context:context.length?JSON.stringify(context):null});
     if(scope!==undefined)db.update('task',{id},{scope_given:scope});
     const now=task(id)!;
-    emit('task.context',String(id),{context:parseContext(now.context),...now.scope_given?{scope:now.scope_given}:{},...by?{by}:{}},false);
+    emit('task.context',String(id),{context:parseContext(now.context),...now.scope_given?{scope:now.scope_given}:{},selected:context!==undefined&&!!by&&!automatic(by),...by?{by}:{}},false);
     const running=db.get<{n:number,node:string}>('attempt',{task:id,outcome:null},{cols:['n','node']});
     if(!running)return {task:String(id)};
     const rendered=renderContext(parseContext(now.context),now.scope_given);
     const text=rendered?`${context!==undefined?'Related work':'A scope'} for this task:\n\n${rendered}`:'The related work given to this task was withdrawn.';
+    if(push)sendable(id,text,'Give context with fewer entries or shorter notes.');
     const room=roomOfTask(db,id);
-    const message=emit('room.message',room,{from:noteFrom(db,by),kind:'note',text:clip(text,16*1024-64),mentions:[],...itemOf(room)?{task:id}:{}},false);
+    const message=emit('room.message',room,{from:noteFrom(db,by),kind:'note',text:push?text:clip(text,16*1024-64),mentions:[],...itemOf(room)?{task:id}:{}},false);
     return {task:String(id),to:{task:id,attempt:running.n,node:running.node},message};
    });
   },
   // What the coordinator asks of one live task past its role: private, given to every attempt with
   // task.assign. append adds to what is there; otherwise it is replaced (blank clears it). When an
   // attempt is running, the change also goes into the task thread as a note from whoever gave it,
-  // for the bus to push to that agent (message and to; rooms.deliver).
+  // for the bus to push to that agent (message and to; rooms.deliver, once the write is committed).
+  // push: the caller will push that note, so one longer than a node takes is refused, with nothing changed.
   // round: what is added is a round's own section (item_give on a draft in conflict, a pull request's round's findings), which the draft's next writer
   // does not carry. The brief (pipeline.ts) follows the rest: a replacement is all of it, an addition is added to it.
-  instruct(id:number,text:string,opts:{append?:boolean,by?:By,round?:boolean}={}){
+  instruct(id:number,text:string,opts:{append?:boolean,by?:By,round?:boolean,push?:boolean}={}){
    const add=instructionsText(text);
    if(opts.append&&!add)throw new Refused('invalid','Give the instructions to add');
    return store.write(emit=>{
@@ -658,6 +766,7 @@ export function coordinator(store:Store,origin?:string){
      const body=!next?'The instructions for this task were withdrawn: follow your role\'s prompt and the task.'
       :opts.append&&t.instructions?`Added to the instructions for this task:\n\n${add}`
       :`${t.instructions?'The instructions for this task were replaced. They are now':'Instructions for this task'}:\n\n${next}`;
+     if(opts.push)sendable(id,body,'Shorten the text, or give its first part and append the rest (split it at a blank line).');
      const room=roomOfTask(db,id);
      message=emit('room.message',room,{from:noteFrom(db,opts.by),kind:'note',text:body,mentions:[],...itemOf(room)?{task:id}:{}},false);
     }
@@ -791,7 +900,7 @@ export function coordinator(store:Store,origin?:string){
    const busy=new Map<string,number>();
    for(const a of db.find<{node:string}>('attempt',{outcome:null},{cols:['node']}))busy.set(a.node,(busy.get(a.node)??0)+1);
    const nodes=db.find<{pin:string,account:number|null,login:string|null,agents:number,projects:string,seen_at:number,detail:string}>('node',{online:1,agents:gt(0),hold:0})
-    .map(n=>({...n,running:busy.get(n.pin)??0,chosen:JSON.parse(n.projects) as 'all'|string[],tools:toolsOf(n.detail),ready_agents:agentsOf(n.detail),drafts:draftsOf(n.detail)}));
+    .map(n=>({...n,running:busy.get(n.pin)??0,chosen:JSON.parse(n.projects) as 'all'|string[],tools:toolsOf(n.detail),ready_agents:agentsOf(n.detail),drafts:draftsOf(n.detail),context:contextOf(n.detail)}));
    if(!nodes.some(n=>n.running<n.agents))return out;
    // A paused project's queued tasks wait until it is on again; subtasks serve live work, which finishes.
    const paused=pausedRepos(db);
@@ -800,7 +909,9 @@ export function coordinator(store:Store,origin?:string){
     const r=role(t.role,t.repo);
     if(!r)continue;
     const needs=parseRequires(t.requires)??parseRequires(r.requires)??[],run=api.runNeeds(t,r);
-    const eligible=nodes.filter(n=>takes(n,{...t,needs,run,reviews:reviewsDraft(t)}));
+    // None also while what it must be told does not fit (oversize): it waits, and the others are given.
+    const job={...t,needs,run,reviews:reviewsDraft(t),fits:api.fits(t)};
+    const eligible=nodes.filter(n=>takes(n,job));
     if(!eligible.length)continue;
     // An account whose attempt failed or was handed back waits while someone else is eligible.
     const tried=new Set(db.find<{account:number|null,node:string}>('attempt',{task:t.id,outcome:oneOf(['failed','yield','handoff'])},{cols:['account','node']}).map(a=>a.account!==null?'a'+a.account:'n'+a.node));
@@ -850,11 +961,13 @@ export function coordinator(store:Store,origin?:string){
   assignment(id:number,n:number,token:string):TaskAssign{
    const t=task(id)!,r=role(t.role,t.repo)!;
    let journal=api.context(id);
-   // A subtask's prompt is its role's, then what the agent that spawned it asked for.
-   const prompt=t.prompt?clip(`${r.prompt}\n\n${t.prompt}`,limits.prompt):r.prompt;
+   const node=attempt(id,n)?.node,context=contextOf(node?db.get<{detail:string}>('node',{pin:node},{cols:['detail']})?.detail:null);
+   const missing=inherited(t,n),packed=pack(sectionsOf(t,missing,context),promptOf(t,r));
+   // assignTo makes no attempt of such a task.
+   if(!packed)throw Error(`What task ${id} must be told does not fit in an assignment`);
    // The model tier and effort it runs with at least, as they are now: a change reaches the next attempt.
-   const assign:TaskAssign={task:String(id),attempt:n,role:{name:r.name,prompt,kind:kindOf(t.role),...api.runNeeds(t,r)},...t.parent!==null?{parent:String(t.parent)}:{},room:roomOfTask(db,id),repo:t.repo,kind:t.kind,number:t.number,ref:t.ref,
-    ...t.base?{base:t.base}:{},title:t.title,...t.body?{body:t.body}:{},...t.instructions?{instructions:t.instructions}:{},journal,patch:t.patch,...origin?{mcp:{url:origin+'/mcp',token}}:{}};
+   const assign:TaskAssign={task:String(id),attempt:n,role:{name:r.name,prompt:packed.prompt,kind:kindOf(t.role),...api.runNeeds(t,r)},...t.parent!==null?{parent:String(t.parent)}:{},room:roomOfTask(db,id),repo:t.repo,kind:t.kind,number:t.number,ref:t.ref,
+    ...t.base?{base:t.base}:{},title:t.title,...t.body?{body:t.body}:{},journal,patch:t.patch,...origin?{mcp:{url:origin+'/mcp',token}}:{}};
    // A task on a draft: a writer starts from the revision in its patch; a review gets the revision to apply.
    if(t.parent===null&&t.draft!=null&&t.draft_rev!=null&&t.draft_rev>0){
     const rev=reviewsDraft(t)?revisionAt(db,t.draft,t.draft_rev):null;
@@ -863,46 +976,20 @@ export function coordinator(store:Store,origin?:string){
    // Continuity: the agent CLI that wrote the revision a writer continues, which its node prefers.
    const last=continues(t);
    if(last?.agent&&isAgent(last.agent))assign.prefer_agent=last.agent;
-   // Referenced work and scope (item_give context and scope): fields for nodes that render them, text after
-   // the instructions for older ones.
-   const ctx=parseContext(t.context),scope=t.scope_given==='partial'||t.scope_given==='fix'?t.scope_given:null;
-   if(ctx.length||scope){
-    const node=attempt(id,n)?.node;
-    const detail=node?db.get<{detail:string}>('node',{pin:node},{cols:['detail']})?.detail:null;
-    if(contextOf(detail)){if(ctx.length)assign.context=ctx;if(scope)assign.scope=scope}
-    else{
-     const text=renderContext(ctx,scope);
-     assign.instructions=clip(assign.instructions?`${assign.instructions}\n\n${text}`:text,limits.instructions);
-    }
+   if(missing.length)assign.omitted=missing;
+   // Referenced work and scope (item_give context and scope): fields for nodes that render them, text after the brief for
+   // older ones: the scope a section like the others, the related work in the room they all leave.
+   const ctx=parseContext(t.context),scope=scopeOf(t);
+   let related='';
+   const rest=(...of:Section['name'][])=>packed.instructions.filter(s=>of.includes(s.name)).map(s=>s.text);
+   const text=()=>joined([...rest('incomplete','credit_sources','brief','scope'),related,...rest('criteria','consolidation')]);
+   if(context){if(ctx.length)assign.context=ctx;if(scope)assign.scope=scope}
+   else if(ctx.length){
+    // The reviews that asked for changes and still stand, first in a round's context: no notice of what is left out displaces them.
+    const other=ctx.findIndex(e=>!currentReview(t,e));
+    related=fitContext(ctx,null,Math.max(0,limits.instructions-Buffer.byteLength(text())-2),other<0?ctx.length:other);
    }
-   // Done is agreed before code: the issue's triage's acceptance criteria, for its writers and reviews.
-   if(t.parent===null&&t.kind==='issue'&&t.role!=='triage'){
-    const tr=triageOf(db,t.repo,t.number),accept=acceptanceSaid(tr?.output);
-    if(tr&&accept.length){
-     const text=`## Acceptance criteria (from triage, task ${tr.id})\n\n${accept.map(c=>`- ${c}`).join('\n')}\n\nA writer works to these; a review checks the change against each and says which hold.`;
-     assign.instructions=clip(assign.instructions?`${assign.instructions}\n\n${text}`:text,limits.instructions);
-    }
-   }
-   // A draft marked as a consolidation (draft_consolidate): the pull requests it replaces and their pinned heads, which
-   // its writers carry and its reviews check.
-   const marked=t.parent===null&&t.kind==='issue'&&t.draft!=null?draftById(db,t.draft):null,mark=marked?pinned(db,marked):null;
-   if(mark){
-    const text=consolidationText(marked!.repo,mark);
-    assign.instructions=clip(assign.instructions?`${assign.instructions}\n\n${text}`:text,limits.instructions);
-   }
-   // A published draft with a credit selection not credited yet (draft_credit_sources): its reviews check coverage of
-   // those sources, which draft_credit then credits.
-   if(t.credit_selection!=null){
-    const cs=eventsOf(db,{seq:t.credit_selection,type:'draft.credit_sources'})[0]!.data as CreditSources;
-    const text=creditSourcesText(t.repo,cs);
-    assign.instructions=clip(assign.instructions?`${text}\n\n${assign.instructions}`:text,limits.instructions);
-   }
-   // Saved work that lacks something: said first, so nothing below or a cut hides it.
-   const missing=inherited(t,n);
-   if(missing.length){
-    assign.omitted=missing;
-    assign.instructions=clip(assign.instructions?`${omittedNote(missing)}\n\n${assign.instructions}`:omittedNote(missing),limits.instructions);
-   }
+   if(text())assign.instructions=text();
    // One frame carries it: a review of a draft starts afresh without what an earlier attempt changed (a
    // review leaves no changes), then the oldest journal entries go. Still too large, assignTo ends the task.
    const frame=()=>frameBytes(assign);
@@ -1081,7 +1168,7 @@ export function coordinator(store:Store,origin?:string){
     const n=run&&nodeRow(run.node);
     const busy=n?db.count('attempt',{node:n.pin,outcome:null}):0;
     const chosen:'all'|string[]=n?JSON.parse(n.projects):[];
-    if(n&&n.online&&busy<n.agents&&n.pin!==a.node&&takes({chosen,account:n.account,tools:toolsOf(n.detail),ready_agents:agentsOf(n.detail),drafts:draftsOf(n.detail)},{...t0,needs:api.needs(t0),run:api.runNeeds(t0),reviews:reviewsDraft(t0)}))target=n;
+    if(n&&n.online&&busy<n.agents&&n.pin!==a.node&&takes({chosen,account:n.account,tools:toolsOf(n.detail),ready_agents:agentsOf(n.detail),drafts:draftsOf(n.detail),context:contextOf(n.detail)},{...t0,needs:api.needs(t0),run:api.runNeeds(t0),reviews:reviewsDraft(t0),fits:api.fits(t0)}))target=n;
    }
    store.write(emit=>{
     const t=task(a.task)!;

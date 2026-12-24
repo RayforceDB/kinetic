@@ -75,8 +75,9 @@ const allTopics=new Set([...nodeTopics,...leadTopics,'all']);
 const topicOf:Record<string,string>={task:'tasks',node:'nodes',room:'rooms',role:'roles',project:'projects',item:'items',result:'results',pr:'items',draft:'items',hub:'capacity',backlog:'capacity',rule:'rules'};
 // Roles and their prompts are not secret: their events reach every client that subscribes to roles.
 const roleEvents=new Set(['role.defined','role.removed']);
-// Events after which an assignment may have become possible.
-const triggers=new Set(['task.opened','task.released','task.reopened','task.prioritized','task.required','task.done','task.cancelled','task.superseded','node.ready','role.defined','project.resumed']);
+// Events after which an assignment may have become possible. task.instructed, task.context and draft.consolidation: what the
+// task must be told may fit now (coordinator.ts, oversize).
+const triggers=new Set(['task.opened','task.released','task.reopened','task.prioritized','task.required','task.done','task.cancelled','task.superseded','node.ready','role.defined','project.resumed','task.instructed','task.context','draft.consolidation']);
 
 export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions={}){
  const {db}=store,log=options.log??(()=>{});
@@ -156,10 +157,12 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
  // Live delivery: a message meant for a running agent goes to its node at once, which puts it in
  // front of the agent at its next step and says so (room.delivered).
  rooms.onDeliver((m:RoomMessage,to:Recipient[])=>{
+  let sent=true;
   for(const a of to){
    const ws=nodes.get(a.node);
-   if(ws)send(ws,notify('room.message',{task:String(a.task),attempt:a.attempt,seq:m.seq,room:m.room,from:m.from,kind:m.kind,text:m.text,...m.reply_to!==undefined?{reply_to:m.reply_to}:{}}));
+   sent=!!ws&&send(ws,notify('room.message',{task:String(a.task),attempt:a.attempt,seq:m.seq,room:m.room,from:m.from,kind:m.kind,text:m.text,...m.reply_to!==undefined?{reply_to:m.reply_to}:{}}))&&sent;
   }
+  return sent;
  });
  // Whether the lead is listening: a token client subscribed to rooms. Boards hear when that changes
  // (presence {lead}; brain, the same, for boards of 1.1).
@@ -299,13 +302,18 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   const item=itemOf(room);
   return Promise.all([...[...tasks].slice(0,16).map(id=>access.prepareTask(who(p),id)),...item?[access.prepare(who(p),[item.repo])]:[]]).then(()=>{});
  }
- // A person's read cursor of a room moves forward only; their other boards hear it.
+ // A person's read cursor of a room moves forward only; their boards hear it, and what the room still has for them after it:
+ // messages may have come since the board said this. Without that word where the hub may not or cannot say it (board.ts, unread).
  function seen(p:Peer,room:string,seq:number){
   const head=store.head();
   const at=Math.min(seq,head);
   db.upsert('room_read',{account:p.account!,room,seq:at,at:store.now()},(old,row)=>({seq:Math.max(old.seq,row.seq),at:row.at}));
   const now=db.get<{seq:number}>('room_read',{account:p.account!,room},{cols:['seq']})!.seq;
-  for(const ws of sockets)if(ws.data.kind==='person'&&ws.data.account===p.account&&ws.data.topics)send(ws,notify('room.seen',{room,seq:now}));
+  const boards=[...sockets].filter(ws=>ws.data.kind==='person'&&ws.data.account===p.account&&ws.data.topics);
+  if(boards.length){
+   const m=notify('room.seen',{room,seq:now,...options.board?.unread(who(p),room,now)});
+   for(const ws of boards)send(ws,m);
+  }
   return now;
  }
 

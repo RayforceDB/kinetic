@@ -83,7 +83,7 @@ Event types (the `data` field is JSON):
 | `result.merged` / `result.closed` / `result.reviewed` / `result.checks` | task id | `{task, repo, number, url, role, item, item_kind, ...}` (private): what became of the pull request Kinetic opened for the task |
 | `action.item_give` / `action.item_withdraw` | `OWNER/REPO#N` | work given or withdrawn on the hub (1.5.0): `{repo, number, role, task, opened, origin, context?, scope?, why?}` or `{cancelled}`, with `by {token, scope}`, or `by {login}` and `via: board` from the board (private) |
 | `action.item_comment` / `action.item_merge` / `action.item_close` / `action.item_reopen` / `action.item_review` / `action.item_labels` / `action.item_update_branch` / `action.labels_cleanup` | `OWNER/REPO#N` (`OWNER/REPO` for `labels_cleanup`) | what a token asked of GitHub, with `by {token, scope}` (private) |
-| `task.context` | task id | `{context: [{kind, ref, title, text, url?, note?}], scope?, by?}` (private): the work a task's instructions refer to, and its given scope, as it opens or when `task_instruct`/`item_give` change it |
+| `task.context` | task id | `{context: [{kind, ref, title, text, url?, note?}], scope?, selected, by?}` (private): the work a task's instructions refer to, and its given scope, as it opens or when `task_instruct`/`item_give` change it; `selected`: the lead or a person chose the context (also `[]`), so a draft's later automatic rounds carry it (absent on events before it was kept) |
 
 ## Bus: `wss://HUB/bus/v1`
 
@@ -129,7 +129,7 @@ not in that assignment.
 
 | method | params | meaning |
 | --- | --- | --- |
-| `task.assign` | `{task, attempt, role:{name,prompt,model?,effort?}, repo, kind, number, ref, base?, title, body?, instructions?, journal:[...], patch, mcp:{url,token}}` | Run this task; `instructions` (private, at most 16 KiB) are what the coordinator asks of this task past its role, put right after the role's prompt. When `journal` and `patch` are not empty, a previous agent was lost. Continue from its journal and workspace, do not start over. `role.model` (`fast`\|`standard`\|`strong`) and `role.effort` (`low`..`max`): the tier and effort the task runs with at least (HUB.md, Roles); a node refuses a value it does not know rather than run without it. `draft {revision, patch?}` (1.2.0): the issue's Kinetic draft. A writer continues it from `revision` (its changes are in `patch`, as a previous agent's are, and the result is the next revision); a review gets the revision's `patch`, which the node applies on `ref` and commits before the agent starts, so the task's own patch is only its changes. `prefer_agent` (1.2.0): the agent CLI that wrote the draft revision a writer continues; the node runs the task with it when it is enabled and ready there, else chooses as usual. `context [{kind: task\|message\|item, ref, title, text, url?, note?}]` (at most 10, each text at most 2 KiB) and `scope` (`partial`\|`fix`) (1.5.0, to nodes whose `ready` says `context: true`): the work the instructions refer to and how much of the issue the task is meant to do; the node puts them after the instructions as a "Context" section, excerpts quoted as data. |
+| `task.assign` | `{task, attempt, role:{name,prompt,model?,effort?}, repo, kind, number, ref, base?, title, body?, instructions?, journal:[...], patch, mcp:{url,token}}` | Run this task; `instructions` (private, at most 16 KiB) are what the coordinator asks of this task past its role, put right after the role's prompt. Whole sections of what the hub adds to them that have no room there are at the end of `role.prompt` (at most 32 KiB) instead, said to be instructions (HUB.md, Room for the instructions); nothing of either is cut. When `journal` and `patch` are not empty, a previous agent was lost. Continue from its journal and workspace, do not start over. `role.model` (`fast`\|`standard`\|`strong`) and `role.effort` (`low`..`max`): the tier and effort the task runs with at least (HUB.md, Roles); a node refuses a value it does not know rather than run without it. `draft {revision, patch?}` (1.2.0): the issue's Kinetic draft. A writer continues it from `revision` (its changes are in `patch`, as a previous agent's are, and the result is the next revision); a review gets the revision's `patch`, which the node applies on `ref` and commits before the agent starts, so the task's own patch is only its changes. `prefer_agent` (1.2.0): the agent CLI that wrote the draft revision a writer continues; the node runs the task with it when it is enabled and ready there, else chooses as usual. `context [{kind: task\|message\|item, ref, title, text, url?, note?}]` (at most 10, each text at most 2 KiB) and `scope` (`partial`\|`fix`) (1.5.0, to nodes whose `ready` says `context: true`): the work the instructions refer to and how much of the issue the task is meant to do; the node puts them after the instructions as a "Context" section, excerpts quoted as data. |
 | `task.cancel` | `{task, attempt, reason}` | Stop, for example because the PR got a new head. |
 | `hub.latest` | `{latest}` | The hub learned of a newer release while the node was connected. |
 | `node.update` | `{latest, by?}` | An operator asks the node to update. It drains first, and goes ahead only when its owner left updates automatic. |
@@ -563,7 +563,7 @@ events), so they are ordered, replayable and remembered.
   the attempt ends. The node passes it to the agent as an MCP server, so the
   agent has these tools:
   - `rooms_list`
-  - `room_read {room, since?}`
+  - `room_read {room, since?, limit?}`
   - `room_post {room, text}`
   - `room_ask {room, question}`: posts the question and returns as soon as
     someone answers, as an event, not a poll. If nobody answers within the
@@ -632,8 +632,19 @@ events), so they are ordered, replayable and remembered.
   moves new messages to `seen/` and prints them as the hook's
   `additionalContext`, so the model reads them at its next step; the node
   then sends `state:'read'`. An agent without such a hook (OpenCode) is told
-  to read `.kinetic/inbox.md`. The hub records both as private
-  `room.delivered {seq, task, attempt, state}` events in the room.
+  to read `.kinetic/inbox.md`. A call of the hub's own tools, `room_read`
+  included, marks nothing as read: a message waiting in the inbox is still
+  shown. A text over 8,000 UTF-16 units is cut there in both places, never
+  inside a surrogate pair, and followed by the call that returns that message
+  alone and whole: `room_read {room, since: SEQ-1, limit: 1}`. The hub records
+  both states as private
+  `room.delivered {seq, task, attempt, state}` events in the room. A node
+  ignores a `room.message` whose text is over 16 KiB. So `Coordinator.instruct`
+  and `setContext` refuse a change whose note, heading included, would be
+  longer, when their caller pushes it (`push`: `task_instruct`, `item_give`).
+  Those tools make all of a call's changes in one `store.write` and push its
+  notes (`rooms.deliver`) after the commit; their `delivered` is that push's
+  answer: sent to the node, not yet in the inbox or read.
 - **Someone always answers.** A `room.message` event carries `for` when the
   lead is the one expected to answer: a person's message (a message, question
   or answer) that reaches no working agent, mentions no other person and does
@@ -684,7 +695,8 @@ events), so they are ordered, replayable and remembered.
 The bus carries the same thing for clients that are not agents:
 `room.post`, `room.read` (with `deliveries` and, for a signed-in person, `seen`),
 `room.route` (also whether the room has `settled`), `room.seen {room, seq}` (a
-person's read cursor, kept in the `room_read` table), `room.ask`, `needs.list`,
+person's read cursor, kept in the `room_read` table; their boards are sent
+`{room, seq, last, unread, new}`), `room.ask`, `needs.list`,
 `needs.dismiss`, and the `rooms` topic in `subscribe` (`room.message`,
 `room.created`, `room.settled`, `room.active`, `room.delivered`).
 
@@ -734,7 +746,31 @@ People are peers in the rooms: they post, answer and approve in place.
 - **Data.** One bus connection. The first paint is `snapshot` (its `board`
   part: who, counts, live rooms, what waits; no task cards); everything after
   is events (`task.*`, `room.message`, `hub.capacity`). After a reconnect it
-  subscribes `since` the last event it saw. Each view asks for what it shows:
+  subscribes `since` the last event it saw. Whether a question that is the
+  lead's first, was passed on or is about a hold waits on the viewer now is
+  the hub's to say, not the board's: it asks `needs.list` and `rooms.list`
+  when such a question comes, at its `lead_until`, after a reconnect and every
+  five minutes, once for all that happens within a second. On `project.items`
+  (an item may have closed) it asks `needs.list` alone, and `rooms.list` only
+  if that list changed; the same for the hub's note in a room where a question
+  waits (its hold was released, perhaps). A room of which the hub has newer
+  messages than the board is taken whole; one the board has newer messages of,
+  or that was read there since, stays, and is asked for again. How far a room
+  is read is the hub's word (`room.seen`) or a reading on the board, never
+  taken from the viewer's own messages. Messages may have come before the hub
+  heard of a reading, so `room.seen` says what the room still has after `seq`:
+  `unread` and `new` as the snapshot counts them (one query of that room), up to
+  its message `last`. The board takes the lower of that and its own count. The
+  hub leaves the three out in a room the person may not read, and where the count
+  hangs on GitHub's word that they maintain the project and that has run out;
+  then, or when `last` is a message the board does not have, the board keeps what
+  came after `seq` and asks for the rooms as above. An open room is read only as far as its
+  thread lacks nothing (`followRoom`): a maintainer's board may not have been
+  sent a message, and nothing in the next one says so, so in an item's or a
+  task's room it asks `room.read` for what came since, while somebody looks, at
+  most once a second and a few times after a failure, before it says
+  `room.seen`. An operator's board, and a public room, are sent everything and
+  ask nothing. Each view asks for what it shows:
   `work.list` (its task cards, kept current by events), `rooms.list`,
   `room.read`, `task.get`, `messages.by`, and the public REST API for totals.
 - **Rooms by column.** Every `room.message` event also writes a row of the

@@ -325,6 +325,45 @@ test('a room message the hub pushes reaches the running agent through its hook, 
  expect(call.prompt).toContain('[Kinetic room message]');
 });
 
+// #294: a call of the hub's own tools is no receipt of the inbox, whatever it names and whatever it returned, also when a
+// room_read's result holds the very message that waits. Reading the inbox file still is.
+const waiting='Also cover the empty input.';
+for(const [what,call,receipt] of [
+ ['the exact pointer, its result the waiting message',{name:'mcp__kinetic__room_read',input:{room:'#task/t1',since:40,limit:1},result:JSON.stringify([{seq:41,room:'#task/t1',text:waiting}])},false],
+ ['another room',{name:'mcp__kinetic__room_read',input:{room:'#lobby'},result:JSON.stringify([{seq:12,room:'#lobby',text:'hello'}])},false],
+ ['an empty result',{name:'mcp__kinetic__room_read',input:{room:'#task/t1',since:90},result:'[]'},false],
+ ['a failed read',{name:'mcp__kinetic__room_read',input:{room:'#task/t2'},result:'Not allowed in this room',error:true},false],
+ ['a room named like the inbox',{name:'mcp__kinetic__room_read',input:{room:'#ops/.kinetic/inbox',since:40,limit:1},result:JSON.stringify([{seq:41,room:'#ops/.kinetic/inbox',text:waiting}])},false],
+ ['a failed read of a room named like the inbox',{name:'mcp__kinetic__room_read',input:{room:'#ops/.kinetic/inbox'},result:'Not allowed in this room',error:true},false],
+ ['a post that mentions the inbox file',{name:'mcp__kinetic__room_post',input:{room:'#task/t1',text:'I will check .kinetic/inbox.md later'},result:'{"seq":43}'},false],
+ ['the inbox file read instead',{name:'Read',input:{file_path:'.kinetic/inbox.md'},result:waiting},true],
+] as const)test(`messages waiting during a tool call: ${what}`,async()=>{
+ const log=mkdtempSync(join(root,'log-')),go=mkdtempSync(join(root,'go-'));
+ const h=harness('room-read',assignment(),{env:{FAKE_MODE:'room-read',FAKE_LOG:log,FAKE_GO:go,FAKE_ROOM_READ:JSON.stringify(call)}});
+ const until=async(f:()=>boolean)=>{const end=Date.now()+15000;while(!f()){if(Date.now()>end)throw Error('timed out');await Bun.sleep(20)}};
+ const states=(seq:number)=>h.of('room.delivered').filter(d=>d.seq===seq).map(d=>d.state);
+ const results=()=>h.of('task.journal').flatMap(j=>j.entries).filter((e:any)=>e.message?.content?.[0]?.tool_use_id==='toolu_r').length;
+ const d={task:'t1',attempt:1,seq:41,room:'#task/t1',from:{kind:'person',login:'maint'},kind:'message' as const,text:waiting};
+ await until(()=>h.run.progress().phase==='running');
+ h.run.deliver(d);
+ writeFileSync(join(go,'call'),'');
+ await until(()=>h.run.progress().lastTool===call.name);
+ // Another arrives between the call and its result.
+ h.run.deliver({...d,seq:42,room:'#lobby',text:'And the last line.'});
+ writeFileSync(join(go,'result'),'');
+ await until(()=>results()===1);
+ // The agent has its result, and no hook has run since.
+ expect(states(41)).toEqual(receipt?['delivered','read']:['delivered']);
+ expect(states(42)).toEqual(['delivered']);
+ writeFileSync(join(go,'hook'),'');
+ expect((await h.run.end).outcome).toBe('done');
+ const shown=readdirSync(log).filter(f=>f.startsWith('shown-')).map(f=>readFileSync(join(log,f),'utf8')).join('');
+ expect(shown.split('[Kinetic room message #41 ').length-1).toBe(receipt?0:1);
+ expect(shown.split(waiting).length-1).toBe(receipt?0:1);
+ expect(shown.split('[Kinetic room message #42 ').length-1).toBe(1);
+ for(const seq of [41,42])expect(states(seq)).toEqual(['delivered','read']);
+});
+
 test('an agent without a hook is told to read the inbox file',()=>{
  const p=buildPrompt(assignment({mcp:{url:'https://hub.test/mcp',token:'x'}}),'file');
  expect(p).toContain('.kinetic/inbox.md. Read that file between steps');

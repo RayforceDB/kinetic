@@ -9,7 +9,7 @@ import {clip,HeldRefused,Refused,type Coordinator,type Task} from './coordinator
 import {applyPatch,blobId,parsePatch,patchContained,PatchError} from './patch';
 import {omittedText,withoutGitlinks} from '../shared/omitted';
 import {references,scopeKey,scopeStored,scopeOf,scopeWritten,type Scope} from './scope';
-import {describeFixing,fixingPulls,listFixing,reopenWaiver} from './fixed-elsewhere';
+import {describeFixing,fixingPulls,listFixing,mergeResults,mergeTold,pullOf,reopenWaiver} from './fixed-elsewhere';
 import {linkedIssues} from './prs';
 import {isWriter} from './rules';
 import {isPaused} from './registry';
@@ -1818,7 +1818,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    if(d&&n!==null)emit('draft.publish_retry',`${d.repo}#${d.number}`,{repo:d.repo,number:d.number,draft:d.id,revision:n,task:id},false);
   });
   // Such a retry resumed while its draft is held writes nothing: only a pull request it opened is looked for and recorded.
-  if(mode!=='explicit'&&t.kind==='issue'&&t.publish_error?.startsWith(retriedPrefix)&&!firstOf(t)){await leftBehind(t);return}
+  if(mode!=='explicit'&&t.kind==='issue'&&t.publish_error?.startsWith(retriedPrefix)&&!firstOf(t)){await leftBehind(t,!o.start);return}
   try{
    if(prior){
     // Recover a lost response for the old commit, never retry its ref update
@@ -1852,7 +1852,9 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    // Not for one republished over a newer revision of a draft marked since: it never goes out, and says so (republish).
    const first=!pull&&t.kind==='issue'?drafts?.publishing(t):null,never=first&&mode==='explicit'&&overtakenFirst(t)?unmarked(t):null;
    if(never)return skip(t,never);
-   if(first?.state==='open'&&(mode==='explicit'||!heldFirst(t))){
+   // Nor while it is held: such a try settles nothing (below).
+   const held=mode!=='explicit'&&heldFirst(t);
+   if(first?.state==='open'&&!held){
     let r:Awaited<ReturnType<typeof reconcile>>;
     try{r=await reconcile(first.id,inst,{tell:mode!=='explicit'})}
     catch(e){
@@ -1870,6 +1872,8 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
     const s=await stale(t,inst);
     // Closed while GitHub was read: a stop, no skip (#261).
     if(draftOf(t)?.state==='closed')return ended(t,mode,!o.start);
+    // Released meanwhile: the try starts over, as what the other revisions had sent is not settled yet.
+    if(held&&!heldFirst(t))return attempt(id,mode,force,o);
     if(s){
      // A lost PATCH response can be followed by synchronize before the retry.
      // Recover only the receipt; stale work must not push or post a comment.
@@ -1884,7 +1888,8 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    }
    // Any other first publication (a retry's timer, a start) whose draft is held, past the limits above, writes nothing and counts
    // no try: only a pull request an earlier try opened, its answer lost, is looked for and recorded (#199). Its release resumes it.
-   if(mode!=='explicit'&&heldFirst(t)){await leftBehind(t);return}
+   // Released while that is looked for, the latest revision goes on what was found (draft.settled).
+   if(mode!=='explicit'&&heldFirst(t)){await leftBehind(t,!o.start);return}
    // A pull request's patch: a correction of that pull request, never another pull request (a task that
    // opened one before corrections existed keeps it).
    if(t.kind==='pr'){
@@ -2200,6 +2205,11 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  // the branch is gone holds only if it is still gone after all else was read. An older hub's request whose commit no record and no
  // branch tells cannot be ruled out: long after (settleMs from this hub's start), with its branch gone before and after an empty
  // list, a new draft may go on. That proves no refusal, so nothing is recorded: the next look is afresh (#268).
+ // Found merged (#283), the merge is told as its webhook would have (result.merged, found), once; when it merged is not known from
+ // it, and GitHub's merged_at is kept for people only. A merge the hub was told of holds whatever the list says, which may lag.
+ // Else only an entry that says it plainly counts: closed at a date there is, or not merged with merged_at null (not absent, nor
+ // another value). One whose URL is not that of its own number in this repository says nothing at all, whatever the hub knows.
+ // Such a list settles nothing (Undecided).
  async function receipt(d:Draft,t:Proposal):Promise<void>{
   const open=unanswered(d,t),inst=app?installation(t.repo):null;
   if(!open)return;
@@ -2220,14 +2230,28 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    store.write(emit=>emit('task.proposal_refused',String(t.id),{attempt:t.attempts,settled:true},false));
    return;
   }
-  const head=sha40(record(found.head)?.sha),state=stateOf(found);
   if(coord.task(t.id)?.pull_url)return;
+  const head=sha40(record(found.head)?.sha),at=pullOf(found.html_url),number=at?.number??NaN;
+  const here=at?.repo.toLowerCase()===t.repo.toLowerCase()&&found.number===number;
+  const told=here&&mergeTold(db,t.repo,number).length>0,known=told||here&&db.get<{merged:number}>('item',{repo:ci(t.repo),number,kind:'pr'},{cols:['merged']})?.merged===1;
+  const state=known?'merged':stateOf(found);
+  // Date.parse takes 31 February for a day in March: the date is one that reads back the same.
+  const when=found.merged_at,dated=found.state==='closed'&&found.merged!==false&&typeof when==='string'&&/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z$/.test(when)&&
+   new Date(Date.parse(when)||0).toISOString().slice(0,19)===when.slice(0,19);
+  if(!here||!known&&!(state==='merged'?dated:state!==null&&when===null)){
+   const sha=sawBranch(t,open,ref),said=(['number','html_url','state','merged_at'] as const).map(k=>`${k} ${clip(JSON.stringify(found[k])??'absent',100)}`).join(', ');
+   throw Object.assign(new Undecided(open.until,due,open.heads.at(-1)??sha),{message:`GitHub's list contradicts itself on its pull request (${said}), which settles nothing: delete nothing, and publish again once GitHub lists it plainly`});
+  }
   // The commit Kinetic proposed, not what someone pushed on it since.
   const sha=head&&open.heads.includes(head)?head:open.heads.at(-1)??head;
   clearTimeout(retries.get(t.id));retries.delete(t.id);
-  store.write(()=>{
+  store.write(emit=>{
    savePull(t,found.html_url,false,scope,sha);
    if(state==='merged'||state==='closed')db.update('task',{id:t.id},{[state==='merged'?'merged_at':'closed_at']:store.now()});
+   if(state!=='merged'||!told&&!dated||mergeResults(db,{id:t.id,pull_url:found.html_url}).length)return;
+   const base=record(found.base),main=record(base?.repo)?.default_branch;
+   emit('result.merged',String(t.id),{task:String(t.id),repo:t.repo,number,url:found.html_url,role:t.role,item:t.number,item_kind:t.kind,by:null,found:true,
+    ...typeof base?.ref==='string'?{base:base.ref,...typeof main==='string'?{default_branch:main}:{}}:{},...dated?{github_merged_at:found.merged_at}:{}},false);
   });
   const replaced=supersededBy(t);
   if(replaced.length)await retire(d,t,{url:found.html_url,fresh:false,residual:false,sha,scope,state},replaced,inst);

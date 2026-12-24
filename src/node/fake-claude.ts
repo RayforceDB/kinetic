@@ -5,6 +5,7 @@
 // · late-same, late-same-long, late-relax, late-repeat (a review, then a late result with lines of its own, #219)
 // · progress, progress-twice, check-inside (a review whose check runs in the background, #270)
 // · review-long (a review report longer than the hub takes, ending in VERDICT: changes) · inbox (after its first tool, runs the PostToolUse hook from --settings until it prints a room message, and says what it heard)
+// · room-read (calls room_read with a message waiting in its inbox, its hook run after each tool that succeeds; see below)
 // · steps: FAKE_STEPS is a JSON list of turns, each {path: hex bytes, or {hex, repeat}} written exactly, a key '$ COMMAND' run with sh; before turn i>0 it waits
 //   for the file FAKE_GO/i (its only other edit is README.md, without a turn); FAKE_HOLD=1 waits to be stopped after the last turn, else it finishes as edit does
 import {appendFileSync,existsSync,readFileSync,writeFileSync} from 'node:fs';
@@ -59,6 +60,49 @@ if(mode==='inbox'){
  assistant([{type:'text',text:`Heard: ${context}`}],usage(5,40));
  out({type:'result',subtype:'success',is_error:false,result:`Heard: ${context}`,total_cost_usd:0.01,num_turns:3,usage:usage(5,40)});
  process.exit(0);
+}
+// One tool call while messages wait in the inbox (#294). FAKE_ROOM_READ is the call and its made-up answer, {name, input,
+// result, error?}; without it the agent runs its hook until it is shown a cut message, then makes the call its pointer
+// names, to the hub at FAKE_HUB with its own token. It waits for the file FAKE_GO/call before the call, FAKE_GO/result before
+// its result and FAKE_GO/hook before what follows. In FAKE_LOG: shown-N.txt, what each hook run added; inbox.md, as it
+// was when the pointer was shown; answer.json, the call and what it returned.
+if(mode==='room-read'){
+ const go=async(name:string)=>{while(!existsSync(join(process.env.FAKE_GO!,name)))await Bun.sleep(20)};
+ const argv=process.argv.slice(2),hooks=JSON.parse(argv[argv.indexOf('--settings')+1]!).hooks;
+ let runs=0;
+ const hook=(event:'PostToolUse'|'Stop')=>{
+  const text=Bun.spawnSync(['sh','-c',hooks[event][0].hooks[0].command],{stdin:new Blob(['{}'])}).stdout.toString().trim();
+  if(!text)return '';
+  const e=JSON.parse(text),shown=(event==='Stop'?e.reason:e.hookSpecificOutput.additionalContext) as string;
+  writeFileSync(join(log!,`shown-${++runs}.txt`),shown);
+  return shown;
+ };
+ let call:{name:string,input:Record<string,unknown>,result?:string,error?:boolean};
+ if(process.env.FAKE_ROOM_READ)call=JSON.parse(process.env.FAKE_ROOM_READ);
+ else{
+  let shown='';
+  while(!(shown=hook('PostToolUse')))await Bun.sleep(25);
+  writeFileSync(join(log!,'inbox.md'),readFileSync('.kinetic/inbox.md'));
+  const pointer=[...shown.matchAll(/^\[cut: .* room_read (\{.*\})\]$/gm)].at(-1)![1]!;
+  call={name:'mcp__kinetic__room_read',input:JSON.parse(pointer.replace(/(\w+): /g,'"$1": '))};
+ }
+ await go('call');
+ assistant([{type:'tool_use',id:'toolu_r',name:call.name,input:call.input}]);
+ if(call.result===undefined){
+  const {url,headers}=JSON.parse(readFileSync('.kinetic/mcp.json','utf8')).mcpServers.kinetic;
+  const r=await fetch(process.env.FAKE_HUB+new URL(url).pathname,{method:'POST',headers:{...headers,'content-type':'application/json'},
+   body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'room_read',arguments:call.input}})});
+  const {result}=await r.json() as {result:{content:{text:string}[],isError?:boolean}};
+  call={...call,result:result.content[0]!.text,error:!!result.isError};
+ }
+ writeFileSync(join(log!,'answer.json'),JSON.stringify(call));
+ await go('result');
+ out({type:'user',message:{role:'user',content:[{type:'tool_result',tool_use_id:'toolu_r',content:call.result,...call.error?{is_error:true}:{}}]},parent_tool_use_id:null});
+ await go('hook');
+ if(!call.error)hook('PostToolUse'); // Claude Code runs PostToolUse only after a tool that succeeded
+ assistant([{type:'tool_use',id:'toolu_5',name:'Read',input:{file_path:'README.md'}}]);
+ toolResult('toolu_5','# demo');
+ hook('PostToolUse');hook('Stop');
 }
 if(mode==='review-long'){
  const report='The loop is wrong.\n'+'Details of the problem, line after line.\n'.repeat(10_000)+'VERDICT: changes\n';

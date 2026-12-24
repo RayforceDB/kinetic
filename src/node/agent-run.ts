@@ -761,11 +761,10 @@ export function runAgent(a:TaskAssign,o:RunOptions){
     if(isHandoff(tool)&&x.id){const to=x.input.to;handoffs.set(x.id,typeof to==='string'?to:'queue');void checkpoint()}
     const room=typeof x.input.room==='string'?x.input.room:undefined;p.room={tool,...room?{room}:{}};o.room?.(tool,room);
     if(isApproval(tool)&&x.id){approvals.add(x.id);p.waiting=true}
-    // Reading the room shows the agent what was delivered to it.
-    if(tool==='room_read'||tool==='room.read')box?.readAll();
    }
-   // So does reading the inbox file (an agent without a hook is told to).
-   if(JSON.stringify(x.input).includes(`${KINETIC_DIR}/inbox`))box?.readAll();
+   // Reading the inbox file shows the agent what was delivered to it (one without a hook is told to). The hub's own tools
+   // never do: a room_read may fail, or return other messages, and a room's name or a post's text may hold the file's path.
+   if(!tool&&JSON.stringify(x.input).includes(`${KINETIC_DIR}/inbox`))box?.readAll();
    shown();
   }
   else if(x.kind==='tool-result'){

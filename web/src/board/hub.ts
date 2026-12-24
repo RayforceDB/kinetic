@@ -1,5 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
-import type { Card, Choice, Column, Counts, HubEvent, LeadStatus, Message, RoomInfo, RoomItem, Session, Snapshot, Viewer, Waiting, WorkQuery } from "./types";
+import type { Card, Choice, Column, Counts, Delivery, HubEvent, LeadStatus, Message, RoomInfo, RoomItem, Session, Snapshot, Viewer, Waiting, WorkQuery } from "./types";
 
 // The board's one connection to its hub: the bus on this origin. The first
 // paint comes from `snapshot`; after that every change arrives as an event, so
@@ -145,8 +145,8 @@ export function call<T = any>(method: string, params: unknown = {}): Promise<T> 
   });
 }
 
-/** Waits for the connection (or gives up after a while), then calls. */
-export async function callWhenLive<T = any>(method: string, params: unknown = {}): Promise<T> {
+/** Waits for the connection, or gives up after a while. */
+async function whenLive() {
   // At once when the snapshot came: not on the next poll, which kept a view a quarter second behind it.
   const live = () => state.ready && ws?.readyState === WebSocket.OPEN;
   if (!live()) await new Promise<void>((resolve) => {
@@ -154,6 +154,11 @@ export async function callWhenLive<T = any>(method: string, params: unknown = {}
     const t = setTimeout(() => { watchers.delete(done); resolve(); }, 10_000);
     watchers.add(done);
   });
+}
+
+/** Waits for the connection (or gives up after a while), then calls. */
+export async function callWhenLive<T = any>(method: string, params: unknown = {}): Promise<T> {
+  await whenLive();
   return call<T>(method, params);
 }
 
@@ -322,7 +327,15 @@ function apply(e: HubEvent) {
       // A person's own conversation with the lead: whatever comes there is for them (unread; not "Needs you").
       const own = !!state.viewer.login && e.subject === `#lead/${state.viewer.login.toLowerCase()}`;
       const ahead = e.seq > (r.seen ?? 0);
-      const read = mine ? { seen: e.seq, unread: 0, new: false } : ahead ? { unread: (r.unread ?? 0) + (to || own ? 1 : 0), new: true } : {};
+      // The lead's first, one it passed on, or about a hold: whether it waits on people now is the hub's to say (reconcile).
+      const held = typeof e.data.lead_until === "number" || typeof e.data.passes === "number" || e.data.about === "hold";
+      if (typeof e.data.lead_until === "number") { if (to) atDeadline(e.data.lead_until); }
+      else if (held) reconcile(!!to || !!r.unread);
+      // The hub's note where a question waits: perhaps that the hold it is about was released or given again.
+      else if (m.kind === "note" && m.from.name === "hub" && state.waiting.some((w) => w.room === m.room && w.kind === "question")) reconcile(false);
+      // What the viewer wrote moves seen only as the hub says (room.seen): not as far as the last of several, the one it adds
+      // under a question the lead passed on, and a later seen here would refuse the hub's counts from then on (newer).
+      const read = mine ? { unread: 0, new: false } : ahead ? { unread: (r.unread ?? 0) + (own || (to && !held) ? 1 : 0), new: true } : {};
       rooms.set(e.subject, { ...r, ...read, messages: r.messages + 1, last: e.seq, last_ts: e.ts, recent: [...r.recent, m].slice(-3) });
       if (mine && state.viewer.kind === "anonymous") remember(e.subject, e.seq, r.messages + 1);
       const pulse = new Map(state.pulse);
@@ -330,16 +343,18 @@ function apply(e: HubEvent) {
       // "Needs you": an answer or a decision takes its entry off; what the viewer writes in a room takes care of the mentions there.
       let waiting = state.waiting;
       // The lead's word under a question, not given as its answer, and one by somebody who does not decide it, leave it open (the hub's list says the same).
-      if (m.reply_to !== undefined && !e.data.undecided && !(e.data.from?.scope === "lead" && m.kind !== "answer" && m.kind !== "approval.reply")) waiting = waiting.filter((w) => w.request !== m.reply_to);
+      if (m.reply_to !== undefined && !e.data.undecided && !(e.data.from?.scope === "lead" && m.kind !== "answer" && m.kind !== "approval.reply")) {
+        gone.add(m.reply_to);
+        waiting = waiting.filter((w) => w.request !== m.reply_to);
+      }
       if (mine) waiting = waiting.filter((w) => !(w.kind === "mention" && w.room === m.room && w.request < m.seq));
+      for (const w of state.waiting) if (!waiting.includes(w)) gone.add(w.request);
       const taskId = m.task ?? (m.from.kind === "agent" ? m.from.task ?? null : r.task);
       const task = taskId !== null && taskId !== undefined ? state.work.get(taskId) : undefined;
       const where = { room: m.room, task: taskId ?? null, repo: task?.repo ?? r.item?.repo, number: task?.number ?? r.item?.number };
       if (m.kind === "approval.request" && to)
         waiting = [...waiting, { kind: "approval", request: m.seq, ts: m.ts, ...where, from: m.from, text: m.text }];
-      // The lead's first until then: it comes with the list itself, should the lead not answer (needs.list, below).
-      else if (typeof e.data.lead_until === "number" && e.data.lead_until > Date.now()) void 0;
-      else if ((m.kind === "question" || m.kind === "message" || m.kind === "note") && to && to !== "decide")
+      else if (!held && (m.kind === "question" || m.kind === "message" || m.kind === "note") && to && to !== "decide")
         waiting = [...waiting, { kind: m.kind === "question" ? "question" : "mention", request: m.seq, ts: m.ts, ...where, from: m.from, text: m.text, ...(m.options ? { options: m.options, ...(m.derived ? { derived: true as const } : {}) } : {}), to }];
       Object.assign(changed, { rooms, pulse, waiting });
       break;
@@ -365,19 +380,86 @@ export function choicesOf(v: unknown, derived = false): { options?: Choice[]; de
   return options.length ? { options, ...(derived ? { derived: true as const } : {}) } : {};
 }
 
-// A question the lead left unanswered joins the list when its time is over, with no event: read again now and then.
-setInterval(() => {
-  if (!state.ready || state.viewer.kind !== "person") return;
-  const asked = Date.now();
-  call<{ needs: Waiting[] }>("needs.list").then(({ needs }) => {
-    // What came while the hub was answering is kept.
-    set({ waiting: [...needs, ...state.waiting.filter((w) => w.ts >= asked && !needs.some((n) => n.request === w.request))] });
-  }).catch(() => {});
-}, 5 * 60_000);
+// What waits on people can change with no event: a question the lead left unanswered is theirs when its time
+// is over, one about a hold is off their lists while its item is closed. Then the board asks the hub, once for
+// all that happens within a second and one answer at a time, and takes both numbers in one change.
+const soonMs = 1000;
+let soon: ReturnType<typeof setTimeout> | null = null;
+let asking = false;
+let roomsToo = false; // the rooms are wanted whatever the list says
+let retries = 0;
+const gone = new Set<number>(); // entries taken off since the list was asked for: an answer on its way may still hold them
+let roomsAsked = 0; // rooms.list calls and snapshots, in the order asked
+let roomsTaken = 0; // the newest of them the board shows
+
+/** Asks the hub soon what waits on the viewer. Without rooms, their unread counts (a heavy answer) only if the list changed. */
+function reconcile(rooms = true) {
+  roomsToo ||= rooms;
+  soon ??= setTimeout(() => { soon = null; void ask(); }, soonMs);
+}
+
+let skew = 0; // the hub's clock less this computer's, as its hello said
+
+/** Asks when the lead's time is over, by the hub's clock: this computer's may be off. */
+function atDeadline(until: number) {
+  setTimeout(reconcile, Math.max(0, until - Date.now() - skew));
+}
+
+/** The same for the questions still the lead's among a room's last messages, as the hub gives them, after a seq. */
+function deadlines(r: RoomInfo, after = 0) {
+  for (const m of r.recent) if (m.seq > after && m.lead_until && m.lead_until > Date.now() + skew && addressing(m, repoOfRoom(r))) atDeadline(m.lead_until);
+}
+
+async function ask() {
+  // Not signed in to the hub (yet, or any more): a reconnect asks again.
+  if (state.status !== "live" || state.viewer.kind !== "person") return;
+  if (asking) return reconcile(false);
+  asking = true;
+  const full = roomsToo, had = new Set(state.waiting.map((w) => w.request)), { generation } = state;
+  roomsToo = false;
+  gone.clear();
+  try {
+    const { needs } = await call<{ needs: Waiting[] }>("needs.list");
+    const moved = needs.length !== had.size || needs.some((n) => !had.has(n.request));
+    if (!full && !moved) return;
+    const nth = ++roomsAsked;
+    const { rooms } = await call<{ rooms: RoomInfo[] }>("rooms.list");
+    // A snapshot came meanwhile: it is newer.
+    if (generation !== state.generation) return;
+    const listed = new Set(needs.map((n) => n.request));
+    // What came or went while the hub was answering stays so.
+    const waiting = [...needs.filter((n) => !gone.has(n.request)), ...state.waiting.filter((w) => !had.has(w.request) && !listed.has(w.request))];
+    const next = new Map(state.rooms);
+    let passing = false; // a room moved on: this answer is not about what the board shows
+    for (const r of rooms) {
+      const mine = next.get(r.room);
+      if (r.seen === undefined) continue; // answered as to somebody signed out
+      if ((r.last ?? 0) > (mine?.last ?? 0)) deadlines(r, mine?.last ?? 0);
+      if (!mine) { if (r.unread && !r.settled) next.set(r.room, r); }
+      else if (newer(r, mine, nth)) next.set(r.room, r);
+      else passing = true;
+    }
+    roomsTaken = Math.max(roomsTaken, nth);
+    set({ waiting, rooms: next });
+    if (!passing) retries = 0;
+    else if (retries++ < 3) reconcile();
+    else retries = 0;
+  } catch { /* the next reconnect or the next few minutes ask again */ } finally { asking = false; }
+}
+
+/** Whether the hub's word on a room (the nth asked for) covers all the board has of it: every message, nothing read
+ * here that the hub had not heard of (seen is the hub's word or markRead's, never a guess), no later answer taken.
+ * Events come before an answer that counts them, so a later last message is one this board was not sent (a
+ * maintainer's, while the hub asked GitHub again who they are). */
+const newer = (r: RoomInfo, mine: RoomInfo, nth: number) => nth > roomsTaken && (r.last ?? 0) >= (mine.last ?? 0) && (r.seen ?? 0) >= (mine.seen ?? 0);
+
+// And now and then, whatever was missed (a question that came before this board was opened).
+setInterval(reconcile, 5 * 60_000);
 
 /** Takes an entry off the viewer's "Needs you" (the hub keeps it so, for all their boards). */
 export async function dismiss(seq: number, later = false) {
   await call("needs.dismiss", later ? { seq, later } : { seq });
+  gone.add(seq);
   set({ waiting: state.waiting.filter((w) => w.request !== seq) });
 }
 
@@ -400,13 +482,117 @@ function setRoom(room: string, patch: Partial<RoomInfo>) {
   rooms.set(room, { ...r, ...patch });
   set({ rooms });
 }
-/** The viewer has seen a room up to seq (its view is open and visible). */
+const unsaid = new Map<string, number>(); // what was read here with no connection: said on the next one
+function sayRead(room: string, seq: number) {
+  call("room.seen", { room, seq }).then(() => { if ((unsaid.get(room) ?? 0) <= seq) unsaid.delete(room); }, () => unsaid.set(room, Math.max(seq, unsaid.get(room) ?? 0)));
+}
+/** The viewer has seen a room up to seq (its view is open and visible). With newer messages than that, not yet: the view gets them first (followRoom). */
 export function markRead(room: string, seq: number | null | undefined) {
   const r = state.rooms.get(room);
-  if (!seq || !r || ((r.seen ?? 0) >= seq && !r.unread && !r.new)) return;
+  if (!seq || !r || seq < (r.last ?? 0) || ((r.seen ?? 0) >= seq && !r.unread && !r.new)) return;
   setRoom(room, { seen: Math.max(seq, r.seen ?? 0), unread: 0, new: false });
-  if (state.viewer.kind === "person") void call("room.seen", { room, seq }).catch(() => {});
+  if (state.viewer.kind === "person") sayRead(room, seq);
   else remember(room, seq, r.messages);
+}
+
+/**
+ * The hub's word that the viewer read a room up to seq, on this board or another. What came after that stays unread: as many
+ * as the hub counts (unread, new, up to its message last), never more than the board has, for a reading adds nothing. Where the
+ * hub does not say, or counted a message this board does not have, the board asks for the rooms.
+ */
+function seenTo(p: { room: string; seq: number; last?: number; unread?: number; new?: boolean }) {
+  const r = state.rooms.get(p?.room);
+  if (!r || p.seq < (r.seen ?? 0)) return;
+  const told = typeof p.unread === "number", all = p.seq >= (r.last ?? 0);
+  setRoom(r.room, { seen: p.seq, ...(all ? { unread: 0, new: false } : told ? { unread: Math.min(r.unread ?? 0, p.unread!), new: !!r.new && !!p.new } : {}) });
+  if (told ? (p.last ?? 0) > Math.max(p.seq, r.last ?? 0) : !all && (r.unread || r.new)) reconcile();
+}
+
+/** A room as its view shows it. */
+export type RoomThread = {
+  messages: Message[] | null;
+  deliveries: Delivery[];
+  /** How far the viewer had read when the room opened: where "New messages" goes. It stays put while the room is open. */
+  since: number | null;
+  /** The messages hold everything the hub has up to here (null: not known yet): as far as may be said to be read. */
+  whole: number | null;
+  error: { code: number; message: string } | null;
+};
+export const noThread: RoomThread = { messages: null, deliveries: [], since: null, whole: null, error: null };
+
+const threadMax = 300;
+const threadEveryMs = 1000; // the least time between two reads of what a thread lacks
+const threadRetriesMs = [5_000, 30_000, 120_000]; // after a failed one; then a newer message, another look or a reconnect
+
+/** Whether the hub sends the viewer every message of a room. A maintainer gets an item's or a task's only while its answer
+ * from GitHub about them is fresh, and nothing tells the board of one it was not sent, nor does the next one that comes. */
+const sentAll = (room: string) => state.viewer.kind !== "person" || state.viewer.operator || !!state.rooms.get(room)?.public || !(itemOfRoom(room) || /^#task\//.test(room));
+
+/**
+ * Follows a room for its view, from what it has: reads the room, adds what comes, and while somebody looks
+ * gets from the hub what it may lack, before that counts as read. One read at a time, none for a room whose
+ * messages all come here.
+ */
+export function followRoom(room: string, had: RoomThread, show: (t: RoomThread) => void): { look: (visible: boolean) => void; stop: () => void } {
+  let t: RoomThread = { ...had, whole: null }, looking = false, off = false, reading = false;
+  let asked = 0, askedAt = 0, tries = 0; // the newest message a read was for, when, and how often it failed
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const put = (next: Partial<RoomThread>) => { t = { ...t, ...next }; show(t); };
+  const read = () => {
+    const after = t.whole;
+    if (off || reading || (after !== null && !looking)) return;
+    reading = true;
+    askedAt = Date.now();
+    callWhenLive<{ messages: Message[]; deliveries?: Delivery[]; seen?: number | null }>("room.read", { room, last: threadMax, ...(after === null ? {} : { since: after }) }).then((r) => {
+      reading = false;
+      if (off) return;
+      const whole = r.messages.at(-1)?.seq ?? after ?? 0, shown = t.messages ?? [];
+      // So many that some between may be left out: as on opening, the newest alone.
+      const kept = after === null || r.messages.length >= threadMax ? [] : shown.filter((m) => m.seq <= after);
+      const known = after === null ? [] : t.deliveries;
+      put({
+        messages: [...kept, ...r.messages, ...shown.filter((m) => m.seq > whole)], whole, error: null,
+        deliveries: [...known, ...(r.deliveries ?? []).filter((d) => !known.some((k) => k.seq === d.seq && k.task === d.task && k.attempt === d.attempt && k.state === d.state))],
+        since: t.since ?? (r.seen !== undefined ? r.seen ?? 0 : null),
+      });
+      check();
+    }, (e: HubError) => {
+      reading = false;
+      if (off) return;
+      // What the thread shows stays; it is not said to be read further.
+      if (after === null) return put({ error: { code: e.code, message: e.message } });
+      const wait = threadRetriesMs[tries++];
+      if (wait !== undefined) timer = setTimeout(read, wait);
+      check();
+    });
+  };
+  const check = () => {
+    if (off || reading || !looking || t.whole === null || state.status !== "live") return;
+    const shown = t.messages?.at(-1)?.seq ?? 0, last = Math.max(shown, state.rooms.get(room)?.last ?? 0);
+    if (last <= t.whole) return;
+    if (shown === last && sentAll(room)) return put({ whole: last });
+    if (last <= asked) return;
+    asked = last;
+    tries = 0;
+    clearTimeout(timer);
+    timer = setTimeout(read, Math.max(0, askedAt + threadEveryMs - Date.now()));
+  };
+  const stop = onEvent((e) => {
+    if (e.subject !== room) return;
+    if (e.type === "room.delivered") put({ deliveries: [...t.deliveries, e.data as Delivery] });
+    if (e.type === "room.message" && !t.messages?.some((m) => m.seq === e.seq)) put({ messages: [...(t.messages ?? []), toMessage(e)] });
+  });
+  // After the event that changed the state reached the thread too.
+  const unwatch = watchState(() => queueMicrotask(check));
+  read();
+  return {
+    look(visible) {
+      if (visible && !looking) asked = 0;
+      looking = visible;
+      check();
+    },
+    stop() { off = true; clearTimeout(timer); stop(); unwatch(); },
+  };
 }
 
 async function session(): Promise<Session> {
@@ -437,10 +623,18 @@ export function useAllRooms(): boolean {
   const [got, setGot] = useState(-1);
   useEffect(() => {
     let off = false;
-    callWhenLive<{ rooms: RoomInfo[] }>("rooms.list").then((r) => {
+    let nth = 0;
+    whenLive().then(() => { nth = ++roomsAsked; return call<{ rooms: RoomInfo[] }>("rooms.list"); }).then((r) => {
       if (off) return;
       const next = new Map(state.rooms);
-      for (const x of asSeen(r.rooms, state.viewer)) next.set(x.room, x);
+      for (const x of asSeen(r.rooms, state.viewer)) {
+        const mine = next.get(x.room);
+        // Something this board was not sent: its count and its entry of "Needs you" come in one change, told once.
+        if (state.viewer.kind === "person" && (mine ? (x.last ?? 0) > (mine.last ?? 0) : x.unread && !x.settled)) { reconcile(); continue; }
+        // What was read or came here meanwhile stays (reconcile).
+        next.set(x.room, !mine || newer(x, mine, nth) ? x : (x.last ?? 0) === (mine.last ?? 0) ? { ...x, seen: mine.seen, unread: mine.unread, new: mine.new } : mine);
+      }
+      roomsTaken = Math.max(roomsTaken, nth);
       set({ rooms: next });
       setGot(generation);
     }).catch(() => { if (!off) setGot(generation); });
@@ -470,6 +664,9 @@ function load(s: Snapshot) {
     rooms: new Map(rooms.map((r) => [r.room, r])),
     waiting: b.waiting,
   });
+  roomsTaken = ++roomsAsked;
+  // Questions still the lead's, as far as the rooms' last messages show them.
+  for (const r of b.rooms) deadlines(r);
 }
 
 async function open() {
@@ -497,20 +694,22 @@ async function open() {
     // Not in the log: a project's issues or pull requests changed on GitHub.
     if (m.method === "project.items") {
       for (const l of listeners) l({ seq: 0, ts: Date.now(), type: "project.items", subject: String(m.params?.repo ?? ""), data: {} });
+      // One of them closed or open again, perhaps: a question about a hold on it leaves the lists or comes back.
+      reconcile(false);
       return;
     }
     // Whether the lead listens; how far this person read a room (on another of their boards).
     if (m.method === "presence") return set({ lead: !!(m.params?.lead ?? m.params?.brain) });
     if (m.method === "lead.status" && (m.params?.state === "ok" || m.params?.state === "unavailable")) return set({ leadStatus: m.params as LeadStatus });
     if (m.method === "lead.activity" && typeof m.params?.at === "number") return set({ leadActivity: { at: m.params.at, tool: String(m.params.tool ?? "") } });
-    if (m.method === "room.seen") {
-      const r = state.rooms.get(m.params?.room);
-      if (r && m.params.seq >= (r.seen ?? 0)) setRoom(r.room, { seen: m.params.seq, unread: 0, new: false });
-      return;
-    }
+    if (m.method === "room.seen") return seenTo(m.params);
     // Another of this person's boards took an entry off their "Needs you".
-    if (m.method === "needs.dismissed") return set({ waiting: state.waiting.filter((w) => w.request !== m.params?.seq) });
+    if (m.method === "needs.dismissed") {
+      gone.add(m.params?.seq);
+      return set({ waiting: state.waiting.filter((w) => w.request !== m.params?.seq) });
+    }
     if (m.method !== "hello") return;
+    if (typeof m.params?.now === "number") skew = m.params.now - Date.now();
     try {
       if (sess.user) {
         try {
@@ -522,6 +721,7 @@ async function open() {
           return;
         }
       }
+      for (const [room, at] of unsaid) sayRead(room, at);
       const resume = state.ready && seq > 0;
       if (!resume) {
         const snap = await call<Snapshot>("snapshot");
@@ -540,6 +740,8 @@ async function open() {
       }
       backoff = 500;
       set({ status: "live", error: null });
+      // The replay has the messages missed, not what else changed: an item closed, a room read on another board.
+      if (resume && !r.more) reconcile();
     } catch (e) {
       set({ error: (e as Error).message });
     }

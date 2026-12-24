@@ -3,6 +3,7 @@ import {createToken} from './tokens';
 import {githubApp} from './github-app';
 import {marker} from './publish';
 import {fakeGitHub,give,startHub,type BusClient,type StartedHub} from './testing';
+import {oneOf} from './rdb';
 
 // The issue closed, or its draft held (draft_hold), while a revision of the draft is being published (#261), the first one or a
 // later one: nothing more is written for it, the wait for the installation's token included. A write already sent keeps the answer
@@ -31,7 +32,7 @@ async function world(o:{delays?:number[],autopublish?:boolean,settleMs?:number,s
  // log: each call as it is sent. answers: what GitHub says instead, by "METHOD /path": a status, another body, accepted with its
  // answer lost, or not answered (accepted later, or never: accept).
  const log:string[]=[],answers=new Map<string,number|'lost'|'unanswered'|{body:unknown}>(),opened=new Set<number>();
- let late:(()=>Promise<unknown>)|null=null,passed=0;
+ let late:(()=>Promise<unknown>)|null=null,passed=0,mergedAt='2026-12-02T00:00:00Z';
  let barrier:{is:(call:string)=>boolean,reached:(call:string)=>void,wait:Promise<void>}|null=null,tokens=false;
  // A pull request accepted is there as GitHub has it from then on.
  const send=async(input:string,init:RequestInit)=>{
@@ -54,14 +55,17 @@ async function world(o:{delays?:number[],autopublish?:boolean,settleMs?:number,s
   if(typeof a==='object')return Response.json(a.body);
   if(a)return Response.json({message:'Server Error'},{status:a});
   if(call===`GET /repos/${repo}/pulls`)return Response.json(items().filter(i=>i.pr?.headRef===url.searchParams.get('head')?.split(':')[1]).map(i=>({number:i.number,title:i.title,body:i.body,user:i.user,
-   state:i.state??'open',merged_at:i.pr!.merged?'2026-12-02T00:00:00Z':null,html_url:`https://github.com/${repo}/pull/${i.number}`,head:{ref:i.pr!.headRef,sha:i.pr!.head},base:{ref:i.pr!.base}})));
+   state:i.state??'open',merged_at:i.pr!.merged?mergedAt:null,html_url:`https://github.com/${repo}/pull/${i.number}`,head:{ref:i.pr!.headRef,sha:i.pr!.head},base:{ref:i.pr!.base}})));
   const of=/\/commits\/([0-9a-f]{40})\/pulls$/.exec(url.pathname)?.[1];
   if(of)return Response.json(items().filter(i=>i.pr?.head===of).map(i=>({number:i.number,head:{ref:i.pr!.headRef,sha:of}})));
   // Each call first asks for a token of its own.
   if(tokens&&call.endsWith('/access_tokens'))return Response.json({token:'ghs_9',expires_at:new Date(Date.now()+1000).toISOString()},{status:201});
   return send(input,init);
  }) as typeof globalThis.fetch;
- const start=(db?:StartedHub['db'])=>startHub({githubApp:githubApp({appId:1,privateKey:gh.key,fetch}),operators:['boss'],catalog:true,rules:true,autopublish:o.autopublish??false,prStatus:{delayMs:0},now:()=>Date.now()+passed,
+ // The hub's clock, read once for what runs without a wait: all that one write records has one time, also when a millisecond ends in it.
+ let read:number|null=null;
+ const clock=()=>{if(read===null){read=Date.now()+passed;queueMicrotask(()=>{read=null})}return read};
+ const start=(db?:StartedHub['db'])=>startHub({githubApp:githubApp({appId:1,privateKey:gh.key,fetch}),operators:['boss'],catalog:true,rules:true,autopublish:o.autopublish??false,prStatus:{delayMs:0},now:clock,
   publish:{delays:o.delays??[],...o.settleMs!==undefined?{settleMs:o.settleMs}:{}},...db?{db}:{}});
  let h=await start(),c:BusClient;
  const node=h.pairNode({login:'alice',id:7});
@@ -101,6 +105,8 @@ async function world(o:{delays?:number[],autopublish?:boolean,settleMs?:number,s
    ...events(h,'room.message').filter(e=>/could not publish|did not publish|No pull request/.test(String(e.text)))].length,
   published:(n:number)=>events(h,'draft.published').filter(e=>e.draft===id&&e.revision===n),
   tokens:()=>{tokens=true;h.hub.app!.renew!(9)},
+  // When GitHub's lists say a pull request merged.
+  dated(at:string){mergedAt=at},
   // This much time goes by, for the hub too.
   pass(ms:number){passed+=ms},
   // GitHub takes what it never answered.
@@ -1315,3 +1321,354 @@ for(const cleared of [false,true])upgrade(`a consolidation's pull request, its e
  expect(w.gh.comments.get(`${repo}#12`)??[]).toEqual([]);
  expect(posts(w)).toBe(1);
 },{sources:[12]});
+
+// ---- Its pull request found already merged (#283) ----
+
+// The hub's own records order the merge and the issue's reopen, by sequence: its earliest of the merge (the webhook's item.closed,
+// else the result.merged the recovery writes) against the reopen's. GitHub's dates never do, and nothing is waived by itself.
+const merged=(name:string,f:(w:World)=>Promise<void>)=>test(`a closed draft's lost pull request found merged (#283): ${name}`,async()=>{
+ const w=await world({delays:[60_000]});
+ try{await f(w)}finally{await w.h.stop()}
+},60_000);
+const url=(w:World)=>w.gh.pulls[0]!.html_url,own=(w:World)=>w.items().find(i=>i.number===w.gh.pulls[0]!.number)!;
+// A webhook of its pull request, as GitHub has it now, or at another time (at: its updated_at).
+const tell=async(w:World,action='closed',at?:string)=>{
+ const i=own(w),was=i.pr!.updatedAt;
+ i.pr!.updatedAt=at??was;
+ expect((await w.h.webhook('pull_request',w.gh.payload(action,repo,i.number,{sender:user}))).ok).toBe(true);
+ i.pr!.updatedAt=was;
+};
+const merge=async(w:World,told=true)=>{const i=own(w);i.state='closed';i.pr!.merged=true;if(told)await tell(w)};
+const lost=async(w:World)=>{await w.release();w.answers.set(w.pulls,'lost');await w.publish();expect(w.row().pull_url).toBeNull()};
+const results=(w:World)=>events(w.h,'result.merged').filter(e=>e.task===String(w.task));
+const told=(w:World)=>events(w.h,'item.closed').filter(e=>e.kind==='pr'&&e.merged===true);
+const state=(w:World)=>w.h.db.get<{merged_at:number|null,closed_at:number|null,pull_url:string|null}>('task',{id:w.task},{cols:['merged_at','closed_at','pull_url']})!;
+const waivers=(w:World)=>w.h.db.count('event',{type:oneOf(['draft.waived','action.draft_waive'])});
+const waive=(w:World,pull_url=url(w))=>{
+ const operator=createToken(w.h.db,`boss-${Math.random()}`,Date.now(),'operator');
+ return w.h.tool(operator,'draft_waive',{task:String(w.task),pull_url,why:'Reopened for what it did not do.'});
+};
+const fixed=(w:World)=>blocked(w,`${url(w)} (merged, scope fix) already fixes ${repo}#6`);
+// Refused, nothing written.
+const unwaived=async(w:World,text:string)=>{const n=waivers(w);await expect(waive(w)).rejects.toThrow(text);expect(waivers(w)).toBe(n)};
+// Blocked until an operator waives it; then one new pull request opens, also after another start.
+async function once(w:World,t:number,evidence:number){
+ const n=waivers(w);
+ await fixed(w);
+ expect(waivers(w)).toBe(n);
+ const got=await waive(w);
+ expect(got.merged.seq).toBe(evidence);
+ expect(got.reopened.seq).toBeGreaterThan(evidence);
+ expect(got.merged.at).toBeLessThanOrEqual(got.merged.ts);
+ await unwaived(w,'already has a waiver');
+ // The merge told again changes nothing, nor does a start.
+ const was=state(w);
+ await tell(w);
+ await w.restart();
+ expect(state(w)).toEqual(was);
+ expect(results(w)).toHaveLength(1);
+ expect(await w.publish()).toMatchObject({published:true,kind:'pull_request',task:String(t)});
+ await w.restart();
+ expect(w.gh.pulls).toHaveLength(2);
+ expect(posts(w)).toBe(2);
+ expect(results(w)).toHaveLength(1);
+}
+const again=async(w:World)=>{await w.connect();return w.again()};
+
+for(const by of ['a start before the reopen','a start after the reopen','the new draft\'s publication'] as const)for(const changed of [false,true])
+merged(`told by its webhook before the reopen, recovered by ${by}${changed?', its head changed since':''}: an operator can waive it`,async w=>{
+ // Before the hub was there and long after: neither date counts.
+ w.dated(changed?'2001-01-01T00:00:00Z':'2099-01-01T00:00:00Z');
+ await lost(w);
+ const sent=w.head()!;
+ if(changed){
+  w.gh.commits.set('b'.repeat(40),{tree:w.gh.commits.get(sent)!.tree,parents:[sent],message:'More'});
+  own(w).pr!.head='b'.repeat(40);
+ }
+ await merge(w);
+ await w.close();
+ if(by==='a start before the reopen')await w.restart();
+ await w.issue('reopened');
+ if(by==='a start after the reopen')await w.restart();
+ const t=await again(w);
+ await fixed(w);
+ expect(w.draft()).toMatchObject({state:'closed',pull_url:url(w),pushed_sha:sent});
+ expect(results(w)).toEqual([expect.objectContaining({repo,number:own(w).number,url:url(w),item:6,item_kind:'issue',base:'main',found:true})]);
+ expect(told(w)).toHaveLength(1);
+ await once(w,t,told(w)[0]!.seq);
+});
+
+merged('the reopen recorded before its webhook: refused, whatever GitHub dates say',async w=>{
+ w.dated('2001-01-01T00:00:00Z');
+ await lost(w);
+ await w.bounce();
+ await merge(w);
+ await w.again();
+ await fixed(w);
+ await unwaived(w,'its latest reopen came before the merge');
+ await w.restart();
+ await unwaived(w,'its latest reopen came before the merge');
+ expect(results(w)).toHaveLength(1);
+});
+
+for(const by of ['a start','the new draft\'s publication'] as const)
+merged(`its webhook missed, the reopen recorded before ${by} found it: the order is not known, also once the webhook comes; closed and reopened again, an operator can waive it`,async w=>{
+ w.dated('2001-01-01T00:00:00Z');
+ await lost(w);
+ await merge(w,false);
+ await w.bounce();
+ if(by==='a start')await w.restart();
+ await again(w);
+ await fixed(w);
+ const unknown=async()=>{
+  await unwaived(w,'which came first is not known');
+  await unwaived(w,`close and reopen ${repo}#6`);
+ };
+ await unknown();
+ await tell(w);
+ expect(results(w)).toHaveLength(1);
+ await unknown();
+ await w.bounce();
+ const t=await w.again();
+ await once(w,t,results(w)[0]!.seq);
+});
+
+merged('its webhook missed, recovered, then reopened: an operator can waive it, and the webhook coming late keeps the waiver and tells nothing twice',async w=>{
+ await lost(w);
+ await merge(w,false);
+ await w.close();
+ await w.restart();
+ expect(results(w)).toEqual([expect.objectContaining({found:true})]);
+ expect(told(w)).toEqual([]);
+ await w.issue('reopened');
+ const t=await again(w);
+ await once(w,t,results(w)[0]!.seq);
+ expect(told(w).length).toBeGreaterThan(0);
+});
+
+// What GitHub's list may say of a merge that nothing else told: no evidence, and not closed unmerged either.
+const odd:[string,Record<string,unknown>][]=[['a date that is none',{merged_at:'yesterday'}],['a date of another kind',{merged_at:1764633600}],['no date, but merged',{merged_at:null,merged:true}],
+ ['a date, but not merged',{merged:false}],['a date, but open',{state:'open'}],['a date, but no state',{state:null}],['another pull request\'s URL',{html_url:`https://github.com/${repo}/pull/77`}],
+ ['another repository\'s URL',{html_url:'https://github.com/octo/other/pull/1000'}],
+ // A day there is none of, which Date.parse takes for one in March.
+ ['a day that is none',{merged_at:'2026-02-31T00:00:00Z'}],['an hour that is none',{merged_at:'2026-12-02T24:00:00Z'}],
+ // Only null says it is not merged.
+ ['closed, and nothing of a merge',{merged_at:undefined}],['open, and nothing of a merge',{merged_at:undefined,state:'open'}],
+ ...['',false,0].map((merged_at):[string,Record<string,unknown>]=>[`closed, and ${JSON.stringify(merged_at)} for a date`,{merged_at}]),['no date and no state',{merged_at:null,state:undefined}]];
+const says=(w:World,o:Record<string,unknown>)=>{
+ const i=own(w);
+ w.answers.set(list,{body:[{number:i.number,title:i.title,body:i.body,user:i.user,state:'closed',merged_at:'2026-12-02T00:00:00Z',html_url:url(w),head:{ref:i.pr!.headRef,sha:i.pr!.head},base:{ref:'main'},...o}]});
+};
+for(const [how,o] of odd)merged(`its webhook missed, the list says ${how}: not known, so nothing is recorded and the new draft is refused until GitHub says it plainly`,async w=>{
+ await lost(w);
+ await merge(w,false);
+ await w.close();
+ says(w,o);
+ await w.restart();
+ expect(w.answers.size).toBe(0);
+ await w.issue('reopened');
+ const t=await again(w);
+ says(w,o);
+ await blocked(w,'it is not known whether GitHub has the pull request of an earlier draft');
+ expect(state(w)).toEqual({merged_at:null,closed_at:null,pull_url:null});
+ expect(results(w)).toEqual([]);
+ await unwaived(w,'has no pull request');
+ await fixed(w);
+ await unwaived(w,'which came first is not known');
+ await w.bounce();
+ await once(w,await w.again(),results(w)[0]!.seq);
+ expect(w.row(t).pull_url).toBeNull();
+});
+
+// An entry that names another pull request than its own says nothing of either, in any state, whatever the hub was told of its merge.
+const elsewhere:[string,Record<string,unknown>][]=[['another pull request\'s URL',{html_url:`https://github.com/${repo}/pull/77`}],['another repository\'s URL',{html_url:'https://github.com/octo/other/pull/1000'}],
+ ['a URL that is none',{html_url:'pull 1000'}],['another number',{number:77}],['no number',{number:undefined}]];
+for(const [how,o] of elsewhere)for(const [as,s] of [['closed',{merged_at:null}],['open',{merged_at:null,state:'open'}],['merged',{}]] as [string,Record<string,unknown>][])for(const knew of [true,false])
+merged(`its webhook ${knew?'told':'missed'}, the list has it ${as} with ${how}: not known, neither recorded nor another opened, until GitHub says it plainly`,async w=>{
+ await lost(w);
+ await merge(w,knew);
+ await w.close();
+ says(w,{...s,...o});
+ await w.restart();
+ expect(w.answers.size).toBe(0);
+ await w.issue('reopened');
+ const t=await again(w);
+ says(w,{...s,...o});
+ await blocked(w,'it is not known whether GitHub has the pull request of an earlier draft');
+ expect(state(w)).toEqual({merged_at:null,closed_at:null,pull_url:null});
+ expect(w.draft()).toMatchObject({state:'closed',pull_url:null});
+ expect(w.row(t).pull_url).toBeNull();
+ expect(results(w)).toEqual([]);
+ expect(told(w)).toHaveLength(knew?1:0);
+ expect(w.gh.pulls).toHaveLength(1);
+ await fixed(w);
+ if(knew)return once(w,t,told(w)[0]!.seq);
+ await unwaived(w,'which came first is not known');
+ await w.bounce();
+ await once(w,await w.again(),results(w)[0]!.seq);
+});
+
+for(const [how,o] of [['another pull request\'s URL',{html_url:`https://github.com/${repo}/pull/77`,merged_at:null}],['nothing of a merge',{merged_at:undefined}]] as [string,Record<string,unknown>][])
+merged(`the list goes on saying ${how}: the lead is told once, after ten minutes, and one it says plainly later is recorded`,async w=>{
+ await lost(w);
+ await merge(w,false);
+ await w.bounce();
+ await w.again();
+ const look=async()=>{says(w,o);await blocked(w,'GitHub\'s list contradicts itself on its pull request')};
+ await look();
+ expect(w.told()).toEqual([]);
+ for(let i=0;i<3;i++){
+  w.pass(ten+1000);
+  await look();
+  says(w,o);
+  await w.restart();
+  expect(w.answers.size).toBe(0);
+ }
+ expect(w.told()).toEqual([expect.objectContaining({mentions:['lead'],revision:1,draft:w.draft().id})]);
+ for(const text of [`${w.branch} at ${w.head()})`,'GitHub\'s list contradicts itself on its pull request','delete nothing','@lead'])expect(w.told()[0].text).toContain(text);
+ expect(state(w)).toEqual({merged_at:null,closed_at:null,pull_url:null});
+ expect(results(w)).toEqual([]);
+ expect(posts(w)).toBe(1);
+ await fixed(w);
+ expect(results(w)).toHaveLength(1);
+});
+
+merged('its result.merged on record already: the recovery writes no second one',async w=>{
+ await lost(w);
+ await merge(w,false);
+ await w.close();
+ w.add('result.merged',w.task,{task:String(w.task),repo,number:own(w).number,url:url(w)});
+ await w.restart();
+ expect(state(w)).toEqual({merged_at:expect.any(Number),closed_at:null,pull_url:url(w)});
+ expect(results(w)).toHaveLength(1);
+});
+
+for(const [how,o] of [['closed without a date',{merged_at:null}],['open, as it was before',{merged_at:null,state:'open'}],['a date that is none',{merged_at:'yesterday'}]] as [string,Record<string,unknown>][])
+for(const when of ['before','during'] as const)merged(`its webhook came ${when} the look and the list says ${how}: recorded merged, and no second pull request without a waiver`,async w=>{
+ await lost(w);
+ if(when==='before')await merge(w);
+ await w.close();
+ if(when==='during'){
+  // The list is read before the webhook comes.
+  await w.issue('reopened');
+  const t=await w.again(),q=w.pause(`GET /repos/${repo}/pulls`),asked=ask(w.publish());
+  says(w,o);
+  await q.there;
+  await merge(w);
+  q.go();
+  expect((await asked).e).toContain('(merged, scope fix)');
+  expect(state(w)).toMatchObject({merged_at:expect.any(Number),closed_at:null});
+  await unwaived(w,'its latest reopen came before the merge');
+  expect(w.row(t).pull_url).toBeNull();
+  expect(w.gh.pulls).toHaveLength(1);
+  return;
+ }
+ says(w,o);
+ await w.restart();
+ expect(w.answers.size).toBe(0);
+ expect(state(w)).toEqual({merged_at:expect.any(Number),closed_at:null,pull_url:url(w)});
+ await w.issue('reopened');
+ await once(w,await again(w),told(w)[0]!.seq);
+});
+
+merged('recorded closed from a list older than the merge, its webhook then says merged: merged, and it blocks',async w=>{
+ await lost(w);
+ await merge(w,false);
+ await w.close();
+ says(w,{merged_at:null});
+ await w.restart();
+ expect(state(w)).toEqual({merged_at:null,closed_at:expect.any(Number),pull_url:url(w)});
+ expect(results(w)).toEqual([]);
+ await tell(w);
+ expect(state(w)).toEqual({merged_at:expect.any(Number),closed_at:null,pull_url:url(w)});
+ await w.issue('reopened');
+ await once(w,await again(w),told(w)[0]!.seq);
+});
+
+merged('a webhook of an earlier closing that comes after the recovery does not make it closed unmerged',async w=>{
+ await lost(w);
+ await merge(w,false);
+ await w.close();
+ await w.restart();
+ const was=state(w);
+ own(w).pr!.merged=false;
+ await tell(w,'closed','2026-12-01T00:00:00Z');
+ own(w).pr!.merged=true;
+ expect(state(w)).toEqual(was);
+ expect(events(w.h,'result.closed')).toEqual([]);
+ await tell(w,'closed','2026-12-02T00:00:00Z');
+ expect(results(w)).toHaveLength(1);
+ await w.issue('reopened');
+ await once(w,await again(w),results(w)[0]!.seq);
+});
+
+merged('another pull request\'s merge is no evidence, and draft_waive takes its own URL only',async w=>{
+ await lost(w);
+ // Neither another pull request's webhook nor a result of the task that names another.
+ const other={...own(w),number:77,title:'Another',body:'Else.',state:'closed' as const,pr:{head:'c'.repeat(40),headRef:'other',base:'main',merged:true}};
+ w.items().push(other);
+ await w.h.webhook('pull_request',w.gh.payload('closed',repo,77,{sender:user}));
+ w.add('result.merged',w.task,{task:String(w.task),repo,number:77,url:`https://github.com/${repo}/pull/77`});
+ await merge(w,false);
+ await w.bounce();
+ await w.again();
+ await fixed(w);
+ await unwaived(w,'which came first is not known');
+ await expect(waive(w,`https://github.com/${repo}/pull/77`)).rejects.toThrow(`is ${url(w)}, not`);
+ expect(results(w).filter(e=>e.url===url(w))).toHaveLength(1);
+ expect(waivers(w)).toBe(0);
+});
+
+// An older hub recorded the merge it found on the task, and no event.
+for(const told of [true,false])merged(`recovered by an older hub, which wrote no result.merged, ${told?'its webhook told: an operator can waive it':'its webhook missed: refused with the way on, which works'}`,async w=>{
+ await lost(w);
+ await merge(w,told);
+ await w.close();
+ await w.restart();
+ w.h.db.delete('event',{type:'result.merged'});
+ await w.issue('reopened');
+ let t=await again(w);
+ if(told){
+  await fixed(w);
+  await waive(w);
+  await w.restart();
+  expect(results(w)).toEqual([]);
+  expect(await w.publish()).toMatchObject({published:true,task:String(t)});
+  expect(w.gh.pulls).toHaveLength(2);
+  return;
+ }
+ await unwaived(w,'no record of');
+ await unwaived(w,'redeliver');
+ await unwaived(w,'open a new issue for what is still to do');
+ const was=state(w);
+ await tell(w);
+ expect(state(w)).toEqual(was);
+ await unwaived(w,'its latest reopen came before the merge');
+ await w.bounce();
+ t=await w.again();
+ await once(w,t,events(w.h,'item.closed').find(e=>e.kind==='pr')!.seq);
+});
+
+// The hub knows it merged from another webhook of it only (its label), the merge's own missed.
+for(const plain of [true,false])merged(`another webhook said it is merged, its own missed, and the list says ${plain?'so too':'closed without a date'}: recorded merged, ${plain?'found':'with no evidence until its own comes'}`,async w=>{
+ await lost(w);
+ await merge(w,false);
+ await tell(w,'labeled');
+ await w.close();
+ if(!plain)says(w,{merged_at:null});
+ await w.restart();
+ expect(state(w)).toEqual({merged_at:expect.any(Number),closed_at:null,pull_url:url(w)});
+ expect(results(w)).toHaveLength(plain?1:0);
+ await w.issue('reopened');
+ let t=await again(w);
+ await fixed(w);
+ if(!plain){
+  await unwaived(w,'no record of');
+  await tell(w);
+  expect(results(w)).toHaveLength(1);
+  await unwaived(w,'its latest reopen came before the merge');
+  await w.bounce();
+  t=await w.again();
+ }
+ await once(w,t,plain?results(w)[0]!.seq:told(w)[0]!.seq);
+});
