@@ -197,7 +197,7 @@ export function taskScratch(db:Rdb,nodeState:string){
  function begin(){
   if(!enabled())return;
   try{
-   const id=randomUUID();
+   const id='.'+randomUUID(); // hidden from ordinary wildcards; older records have no dot
    const original=sync(root(state,true,function*(dir,mnt,key){
     mkdirSync(join(dir,id),{mode:0o700});
     return yield* pin(join(dir,id),function*(fd,s){requireSafe(s.isDirectory()&&owned(s)&&mount(fd)===mnt);return key+'/'+identity(s)});
@@ -254,7 +254,7 @@ export function taskScratch(db:Rdb,nodeState:string){
    let last=after;
    for(const {seq,id,seal,finished} of records){
     yield;budget.check();requireSafe(Number.isSafeInteger(seq)&&seq>last);
-    if(typeof id==='string'&&id.length===36&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(id)&&
+    if(typeof id==='string'&&/^\.?[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(id)&&
        Number.isSafeInteger(finished)&&finished>0&&finished<=Date.now()){
      const fresh=budget.fresh;
      try{

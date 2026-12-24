@@ -2387,7 +2387,12 @@ minutes, not percentages. These are system readings as visible to the node,
 not container quotas. No paths or samples go to events or the board.
 
 With `KINETIC_ALLOW_CLEANUP=1`, managed agent temp lives under node state,
-not the usual system temp directory (`/tmp`). Failed or cancelled runs can
+not the usual system temp directory (`/tmp`). Each attempt's directory has a
+hidden name (`task-temp-v1/.UUID`; without this opt-in `.kinXXXXXX` in the
+inherited temp directory), so an ordinary `*` does not select a sibling's files.
+That prevents accidents, it does not isolate: `find`, `dotglob` and exact paths
+still reach them. Directories with the older visible names stay as they are, and
+cleanup still accepts their completion records. Failed or cancelled runs can
 leave unsealed directories there indefinitely, even with automatic cleanup.
 They can fill the state filesystem while `disk.tmp` still shows free space.
 
