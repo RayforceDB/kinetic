@@ -9,7 +9,7 @@ import {overlap,pathsSaid,triageOf} from './quality';
 import {ci,gt,like,lt,oneOf} from './rdb';
 import {isWriter} from './rules';
 import {createRoom,itemRoom} from './rooms';
-import type {Store} from './store';
+import type {HubEvent,Store} from './store';
 import type {Until} from './turns';
 
 const steps={
@@ -79,12 +79,15 @@ function upstream(store:Store,root:Ref){
  return paths;
 }
 
-export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line:Record<string,unknown>)=>void){
+export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line:Record<string,unknown>)=>void,
+ // Read again by itself settleMs after a change, at most every everyMs while changes keep coming: a pass goes over every
+ // project's items and holds the hub's one thread. Whoever asks (lead_actions) is answered from a read made for it.
+ {settleMs=1500,everyMs=15_000}:{settleMs?:number,everyMs?:number}={}){
  const {db}=store;
  // A cold status cache (read budget or GitHub outage) isn't evidence that a
  // decision cleared. Keep its receipt privately until we can classify again.
  const decision=(a:Source)=>a.reason==='lead-decides'?itemRef(a.repo,a.number):null;
- let active=new Map<string,{episode:Episode,decision:Ref|null}>();
+ let active=new Map<string,{episode:Episode,decision:Ref|null,item:Ref}>();
  // The latest episode ids opened per key of a stable reason, oldest first, across restarts.
  const opened=new Map<string,number[]>();
  // The opening event's sequence is the episode id. A resolved condition recurring at
@@ -92,7 +95,7 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
  for(const e of eventsOf(db,{type:oneOf(['hub.actionable','hub.action_ack','hub.action_end'])})){
   const {key,id,since}=e.data;
   if(e.type==='hub.actionable'){
-   active.set(key,{episode:{id:e.seq,since,acknowledged:false},decision:decision(e.data)});
+   active.set(key,{episode:{id:e.seq,since,acknowledged:false},decision:decision(e.data),item:itemRef(e.data.repo,e.data.number)});
    if(stable.has(e.data.reason))opened.set(key,[...opened.get(key)??[],e.seq].slice(-earlierMost-1));
   }
   else if(active.get(key)?.episode.id===id){
@@ -101,10 +104,16 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
   }
  }
  let stopped=false,generation=0;
- async function scan(){
+ // The items something happened to while a scan reads the backlog.
+ let touched=new Set<Ref>();
+ // settled: a change while the backlog is read makes the scan void (null), and it is made anew. Otherwise what it read
+ // stands, but for the items that changed meanwhile: nothing about them begins or ends before the next scan.
+ async function scan(settled:boolean){
   const start=generation;
+  touched=new Set();
   const report=await work.list(); // before match/report truncation and regardless of idle agents
-  if(stopped||start!==generation)return null;
+  if(stopped||settled&&start!==generation)return null;
+  const changed=touched;
   const projects=new Set(report.projects.map(p=>p.repo.toLowerCase()));
   const live=db.find<Task>('task',{state:oneOf(['open','assigned','waiting'])});
   const busy=new Set(live.map(t=>itemRef(t.repo,t.number)));
@@ -390,17 +399,17 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
   const now=store.now();
   const updated=new Map(active);
   const rows=store.write(emit=>{
-   for(const [key,{episode:{id},decision}] of active)if(!pending.has(key)&&!(decision&&unknown.has(decision))){
+   for(const [key,{episode:{id},decision,item}] of active)if(!pending.has(key)&&!changed.has(item)&&!(decision&&unknown.has(decision))){
     emit('hub.action_end',String(id),{key,id});updated.delete(key);
    }
-   return Array.from(pending,([key,a])=>{
+   return Array.from(pending).filter(([key,a])=>active.has(key)||!changed.has(itemRef(a.repo,a.number))).map(([key,a])=>{
     const {repo,number,reason}=a,room=itemRoom(repo,number);
     const root=a.plan?planRef(a.plan):itemRef(repo,number);
     const action={...a,owner:'lead',next:a.reason==='lead-decides'&&a.evidence?residual:steps[reason],upstream:upstream(store,root)};
     let episode=active.get(key)?.episode;
     if(!episode){
      const e=emit('hub.actionable',root,{key,since:now,...action});
-     episode={id:e.seq,since:now,acknowledged:false};updated.set(key,{episode,decision:decision(a)});
+     episode={id:e.seq,since:now,acknowledged:false};updated.set(key,{episode,decision:decision(a),item:itemRef(repo,number)});
      if(stable.has(reason))opened.set(key,[...opened.get(key)??[],e.seq].slice(-earlierMost-1));
      // plans already directs its refusal; prs directs the transition to only a lead hold.
      const told=reason==='held-green'&&eventsOf(db,{type:'room.message',subject:room}).some(m=>m.data.hold_at===a.stamp&&m.data.head===a.head)
@@ -428,27 +437,45 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
   active=updated;
   return rows;
  }
- let running:ReturnType<typeof scan>|null=null;
+ // A busy hub changes during every read: after two void scans the third one's answer stands.
+ let running:Promise<Awaited<ReturnType<typeof scan>>>|null=null,read=-Infinity;
  async function list(){
-  for(;;){
-   const rows=await (running??=scan().finally(()=>{running=null}));
+  for(let n=1;;n++){
+   const rows=await (running??=scan(n<3).finally(()=>{running=null;read=Date.now()}));
    if(rows||stopped)return rows??[];
   }
  }
- let timer:ReturnType<typeof setTimeout>|undefined;
+ let timer:ReturnType<typeof setTimeout>|undefined,due=Infinity;
+ // The next read by itself, unless one comes sooner; never sooner than everyMs after the last.
  function schedule(ms:number){
   if(stopped)return;
+  const now=Date.now(),at=Math.max(now+ms,read+everyMs);
+  if(timer&&due<=at)return;
   if(timer)clearTimeout(timer);
-  timer=setTimeout(()=>{timer=undefined;void list().catch(error=>log({level:'warn',job:'lead-actions',error:String(error)}))
-   .finally(()=>{if(!timer)schedule(60_000)})},ms);
+  due=at;
+  timer=setTimeout(()=>{timer=undefined;due=Infinity;void list().catch(error=>log({level:'warn',job:'lead-actions',error:String(error)}))
+   .finally(()=>schedule(60_000))},at-now);
   timer.unref();
+ }
+ // The items an event is about: named in it, its subject's, or its task's.
+ function itemsIn(e:HubEvent):Ref[]{
+  const d=e.data??{},out:Ref[]=[];
+  if(typeof d.repo==='string'&&Number.isSafeInteger(Number(d.number)))out.push(itemRef(d.repo,Number(d.number)));
+  const m=/^(?:item:|#)?([\w.-]+\/[\w.-]+)[#/](\d+)$/.exec(e.subject);
+  if(m)out.push(itemRef(m[1]!,Number(m[2])));
+  const id=e.type.startsWith('task.')?/^\d+$/.exec(e.subject)?.[0]:/^#task\/(\d+)$/.exec(e.subject)?.[1];
+  const t=id?db.get<{repo:string,number:number}>('task',{id:Number(id)},{cols:['repo','number']}):null;
+  if(t)out.push(itemRef(t.repo,t.number));
+  return out;
  }
  const off=store.listen(e=>{
   if(!/^(task|node|project|role|plan|item|pr|draft|graph|backlog|room)\./.test(e.type)||
    /^(task\.(journal|usage|checkpoint)|room\.created)$/.test(e.type)||(e.data?.action||e.data?.reconcile)&&e.type==='room.message')return;
-  generation++;schedule(1500);
+  generation++;
+  if(running)for(const r of itemsIn(e))touched.add(r);
+  schedule(settleMs);
  });
- schedule(1500);
+ schedule(settleMs);
  return {list,ack(id:number,by:string){
   for(const [key,{episode:e}] of active)if(e.id===id){
    if(!e.acknowledged){store.write(emit=>emit('hub.action_ack',String(id),{id,key,by}));e.acknowledged=true}

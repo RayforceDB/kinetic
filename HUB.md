@@ -2655,6 +2655,11 @@ instructions do not fit (`brief-too-large`, below). Each entry gives a
 reason, a suggested next step and known upstream dependencies. A closed
 pull request counts as merged only with explicit merge evidence.
 
+Every call reads it anew. While things keep changing, the hub answers from
+the third read, and leaves out what would begin or end for an item that
+changed during it. By itself the hub looks again after a change, at most
+every 15 seconds, and once a minute otherwise.
+
 Use `lead_actions {ack: id}` to record receipt. This does not resolve the
 action or answer a room question. Acknowledgment survives a restart;
 if the condition clears and later returns, it gets a new id.

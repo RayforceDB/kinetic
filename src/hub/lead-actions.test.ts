@@ -129,3 +129,51 @@ test('lead actions: an approved draft kept from publication by what only people 
   }finally{own.stop()}
  }finally{await h.stop()}
 });
+
+test('lead actions: answered while the hub is busy, saying nothing of an item that changed as it was read',async()=>{
+ const {gh,h}=await world();
+ try{
+  for(const number of [1,2])gh.items.get(repo)!.push({number,title:'Change',labels:[],user,pr:{head:String(number).repeat(40),headRef:`f${number}`}});
+  for(const number of [1,2])h.db.insert('task',{repo,kind:'pr',number,ref:String(number).repeat(40),role:'review',title:'t',state:'cancelled',created_at:Date.now(),ended_at:Date.now()});
+  await h.hub.start();
+  const {store,coord,actions,backlog}=h.hub;
+  actions.stop();
+  let reads=0,busy=true;
+  // Something about #1 happens during every read.
+  const work={...backlog,list:async(o?:any)=>{const r=await backlog.list(o);reads++;if(busy)store.write(emit=>emit('item.updated',`${repo}#1`,{repo,number:1,kind:'pr',action:'labeled'},false));return r}};
+  const mine=leadActions(store,coord,work,()=>{});
+  try{
+   const rows=await Promise.race([mine.list(),Bun.sleep(3000).then(()=>null)]);
+   expect(rows).toMatchObject([{number:2,reason:'lead-decides'}]);
+   expect(reads).toBe(3);
+   expect(wakes(h)).toHaveLength(1);
+   busy=false;
+   const both=await mine.list();
+   expect(both.map(a=>a.number).sort()).toEqual([1,2]);
+   // One told before and changed as it is read again keeps its episode.
+   busy=true;
+   h.db.update('task',{number:1},{state:'done'});
+   await mine.list();
+   expect(store.since(0).filter(e=>e.type==='hub.action_end')).toEqual([]);
+  }finally{mine.stop()}
+ }finally{await h.stop()}
+});
+
+test('lead actions: read again by itself at intervals while events keep coming, neither for each one nor never',async()=>{
+ const {h}=await world();
+ try{
+  await h.hub.start();
+  const {store,coord,actions,backlog}=h.hub;
+  actions.stop();
+  const at:number[]=[];
+  const work={...backlog,list:async(o?:any)=>{at.push(performance.now());return backlog.list(o)}};
+  const mine=leadActions(store,coord,work,()=>{},{settleMs:30,everyMs:250});
+  try{
+   const end=performance.now()+900;
+   for(let i=0;performance.now()<end;i++){store.write(emit=>emit('graph.changed','item:x/y#1',{i},false));await Bun.sleep(10)}
+   expect(at.length).toBeGreaterThanOrEqual(2);
+   expect(at.length).toBeLessThanOrEqual(5);
+   for(let i=1;i<at.length;i++)expect(at[i]!-at[i-1]!).toBeGreaterThanOrEqual(240);
+  }finally{mine.stop()}
+ }finally{await h.stop()}
+});
