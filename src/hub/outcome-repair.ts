@@ -2,7 +2,7 @@ import type {Task} from './coordinator';
 import {draftById,keptOpenAbout,keptOpenNotice,latestRevision,overtaken,tellOnce,type Draft,type Drafts} from './drafts';
 import {closeResults,mergeResults,pullOf} from './fixed-elsewhere';
 import {knownClosed,recordOutcome,toldState} from './item-events';
-import {ci,gt,like,ne,notNull,oneOf,type Rdb} from './rdb';
+import {ci,like,ne,notNull,oneOf,type Rdb} from './rdb';
 import {isWriter} from './rules';
 import type {Emit,Store} from './store';
 
@@ -15,8 +15,10 @@ import type {Emit,Store} from './store';
 // changed, nothing is waived, and no pull request is closed. Where the records do not agree, the task stays as it is.
 
 type Seen={seq:number,ts:number,type:string,data:Record<string,any>};
-const eventsOn=(db:Rdb,subject:string,after=0):Seen[]=>db.find<{seq:number,ts:number,type:string,data:string}>('event',{subject:ci(subject),seq:gt(after)},{order:'seq',cols:['seq','ts','type','data']})
+const eventsOn=(db:Rdb,subject:string):Seen[]=>db.find<{seq:number,ts:number,type:string,data:string}>('event',{subject:ci(subject)},{order:'seq',cols:['seq','ts','type','data']})
  .map(e=>({...e,data:JSON.parse(e.data) as Record<string,any>}));
+// The blocker of a pr.status that says the pull request is not open.
+const closedBy=(e:Seen)=>Array.isArray(e.data.blockers)?e.data.blockers.find((b:any)=>b?.kind==='closed'):undefined;
 const same=(a:unknown,b:string)=>typeof a==='string'&&a.toLowerCase()===b.toLowerCase();
 
 // What the records say became of task t's pull request before the task was linked to it, and the event that says so; null: nothing, or
@@ -26,8 +28,8 @@ function evidence(db:Rdb,t:Task):{state:'merged'|'closed',event:Seen,repo:string
  if(!pull||!same(pull.repo,t.repo)||mergeResults(db,t).length||closeResults(db,t).length)return null;
  // Whose it is: one task's alone, by the tasks, the drafts and the publications on record.
  if(db.count('task',{pull_url:ci(url)})!==1||db.exists('draft',{pull_url:ci(url),pull_task:ne(t.id)}))return null;
- const published=db.find<{seq:number,subject:string,data:string}>('event',{type:'task.published',data:like(`%/pull/${pull.number}"%`)},{order:'seq',cols:['seq','subject','data']})
-  .map(e=>({seq:e.seq,subject:e.subject,data:JSON.parse(e.data) as Record<string,any>}));
+ const published=db.find<{seq:number,ts:number,subject:string,data:string}>('event',{type:'task.published',data:like(`%/pull/${pull.number}"%`)},{order:'seq',cols:['seq','ts','subject','data']})
+  .map(e=>({seq:e.seq,ts:e.ts,subject:e.subject,data:JSON.parse(e.data) as Record<string,any>}));
  const links=published.filter(e=>e.data.kind==='pull_request'&&same(e.data.url,url)),link=links[0];
  if(!link||links.some(e=>e.subject!==String(t.id)))return null;
  const all=eventsOn(db,`${pull.repo}#${pull.number}`),life=all.filter(e=>(e.type==='item.closed'||e.type==='item.opened')&&e.data.kind==='pr');
@@ -39,15 +41,24 @@ function evidence(db:Rdb,t:Task):{state:'merged'|'closed',event:Seen,repo:string
   return whole?found('merged',life[first]!):null;
  }
  // Closed without merging: only while that is the last word of every record. The time GitHub gave it (toldState) tells that no late webhook said it.
- const last=life.at(-1);
- if(!last||last.type!=='item.closed'||last.data.merged!==false||!knownClosed(db,pull.repo,pull.number)||toldState(db,pull.repo,pull.number)?.state!=='closed')return null;
- const since=all.filter(e=>e.seq>last.seq);
- // Seen open since: by any webhook of it (an older hub did not keep a comment's state on the item), a check of its status, a list of
- // GitHub's, or a commit the hub pushed to it, which it does only to an open one.
- if(since.some(e=>e.type.startsWith('item.')&&e.data.state==='open'||e.type==='pr.status'&&Array.isArray(e.data.blockers)&&!e.data.blockers.some((b:any)=>b?.kind==='closed')))return null;
- if(published.some(e=>e.seq>last.seq&&e.data.kind==='correction'&&same(e.data.pull,url)))return null;
- if(eventsOn(db,`${t.repo}#${t.number}`,last.seq).some(e=>e.type==='draft.pull_seen'&&same(e.data.url,url)&&e.data.state!=='closed'
-  ||e.type==='draft.published'&&e.data.kind==='commit'&&String(e.data.url).toLowerCase().startsWith(`${url.toLowerCase()}/`)))return null;
+ const last=life.at(-1),told=toldState(db,pull.repo,pull.number);
+ if(!last||last.type!=='item.closed'||last.data.merged!==false||!knownClosed(db,pull.repo,pull.number)||told?.state!=='closed')return null;
+ // The hub merged it itself, whenever that was, or a check of its status found it merged: no closing without a merge is the last word.
+ if(all.some(e=>e.type==='action.item_merge'||e.type==='action.automerge'&&!e.data.error||e.type==='pr.status'&&closedBy(e)?.detail==='already merged'))return null;
+ // Open since, by any webhook of it (an older hub did not keep a comment's state on the item).
+ if(all.some(e=>e.seq>last.seq&&e.type.startsWith('item.')&&e.data.state==='open'))return null;
+ // Or by what the hub did or read on GitHub itself, whose webhook may never have come: it reopened it, updated its branch, pushed a
+ // commit to it (a revision, a correction, a credit, a breaking change), all of which only an open one takes, or found it open.
+ // The closing's own webhook may come after that: GitHub's time of it counts too.
+ const later=(e:{seq:number,ts:number})=>e.seq>last.seq||e.ts>told.at!;
+ if(all.some(e=>later(e)&&(e.type==='action.item_reopen'||e.type==='action.item_update_branch'||e.type==='pr.status'&&Array.isArray(e.data.blockers)&&!closedBy(e))))return null;
+ if(published.some(e=>later(e)&&e.data.kind==='correction'&&same(e.data.pull,url)))return null;
+ if(eventsOn(db,`${t.repo}#${t.number}`).some(e=>later(e)&&(e.type==='draft.pull_seen'&&same(e.data.url,url)&&e.data.state!=='closed'
+  ||e.type==='draft.published'&&e.data.kind==='commit'&&String(e.data.url).toLowerCase().startsWith(`${url.toLowerCase()}/`)
+  ||/^draft\.(credit|breaking)/.test(e.type)&&same(e.data.pull_url,url))))return null;
+ // Or as one that another draft carries, read open as that was recorded.
+ if(db.find<{seq:number,ts:number,data:string}>('event',{type:oneOf(['draft.consolidation','draft.credit_sources']),data:like(`%"number":${pull.number},%`)},{cols:['seq','ts','data']})
+  .some(e=>{const d=JSON.parse(e.data);return later(e)&&same(d.repo,pull.repo)&&d.sources?.some((x:any)=>x?.number===pull.number)}))return null;
  return found('closed',last);
 }
 
@@ -81,7 +92,11 @@ export function repairOutcomes(store:Store,drafts:Pick<Drafts,'end'>,log:(line:R
  };
  const failed=(e:unknown,task?:number)=>log({level:'error',job:'outcome-repair',...task!==undefined?{task}:{},error:String((e as Error)?.message??e).slice(0,300)});
  try{
-  for(const {id} of db.find<{id:number}>('task',{parent:null,pull_url:notNull,merged_at:null,closed_at:null},{order:'id',cols:['id']})){
+  // Only one whose closing is on record can be repaired: looked up once for all, not for every open pull request at each start.
+  const closings=new Set(db.find<{subject:string}>('event',{type:'item.closed'},{cols:['subject']}).map(e=>e.subject.toLowerCase()));
+  for(const {id,pull_url} of db.find<{id:number,pull_url:string}>('task',{parent:null,pull_url:notNull,merged_at:null,closed_at:null},{order:'id',cols:['id','pull_url']})){
+   const pull=pullOf(pull_url);
+   if(!pull||!closings.has(`${pull.repo}#${pull.number}`.toLowerCase()))continue;
    try{
     const r=store.write(emit=>repair(emit,id));
     if(r){done[r.state]++;if(r.kept)done.kept++}

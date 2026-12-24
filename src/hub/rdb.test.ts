@@ -342,3 +342,42 @@ describe('rdb test mode (KINETIC_RDB_TEST_DIR)', () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });
+
+describe('rdb: what was read is kept until its tables change', () => {
+  test('memo: read once, again after an insert, an update, a delete and an undone transaction', () => {
+    const db = new Rdb();
+    let reads = 0;
+    const open = () => db.memo('open', ['task'], () => { reads++; return db.count('task', { state: 'open' }); });
+    expect([open(), open(), reads]).toEqual([0, 0, 1]);
+    const { id } = db.insert('task', task());
+    expect([open(), open(), reads]).toEqual([1, 1, 2]);
+    db.insert('pr_hold', { repo: 'x', number: 1, by: 'x', by_kind: 'lead', why: 'w', at: 1 });
+    expect([open(), reads]).toEqual([1, 2]);
+    expect(() => db.tx(() => { db.update('task', { id }, { state: 'done' }); expect(open()).toBe(0); throw new Error('undone'); })).toThrow('undone');
+    expect(open()).toBe(1);
+    db.update('task', { id }, { state: 'done' });
+    expect(open()).toBe(0);
+    db.delete('task', { id });
+    expect(db.memo('all', ['task'], () => db.count('task'))).toBe(0);
+    db.close();
+  });
+
+  test('the history by day: a cheap condition first, the same rows', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'rdb-stages-'));
+    try {
+      const db = new Rdb({ dir });
+      for (let i = 1; i <= 40; i++) db.insert('event', { ts: i * 40_000_000, type: i % 4 ? 'a' : 'b', subject: i % 8 ? 'Ray/A#1' : 'ray/a#1', data: `{"n":${i}}`, public: 0 });
+      db.checkpoint();
+      db.insert('event', { ts: 41 * 40_000_000, type: 'b', subject: 'RAY/A#1', data: '{"n":41}', public: 0 });
+      expect(db.find('event', { type: 'b', data: like('%"n":8}%') }).map((r) => r.seq)).toEqual([8]);
+      expect(db.find('event', { type: 'b', subject: ci('ray/a#1'), seq: gt(30) }, { order: 'seq', cols: ['seq'] })).toEqual([{ seq: 32 }, { seq: 36 }, { seq: 40 }, { seq: 41 }]);
+      expect(db.count('event', { type: 'b', data: like('%"n":4%') })).toBe(3);
+      let reads = 0;
+      const last = () => db.memo('last', ['event'], () => { reads++; return db.num("(max (at $event 'seq))"); });
+      expect([last(), last(), reads]).toEqual([41, 41, 1]);
+      db.insert('event', { ts: 42 * 40_000_000, type: 'b', subject: 's', data: '{}', public: 0 });
+      expect(last()).toBe(42);
+      db.close();
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});

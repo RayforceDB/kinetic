@@ -6,7 +6,8 @@ import {join} from 'node:path';
 import {createToken} from './tokens';
 import {githubApp} from './github-app';
 import {repairOutcomes} from './outcome-repair';
-import {Rdb} from './rdb';
+import {gt,oneOf,Rdb} from './rdb';
+import {draftEvents} from './kept-events';
 import {fakeGitHub,give,startHub,type StartedHub} from './testing';
 
 // A pull request merged or closed before an older hub recovered its lost publication, which saved the link and not the outcome (#285):
@@ -94,6 +95,11 @@ async function world(dir:string){
    }
    emit('task.published',String(t),{url:at,kind:'pull_request'},true);
   })},
+  // An event of the hub's own on a pull request or an issue: what it did there, or read. on: at a day, else now.
+  did(type:string,more:Record<string,unknown>={},on?:number,n=1000){
+   const seq=h.hub.store.write(emit=>emit(type,`${repo}#${n}`,{repo,number:n,kind:'pr',...more},false)).seq;
+   if(on!==undefined)h.db.update('event',{seq},{ts:Date.parse(day(on))});
+  },
   // A newer writer's revision, approved: of the same draft while it is open, else of a new one.
   async write(patch=rev2){
    if(w.drafts().some(d=>d.state!=='closed'))h.hub.coord.open({repo,kind:'issue',number:6,ref:'main',role:'fix',title:'Go on'});
@@ -277,12 +283,123 @@ const doubts:[string,(w:World)=>Promise<void>][]=[
   w.h.db.delete('event',{type:'result.merged'});
   w.h.db.update('task',{id:w.t1},{merged_at:null});
  }],
+ // What the hub did itself, and GitHub took, though no webhook of it came.
+ ['closed, then reopened by the hub',async w=>{await w.end('closed');w.link();w.did('action.item_reopen')}],
+ ['closed, then reopened by the hub before the link',async w=>{await w.end('closed');w.did('action.item_reopen');w.link()}],
+ ['closed, then reopened by the hub, and the webhook of that closing comes late',async w=>{w.did('action.item_reopen',{},3);await w.end('closed');w.link()}],
+ ['closed, then reopened by the hub, whose clock is behind GitHub\'s',async w=>{await w.end('closed');w.link();w.did('action.item_reopen',{},1)}],
+ ['closed, then its branch updated by the hub',async w=>{await w.end('closed');w.link();w.did('action.item_update_branch')}],
+ ['closed, then merged by the hub',async w=>{await w.end('closed');w.link();w.did('action.item_merge',{method:'squash',sha:'a'.repeat(40)})}],
+ ['closed, then merged by the hub itself',async w=>{await w.end('closed');w.link();w.did('action.automerge',{head:'a'.repeat(40),method:'squash',sha:'b'.repeat(40)})}],
+ ['merged by the hub, and a closing without a merge told later',async w=>{w.did('action.item_merge',{method:'squash',sha:'a'.repeat(40)},1);await w.end('closed');w.link()}],
+ ['closed, then a check of its status found it merged',async w=>{await w.end('closed');w.link();w.did('pr.status',{ready_to_merge:false,blockers:[{kind:'closed',detail:'already merged'}]})}],
+ ...['draft.credited','draft.breaking','draft.credit_sources'].map((type):[string,(w:World)=>Promise<void>]=>[`closed, then ${type} on it`,async w=>{
+  await w.end('closed');w.link();w.did(type,{number:6,draft:1,pull_url:url(1000),sha:'a'.repeat(40)},undefined,6);
+ }]),
+ ['closed, then found open as a source of another draft',async w=>{await w.end('closed');w.link();w.did('draft.consolidation',{number:7,draft:2,revision:1,sources:[{number:1000,head:'a'.repeat(40)}]},undefined,7)}],
  ['another task names it',async w=>{await w.end('merged');w.link();w.h.db.insert('task',{repo,kind:'issue',number:7,ref:'main',role:'fix',title:'Other',state:'done',created_at:1,ended_at:1,published_at:1,pull_url:url(1000).toUpperCase().replace('HTTPS://GITHUB.COM','https://github.com').replace('/PULL/','/pull/')})}],
  ['a draft names it as another task\'s',async w=>{await w.end('merged');w.link();w.h.db.update('draft',{pull_task:w.t1},{pull_task:999})}],
  ['the closing on record names another pull request',async w=>{await w.end('merged');w.h.db.update('event',{type:'item.closed'},e=>({data:e.data.replace('/pull/1000','/pull/1001')}));w.link()}],
  ['another task was linked to it',async w=>{await w.end('merged');w.link();w.h.hub.store.write(emit=>emit('task.published','999',{url:url(1000),kind:'pull_request'},true))}],
 ];
 for(const [what,f] of doubts)run(`${what}: nothing is recorded`,async w=>{await f(w);await untouched(w)});
+
+// What the hub did or saw that does not contradict the closing.
+const settled:[string,(w:World)=>Promise<void>][]=[
+ ['its branch updated by the hub before it was closed',async w=>{w.did('action.item_update_branch',{},1);await w.end('closed');w.link()}],
+ ['closed, reopened by the hub, and closed again',async w=>{await w.end('closed');w.did('action.item_reopen',{},3);await w.end('closed',4);w.link()}],
+ ['closed by the hub, whose own record of it comes after the webhook',async w=>{await w.end('closed');w.did('action.item_close');w.link()}],
+ ['closed, then commented and labelled by the hub',async w=>{await w.end('closed');w.link();w.did('action.item_comment');w.did('action.item_labels',{added:['x'],removed:[]})}],
+ ['closed, and a merge by the hub that GitHub refused',async w=>{await w.end('closed');w.link();w.did('action.automerge',{head:'a'.repeat(40),error:'Pull Request is not mergeable'})}],
+ ['closed, then a check of its status found it closed',async w=>{await w.end('closed');w.link();w.did('pr.status',{ready_to_merge:false,blockers:[{kind:'closed',detail:'closed'}]})}],
+ ['closed, then another pull request reopened by the hub, credited, and a source',async w=>{
+  await w.end('closed');w.link();
+  w.did('action.item_reopen',{number:1001},undefined,1001);
+  w.did('draft.credited',{number:6,draft:2,pull_url:url(1001),sha:'a'.repeat(40)},undefined,6);
+  w.did('draft.consolidation',{number:7,draft:2,revision:1,sources:[{number:1001,head:'a'.repeat(40)}]},undefined,7);
+ }],
+];
+for(const [what,f] of settled)run(`${what}: recorded closed, once`,async w=>{
+ await f(w);
+ const told=w.events('item.closed').at(-1)!;
+ expect(written(await w.start())).toEqual(['result.closed','draft.closed']);
+ expect(w.task()).toMatchObject({merged_at:null,closed_at:told.ts});
+ expect(w.results()).toMatchObject([{recorded:{seq:told.seq,ts:told.ts}}]);
+ expect(written(await w.start())).toEqual([]);
+});
+
+run('closed, then reopened by the hub: it still blocks the newer draft, which is not published with autopublish on',async w=>{
+ await w.end('closed');
+ w.link();
+ w.did('action.item_reopen');
+ await w.issue('closed','reopened');
+ await w.write();
+ const newer=JSON.stringify(w.drafts()[1]);
+ for(let i=0;i<2;i++){await w.start(true);expect(w.posts()).toBe(1);expect(w.state()).toBeNull();expect(JSON.stringify(w.drafts()[1])).toBe(newer)}
+});
+
+run('closed, then reopened and merged with the hub\'s own tools, their webhooks lost: nothing is recorded after either',async w=>{
+ await w.end('closed');
+ w.link();
+ await w.h.tool(w.lead,'item_reopen',{repo,number:1000});
+ expect(w.items.find(i=>i.number===1000)!.state).toBe('open');
+ expect(w.events('action.item_reopen')).toMatchObject([{repo,number:1000,kind:'pr'}]);
+ await untouched(w);
+ // Of the merge alone, too.
+ await w.h.tool(createToken(w.h.db,'boss-merge',Date.now(),'operator'),'item_merge',{repo,number:1000,force:true});
+ expect(w.events('action.item_merge')).toMatchObject([{repo,number:1000,kind:'pr'}]);
+ w.h.db.delete('event',{type:oneOf(['action.item_reopen','pr.status'])});
+ await untouched(w);
+});
+
+run('an open pull request without a closing on record is not looked into at a start',async w=>{
+ w.link();
+ await w.reopen();
+ const {store,drafts}=w.h.hub,looked:unknown[]=[];
+ const counted={...store,db:store.db,write:((f:never)=>{looked.push(f);return store.write(f)}) as typeof store.write};
+ expect(repairOutcomes(counted,drafts)).toEqual({merged:0,closed:0,kept:0});
+ expect(looked).toEqual([]);
+ await w.end('closed');
+ w.h.db.update('task',{id:w.t1},{closed_at:null});
+ repairOutcomes(counted,drafts);
+ expect(looked).toHaveLength(1);
+});
+
+// What the hub keeps in memory of drafts and their events (rdb.ts, memo; kept-events.ts) says what the database does at each step:
+// filled before, after a repair undone in the middle, after one that did it, after a second, and after a start.
+for(const how of ['merged','closed','reopened by the hub'] as const)run(`${how}: what is kept in memory agrees with the records, over a repair undone, done, done again, and a start`,async w=>{
+ const open=how==='reopened by the hub';
+ await w.end(how==='merged'?'merged':'closed');
+ w.link();
+ if(open)w.did('action.item_reopen');
+ await w.reopen();
+ const d=w.drafts()[0]!,{store,drafts}=w.h.hub,{db}=store;
+ const seen=()=>({live:w.h.hub.drafts.live(repo,6)?.id??null,ofPull:w.h.hub.drafts.ofPull(repo,1000)?.state??null,closed:draftEvents(w.h.db,{type:'draft.closed'})!.length});
+ const agree=(state:'published'|'closed')=>{
+  expect(seen()).toEqual({live:state==='closed'?null:d.id,ofPull:state==='closed'?null:'published',closed:state==='closed'?1:0});
+  expect(w.drafts()).toMatchObject([{state}]);
+  expect(w.ended()).toHaveLength(state==='closed'?1:0);
+ };
+ agree('published');
+ const head=store.head(),task=JSON.stringify(w.task()),none={merged:0,closed:0,kept:0};
+ // Undone after all of it was written, the draft's end too.
+ let ended=false;
+ expect(repairOutcomes(store,{end(...a){ended=drafts.end(...a);throw Error('stopped here')}})).toEqual(none);
+ expect(ended).toBe(!open);
+ agree('published');
+ expect(JSON.stringify(w.task())).toBe(task);
+ expect(db.count('event',{seq:gt(head)})).toBe(0);
+ const state=open?'published':'closed';
+ expect(repairOutcomes(store,drafts)).toEqual(open?none:{...none,[how]:1});
+ agree(state);
+ expect(repairOutcomes(store,drafts)).toEqual(none);
+ agree(state);
+ for(let i=0;i<2;i++){
+  expect(written(await w.start())).toEqual([]);
+  agree(state);
+  expect(w.state()).toBe(open?null:how);
+ }
+});
 
 run('closed unmerged with a doubt: it still blocks the newer draft, which is not published with autopublish on',async w=>{
  await w.end('closed');

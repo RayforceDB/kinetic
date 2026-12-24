@@ -58,7 +58,8 @@ export function turns(store:Store,o:{
  // The head a pull request was at when its status was last read; null when it was not read.
  headRead:(repo:string,number:number)=>HeadRead|null}){
  const {db}=store;
- const row=(e:Pick<Keyed,'repo'|'number'|'next_role'>)=>db.get<Row>('backlog_turn',{repo:e.repo.toLowerCase(),number:e.number,role:e.next_role});
+ const rows=()=>db.memo('turns',['backlog_turn'],()=>new Map(db.find<Row>('backlog_turn').map(r=>[`${r.repo}#${r.number}:${r.role}`,r])));
+ const row=(e:Pick<Keyed,'repo'|'number'|'next_role'>):Row|null=>{const r=rows().get(key(e.repo,e.number,e.next_role));return r?{...r}:null};
  const closed=(repo:string,number:number)=>{const s=db.get<{state:string}>('item',{repo:ci(repo),number},{cols:['state']})?.state;return s!==undefined&&s!=='open'};
  // Work in flight on an item: a live task on it or on its draft's pull request, or a live draft (published ones too, until merged or closed).
  const inFlight=(repo:string,number:number)=>!!liveDraft(db,repo,number)||db.exists('task',{repo:ci(repo),number,parent:null,state:oneOf(live)});

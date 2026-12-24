@@ -2655,6 +2655,11 @@ instructions do not fit (`brief-too-large`, below). Each entry gives a
 reason, a suggested next step and known upstream dependencies. A closed
 pull request counts as merged only with explicit merge evidence.
 
+Every call reads it anew. While things keep changing, the hub answers from
+the third read, and leaves out what would begin or end for an item that
+changed during it. By itself the hub looks again after a change, at most
+every 15 seconds, and once a minute otherwise.
+
 Use `lead_actions {ack: id}` to record receipt. This does not resolve the
 action or answer a room question. Acknowledgment survives a restart;
 if the condition clears and later returns, it gets a new id.
@@ -3996,16 +4001,21 @@ event: `draft_waive` works as it would have, for an operator only.
 - *Closed without merging* holds only while every record agrees: the closing is the
   last opening or closing told, the item is closed, GitHub's time of it is known
   and nothing of that second says otherwise, and nothing since showed the pull
-  request open (a webhook, a comment, a `pr.status`, a commit the hub pushed).
-- Anything else stays as it is, and blocks as before. A reopening GitHub never told
-  the hub of cannot be seen.
+  request open: a webhook, a comment, a `pr.status`, a commit the hub pushed, its
+  own `item_reopen` or `item_update_branch` (`action.*`), or another draft that
+  carries it as a source. These count without a webhook of their own, and also when
+  the closing's webhook came after them, by GitHub's time of it. One the hub merged
+  (`item_merge`, `automerge`) or saw merged is never recorded as closed.
+- Anything else stays as it is, and blocks as before. A reopening made on GitHub
+  that it never told the hub of cannot be seen.
 
 The task's own published draft (the same `pull_task` and URL) closes in the same
 write, as with the webhook. With a newer revision, a publication or correction
 pending, or a task at work on it or its pull request, it is kept, and the lead is
 told once, in the issue's room, why: see what is still wanted, then close the
-issue, and reopen it if there is more to do. No other draft, hold or waiver
-changes.
+issue, and reopen it if there is more to do. Nothing else ends a kept draft: it
+stays `published`, and `draft_publish` refuses it, as its pull request is merged
+or closed. No other draft, hold or waiver changes.
 
 **An upgrade may publish a draft.** A pull request repaired as closed no longer
 blocks a newer draft of its issue. If that draft is approved and nothing else
