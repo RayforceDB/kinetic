@@ -10,7 +10,7 @@ import {isPaused,pausedRepos} from './registry';
 import {LEAD_WIRE,REQUIREMENTS as REQ} from '../shared/bus';
 import {tokenSender} from './tokens';
 import type {Emit,HubEvent,Store} from './store';
-import {isContext,renderContext,type ContextEntry} from '../shared/context';
+import {fitContext,isContext,renderContext,type ContextEntry} from '../shared/context';
 import {omittedPaths,omittedText,withoutGitlinks} from '../shared/omitted';
 import {verdictOf,type Verdict} from '../shared/verdict';
 
@@ -115,6 +115,47 @@ export function draftBrief(db:Rdb,draft:number):{text:string|null,from:number,un
   return own?{text:carried.text,unattributed:[...carried.unattributed,t.id]}:{text,unattributed:carried.unattributed};
  };
  return {...at(0),from:writers[0]?.id??0};
+}
+// The draft's evidence (HUB.md, Instructions and context): the saved excerpts the lead or a person last selected for its
+// writers, which an automatic round's writer carries with the brief. From the latest writer back to the first explicit
+// selection, [] included; what a rule or the hub attached, and a scope given alone, are none (task.context, selected).
+// A writer given another brief and no evidence ends the search: what was selected before belonged to the brief replaced.
+// Events from before the hub said which are selections are read by who gave them; where they cannot tell a selection of
+// nothing from none made, nothing older is carried, and that task is named in unclear, for the lead to be told.
+type Given={context?:unknown,scope?:string,selected?:boolean,by?:unknown};
+const people=(origin:string|null|undefined)=>origin==='lead'||origin==='operator'||origin==='maintainer';
+export function draftEvidence(db:Rdb,draft:number):{context:ContextEntry[],unclear:number[]}{
+ const writers=db.find<{id:number,role:string,origin:string|null}>('task',{draft,parent:null},{order:[['id','desc']],cols:['id','role','origin']}).filter(t=>kindOf(t.role)==='writes');
+ const entries=(e?:Given)=>isContext(e?.context)?e.context:[];
+ const at=(i:number):{context:ContextEntry[],unclear:number[]}=>{
+  const t=writers[i];
+  if(!t)return {context:[],unclear:[]};
+  const data=<T>(type:string)=>db.find<{data:string}>('event',{type,subject:String(t.id)},{order:[['seq','desc']],cols:['data']}).map(e=>JSON.parse(e.data) as T);
+  const given=data<Given>('task.context');
+  // Whether an event is a selection; undefined: it cannot be told (nothing before it and nothing after, with a scope).
+  const selects=(e:Given,before?:Given):boolean|undefined=>{
+   if(e.selected!==undefined)return e.selected;
+   const had=entries(e);
+   // As it opened.
+   if(!e.by)return people(t.origin)&&(had.length?true:undefined);
+   if(automatic(e.by))return false;
+   // A scope given alone recorded the context the task had.
+   if(e.scope===undefined||JSON.stringify(had)!==JSON.stringify(entries(before)))return true;
+   return had.length?false:undefined;
+  };
+  let unclear=false;
+  for(const [n,e] of given.entries()){
+   const s=selects(e,given[n+1]);
+   if(s)return {context:entries(e),unclear:[]};
+   if(s===undefined)unclear=true;
+  }
+  if(data<{pending?:boolean}>('task.instructed').some(e=>e.pending))return {context:[],unclear:[]};
+  // Given by an older hub's item_give, which recorded no context at all, also when it was [] (draft_round takes none).
+  if(people(t.origin)&&!given.some(e=>!e.by)&&!db.exists('draft_round',{task:t.id}))unclear=true;
+  const before=at(i+1);
+  return unclear?{context:[],unclear:before.context.length||before.unclear.length?[t.id,...before.unclear]:[]}:before;
+ };
+ return at(0);
 }
 // hub: auto-fill opened it from the backlog (autofill.ts).
 export type Origin='lead'|'operator'|'maintainer'|'rule'|'label-legacy'|'hub';
@@ -507,7 +548,9 @@ export function coordinator(store:Store,origin?:string){
     if(from)db.update('task',{id},{credit_selection:selection,draft:from.draft,draft_rev:from.rev,patch:from.writer?from.patch:''});
     if(from?.refresh)db.update('draft',{id:from.draft},{refresh_task:id});
     emit('task.opened',String(id),{repo:o.repo,kind:o.kind,number:o.number,ref:o.ref,...o.base?{base:o.base}:{},role:o.role,title,origin:o.origin??'rule',...from?{draft:from.draft,revision:from.rev}:{}},true);
-    if(o.context?.length||o.scope)emit('task.context',String(id),{context:o.context??[],...o.scope?{scope:o.scope}:{}},false);
+    // selected: the lead or a person chose this context, also when it is [] (draftEvidence). Said of every writer they give on a draft.
+    const selected=people(o.origin)&&o.context!==undefined;
+    if(o.context?.length||o.scope||selected||from?.writer&&people(o.origin))emit('task.context',String(id),{context:o.context??[],...o.scope?{scope:o.scope}:{},selected},false);
     if(old)emit('task.superseded',String(old.id),{by:String(id)},true);
     ensureRoom(emit,store,{id,repo:o.repo,number:o.number,parent:null});
     // Why it was given (item_give from the lead), kept until the webhook opened it.
@@ -627,7 +670,7 @@ export function coordinator(store:Store,origin?:string){
     if(context!==undefined)db.update('task',{id},{context:context.length?JSON.stringify(context):null});
     if(scope!==undefined)db.update('task',{id},{scope_given:scope});
     const now=task(id)!;
-    emit('task.context',String(id),{context:parseContext(now.context),...now.scope_given?{scope:now.scope_given}:{},...by?{by}:{}},false);
+    emit('task.context',String(id),{context:parseContext(now.context),...now.scope_given?{scope:now.scope_given}:{},selected:context!==undefined&&!!by&&!automatic(by),...by?{by}:{}},false);
     const running=db.get<{n:number,node:string}>('attempt',{task:id,outcome:null},{cols:['n','node']});
     if(!running)return {task:String(id)};
     const rendered=renderContext(parseContext(now.context),now.scope_given);
@@ -874,45 +917,47 @@ export function coordinator(store:Store,origin?:string){
    const last=continues(t);
    if(last?.agent&&isAgent(last.agent))assign.prefer_agent=last.agent;
    // Referenced work and scope (item_give context and scope): fields for nodes that render them, text after
-   // the instructions for older ones.
+   // the instructions for older ones, in the room everything else leaves (below).
+   const own=assign.instructions??'';
+   let older=false;
    const ctx=parseContext(t.context),scope=t.scope_given==='partial'||t.scope_given==='fix'?t.scope_given:null;
    if(ctx.length||scope){
     const node=attempt(id,n)?.node;
     const detail=node?db.get<{detail:string}>('node',{pin:node},{cols:['detail']})?.detail:null;
     if(contextOf(detail)){if(ctx.length)assign.context=ctx;if(scope)assign.scope=scope}
-    else{
-     const text=renderContext(ctx,scope);
-     assign.instructions=clip(assign.instructions?`${assign.instructions}\n\n${text}`:text,limits.instructions);
-    }
+    else older=true;
    }
+   const before:string[]=[],after:string[]=[];
    // Done is agreed before code: the issue's triage's acceptance criteria, for its writers and reviews.
    if(t.parent===null&&t.kind==='issue'&&t.role!=='triage'){
     const tr=triageOf(db,t.repo,t.number),accept=acceptanceSaid(tr?.output);
     if(tr&&accept.length){
-     const text=`## Acceptance criteria (from triage, task ${tr.id})\n\n${accept.map(c=>`- ${c}`).join('\n')}\n\nA writer works to these; a review checks the change against each and says which hold.`;
-     assign.instructions=clip(assign.instructions?`${assign.instructions}\n\n${text}`:text,limits.instructions);
+     after.push(`## Acceptance criteria (from triage, task ${tr.id})\n\n${accept.map(c=>`- ${c}`).join('\n')}\n\nA writer works to these; a review checks the change against each and says which hold.`);
     }
    }
    // A draft marked as a consolidation (draft_consolidate): the pull requests it replaces and their pinned heads, which
    // its writers carry and its reviews check.
    const marked=t.parent===null&&t.kind==='issue'&&t.draft!=null?draftById(db,t.draft):null,mark=marked?pinned(db,marked):null;
-   if(mark){
-    const text=consolidationText(marked!.repo,mark);
-    assign.instructions=clip(assign.instructions?`${assign.instructions}\n\n${text}`:text,limits.instructions);
-   }
+   if(mark)after.push(consolidationText(marked!.repo,mark));
    // A published draft with a credit selection not credited yet (draft_credit_sources): its reviews check coverage of
    // those sources, which draft_credit then credits.
    if(t.credit_selection!=null){
     const cs=eventsOf(db,{seq:t.credit_selection,type:'draft.credit_sources'})[0]!.data as CreditSources;
-    const text=creditSourcesText(t.repo,cs);
-    assign.instructions=clip(assign.instructions?`${text}\n\n${assign.instructions}`:text,limits.instructions);
+    before.push(creditSourcesText(t.repo,cs));
    }
    // Saved work that lacks something: said first, so nothing below or a cut hides it.
    const missing=inherited(t,n);
    if(missing.length){
     assign.omitted=missing;
-    assign.instructions=clip(assign.instructions?`${omittedNote(missing)}\n\n${assign.instructions}`:omittedNote(missing),limits.instructions);
+    before.unshift(omittedNote(missing));
    }
+   const join=(related:string)=>[...before,own,related,...after].filter(Boolean).join('\n\n');
+   // What follows the related work is never cut for it: it takes the room that is left.
+   const room=Math.max(0,limits.instructions-Buffer.byteLength(join(''))-2);
+   // The reviews that asked for changes and still stand, first in a round's context: no notice of what is left out displaces them.
+   const other=older?ctx.findIndex(e=>{const x=e.kind==='task'?task(Number(e.ref.slice(5))):null;return x?.verdict!=='changes'||x.stale_at!==null}):0;
+   const text=join(older?fitContext(ctx,scope,room,other<0?ctx.length:other):'');
+   if(text)assign.instructions=clip(text,limits.instructions);
    // One frame carries it: a review of a draft starts afresh without what an earlier attempt changed (a
    // review leaves no changes), then the oldest journal entries go. Still too large, assignTo ends the task.
    const frame=()=>frameBytes(assign);

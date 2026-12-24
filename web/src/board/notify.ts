@@ -194,7 +194,8 @@ function check(s: State) {
   }
   for (const r of s.rooms.values()) {
     const before = was.rooms.get(r.room);
-    if (!r.last || (r.unread ?? 0) <= (before?.unread ?? 0) || asked.has(r.room)) continue;
+    // With no new message, a higher count is the hub's correction (a question now people's, or theirs again): its entry of "Needs you" tells it.
+    if (!r.last || r.last === before?.last || (r.unread ?? 0) <= (before?.unread ?? 0) || asked.has(r.room)) continue;
     const m = r.recent.at(-1);
     const lead = !!me && r.room === `#lead/${me}`;
     tell(`room-${r.room}-${r.last}`, lead ? "The lead answered you" : `${senderName(m?.from)} in ${r.room}`, clip(m?.text ?? ""), lead ? "/lead" : roomPath(r.room));

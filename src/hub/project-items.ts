@@ -257,7 +257,7 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
    if(carry.length&&(how.context?.length??0)+carry.length>contextLimits.entries)
     throw new ItemsError('invalid',`${name} on #${number} is given ${carry.length===1?'task':'tasks'} ${carry.map(c=>c.task).join(', ')} (carried findings) as context; with yours that is more than ${contextLimits.entries} entries: give at most ${Math.max(0,contextLimits.entries-carry.length)}`);
    before?.(kind,name,unordered);
-   const opening:Opening={...o,role:name,origin:how.origin,...how.context?.length?{context:how.context}:{},...how.scope?{scope:how.scope}:{},...how.refresh?{refresh:how.refresh}:{}};
+   const opening:Opening={...o,role:name,origin:how.origin,...how.context!==undefined?{context:how.context}:{},...how.scope?{scope:how.scope}:{},...how.refresh?{refresh:how.refresh}:{}};
    let opened:{id:number,created:boolean};
    const open=()=>{const t=coord.open(opening);handCarried(db,coord,t.id,carry);return t};
    try{opened=how.handoff?how.handoff(open):open()}
