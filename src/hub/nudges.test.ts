@@ -1,5 +1,9 @@
 import {test,expect} from 'bun:test';
 import {createECDH,randomBytes} from 'node:crypto';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {Rdb} from './rdb';
 import {createToken} from './tokens';
 import {fakeGitHub,give,startHub,type StartedHub} from './testing';
 
@@ -375,4 +379,238 @@ test('a held live draft is asked about while its issue is open, not once it is c
   expect(await w.people()).toEqual(nobody);
   expect(w.row()).toEqual(row);
  }finally{await w.h.stop()}
+});
+
+// A hold's question however long it stands (#275). The hub's clock starts 90 days back, since a test's web session ends by
+// the real one, and its database is on disk, so a restart reads it again. boss operates the hub, mia maintains the project,
+// eve can only sign in.
+const day=24*3600_000,month=30*day,leadWaitMs=1800_000;
+async function standing(){
+ const gh=fakeGitHub(),user={id:42,login:'maintainer'},dir=mkdtempSync(join(tmpdir(),'kinetic-holds-'));
+ let clock=Date.now()-90*day,at=1000,token='';
+ gh.addRepo(9,{id:100,full_name:repo});
+ gh.permissions.set(`${repo} mia`,'write');
+ const items=gh.items.get(repo)!;
+ items.push({number:27,title:'Parallel joins',labels:[],user,pr:{head:A,headRef:'joins',mergeableState:'clean'}},
+  {number:28,title:'Parallel joins again',labels:[],user,pr:{head:B,headRef:'joins-2',mergeableState:'clean'}});
+ const people=[['boss',5],['mia',31],['eve',32]] as const;
+ async function start(){
+  const h=await startHub({db:new Rdb({dir:join(dir,'hub.rdb')}),fake:gh,prStatus:{delayMs:0},operators:['boss'],now:()=>clock,idle:{delayMs:60_000,leadWaitMs},nudges:{holdMs:day,everyMs:3_600_000}});
+  await h.hub.start();
+  const lead=token||=createToken(h.db,'morsel',Date.now(),'lead');
+  await (await h.connect(lead)).request('subscribe',{topics:['rooms']});
+  const boards=Object.fromEntries(await Promise.all(people.map(async([login,id])=>[login,await h.board(h.signIn(login,id))] as const)));
+  return {h,lead,boards};
+ }
+ let up=await start();
+ const down=async()=>{await up.h.stop();up.h.db.close()};
+ const w={
+  get h(){return up.h},get lead(){return up.lead},
+  now:()=>clock,
+  pass(ms:number){clock+=ms;up.h.hub.nudges.holds()},
+  /** Moves the clock to this long after a message, and has the hub look at its holds. */
+  after(seq:number,ms:number){w.pass(up.h.db.get<{ts:number}>('message',{seq})!.ts+ms-clock)},
+  async restart(){await down();up=await start()},
+  async stop(){await down();rmSync(dir,{recursive:true,force:true})},
+  hold:(n=27)=>up.h.tool(up.lead,'pr_hold',{repo,number:n,why:'Waiting for the benchmark.'}),
+  held:(n=27)=>up.h.db.exists('pr_hold',{repo,number:n}),
+  asked:(n=27)=>events(up.h,'room.message').filter(e=>e.subject===`#${repo}/${n}`&&e.about==='hold').map(e=>e.seq),
+  ask:async(who:string,x:Record<string,unknown>={})=>(await up.h.tool(up.lead,'ask',{who,text:'Does it still wait for the benchmark?',room,...x})).question as number,
+  answer:(login:string,seq:number,text:string)=>up.boards[login]!.request('room.post',{room,kind:'answer',reply_to:seq,text}),
+  dismiss:(login:string,seq:number,later=false)=>up.boards[login]!.request('needs.dismiss',later?{seq,later}:{seq}),
+  list:async(login:string)=>(await up.boards[login]!.request('needs.list')).needs as any[],
+  // What each of them has on "Needs you", the same in the board's snapshot.
+  async needs(){
+   const out:Record<string,number[]>={};
+   for(const [login] of people){
+    out[login]=(await w.list(login)).map(x=>x.request);
+    expect((await up.boards[login]!.request('snapshot')).board.waiting.map((x:any)=>x.request)).toEqual(out[login]);
+   }
+   return out;
+  },
+  async say(action:'closed'|'reopened',n=27){
+   const state=action==='closed'?'closed':'open',p=gh.payload(action,repo,n,{sender:user}) as any;
+   items.find(i=>i.number===n)!.state=state;
+   Object.assign(p.pull_request,{state,updated_at:new Date(1000*++at).toISOString()});
+   expect((await up.h.webhook('pull_request',p)).status).toBe(200);
+  },
+  // Held, and asked about once it stood a day; the lead leaves it.
+  async question(n=27){await w.hold(n);w.pass(day);const q=w.asked(n).at(-1)!;w.pass(leadWaitMs);return q},
+  async released(){for(let i=0;i<100&&w.held();i++)await Bun.sleep(5);expect(w.held()).toBe(false)},
+ };
+ return w;
+}
+const none={boss:[],mia:[],eve:[]};
+
+test('a hold question stays on "Needs you" past 30 days, the only one asked, also after a restart; its answer releases the hold (#275)',async()=>{
+ const w=await standing();
+ try{
+  const q=await w.question(),listed={boss:[q],mia:[q],eve:[]};
+  for(const ms of [month-1,month,month+1,month+day]){
+   w.after(q,ms);
+   expect(await w.needs()).toEqual(listed);
+  }
+  await w.restart();
+  w.pass(0);
+  expect(await w.needs()).toEqual(listed);
+  expect(w.asked()).toEqual([q]);
+  await w.answer('mia',q,'Release it');
+  await w.released();
+  expect(await w.needs()).toEqual(none);
+ }finally{await w.stop()}
+});
+
+test('a hold question of a closed pull request is on nobody\'s list; reopened after more than 30 days, the same one is back (#275)',async()=>{
+ const w=await standing();
+ try{
+  const q=await w.question();
+  await w.say('closed');
+  expect(await w.needs()).toEqual(none);
+  w.after(q,month+day);
+  expect(await w.needs()).toEqual(none);
+  await w.restart();
+  expect(await w.needs()).toEqual(none);
+  await w.say('reopened');
+  w.pass(0);
+  expect(await w.needs()).toEqual({boss:[q],mia:[q],eve:[]});
+  expect(w.asked()).toEqual([q]);
+ }finally{await w.stop()}
+});
+
+test('a hold question the lead passed on is one entry for each person, past 30 days too, and an answer to either clears both (#275)',async()=>{
+ const w=await standing();
+ try{
+  await w.hold();
+  w.pass(day);
+  const [q]=w.asked() as [number],copy=await w.ask('boss',{passes:q});
+  // The lead's time over, and for a day after it passed the question on: only whom it asked.
+  w.pass(leadWaitMs);
+  expect(await w.needs()).toEqual({boss:[copy],mia:[],eve:[]});
+  for(const ms of [day+1,month-1,month,month+day]){
+   w.after(copy,ms);
+   expect(await w.needs()).toEqual({boss:[copy],mia:[q],eve:[]});
+  }
+  // Passed on again, that old: the newest that reaches each.
+  const again=await w.ask('maintainers',{passes:q});
+  expect(await w.needs()).toEqual({boss:[again],mia:[again],eve:[]});
+  w.pass(day+1);
+  expect(await w.needs()).toEqual({boss:[again],mia:[again],eve:[]});
+  expect(w.asked()).toEqual([q]);
+  // Kept by an answer to the hub's own question: nothing is left until it asks again.
+  await w.answer('mia',q,'Keep it held');
+  expect(await w.needs()).toEqual(none);
+  w.pass(day-1);
+  expect(w.asked()).toEqual([q]);
+  expect(await w.needs()).toEqual(none);
+  w.pass(1);
+  const next=w.asked().at(-1)!;
+  expect(w.asked()).toEqual([q,next]);
+  w.after(next,month+day);
+  expect(await w.needs()).toEqual({boss:[next],mia:[next],eve:[]});
+  // Released by an answer to what the lead made of it.
+  const last=await w.ask('boss',{passes:next});
+  w.after(last,day+1);
+  expect(await w.needs()).toEqual({boss:[last],mia:[next],eve:[]});
+  await w.answer('boss',last,'Release it');
+  await w.released();
+  expect(await w.needs()).toEqual(none);
+ }finally{await w.stop()}
+});
+
+test('a hold question passed on for a task stays when that task ends: the hold still stands (#275)',async()=>{
+ const w=await standing();
+ try{
+  await w.hold();
+  w.pass(day);
+  const [q]=w.asked() as [number];
+  await give(w.h,repo,27,'review');
+  const task=w.h.db.get<{id:number}>('task',{repo,number:27})!.id;
+  const copy=await w.ask('boss',{passes:q,task}),other=await w.ask('boss',{task});
+  expect((await w.needs()).boss).toEqual([other,copy]);
+  w.h.hub.coord.cancel(task,'Not needed.');
+  expect((await w.needs()).boss).toEqual([copy]);
+ }finally{await w.stop()}
+});
+
+test('a released hold has no question on "Needs you", a replaced one only that of the new hold, and nothing else leaves with them (#275)',async()=>{
+ const w=await standing();
+ try{
+  await w.hold(28);
+  const q=await w.question(),[other]=w.asked(28) as [number];
+  const copy=await w.ask('boss',{passes:q}),apart=await w.ask('boss',{text:'Which release is this for?'});
+  expect((await w.needs()).boss).toEqual([apart,copy,other]);
+  // Given again: what was asked about the hold before it decides nothing now.
+  await w.hold();
+  expect(await w.needs()).toEqual({boss:[apart,other],mia:[other],eve:[]});
+  w.pass(day);
+  w.pass(leadWaitMs);
+  const next=w.asked().at(-1)!;
+  expect(w.asked()).toEqual([q,next]);
+  expect(await w.needs()).toEqual({boss:[next,apart,other],mia:[next,other],eve:[]});
+  await w.h.tool(w.lead,'pr_release',{repo,number:27});
+  expect(await w.needs()).toEqual({boss:[apart,other],mia:[other],eve:[]});
+  // Past 30 days: the other hold's question stays, the question about something else leaves as before.
+  w.after(apart,month-1);
+  expect((await w.needs()).boss).toEqual([apart,other]);
+  w.pass(1);
+  expect(await w.needs()).toEqual({boss:[other],mia:[other],eve:[]});
+ }finally{await w.stop()}
+});
+
+test('other questions and mentions leave after 30 days as before; a hold question that old is put aside and sent back as any (#275)',async()=>{
+ const w=await standing();
+ try{
+  const q=await w.question(),plain=await w.ask('boss');
+  const mention=(await w.h.board(w.h.signIn('erin',33)).then(b=>b.request('room.post',{room:'#lobby',text:'@boss look at this, please'}))).seq as number;
+  expect((await w.needs()).boss).toEqual([mention,plain,q]);
+  w.after(mention,month-1);
+  expect((await w.needs()).boss).toEqual([mention,plain,q]);
+  w.pass(1);
+  expect(await w.needs()).toEqual({boss:[q],mia:[q],eve:[]});
+  // Later: off that person's list for a day, then back, marked so.
+  await w.dismiss('boss',q,true);
+  const put=w.now();
+  expect(await w.needs()).toEqual({boss:[],mia:[q],eve:[]});
+  w.pass(day-1);
+  expect((await w.needs()).boss).toEqual([]);
+  w.pass(1);
+  expect(await w.list('boss')).toEqual([expect.objectContaining({request:q,back:put})]);
+  // What the lead put to them, aside: the hub's own does not take its place.
+  const copy=await w.ask('boss',{passes:q});
+  w.after(copy,day+1);
+  await w.dismiss('boss',copy,true);
+  expect(await w.needs()).toEqual({boss:[],mia:[q],eve:[]});
+  w.pass(day);
+  expect((await w.needs()).boss).toEqual([copy]);
+  // Sent back: off for good, for that person only.
+  await w.dismiss('mia',q);
+  await w.dismiss('boss',copy);
+  w.pass(2*day);
+  expect(await w.needs()).toEqual(none);
+  expect(w.held()).toBe(true);
+  expect(w.asked()).toEqual([q]);
+ }finally{await w.stop()}
+});
+
+test('a hold decision stays listed under any number of newer entries, and an old one reads only what names it (#275)',async()=>{
+ const w=await standing();
+ try{
+  const q=await w.question(),copy=await w.ask('boss',{passes:q});
+  const post=(room:string,n:number,data:(i:number)=>Record<string,unknown>)=>w.h.hub.store.write(emit=>Array.from({length:n},(_,i)=>emit('room.message',room,data(i),false).seq));
+  const erin={kind:'person',login:'erin',account:33};
+  // Since the question was asked, long ago: people's words and replies elsewhere, nothing to do with it.
+  const [first]=post('#lobby',1,()=>({from:erin,kind:'message',mentions:[],text:'Hello'})) as [number];
+  const chatter=post('#lobby',200,()=>({from:erin,kind:'message',mentions:[],reply_to:first,text:'And more'}));
+  w.after(copy,month+day);
+  const newer=post(room,600,i=>({from:{kind:'brain',name:'hub'},kind:'question',mentions:['operators','maintainers'],text:`Question ${i}?`}));
+  const db=w.h.db,find=db.find.bind(db),read:number[]=[];
+  db.find=((table:string,...rest:[any,any])=>{const rows=find(table,...rest);if(table==='message')for(const r of rows as any[])read.push(r.seq);return rows}) as typeof db.find;
+  const [boss,mia]=[await w.list('boss'),await w.list('mia')].map(l=>l.map(x=>x.request));
+  db.find=find as typeof db.find;
+  const top=newer.slice(-100).reverse();
+  expect(boss).toEqual([...top,copy]);
+  expect(mia).toEqual([...top,q]);
+  expect(read).toContain(q);expect(read).toContain(copy);
+  expect(read.filter(seq=>seq===first||chatter.includes(seq))).toEqual([]);
+ }finally{await w.stop()}
 });
