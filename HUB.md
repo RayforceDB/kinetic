@@ -778,17 +778,29 @@ off](#projects-on-and-off)). With the App ID, key and webhook secret set:
     proposal in `#operators` (approve or deny, checked when asked and again
     when approved, for the draft and the reopen it was asked about),
     recorded as the approving operator's (`waiver.proposal.decided`). The
-    evidence is the hub's own: the task's `result.merged`, then the issue's
-    `item.opened` with action `reopened`, and no `item.closed` since. It is
+    evidence is the hub's own: its earliest record of the merge (the pull
+    request's `item.closed` with `merged: true`, or the task's
+    `result.merged`), then, by event sequence, the issue's
+    `item.opened` with action `reopened`, and no `item.closed` since.
+    GitHub's dates never decide the order. When the only record is a merge
+    the hub found while it recovered a lost publication (`result.merged`
+    with `found: true`, #283) and the reopen was recorded before that,
+    which came first is not known: refused. Close and reopen the issue
+    then, as the refusal says: the merge is on record by now, so the new
+    reopen counts, for the new draft it begins. It is
     refused, with nothing written, for a pull request that is open (an open
     fix is never waived: work goes to it), closed unmerged, partial work or
     not the task's; an issue with no draft, or whose draft is published or
     closed; no reopen recorded after the merge (one before it does not
-    count), or no merge on record; and a draft that already has a waiver
+    count), or no merge on record (an older hub that recovered it left none
+    if the merge's webhook never came: redeliver that webhook from the
+    App's settings, then close and reopen. GitHub redelivers for 3 days only;
+    after that it cannot be waived: open a new issue for what is still to
+    do); and a draft that already has a waiver
     since this reopen (one per draft and reopen; two at once write one). A
     private `draft.waived` (subject `OWNER/REPO#N`), the
     `action.draft_waive` audit (`why`, `by`, `pull_url`, `task`, `draft`,
-    `merged {seq, ts, at}`, `reopened {seq, ts, by}`) and a note in the
+    `merged {seq, ts, at, found?}`, `reopened {seq, ts, by}`) and a note in the
     issue's room are one write; nothing goes to GitHub, and the merged
     pull request's task (scope, `merged_at`, `pull_url`, credit) stays as
     it is. The waiver holds for that draft across its revisions while that
@@ -1750,7 +1762,21 @@ part of every handoff. Operators and the lead may create more rooms
   turned on (the browser asks once), the system tells them of each new
   thing: the lead's reply, a mention, a question or an approval on their
   "Needs you", the lead's model failing, while the board is in another tab
-  or another room is open. A click opens the room.
+  or another room is open. A click opens the room. An open board counts a
+  question that is [the lead's first](#rooms), and tells of it, when the
+  lead's time is over, not before (one the lead passes on after that is told
+  of again, as the lead's); when its issue or pull request closes or
+  reopens, or its hold is released, the board follows the hub within seconds.
+  Some things an open board has only when it asks the hub again, every five
+  minutes: a question it was opened before the time of, unless that is among
+  its room's last three messages; what came to a maintainer's board while the
+  hub's answer from GitHub about them was out of date (opening Rooms brings
+  that at once; a room they have open shows it, before it counts as read, with
+  the next message there); the unread count of a question about a hold that was
+  answered or dismissed but not read, when its item closes or reopens; and
+  the end of the lead's time on a question that comes after the computer's
+  clock was changed while the board is connected (it compares its clock with
+  the hub's only when it connects).
 - **Web Push.** Where the browser has a push service (desktop browsers, and
   the board added to an iPhone's or iPad's Home Screen, iOS 16.4 and later:
   the board has a manifest, icons and a service worker), the bell subscribes
@@ -1973,7 +1999,8 @@ paint comes from the bus's `snapshot`, which is small (tens of KB): who you
 are, the counts the navigation shows, the live rooms and what waits on you.
 Each view then asks for what it shows: its task cards (`work.list`), every
 room (`rooms.list`), a room's messages (`room.read`), and keeps them current
-from events, so it never polls and never needs a reload. It is part of the `kinetic-hub` binary,
+from events, so it never needs a reload (what waits on you changes also with
+time: it asks for that again when due, and every five minutes). It is part of the `kinetic-hub` binary,
 built from `web/src/board` into `board/`.
 
 ### Signing in
@@ -2346,7 +2373,7 @@ anyone else. Long texts are cut to an excerpt of 1000 characters
 | `item.commented` | `OWNER/REPO#N` | the item, `action`, `by`, `comment {id, author, excerpt, truncated, length, url, kinetic}`; `kinetic` is true for the App's own comments |
 | `item.reviewed` | `OWNER/REPO#N` | the item, `action`, `by`, `review {id, author, state, excerpt, truncated, length, url}`; `state` is `approved`, `changes_requested`, `commented` or `dismissed` |
 | `item.checks` | `OWNER/REPO#N` | the item, `action: completed`, `check {name, conclusion, sha, url?, source}` (`source`: `check_suite` or `status`), `checks` (`success` or `failure` over every check finished at that head), `failing [names]` |
-| `result.merged` / `result.closed` | task id | `{task, repo, number, url, role, item, item_kind, by, base?, default_branch?}`: Kinetic's pull request `number` for the task, opened for `item`, was merged (into `base`; the repository's default branch is `default_branch`), or closed without merging |
+| `result.merged` / `result.closed` | task id | `{task, repo, number, url, role, item, item_kind, by, base?, default_branch?}`: Kinetic's pull request `number` for the task, opened for `item`, was merged (into `base`; the repository's default branch is `default_branch`), or closed without merging. A merge is told once per task. `found: true` (`by` null, `github_merged_at?` what GitHub says, for people only): the hub found it merged when it recovered a closed draft's lost publication, at some time after the merge |
 | `result.reviewed` | task id | the same, and `review {...}` as above |
 | `result.checks` | task id | the same, and `check`, `checks`, `failing` as above |
 
@@ -2364,7 +2391,8 @@ when the later webhook already showed the pull request closed and merged. Its
 merge is then told as any other (`item.closed`, with the item as the later
 webhook set it, and `result.merged`), and its live tasks and draft end. A merge
 is told once: the same webhook sent again writes nothing. So does an `opened`
-sent again after a newer comment. A late `opened` changes nothing here, but the
+sent again after a newer comment. A task's merged pull request stays merged: a
+`closed` without a merge that comes late does not make it closed unmerged. A late `opened` changes nothing here, but the
 rules on the opening may still open their work (see [Rules](#rules)).
 
 A pull request's title, labels and draft move forward the same way: the hub
@@ -2410,7 +2438,7 @@ effort the task needs (see Roles, Model and effort), and its role exists.
 | `nodes_online`, `nodes_held`, `nodes_free` | Nodes connected, held by an operator, with a free agent |
 | `agents_total`, `running`, `free` | Agents the online nodes offer now (past pauses, hours and caps), attempts running, agents free |
 | `waiting_for_person` | Tasks whose agent waits on an approval (they keep their agent) |
-| `queue {open, takeable, by_project, by_role, requirements, notes}` | Open tasks; those a free agent may take now (the hub hands them out at once, so this stays 0 unless it is between two steps); `requirements [{requires, open, takeable, nodes, free_nodes}]`, each requirement open tasks have with the unheld online and the free nodes that meet it; `notes`, one line for each that no free node meets: "2 open tasks need python; no free node has it" (or "no node online has it"); `run_needs [{needs, open, takeable, nodes, free_nodes}]` likewise for the model tier and effort open tasks need (`needs`: "model strong, effort high"), with a note when no free node runs it |
+| `queue {open, takeable, by_project, by_role, requirements, notes}` | Open tasks; those a free agent may take now (the hub hands them out at once, so this stays 0 unless it is between two steps); `requirements [{requires, open, takeable, nodes, free_nodes}]`, each requirement open tasks have with the unheld online and the free nodes that meet it; `notes`, one line for each that no free node meets: "2 open tasks need python; no free node has it" (or "no node online has it"); `run_needs [{needs, open, takeable, nodes, free_nodes}]` likewise for the model tier and effort open tasks need (`needs`: "model strong, effort high"), with a note when no free node runs it. A task whose instructions do not fit in an assignment (`brief-too-large` in `lead_actions`) is open, never takeable, with a note |
 | `by_agent {NAME: {enabled_on, ready_on, quota_on, running, free, quota_until?}}` | Each coding-agent CLI as the nodes report it: nodes it is enabled and ready on, nodes out of its quota and the earliest end of one (epoch ms, 0: until resumed), tasks it runs, and the free agents of the nodes it is ready on (a node's free slots count for every CLI ready there) |
 | `projects [{repo, nodes, free, open, takeable}]` | Each project (registered, with open tasks, or chosen by a node): unheld online nodes that chose it, their free agents, its open and takeable tasks |
 | `nodes [{pin, name, login, version, outdated, updating, agents, running, free, hold, projects, agents_ready, tools, provides}]` | Each online node, briefly, with its kinetic version (outdated: older than `latest`; updating: draining for an update), its toolchains (`null`: it did not say) and the requirements they meet |
@@ -2610,7 +2638,8 @@ with nothing real to take, which is fine and quiet.
 The lead or an operator can call `lead_actions {}` even when no agent is
 free and the backlog is empty. It lists unresolved decisions, exhausted
 rounds, possible fixes elsewhere, refused plans, otherwise green held
-pull requests and open tasks with no eligible node. Each entry gives a
+pull requests, open tasks with no eligible node and open tasks whose
+instructions do not fit (`brief-too-large`, below). Each entry gives a
 reason, a suggested next step and known upstream dependencies. A closed
 pull request counts as merged only with explicit merge evidence.
 
@@ -2746,6 +2775,24 @@ a new episode with one wake for the lead: check the node (`node_get`) or
 ask its owner. An offline, held or paused node, an incompatible one, and a
 node that does not report `update` (an older one) still leave the task
 `no-eligible-node`, with its step and wake as before.
+
+`brief-too-large` is an open task whose agent cannot be told all it must be
+in one assignment (see *Room for the instructions*), whatever nodes are
+online, or that fits only on nodes that render the scope themselves while
+those that would take it do not. `evidence {sections {incomplete?,
+credit_sources?, brief?, scope?, criteria?, consolidation?}, role_prompt,
+limits {instructions, role_prompt}, remove, by, alone?}` gives sizes in
+bytes: `remove` is the fewest to take from the brief (`by: brief`), or from
+the rest where no shorter brief is enough (`by: other`). `alone {criteria?,
+consolidation?, credit_sources?, role_prompt?}`, only then, gives for each
+of these the bytes that are enough from it alone; one that is not enough by
+itself is not there. Each distinct set of sizes is told
+once: a restart tells nothing again, and neither does a node that leaves
+and comes back, in the item's room or in the note at a drain (below), where
+the episode that comes back is listed with `new: false` (its `earlier` as
+for `deferred-overlap`). Other sizes are told anew. While no node online may
+take the task whatever its size, it is `no-eligible-node`, told as for any
+task. It ends when the task fits.
 
 **At a drain.** When agents are free with nothing they may take (the check
 that tells `hub.idle`), whether other work still runs or the queue drained,
@@ -3340,10 +3387,12 @@ everything it is told already set, so its first `task.assign` and every
 retry carry it and no note follows: the draft's brief (the instructions its
 latest writer had, as the lead's replacement or `append` left them), then
 the rule role's instructions and the round's own section (the findings to
-address, or the conflict to resolve), and the reviews that asked for changes
-on the current revision as context. The next round's writer carries the
-brief again, never an earlier round's section, rule text or reviews; a
-review opened by the same rule gets none of them. A round whose instructions
+address, or the conflict to resolve), and as context the reviews that asked
+for changes on the current revision, then the evidence last selected for the
+draft's writer (see *Carrying evidence forward* below). The next round's
+writer carries the brief and that evidence again, never an earlier round's
+section, rule text or reviews; a review opened by the same rule gets none of
+them. A round whose instructions
 would be over 16 KiB is not opened rather than cut: the hub tells the lead
 in the item's room, once per revision, as it does when it cannot attach the
 reviews. A replacement is all of the brief, except the round's own blocks
@@ -3371,10 +3420,46 @@ Every
 role's prompt under "Instructions for this task". When
 an agent is working, the change also goes into the task's thread as a note
 from the token that made it and is pushed to that agent, like a room
-message. Each change writes a private `task.instructed` event (`instructions`,
+message (what fits in it and what `delivered` says: *Changing a task an agent
+is working on*, below). Each change writes a private `task.instructed` event (`instructions`,
 `length`, `append`, `added?`, `attempt?`, `message?`, `by`); the board shows
 the instructions, and when they changed, on the task's page to those who see
 its thread.
+
+**Room for the instructions.** To a task's instructions (its brief) the hub
+adds what else its agent must be told, each a section of its own: the note
+that the saved work is incomplete, credit sources, the scope (for nodes that
+do not render it), the triage's acceptance criteria and the consolidation
+pins. None of them is ever cut or left out, on the first attempt or a later
+one. They go in `instructions` (16 KiB) while they fit there. The sections
+that do not, as few as possible and never the brief, go whole at the end of
+the role's prompt in that assignment (32 KiB with the prompt), under a
+heading that says they are part of the task's instructions and stand as they
+would there. The stored role does not change, and related work, which is
+quoted data, is never put there. Sizes are those of the text as sent, in
+UTF-8 bytes.
+
+What fits in neither place is not sent. The task stays open with no attempt
+made and no failure counted, `capacity` does not count it as takeable, and
+other tasks are given. The lead gets a `lead_actions` entry
+`brief-too-large` and one note in the item's room, with the size of each
+section and the bytes to remove, never their text; other sizes are another
+problem, told anew. A `task_instruct` that shortens the brief by those bytes
+is enough: the task is given at once. Where the brief is not what is too
+long (criteria over 16 KiB beside a long role prompt), the entry says so
+(`evidence.by: other`), and what may be shortened while the task waits:
+
+- a new triage with shorter `ACCEPT` lines, or a shorter role prompt: the
+  task is given as soon as it fits;
+- fewer consolidation sources (`draft_consolidate` again): likewise, but
+  only reviews given after the new mark count for the first publication, so
+  after a review that was waiting, give another;
+- fewer credit sources (`draft_credit_sources` again), then `item_give`: a
+  task keeps the sources it was opened with, and the new one takes its place.
+
+Without one of these, `item_give` returns the live task, still waiting. Do
+not cancel it either: a new task is told the same criteria and sources, and
+starts without the work the old one had saved.
 
 **Instructions and context.** An agent reads its role's prompt, the task, its
 item's room and its instructions; it cannot see other tasks, other rooms or
@@ -3395,7 +3480,9 @@ else, and the work they refer to travels with them.
   App) its title, state, author and the start of its body. Private rooms are
   fine: the lead sees everything. `task_instruct {context}` replaces a live
   task's context (`[]` clears it). The task keeps it (`task.context`), and a
-  private `task.context` event records each change.
+  private `task.context` event records each change, with `selected`: whether
+  the lead or a person chose that context (also `[]`), or it was attached by
+  a rule or the hub, or left as it was by a `scope` given alone.
 - **Carrying a decision forward.** As lead, check which constraints still
   bind this project and put them and their rationale in the writer's
   instructions, e.g. “Must not change: keep the old field name because
@@ -3411,10 +3498,33 @@ else, and the work they refer to travels with them.
   Reassignment reuses the saved excerpts. To refresh, supply the whole
   desired list again; replacing context does not append, even when adding
   to instructions. Keep applicable correction reports in that list.
-  Automatic draft writers carry the brief, not the attachments: the hub
-  selects the required change requests for that revision, not old reviews
-  or the previous round's directions. A conflict-only round needs no such
-  review. Don't leave a lasting constraint only in a note or report.
+  Don't leave a lasting constraint only in a note or report.
+- **Carrying evidence forward.** An automatic round's writer (`draft.changes`,
+  `draft.conflict` or both) has, on its first assignment and every retry, the
+  reviews that asked for changes on the current revision, then the context the
+  lead or a person last selected for the draft's writers, each reference once.
+  A conflict-only round has the selection alone. The saved excerpts are carried
+  as they are, never read again: a source changed or gone since changes nothing.
+  - A list given to a round's writer (`task_instruct`, or `item_give` on it)
+    replaces the selection for later rounds, and `[]` keeps it empty. A `scope`
+    alone neither selects nor clears, and what a rule or the hub attached is
+    never a selection. A writer given with neither `context` nor
+    `instructions` leaves the selection for the next automatic round; one given
+    new `instructions` without `context` ends it with the brief it belonged to.
+    New `instructions` for a live writer (`task_instruct`, or `item_give` on it)
+    leave its context, and so the selection, as it is: give `context` too.
+  - Selected reports on something the draft has moved past are left out: those of
+    its older revisions, and of its pull request before the current revision or
+    at an older head. Triages and designs are about the issue and stay.
+  - A task takes 10 entries. Those past them are named, by reference only, in
+    the writer's round section and in one note to the lead per revision; the
+    next round starts from the whole selection again. In the round section the
+    names give way to a count, and that to nothing, before they would make the
+    instructions too long for the round to open.
+  - After an upgrade in the middle of a draft's rounds, earlier selections are
+    read from who made them. Where the older hub did not record whether an
+    `item_give` cleared the context, nothing older is carried, and the lead is
+    told which task.
 - **Scope**: `item_give {scope}` on a writer for an issue says up front how
   much of the issue the task is meant to do: `partial` (its pull request will
   not close the issue: it says "Part of #N", see Publishing) or `fix`. It is
@@ -3425,13 +3535,41 @@ else, and the work they refer to travels with them.
   url?, note?}]` and `scope` to nodes that say `context: true` in `ready`
   (1.5 and later); the node renders them in the prompt after the
   instructions, as a "Related work" section whose excerpts are quoted as data. For
-  older nodes the hub appends the same text to `instructions`. A running
+  older nodes the hub appends the same text to `instructions`, in the room that
+  the rest of them, the triage's acceptance criteria included, leaves of 16 KiB:
+  the last entries that do not fit are left out whole and named there. The names
+  are cut short, to a count if need be, before another entry is dropped, and a
+  round's current reviews (those of just the revision the task starts from
+  that asked for changes, no other task's verdict) stay even where that count
+  does not fit; when they do not all fit, as many as do stay, so a long one
+  does not take a shorter one with it. A running
   agent gets a change at once, as a note in its thread. The prompt's
   headings and these notes are neutral ("Instructions for this task",
   "Related work"): the note's `from` says who gave them, with the token's
   `scope` and a lead's `github` as on its room messages, and the prompt
   names the lead only as the reporting address, `@lead` (`@brain` on hubs
   before 1.2).
+- **Changing a task an agent is working on.** A node takes a note of at most
+  16,384 bytes of UTF-8, its heading included. That leaves 16,355 bytes for
+  first instructions, 16,323 for a replacement and 16,342 for an addition;
+  related work counts as the agent reads it, with its headings and quotes.
+  `task_instruct`, or `item_give` on a live task, that needs a longer note is
+  refused whole: no field changes (also `requires`, `why` and `priority` given
+  with it), no event is recorded and nothing is sent. The refusal gives the
+  note's size, the limit and what to do, never the text: shorten the
+  instructions, or give the first part and `append` the rest (split at a blank
+  line, the task then has exactly the whole text); give `context` with fewer
+  entries or shorter notes. With no agent working the full 16 KiB are kept for
+  the next attempt. Instructions and context the hub adds itself (a rule's, a
+  round's, carried findings) are not held to the note's limit.
+- **What `delivered` says.** `delivered: true` in the answer means the hub sent
+  the note to the agent's node, after the change was saved; `false`, that no
+  agent is working on the task or the note could not be sent (the change is
+  saved, and the next attempt gets it). What became of the note is in the
+  `room.delivered` events of the task's room, with the note's `seq` (the
+  answer's `message` of `task_instruct`): `state: delivered` when it is in the
+  agent's inbox, `read` when it was shown to the agent. Neither says that the
+  agent understood it or acts on it.
 - **Notes.** `item_give` and `task_instruct` answer with `notes`, warnings
   that never refuse the work, when the instructions will be hard to use:
   numbers that look like references and are not in `context` ("task 1917",
@@ -3511,8 +3649,8 @@ rule hub-wide.
 | Rule | On | Opens |
 | --- | --- | --- |
 | `draft-review` | `draft.revised` | `review` on every new revision of a draft; its verdict is what publication waits for |
-| `draft-changes` | `draft.changes` | The next `fix` round on the draft: the reviews that asked for changes in its context, and an instruction to address each finding |
-| `draft-conflict` | `draft.conflict` | A `fix` round to merge the base branch's head (named, with its sha) into the draft and change nothing else; never the lead's own work |
+| `draft-changes` | `draft.changes` | The next `fix` round on the draft: the reviews that asked for changes in its context, then the evidence last selected for the draft's writer, and an instruction to address each finding |
+| `draft-conflict` | `draft.conflict` | A `fix` round to merge the base branch's head (named, with its sha) into the draft and change nothing else, with the evidence last selected for the draft's writer in its context; never the lead's own work |
 | `checks-failed` | `checks.failed` | One `fix` round per red head of a draft's pull request, the failed jobs as findings |
 | `people-pr-review` | `pull_request.opened`, `when.bots: false` | `review` of every pull request a person opens in an active project, once (its result is delivered, below). A courtesy review, not a merge gate: built-in rules never make a role required in `pr_status`, and a later push gets a review only when someone gives one or a project's own rule says so |
 
@@ -3638,25 +3776,80 @@ or the closure. A write already sent keeps the answer it gets.
 - *Closed*: for good. The issue reopened, also while a write was waiting, begins
   a new draft. What GitHub accepted for the closed one is recorded on it, once
   (`pull_url`, `published_rev`, `draft.published`), and it stays `closed`; the
-  hub does not close that pull request. A consolidation's closes none of those it
-  was to replace, and the lead is told which stay open (below).
+  hub does not close that pull request. An earlier revision's is recorded as that
+  revision's (`pull_task`), or on its task only when the draft has another's. A
+  consolidation's closes none of those it was to replace, and the lead is told
+  which stay open (below).
 
 After a closure the hub only reads. A pull request asked for with its answer
 lost is looked for by the task's retry timer and at each start, and recorded as
 GitHub has it, also when someone closed it or pushed to it since. While GitHub
 shows none, a request without a clear answer may still open one (as below for a
-newer revision): the task's error stays and each start looks again, until the
-branch `kinetic/task-ID` is gone and GitHub has no pull request of its commit
-(`task.proposal_refused` with `settled: true`). No one is told. A later
+newer revision): each start looks again, whether or not the task still has an
+error, until the branch `kinetic/task-ID` is gone and GitHub has no pull request
+of its commit (`task.proposal_refused` with `settled: true`, which holds from
+then on). No one is told, unless a new draft waits for it. A later
 revision's commit is looked for at each start on the branch and at the pull
 request's head; one in neither, ten minutes or more after it was sent, never
 landed, and its `pending_sha` is cleared.
 
 The first publication of a new draft of that issue settles this first, so that
-the issue closed and reopened gets no second pull request. One found blocks the
-new draft as any other (`fixed-elsewhere`). While it is not known the new draft
-is refused for now, but not for a request that still shows none ten minutes
-after it was sent.
+the issue closed and reopened gets no second pull request (#268). It looks at
+every task that started a publication of an earlier, closed draft, not only the
+last: what became of a newer revision says nothing of what an older one sent.
+
+- *Found*: it is recorded on the closed draft, and blocks the new one as any
+  other (`fixed-elsewhere`). While the branch is there, only the one pull request
+  of it that this hub's own App opened (`SLUG[bot]`, as `GET /app` names it) and
+  whose description has `<!-- kinetic:task:ID -->` as a line of its own is taken,
+  also when GitHub lists no other. The text in a sentence or a quote does not
+  count, nor does the line on one that a person or another App opened: anyone can
+  write it, and the commit is the same, so it does not say what became of the
+  hub's request. When several have the line, the App's goes first, whether or not
+  the branch is there: it is taken when exactly one of them is the App's. Once the
+  branch is gone, one that a person or another App opened is taken too (*Left to a
+  person*, below), but only when no other has the line and the App has none in the
+  list. One the App opened that lost its line refuses that: the refusal names it.
+  In every other case, or while GitHub does not say who the App is, the new draft
+  stays refused. Only a lone pull request with the line, its branch gone, is taken
+  without asking who the App is.
+- *Found already merged* (#283): recorded merged, with one `result.merged` for its
+  task (`found: true`). It blocks the new draft until an operator waives it
+  (`draft_waive`, *Fixed elsewhere*). A merge a webhook told stays one, also when
+  GitHub's list still shows the pull request open or closed without a date. With
+  no webhook, the list has to say `closed` with a valid `merged_at` (31 February
+  is none).
+- *Found, but the list contradicts itself* (#283): *not known*, as below, and
+  nothing is recorded. That is an entry whose `html_url` is not that of its own
+  `number` in this repository, in any state and whatever a webhook told; and,
+  for a merge no webhook told, one that has neither a merge as above nor `open` or
+  `closed` with `merged_at: null` (a `merged_at` that is absent or another value
+  does not say it is not merged). Delete nothing: once GitHub lists it plainly,
+  the next `draft_publish` or start records it.
+- *None, and none can come*: no request was sent, GitHub refused each (a 4xx, as
+  below), or the branch is gone and GitHub has no pull request of it nor of its
+  commit. The new draft goes on at once. A commit not known is another case, with
+  a wait of ten minutes (*Upgrading*, below).
+- *Not known*: the new draft is refused for now, with nothing written, however
+  long ago the request was sent and whatever restarted since. An empty list is no
+  answer while the branch is there, nor is a lookup that failed or that GitHub
+  garbled. Once the ten minutes after the request are over, or at once when only
+  a person can put it right, the lead is told, once, naming the branch, its commit
+  and what to do (*Left to a person*, below). A pull request GitHub opens later is
+  recorded by the next `draft_publish` or start.
+
+This is checked when `draft_publish` (or the hub) starts, and again by any try,
+a start's too, right before the first write of a new draft's publication. The hub
+never deletes, moves or recreates a closed draft's branch.
+
+What is taken because the branch is gone needs it gone twice: before the list of
+its pull requests and after everything else was read, the pull requests of its
+commit too. A branch that is back by then, or a second read that fails, settles
+nothing. What the hub cannot see is a branch put back after that last read, or
+put back and deleted again between the two. After `settled: true` it does not look
+at that request again, so GitHub could still accept it from a branch put back
+later, beside the new draft's pull request: do not put `kinetic/task-ID` back once
+the new draft waits for it to be gone, nor afterwards.
 
 The hub knows of a closure once GitHub told it. These do not check it, or a hold,
 again: `draft_credit`, `draft_breaking`, a correction pushed to a pull request,
@@ -3808,11 +4001,29 @@ no such evidence.
 
 For one not known, an empty list is taken as for a request that got no answer,
 with the ten minutes counted from this hub's start. Its branch, while it exists,
-tells the commit, which the hub then records (`task.proposal_sent` with `found: true`):
-let it look once (`draft_publish`) before anyone deletes the branch. With the
-branch gone before that, nothing can be ruled out: close and reopen the issue
-for a new draft. A draft whose newer revision an older hub made its publishing
-task already is not looked at again: a second pull request that hub opened stays.
+tells the commit, which the hub then records (`task.proposal_sent` with `found: true`).
+That is the commit the branch had when this hub first looked, which is not the
+one the older hub sent if someone moved the branch in between. Let the hub look
+once (`draft_publish`) before anyone deletes the branch. On Rayforce `dev` the
+commits the older hub prepared are known too (`task.proposal_prepared`). With the
+branch gone before the commit was known, nothing can be ruled out: close and
+reopen the issue for a new draft.
+
+A closed draft's publication is looked at the same way (#268), also when the
+older hub took its error off after the closure. Only there, and only when no
+record and no branch tells the commit, a new draft goes on without knowing it:
+ten minutes or more after this hub's start, when the branch is absent, the whole
+list of its pull requests, in any state, is empty, and the branch is still
+absent when read again. The ten minutes begin again with each start of the hub.
+This lets the work go on; it does not prove that GitHub refused the old request.
+So nothing is recorded, and the next publication or start looks again. With the
+commit known there is no such wait, and no such way out: GitHub has to answer for
+the commit.
+
+An open draft whose newer revision an older hub made its publishing task already
+is not looked at for what the earlier revision sent. If that was accepted with
+its answer lost, the draft gets a second pull request, from that hub or this one:
+before publishing it, look for one of `kinetic/task-ID` of each earlier revision.
 A consolidation whose publication an older hub started has no heads recorded, and
 none are taken from a later try: once this hub opens or finds its pull request,
 it closes nothing, marked or not, and the lead is told. On Rayforce `dev`, if
@@ -3826,24 +4037,64 @@ reviewed credits: put that pull request's branch back, then `draft_publish`.
   the earlier task (the note to the lead names the branch and its commit):
   1. Look for accepted work first: pull requests of any state from the branch
      (search `is:pr head:kinetic/task-ID`, closed and merged ones too). If there
-     is one, delete nothing: `draft_publish` records it.
-  2. If there is none, keep the original commit under another branch, so that it
-     can be looked up and restored: `git fetch origin kinetic/task-ID`, then
+     is one, delete nothing: `draft_publish` records it. A closed draft's counts
+     only when Kinetic's App opened it and its description has Kinetic's line
+     (below).
+  2. If there is none, make sure the hub knows the commit: the note names it. If
+     it does not, run `draft_publish` once while the branch is there. Then keep
+     the original commit under another branch, so that it can be looked up and
+     restored: `git fetch origin kinetic/task-ID`, then
      `git push origin FETCH_HEAD:refs/heads/kept/task-ID`. Compare it with the
-     commit in the note.
+     commit in the note. For a request an older hub sent, that may be only the
+     commit the branch had when this hub first looked, not the original.
   3. Look once more as in 1, some minutes later, as GitHub's lists can lag, then
      delete `kinetic/task-ID`: no pull request can open from it any more.
   4. `draft_publish`. The hub does not take the missing branch for proof: it
      looks for pull requests of any state from the branch, then for those of the
      commit. Only with none of either does the newer revision open its own. A
-     failed or unclear lookup, or a commit GitHub does not find, still refuses
-     it. Delete `kept/task-ID` afterwards.
+     failed or unclear lookup, or a commit GitHub does not find (push it back as
+     `kept/task-ID`), still refuses it. Delete `kept/task-ID` afterwards.
+
+  The same settles what a draft closed since had sent, when a new draft of the
+  issue waits for it; that one then opens its own pull request, unless GitHub
+  still lists others of the branch (next item). An older hub's plain 422 or 5xx
+  that left a branch needs this too, as its records do not tell the two apart.
 
   A pull request that opened just before step 3 is closed by GitHub with its
-  branch. The hub records it and opens no other: push `kept/task-ID` back to
-  `kinetic/task-ID`, reopen the pull request, then `draft_publish`.
+  branch. What follows depends on the draft it is of:
+  - *A newer revision of the same, open draft waited*: the hub records it and
+    opens no other. Push `kept/task-ID` back to `kinetic/task-ID`, reopen the pull
+    request, then `draft_publish`.
+  - *A new draft waited for a closed one*: the hub records it on the closed draft,
+    and the same `draft_publish` opens the new draft's own. Leave the old one
+    closed and do not push its branch back: reopened, it would be a second open
+    pull request for the issue.
+- Pull requests of a closed draft's branch, but not exactly one that Kinetic's App
+  opened and that has `<!-- kinetic:task:ID -->` as a line of its own in its
+  description. GitHub shows who opened each.
+  - *The App opened one*: it had the line then. Put it back there if someone edited
+    it out, then `draft_publish`, also when the branch is gone. The line on another
+    does not stand in for it: the hub refuses that and names the App's. With the
+    line back, the App's is taken, whoever else's has it. If the App opened more
+    than one, leave the line only on the one of the closed draft's request.
+  - *The App opened none*: its request may still open one, and nothing on the others
+    says otherwise. Do not add the line to one while the branch is there: the hub
+    does not take it. Do steps 2 and 3 first, and look again for one the App opened.
+    Check that the branch is gone. If there is still none of the App's, put the line
+    on exactly one of those there that is not merged, and take it off any other,
+    then `draft_publish`: the hub records that one as the closed draft's, on the
+    operator's word and not as proof of what became of the request, and the new
+    draft goes on. A merged one with the line counts as the fix, and the new draft
+    is refused for it. When all are merged, a person decides whether the issue still
+    needs the new draft.
+  - *Another App opened it for this hub*, before the hub was given the App it has
+    now, or GitHub no longer says who did: the hub cannot tell that it is Kinetic's
+    while the branch is there. Deleting the branch closes it. If it is open and its
+    work is wanted, leave both as they are: the new draft stays refused. Else go on
+    as when the App opened none.
 - A pull request found closed or merged. It is recorded and takes no revision:
-  reopen it, or close and reopen the issue for a new draft.
+  reopen it, or close and reopen the issue for a new draft. Do not reopen a closed
+  draft's once a new draft has its own.
 - A second pull request an older hub opened: close the older one.
 - A pull request that is there but refused as not Kinetic's proposal: undo what
   was changed (move its branch back, restore its text), then `draft_publish`.

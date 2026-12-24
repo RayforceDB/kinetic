@@ -520,3 +520,49 @@ test('signing out while a due push and two boards wait: the boards get nothing p
   void sub;
  }finally{await w.h.stop()}
 });
+
+// task.instructed is both private to a board and what may let a task that was too large to assign go (coordinator.ts, oversize).
+test('a brief shortened while a board waits: the node gets the task at once, whole, on a retry too; the board, live or back, all of it in order after the answer',async()=>{
+ const w=await world();
+ try{
+  const criteria=Array.from({length:8},(_,i)=>`${i}`+'界'.repeat(499)),long='b'.repeat(16_300),short='Goal: a shorter brief.';
+  w.h.db.insert('task',{repo,number:9,role:'triage',state:'done',title:'Triage',created_at:1,ended_at:2,kind:'issue',ref:'main',output:criteria.map(c=>`ACCEPT: ${c}`).join('\n')});
+  w.h.hub.coord.defineRole('fix','p'.repeat(22_000),undefined,repo);
+  const lead=createToken(w.h.db,'morsel',Date.now(),'lead'),id=String(w.task);
+  await w.h.tool(lead,'task_instruct',{task:w.task,instructions:long});
+  const b=await w.board(w.sessions.maint),since=w.h.hub.store.head();
+  w.pass(lapse);
+  const release=w.hold('maint'),before=w.asked.length;
+  const n=w.h.pairNode({login:'reader',id:603});
+  let node=await w.h.connect(n);
+  const ready=()=>node.request('ready',{agents:1,projects:[repo],drafts:true,context:true});
+  await ready();await flushed(b);
+  expect(w.h.hub.coord.oversize(w.h.hub.coord.task(w.task)!,true)).not.toBeNull();
+  expect(w.h.hub.coord.task(w.task)).toMatchObject({state:'open',attempts:0});
+  const whole=(a:any,attempt:number)=>{
+   expect(a).toMatchObject({task:id,attempt});
+   const told=a.role.prompt+a.instructions;
+   for(const x of [short,...criteria])expect(told.split(x)).toHaveLength(2);
+  };
+  // The board's lookup hangs from here on: the assignment does not wait for it.
+  await w.h.tool(lead,'task_instruct',{task:w.task,instructions:short});
+  whole(await node.next('task.assign'),1);
+  const back=await w.h.board(w.sessions.maint),sub=back.request('subscribe',{topics:w.topics,since});
+  await node.close();
+  await until(()=>w.h.hub.coord.task(w.task)!.state==='open');
+  node=await w.h.connect(n);await ready();
+  whole(await node.next('task.assign'),2);
+  await flushed(b);await flushed(back);
+  const ofTask=(x:BusClient)=>(x.seen('event') as any[]).filter(e=>e.subject===id).map(e=>e.type);
+  expect([ofTask(b),ofTask(back)]).toEqual([[],[]]);
+  release();await sub;
+  await until(()=>ofTask(b).filter(t=>t==='task.started').length===2);
+  for(const x of [b,back]){
+   got(x);
+   // Never task.assigned, which names the node.
+   expect(ofTask(x)).toEqual(['task.instructed','task.started','task.released','task.started']);
+  }
+  expect(b.seen('event')).toEqual(back.seen('event'));
+  expect(ofRepo(w.asked.slice(before))).toHaveLength(1);
+ }finally{await w.h.stop()}
+});

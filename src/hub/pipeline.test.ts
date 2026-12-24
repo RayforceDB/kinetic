@@ -8,7 +8,8 @@ import {Rdb} from './rdb';
 import {seed} from './seed';
 import {buildPrompt} from '../node/agent-run';
 import {itemRoom} from './rooms';
-import {draftBrief} from './coordinator';
+import {draftBrief,draftEvidence} from './coordinator';
+import {fitContext,renderContext,type ContextEntry} from '../shared/context';
 
 // The built-in pipeline (HUB.md, The pipeline; pipeline.ts, rule-catalog.ts, settings.ts): Kinetic's default
 // rules, rounds on drafts (changes, conflicts), auto-publish, reviews of people's pull requests delivered on
@@ -1325,4 +1326,381 @@ for(const old of [false,true])test(`a round the lead gives on the draft's pull r
   expect(lateFor(h,a3.task,a3.attempt)).toEqual([]);
   expect(events(h,'room.message').filter(m=>m.about==='round-brief-unattributed')).toEqual([]);
  }finally{await h.stop()}
+});
+
+// The evidence a brief refers to (#291): what the lead or a person last selected for the draft's writers goes with the
+// brief to every automatic round, as it was saved, after the reviews the round is about.
+const evidence=(h:StartedHub,output:string,o:Record<string,unknown>={})=>
+ h.db.insert('task',{repo,number:7,role:'triage',state:'done',title:'Cases to cover',created_at:1,kind:'issue',ref:'main',output,...o}).id;
+const refsOf=(h:StartedHub,task:string|number)=>(JSON.parse(h.hub.coord.task(Number(task))!.context??'[]') as {ref:string}[]).map(e=>e.ref);
+const changes=(n:number)=>`Finding of review ${n}.\nRAN: bun test (1 failing)\nVERDICT: changes`;
+const next=(n:number)=>rev1+diff(`src/n${n}.ts`,'x',String(n));
+// main changes what the draft changes: its revision no longer merges.
+async function moveBase(gh:ReturnType<typeof fakeGitHub>,h:StartedHub){
+ gh.push(repo,'main',{'src/a.ts':'export const a=3;\n'});
+ gh.items.get(repo)!.push({number:50,title:'Other change',labels:[],user:{id:5,login:'erin'},state:'closed',pr:{head:'e'.repeat(40),headRef:'other',merged:true}});
+ await h.webhook('pull_request',gh.payload('closed',repo,50));
+ await settle(h);
+}
+// The draft's writer finishes, the review asks for changes, and the next writer is assigned.
+async function round(h:StartedHub,c:BusClient,writer:any,n:number){
+ await c.request('task.done',{task:writer.task,attempt:writer.attempt,output:`Made ${n}.`,patch:next(n)});
+ await settle(h);
+ const review=await finish(h,c,changes(n),'','review');
+ const a=await c.next('task.assign');
+ await settle(h);
+ expect(a.role.name).toBe('fix');
+ return {review:`task ${review.task}`,a};
+}
+
+for(const kind of ['conflict','mixed','changes'] as const)for(const context of [true,false])
+test(`a ${kind} round's writer has the evidence the lead selected, on its first assignment and on a retry${context?'':', on a node without context'}`,async()=>{
+ const {gh,h,lead,op,c}=await world();
+ try{
+  await h.tool(op,'project_set',{repo,autopublish:'off'});
+  await c.request('ready',{agents:1,projects:'all',drafts:true,context});
+  const source=evidence(h,'Case A: empty input.');
+  await h.tool(lead,'item_give',{repo,number:6,role:'fix',trivial:true,why:'Crash.',instructions:'Goal: cover the cases of the attached triage.',context:[{task:source,note:'the cases'}]});
+  const a1=await c.next('task.assign');
+  await c.request('task.done',{task:a1.task,attempt:a1.attempt,output:'Bounded.',patch:rev1});
+  await settle(h);
+  // The source is gone: the saved excerpt is what is carried.
+  h.db.delete('task',{id:source});
+  if(kind==='mixed')await moveBase(gh,h);
+  const review=await finish(h,c,kind==='conflict'?'Fine.\nRAN: bun test\nVERDICT: approve':changes(1),'','review');
+  if(kind==='conflict')await moveBase(gh,h);
+  const a2=await c.next('task.assign');
+  await settle(h);
+  expect(refsOf(h,a2.task)).toEqual([...kind==='conflict'?[]:[`task ${review.task}`],`task ${source}`]);
+  const p=seen(a2);
+  expect(p.includes('## Bring the draft up to its base')).toBe(kind!=='changes');
+  expect(p.includes('## Changes the reviews asked for')).toBe(kind!=='conflict');
+  expect(p).toContain('the attached triage');
+  expect(count(p,`### task ${source}: Cases to cover`)).toBe(1);
+  expect(p).toContain('Why it matters: the cases');
+  expect(p).toContain('> Case A: empty input.');
+  if(kind!=='conflict')expect(p.indexOf('> Finding of review 1.')).toBeLessThan(p.indexOf('> Case A'));
+  expect(lateFor(h,a2.task,a2.attempt)).toEqual([]);
+  await c.request('task.yield',{task:a2.task,attempt:a2.attempt,reason:'quota'});
+  const r2=await c.next('task.assign');
+  expectRetry(p,a2.attempt,r2);
+  expect(lateFor(h,r2.task,r2.attempt)).toEqual([]);
+  if(kind!=='changes')return;
+  // Successive rounds: the current review, never an older one, and the same evidence once.
+  const {review:second,a:a3}=await round(h,c,r2,2);
+  expect(refsOf(h,a3.task)).toEqual([second,`task ${source}`]);
+  expect(seen(a3)).not.toContain('Finding of review 1.');
+ }finally{await h.stop()}
+});
+
+test('a replacement on a round\'s writer is what later rounds carry, without reviews the draft has moved past; a scope alone and what the hub or a rule attached select nothing',async()=>{
+ const {h,lead,c}=await world();
+ try{
+  await c.request('ready',{agents:1,projects:'all',drafts:true,context:true});
+  const one=evidence(h,'First.'),two=evidence(h,'Second.'),three=evidence(h,'Third.');
+  await h.tool(lead,'item_give',{repo,number:6,role:'fix',trivial:true,why:'Crash.',instructions:brief,context:[{task:one}]});
+  const {review:r1,a:a2}=await round(h,c,await c.next('task.assign'),1);
+  expect(refsOf(h,a2.task)).toEqual([r1,`task ${one}`]);
+  // The lead replaces it: the review of revision 1, another source, and the same one twice. A triage and a review of
+  // the draft's pull request, both from before revision 2, are told apart.
+  const d=h.hub.drafts.live(repo,6)!;
+  const triage=evidence(h,'Triaged again.',{number:6,draft:d.id,draft_rev:1}),pull=evidence(h,'Pull request finding.',{number:60,kind:'pr',role:'review',ref:'c'.repeat(40)});
+  h.db.update('draft',{id:d.id},{pull_url:`https://github.com/${repo}/pull/60`});
+  await h.tool(lead,'task_instruct',{task:a2.task,context:[{task:Number(r1.slice(5))},{task:two},{task:two,note:'again'},{task:triage},{task:pull}]});
+  // After it, a scope alone, and context attached under the hub's and a rule's names.
+  await h.tool(lead,'item_give',{repo,number:6,role:'fix',why:'Only a part.',scope:'partial'});
+  const other=(JSON.parse(h.hub.coord.task(Number(a2.task))!.context!) as any[]).map(e=>({...e,ref:`task ${three}`})).slice(0,1);
+  for(const by of [{token:'hub',scope:'hub'},{token:'rule draft-changes',scope:'lead'}])h.hub.coord.setContext(Number(a2.task),other,undefined,by);
+  const {review:r2,a:a3}=await round(h,c,a2,2);
+  expect(refsOf(h,a3.task)).toEqual([r2,`task ${two}`,`task ${triage}`]);
+  expect(seen(a3)).not.toMatch(/Finding of review 1|First\.|Third\.|Pull request finding/);
+  // Cleared on that writer, then a scope given alone: later rounds have only their own reviews.
+  await h.tool(lead,'task_instruct',{task:a3.task,context:[]});
+  await h.tool(lead,'item_give',{repo,number:6,role:'fix',why:'All of it.',scope:'fix'});
+  const {review:r3,a:a4}=await round(h,c,a3,3);
+  expect(refsOf(h,a4.task)).toEqual([r3]);
+ }finally{await h.stop()}
+});
+
+// With the limit of a working agent's note (#293): a call refused for it selects and clears nothing.
+test('a refused mixed update of a working writer leaves the brief and evidence later rounds carry; an accepted one is sent and carried',async()=>{
+ const {h,lead,c}=await world();
+ try{
+  await c.request('ready',{agents:1,projects:'all',drafts:true,context:true});
+  const one=evidence(h,'First.'),two=evidence(h,'Second.');
+  const big=Array.from({length:10},(_,i)=>({task:evidence(h,`Long ${i}. ${'界'.repeat(500)}`),note:'n'.repeat(400)}));
+  await h.tool(lead,'item_give',{repo,number:6,role:'fix',trivial:true,why:'Crash.',instructions:brief,context:[{task:one}]});
+  const {a:a2}=await round(h,c,await c.next('task.assign'),1);
+  const draft=h.hub.drafts.live(repo,6)!.id;
+  const instruct=(task:string,a:Record<string,unknown>)=>h.tool(lead,'task_instruct',{task,...a});
+  const giveIt=(a:Record<string,unknown>)=>h.tool(lead,'item_give',{repo,number:6,role:'fix',why:'By hand.',...a});
+  const carried=()=>[draftBrief(h.db,draft).text,draftEvidence(h.db,draft).context.map(e=>e.ref)];
+  const refused=async(task:string,calls:(()=>Promise<unknown>)[])=>{
+   const state=()=>JSON.stringify([h.hub.coord.task(Number(task)),h.db.num('(max (at $event \'seq))'),carried()]),was=state();
+   for(const call of calls){
+    await expect(call()).rejects.toThrow('Nothing was changed');
+    expect(state()).toBe(was);
+   }
+  };
+  const long='b'.repeat(16_384);
+  await refused(a2.task,[
+   ()=>instruct(a2.task,{requires:['rust'],instructions:'Another brief.',context:big}),
+   ()=>giveIt({priority:9,requires:['rust'],instructions:'Another brief.',context:big,scope:'partial'}),
+   ()=>instruct(a2.task,{instructions:long,context:[]}),
+   ()=>giveIt({instructions:long,context:[]})]);
+  expect(carried()).toEqual([brief,[`task ${one}`]]);
+  expect(c.seen('room.message')).toEqual([]);
+  // Both parts fit: told at once, and what the next round carries.
+  expect(await instruct(a2.task,{instructions:'Second brief.',context:[{task:two}]})).toMatchObject({delivered:true});
+  expect((await c.next('room.message')).text).toEndWith('Second brief.');
+  expect((await c.next('room.message')).text).toContain(`### task ${two}: `);
+  const {review:r2,a:a3}=await round(h,c,a2,2);
+  expect(refsOf(h,a3.task)).toEqual([r2,`task ${two}`]);
+  expect(carried()).toEqual(['Second brief.',[`task ${two}`]]);
+  await refused(a3.task,[()=>instruct(a3.task,{instructions:long,context:[]}),()=>giveIt({instructions:long,context:[]})]);
+  // Cleared by item_give with other instructions: later rounds have only their own review.
+  expect((await giveIt({instructions:'Third brief.',context:[]})).instructions).toEqual({task:a3.task,delivered:true});
+  const {review:r3,a:a4}=await round(h,c,a3,3);
+  expect(refsOf(h,a4.task)).toEqual([r3]);
+  expect(carried()).toEqual(['Third brief.',[]]);
+ }finally{await h.stop()}
+});
+
+// A writer the lead gives by hand between two rounds. An older hub recorded [] as it did no context at all.
+for(const [name,args,kept,old] of [
+ ['no context keeps the evidence',{},true,false],
+ ['a scope alone keeps the evidence',{scope:'partial'},true,false],
+ ['an empty context clears it',{context:[]},false,false],
+ ['an empty context with a scope clears it',{context:[],scope:'partial'},false,false],
+ ['another brief without context ends it',{instructions:brief},false,false],
+ ['on an older hub, no context recorded: not carried, and the lead is told',{context:[]},false,true],
+ ['on an older hub, a scope recorded: not carried, and the lead is told',{scope:'partial'},false,true],
+] as const)test(`item_give between rounds: ${name}`,async()=>{
+ const {h,lead,op,c}=await world();
+ try{
+  await h.tool(op,'project_set',{repo,rules:{'draft-changes':'off'}});
+  const source=evidence(h,'Private case.');
+  await h.tool(lead,'item_give',{repo,number:6,role:'fix',trivial:true,why:'Crash.',instructions:brief,context:[{task:source,note:'private note'}]});
+  await finish(h,c,'Bounded.',rev1,'fix');
+  await finish(h,c,changes(1),'','review');
+  await h.tool(lead,'item_give',{repo,number:6,role:'fix',why:'By hand.',...args});
+  const a2=await c.next('task.assign');
+  if(old)oldEvents(h);
+  await h.tool(op,'project_set',{repo,rules:{'draft-changes':'on'}});
+  const {review,a:a3}=await round(h,c,a2,2);
+  expect(refsOf(h,a3.task)).toEqual([review,...kept?[`task ${source}`]:[]]);
+  const said=events(h,'room.message').filter(m=>m.about==='round-evidence-unclear');
+  expect(said).toHaveLength(old?1:0);
+  if(!old)return;
+  expect(said[0]).toMatchObject({mentions:['lead'],revision:2});
+  expect(said[0].text).toContain(`task ${a2.task} cleared it`);
+  expect(said[0].text).not.toMatch(/private/i);
+ }finally{await h.stop()}
+});
+
+// task.context as an older hub recorded it: not whether it was a selection, and nothing of a task given none.
+const oldEvents=(h:StartedHub)=>{
+ for(const e of events(h,'task.context')){
+  const {seq,subject:_,selected:__,...data}=e;
+  if(!data.context.length&&!data.scope&&!data.by)h.db.delete('event',{seq});
+  else h.db.update('event',{seq},{data:JSON.stringify(data)});
+ }
+};
+test('after an upgrade, selections an older hub recorded are told by who made them; a rule\'s reviews are none',async()=>{
+ const {h,lead,c}=await world();
+ try{
+  const one=evidence(h,'First.'),two=evidence(h,'Second.');
+  await h.tool(lead,'item_give',{repo,number:6,role:'fix',trivial:true,why:'Crash.',instructions:brief,scope:'fix',context:[{task:one}]});
+  const {review:r1,a:a2}=await round(h,c,await c.next('task.assign'),1);
+  // The old hub's round had its review alone; the lead then gave a scope and nothing else.
+  const own=(JSON.parse(h.hub.coord.task(Number(a2.task))!.context!) as {ref:string}[]).filter(e=>e.ref===r1);
+  h.db.update('task',{id:Number(a2.task)},{context:JSON.stringify(own)});
+  for(const e of events(h,'task.context').filter(e=>e.subject===String(a2.task)))h.db.update('event',{seq:e.seq},{data:JSON.stringify({context:own})});
+  await h.tool(lead,'item_give',{repo,number:6,role:'fix',why:'Only a part.',scope:'partial'});
+  oldEvents(h);
+  const {review:r2,a:a3}=await round(h,c,a2,2);
+  expect(refsOf(h,a3.task)).toEqual([r2,`task ${one}`]);
+  // A replacement recorded by the old hub, then the lead's [].
+  await h.tool(lead,'task_instruct',{task:a3.task,context:[{task:two}]});
+  oldEvents(h);
+  const draft=h.hub.drafts.live(repo,6)!.id;
+  expect(draftEvidence(h.db,draft).context.map(e=>e.ref)).toEqual([`task ${two}`]);
+  await h.tool(lead,'task_instruct',{task:a3.task,context:[]});
+  oldEvents(h);
+  expect(draftEvidence(h.db,draft)).toEqual({context:[],unclear:[]});
+  expect(events(h,'room.message').filter(m=>m.about==='round-evidence-unclear')).toEqual([]);
+ }finally{await h.stop()}
+});
+
+test('evidence past ten entries is named to the writer and once to the lead, by reference only; the next round starts from all of it',async()=>{
+ const {h,lead,c}=await world();
+ try{
+  await c.request('ready',{agents:1,projects:'all',drafts:true,context:true});
+  const said=Number((await h.tool(lead,'room_post',{room:'#lobby',text:'SECRET words.'})).seq);
+  const ids=Array.from({length:9},(_,i)=>evidence(h,`Report ${i}.`,{title:`Title ${i}`}));
+  await h.tool(lead,'item_give',{repo,number:6,role:'fix',trivial:true,why:'Crash.',instructions:brief,context:[...ids.map(task=>({task})),{message:said,note:'SECRET note'}]});
+  const {review:r1,a:a2}=await round(h,c,await c.next('task.assign'),1);
+  expect(refsOf(h,a2.task)).toEqual([r1,...ids.map(i=>`task ${i}`)]);
+  const p=seen(a2);
+  expect(p).toContain(`so this one is without: message ${said}.`);
+  expect(p).not.toContain('SECRET');
+  const told=()=>events(h,'room.message').filter(m=>m.about==='round-evidence');
+  expect(told()).toHaveLength(1);
+  expect(told()[0]).toMatchObject({mentions:['lead'],revision:1});
+  expect(told()[0].text).toContain(`: message ${said}. @lead`);
+  expect(told()[0].text).not.toMatch(/SECRET|Title|Report/);
+  await h.hub.pipeline.advance(h.hub.drafts.live(repo,6)!.id);
+  await settle(h);
+  expect(told()).toHaveLength(1);
+  const {review:r2,a:a3}=await round(h,c,a2,2);
+  expect(refsOf(h,a3.task)).toEqual([r2,...ids.map(i=>`task ${i}`)]);
+  expect(count(seen(a3),'## Related work left out')).toBe(1);
+  expect(told().map(m=>m.revision)).toEqual([1,2]);
+ }finally{await h.stop()}
+});
+
+// The names of what is left out take the room the brief leaves: over: the bytes the notice with the name is too long by.
+for(const [name,over,said] of [['the name fits',0,'name'],['only a count fits',1,'count'],['not even a count fits',100,null]] as const)
+test(`evidence past ten entries never keeps a round from opening: ${name}`,async()=>{
+ const {h,lead,c}=await world();
+ try{
+  await c.request('ready',{agents:1,projects:'all',drafts:true,context:true});
+  const ids=Array.from({length:9},(_,i)=>evidence(h,`Report ${i}.`)),message=Number((await h.tool(lead,'room_post',{room:'#lobby',text:'Words.'})).seq);
+  await h.tool(lead,'item_give',{repo,number:6,role:'fix',trivial:true,why:'Crash.',instructions:brief,context:[...ids.map(task=>({task})),{message}]});
+  const {a:a2}=await round(h,c,await c.next('task.assign'),1);
+  const stored=(a:any)=>h.hub.coord.task(Number(a.task))!.instructions!;
+  const rest=Buffer.byteLength(stored(a2))-Buffer.byteLength(brief),long='b'.repeat(16*1024-rest+over);
+  await h.tool(lead,'task_instruct',{task:a2.task,instructions:long});
+  const {a:a3}=await round(h,c,a2,2);
+  expect(stored(a3)).toStartWith(long+'\n\n');
+  expect(stored(a3)).toContain('## Changes the reviews asked for');
+  expect(Buffer.byteLength(stored(a3))).toBeLessThanOrEqual(16*1024);
+  if(said)expect(stored(a3)).toContain(`so this one is without: ${said==='name'?`message ${message}`:'1 entry'}. Your`);
+  else expect(stored(a3)).not.toContain('## Related work left out');
+  // The lead is told which, whatever room the writer's instructions have.
+  expect(events(h,'room.message').filter(m=>m.about==='round-evidence').at(-1)).toMatchObject({revision:2,text:expect.stringContaining(`: message ${message}. @lead`)});
+  expect(events(h,'room.message').filter(m=>m.about==='round-brief')).toEqual([]);
+ }finally{await h.stop()}
+});
+
+test('on a node without context, related work past 16 KiB is dropped as whole entries that are named, and the acceptance criteria stay',async()=>{
+ const {h,lead,c}=await world();
+ try{
+  const criterion='every case of the triage has a test '+'z'.repeat(400);
+  h.db.insert('task',{repo,number:6,role:'triage',state:'done',title:'Triage',created_at:1,ended_at:2,kind:'issue',ref:'main',output:`Reproduced.\nACCEPT: ${criterion}`});
+  const ids=Array.from({length:9},(_,i)=>evidence(h,`Start ${i}. ${'界'.repeat(480)} End ${i}.`));
+  const long=brief+' Keep it.'.repeat(300);
+  await h.tool(lead,'item_give',{repo,number:6,role:'fix',trivial:true,why:'Crash.',instructions:long,context:ids.map(task=>({task}))});
+  const {review,a:a2}=await round(h,c,await c.next('task.assign'),1);
+  const text=a2.instructions as string;
+  expect(a2.context).toBeUndefined();
+  expect(Buffer.byteLength(text)).toBeLessThanOrEqual(16*1024);
+  expect(text).toContain(long);
+  expect(text).toContain(`### ${review}: `);
+  expect(text).toContain(`- ${criterion}\n`);
+  const shown=ids.filter(i=>text.includes(`### task ${i}: `)),left=ids.slice(shown.length);
+  expect(shown).toEqual(ids.slice(0,shown.length));
+  expect(shown.length).toBeGreaterThan(0);
+  expect(left.length).toBeGreaterThan(0);
+  for(const i of shown.keys())expect(text).toContain(`End ${i}.`);
+  for(const i of left.keys())expect(text).not.toContain(`Start ${shown.length+i}.`);
+  expect(text).toContain(`Related work left out for lack of room: ${left.map(i=>`task ${i}`).join(', ')}.`);
+  // A brief that leaves no room even for the references: the criteria are not what gives way.
+  const full='b'.repeat(16*1024-Buffer.byteLength(text.slice(text.indexOf('## Acceptance criteria')))-80);
+  await h.tool(lead,'task_instruct',{task:a2.task,instructions:full});
+  await c.request('task.yield',{task:a2.task,attempt:a2.attempt,reason:'quota'});
+  const r2=await c.next('task.assign');
+  expect(Buffer.byteLength(r2.instructions)).toBeLessThanOrEqual(16*1024);
+  expect(r2.instructions).toStartWith(full+'\n\nRelated work left out for lack of room: ');
+  expect(r2.instructions.split('\n\n')[1]).toMatch(/: (task \d+, )*\d+ more\.$/);
+  expect(r2.instructions).toEndWith('says which hold.');
+  expect(r2.instructions).toContain(`- ${criterion}\n`);
+ }finally{await h.stop()}
+});
+
+// Where the room left is less than the review and every reference: the names shorten, the review stays whole. spare: the
+// bytes left beside the review.
+for(const [name,spare,notice] of [
+ ['some references and a count fit',90,/^Related work left out for lack of room: task \d+(, task \d+)*, \d more\.$/],
+ ['only a count fits',55,/^Related work left out for lack of room: 9 more\.$/],
+ ['not even a count fits',20,null],
+] as const)for(const context of [false,true])
+test(`evidence never displaces the review a round is about: ${name}${context?', and a node with context has all of it':''}`,async()=>{
+ const {h,lead,c}=await world();
+ try{
+  await c.request('ready',{agents:1,projects:'all',drafts:true,context});
+  const limit=16*1024,bytes=(s:string)=>Buffer.byteLength(s);
+  h.db.insert('task',{repo,number:6,role:'triage',state:'done',title:'Triage',created_at:1,ended_at:2,kind:'issue',ref:'main',output:'Reproduced.\nACCEPT: the last case has a test'});
+  const ids=Array.from({length:9},(_,i)=>evidence(h,`Private ${i}. ${'界'.repeat(500)}`));
+  await h.tool(lead,'item_give',{repo,number:6,role:'fix',trivial:true,why:'Crash.',instructions:brief,context:ids.map(task=>({task}))});
+  // The same review each round, longer than its excerpt.
+  const go=async(writer:any,n:number)=>{
+   await c.request('task.done',{task:writer.task,attempt:writer.attempt,output:`Made ${n}.`,patch:next(n)});
+   await settle(h);
+   await finish(h,c,`${'界'.repeat(900)} Finding.\nVERDICT: changes`,'','review');
+   const a=await c.next('task.assign');
+   await settle(h);
+   return a;
+  };
+  const saved=(a:any)=>JSON.parse(h.hub.coord.task(Number(a.task))!.context!) as ContextEntry[];
+  const a2=await go(await c.next('task.assign'),1);
+  // What the next round has beside its brief: the round's section, the criteria and the review.
+  const text=a2.instructions as string,at=text.indexOf('## Related work\n');
+  const others=context?text:text.slice(0,at)+text.slice(text.indexOf('## Acceptance criteria'));
+  const room=limit-spare-(bytes(others)-bytes(brief))-bytes(renderContext(saved(a2).slice(0,1)))-2;
+  const long='界'.repeat(Math.floor(room/3))+'b'.repeat(room%3);
+  await h.tool(lead,'task_instruct',{task:a2.task,instructions:long});
+  const a3=await go(a2,2),all=saved(a3),review=renderContext(all.slice(0,1));
+  expect(all.map(e=>e.ref).slice(1)).toEqual(ids.map(i=>`task ${i}`));
+  const p=seen(a3);
+  expect(p).toContain(long);
+  expect(p).toContain(review);
+  expect(p).toContain('- the last case has a test\n');
+  expect(p).not.toContain('\uFFFD');
+  if(context){
+   expect(a3.context).toEqual(all);
+   expect(p).toContain(renderContext(all));
+   expect(p).not.toContain('left out');
+  }else{
+   expect(bytes(a3.instructions)).toBeLessThanOrEqual(limit);
+   expect(a3.instructions).toEndWith('says which hold.');
+   expect(p).not.toContain('Private');
+   const rest=(a3.instructions as string).split(review+'\n\n')[1]!.split('\n\n')[0]!;
+   if(notice)expect(rest).toMatch(notice);
+   else{
+    expect(rest).toStartWith('## Acceptance criteria');
+    expect(bytes(a3.instructions)).toBe(limit-spare);
+   }
+  }
+  await c.request('task.yield',{task:a3.task,attempt:a3.attempt,reason:'quota'});
+  expectRetry(p,a3.attempt,await c.next('task.assign'));
+ }finally{await h.stop()}
+});
+
+test('related work for an older node: at every size the most leading entries whole, and what is left out said as fully as fits',()=>{
+ const entry=(ref:string,n:number):ContextEntry=>({kind:'task',ref,title:'Private title',text:`${'é界😀'.repeat(n)} end`,note:'Private note'});
+ const context=[entry('task 1',9),entry('task 2',5),...Array.from({length:4},(_,i)=>entry(`octo/${'long'.repeat(8)}#${i}`,3))];
+ const bytes=(s:string)=>Buffer.byteLength(s),bare=(n:number)=>renderContext(context.slice(0,n));
+ const least=(n:number)=>bytes(bare(n))+(n<context.length?bytes(`\n\nRelated work left out for lack of room: ${context.length-n} more.`):0);
+ for(const must of [0,1,2])for(let max=0;max<=bytes(bare(context.length));max++){
+  const t=fitContext(context,null,max,must);
+  expect(bytes(t)).toBeLessThanOrEqual(max);
+  expect(t).not.toContain('\uFFFD');
+  // The first must entries stay wherever they fit; the others where what is left out can be said too.
+  let n=context.length;
+  while(n&&(n<=must?bytes(bare(n)):least(n))>max)n--;
+  // The first alone is too long: the second of those to stay is not lost with it.
+  const second=renderContext(context.slice(1,2));
+  if(!n&&must===2&&bytes(second)<=max){
+   expect(t).toStartWith(second);
+   expect(t.slice(second.length)).not.toContain('Private');
+   continue;
+  }
+  if(!n){expect(t).not.toContain('Private');continue}
+  expect(t).toStartWith(bare(n));
+  const rest=t.slice(bare(n).length);
+  expect(rest).not.toContain('Private');
+  if(least(n)<=max&&n<context.length)expect(rest).toStartWith('\n\nRelated work left out for lack of room: ');
+  else expect(rest).toBe('');
+ }
 });

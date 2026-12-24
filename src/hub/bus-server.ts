@@ -92,8 +92,9 @@ const topicOf:Record<string,string>={task:'tasks',node:'nodes',room:'rooms',role
 const roleEvents=new Set(['role.defined','role.removed']);
 // What a task's maintainers and contributors alone see of it, beside its room.
 const taskPrivate=new Set(['task.journal','task.checkpoint','task.instructed']);
-// Events after which an assignment may have become possible.
-const triggers=new Set(['task.opened','task.released','task.reopened','task.prioritized','task.required','task.done','task.cancelled','task.superseded','node.ready','role.defined','project.resumed']);
+// Events after which an assignment may have become possible. task.instructed, task.context and draft.consolidation: what the
+// task must be told may fit now (coordinator.ts, oversize).
+const triggers=new Set(['task.opened','task.released','task.reopened','task.prioritized','task.required','task.done','task.cancelled','task.superseded','node.ready','role.defined','project.resumed','task.instructed','task.context','draft.consolidation']);
 
 export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions={}){
  const {db}=store,log=options.log??(()=>{});
@@ -191,10 +192,12 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
  // Live delivery: a message meant for a running agent goes to its node at once, which puts it in
  // front of the agent at its next step and says so (room.delivered).
  rooms.onDeliver((m:RoomMessage,to:Recipient[])=>{
+  let sent=true;
   for(const a of to){
    const ws=nodes.get(a.node);
-   if(ws)send(ws,notify('room.message',{task:String(a.task),attempt:a.attempt,seq:m.seq,room:m.room,from:m.from,kind:m.kind,text:m.text,...m.reply_to!==undefined?{reply_to:m.reply_to}:{}}));
+   sent=!!ws&&send(ws,notify('room.message',{task:String(a.task),attempt:a.attempt,seq:m.seq,room:m.room,from:m.from,kind:m.kind,text:m.text,...m.reply_to!==undefined?{reply_to:m.reply_to}:{}}))&&sent;
   }
+  return sent;
  });
  // Whether the lead is listening: a token client subscribed to rooms. Boards hear when that changes
  // (presence {lead}; brain, the same, for boards of 1.1).

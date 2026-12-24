@@ -581,3 +581,40 @@ test('Rayforce dev: draft_breaking replaces a prepared commit without the footer
   previewSquash(h.hub.coord.task(w.last)!,{partial:false},pull.title,pull.body,[head,next].map(sha=>gh.commits.get(sha)!.message),['migrate vectors.',text],[{login:'alice',account:7}]);
  }finally{await h.stop()}
 });
+
+// #292: what the task must be told fits nowhere (assignment-sections.ts), and its brief stays as it is.
+test('a coverage review that waits for lack of room for two sources still waits when given again, or cancelled and given again; recorded again with one and given again, it runs',async()=>{
+ const w=await published();
+ const {gh,h,lead,s900}=w;
+ try{
+  const s901=source(h,gh,901,[['erin',11]]);
+  await record(w,{sources:[{number:900,head:s900},{number:901,head:s901}]});
+  const instructions='b'.repeat(16_384);
+  const give=async()=>Number((await h.tool(lead,'item_give',{repo,number:6,role:'review',why:'Coverage.',instructions})).task);
+  const id=await give();
+  // The longest role prompt with room for both sources, and a byte more.
+  let n=32_200;do h.hub.coord.defineRole('review','p'.repeat(n--),undefined,repo);while(h.hub.coord.oversize(h.hub.coord.task(id)!,false));
+  h.hub.coord.defineRole('review','p'.repeat(n+2),undefined,repo);
+  const c=await h.connect(h.pairNode({login:'erin',id:11}));
+  await c.request('ready',{agents:1,projects:'all',drafts:true});
+  const waits=async(id:number)=>{await Bun.sleep(30);expect(h.hub.coord.task(id)).toMatchObject({state:'open',attempts:0});expect(c.seen('task.assign')).toEqual([])};
+  await waits(id);
+  const [row]=(await h.tool(lead,'lead_actions')).actions.filter((a:any)=>a.task===id);
+  expect(row).toMatchObject({reason:'brief-too-large'});
+  // The live task, as it was; a new one has the same recorded sources.
+  expect(await give()).toBe(id);
+  await waits(id);
+  h.hub.coord.cancel(id,'Given again.');
+  const other=await give();
+  expect(other).toBeGreaterThan(id);
+  await waits(other);
+  // A task keeps the record it was opened with: recorded again, it is given again, with no cancellation.
+  await record(w,{sources:[{number:900,head:s900}]});
+  await waits(other);
+  const last=await give(),a=await c.next('task.assign');
+  expect(h.hub.coord.task(other)!.state).toBe('superseded');
+  expect(a).toMatchObject({task:String(last),attempt:1});
+  expect(a.instructions+a.role.prompt).toContain(`- ${repo}#900 (https://github.com/${repo}/pull/900) at ${s900}\n`);
+  expect(a.instructions+a.role.prompt).not.toContain('#901');
+ }finally{await h.stop()}
+});

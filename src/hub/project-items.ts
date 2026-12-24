@@ -41,6 +41,7 @@ export function quiet(text:string){
 export const coordinatorBody=(text:string)=>`${quiet(text.trim())}\n\n<sub>Posted by Kinetic's coordinator for this hub.</sub>`;
 
 // How a give opens its task: who asks, and the context and scope it comes with (item_give).
+// handoff: opens it (its carried findings included) in a write of the caller's, which may change more with it.
 // pull: told GitHub's answer for a pull request before its task opens, with nothing awaited in between; it may throw to stop.
 export type Giving={pull?:(pr:Record<string,any>)=>void,handoff?:<T extends {id:number}>(open:()=>T)=>T,origin:Origin,context?:ContextEntry[],scope?:'partial'|'fix',refresh?:Opening['refresh']};
 export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,log?:(line:Record<string,unknown>)=>void,
@@ -256,12 +257,11 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
    if(carry.length&&(how.context?.length??0)+carry.length>contextLimits.entries)
     throw new ItemsError('invalid',`${name} on #${number} is given ${carry.length===1?'task':'tasks'} ${carry.map(c=>c.task).join(', ')} (carried findings) as context; with yours that is more than ${contextLimits.entries} entries: give at most ${Math.max(0,contextLimits.entries-carry.length)}`);
    before?.(kind,name,unordered);
-   const opening:Opening={...o,role:name,origin:how.origin,...how.context?.length?{context:how.context}:{},...how.scope?{scope:how.scope}:{},...how.refresh?{refresh:how.refresh}:{}};
+   const opening:Opening={...o,role:name,origin:how.origin,...how.context!==undefined?{context:how.context}:{},...how.scope?{scope:how.scope}:{},...how.refresh?{refresh:how.refresh}:{}};
    let opened:{id:number,created:boolean};
-   const open=(o:Opening)=>how.handoff?how.handoff(()=>coord.open(o)):coord.open(o);
-   try{opened=open(opening)}
+   const open=()=>{const t=coord.open(opening);handCarried(db,coord,t.id,carry);return t};
+   try{opened=how.handoff?how.handoff(open):open()}
    catch(e){throw e instanceof Refused?new ItemsError(e.code==='not-found'?'not-found':'invalid',e.message):e}
-   handCarried(db,coord,opened.id,carry);
    return {repo:p.full_name,number,kind,role:name,task:opened.id,created:opened.created||had!==opened.id};
   },
   // Ends the item's live tasks (or only those of role), on the hub; GitHub is not touched. A writer on a

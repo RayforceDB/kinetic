@@ -46,3 +46,35 @@ export function renderContext(context: readonly ContextEntry[], scope?: 'partial
   }
   return parts.join('\n\n');
 }
+
+// What names entries that were left out: their references only, never a title, an excerpt, a note or a message's room.
+export const contextNames = (left: readonly ContextEntry[]): string[] =>
+  left.map(c => c.kind === 'message' ? c.ref.replace(/ in #.*$/s, '') : c.ref);
+
+// renderContext in at most max bytes, for older nodes' instructions: the last entries that do not fit are dropped whole
+// and named. Names give way before an entry does: as many references as fit, then how many more. The first must entries
+// (the reviews a round is about) stay even where that count does not fit beside them; when they do not all fit, as many
+// of them as do, the earlier ones first, so that a long one does not take a shorter one with it.
+export function fitContext(context: readonly ContextEntry[], scope: 'partial' | 'fix' | null, max: number, must = 0): string {
+  const fits = (t: string) => Buffer.byteLength(t) <= max;
+  const said = (shown: readonly ContextEntry[], s = scope): string | null => {
+    const bare = renderContext(shown, s), names = contextNames(context.filter(c => !shown.includes(c)));
+    if (!fits(bare)) return null;
+    if (!names.length) return bare;
+    for (let k = names.length; k >= 0; k--) {
+      const more = names.length - k;
+      const t = [bare, `Related work left out for lack of room: ${[...names.slice(0, k), ...more ? [`${more} more`] : []].join(', ')}.`].filter(Boolean).join('\n\n');
+      if (fits(t)) return t;
+    }
+    return shown.length && shown.length <= must ? bare : null;
+  };
+  for (let n = context.length; n > 0 && n >= must; n--) { const t = said(context.slice(0, n)); if (t !== null) return t; }
+  for (let n = Math.min(must, context.length) - 1; n > 0; n--)
+    for (const shown of some(context.slice(0, must), n)) { const t = said(shown); if (t !== null) return t; }
+  return said([]) ?? said([], null) ?? '';
+}
+// Every n of the entries, in their order, those with the earlier ones first.
+function* some(of: readonly ContextEntry[], n: number): Generator<ContextEntry[]> {
+  if (!n) { yield []; return; }
+  for (let i = 0; i + n <= of.length; i++) for (const rest of some(of.slice(i + 1), n - 1)) yield [of[i]!, ...rest];
+}

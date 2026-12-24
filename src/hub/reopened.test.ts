@@ -322,3 +322,33 @@ test('the lead proposes a waiver: nothing is written until an operator approves 
   expect(events(h,'draft.waived')).toHaveLength(1);
  }finally{await h.stop()}
 });
+
+test('a waiver in force names any record of the merge (#283): one an older hub wrote names the task\'s last result.merged; another record, or a merge told again, neither ends nor makes one',async()=>{
+ const {gh,h,c,lead,operator,fixed}=await world();
+ try{
+  await reopenIssue(h,gh);
+  await give(h,repo,6,'fix');
+  await reviewed(h,c,runtime);
+  const seqs=(type:string,subject:string)=>h.db.find<{seq:number}>('event',{type,subject},{order:'seq',cols:['seq']}).map(e=>e.seq);
+  const told=seqs('item.closed',`${repo}#1000`),result=seqs('result.merged',String(fixed));
+  expect([told.length,result.length]).toEqual([1,1]);
+  const w=await waive(h,operator,fixed);
+  expect(w.merged.seq).toBe(Math.min(told[0]!,result[0]!));
+  const e=h.db.get<{seq:number,data:string}>('event',{type:'draft.waived'},{cols:['seq','data']})!;
+  const named=async(seq:number)=>{
+   h.db.update('event',{seq:e.seq},{data:JSON.stringify({...w,remaining:undefined,merged:{...w.merged,seq}})});
+   return (await h.tool(lead,'draft_status',{repo,number:6})).ready;
+  };
+  for(const seq of [told[0]!,result[0]!])expect(await named(seq)).toBe(true);
+  expect(await named(e.seq)).toBe(false);
+  expect(await named(result[0]!)).toBe(true);
+  const was=row(h,fixed);
+  await h.webhook('pull_request',gh.payload('closed',repo,1000));
+  expect(row(h,fixed)).toEqual(was);
+  expect(seqs('result.merged',String(fixed))).toEqual(result);
+  expect(await h.tool(lead,'draft_status',{repo,number:6})).toMatchObject({ready:true,blockers:[],waiver:{task:String(fixed)}});
+  await expect(waive(h,operator,fixed)).rejects.toThrow('already has a waiver');
+  expect(await h.tool(lead,'draft_publish',{repo,number:6,why:'Approved after the reopen.'})).toMatchObject({published:true,kind:'pull_request'});
+  expect(gh.pulls).toHaveLength(2);
+ }finally{await h.stop()}
+});

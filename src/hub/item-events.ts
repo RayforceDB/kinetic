@@ -5,6 +5,7 @@ import type {GitHubApp} from './github-app';
 import type {Emit,Store} from './store';
 import {watchesCi} from './registry';
 import {skipOver} from './turns';
+import {mergeResults,mergeTold} from './fixed-elsewhere';
 import {ci,notNull,type Rdb} from './rdb';
 
 // Every issue and pull request of a project, labelled or not, as the lead
@@ -157,9 +158,6 @@ export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:
  const subject=(s:{repo:string,number:number})=>`${s.repo}#${s.number}`;
  const resultBase=(t:Task,s:{repo:string,number:number,url:string})=>({task:String(t.id),repo:s.repo,number:s.number,url:s.url,role:t.role,item:t.number,item_kind:t.kind});
 
- // Whether the merge of a pull request was told already.
- const mergeTold=(repo:string,number:number)=>db.find<{data:string}>('event',{type:'item.closed',subject:ci(`${repo}#${number}`)},{cols:['data']})
-  .some(e=>{const d=JSON.parse(e.data);return d.kind==='pr'&&d.merged===true});
  // Whether the opening of a pull request was told (a reopening is not it): its `opened` webhook came in order.
  const openingTold=(repo:string,number:number)=>db.find<{data:string}>('event',{type:'item.opened',subject:ci(`${repo}#${number}`)},{cols:['data']})
   .some(e=>{const d=JSON.parse(e.data);return d.kind==='pr'&&d.action==='opened'});
@@ -169,7 +167,10 @@ export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:
   emit('item.closed',subject(s),{...s,action:'closed',by,...s.kind==='issue'&&typeof i.state_reason==='string'?{reason:i.state_reason}:{}});
   if(s.kind==='pr')for(const t of coord.tasksForPull(s.repo,s.number)){
    const merged=s.merged===true;
-   db.update('task',{id:t.id},{[merged?'merged_at':'closed_at']:store.now()});
+   // Merged is for good: not closed unmerged by a webhook that comes late, nor told twice, as when a lost publication was found
+   // merged before its webhook came (publish.ts, receipt; #283).
+   if(merged?mergeResults(db,t).length>0:t.merged_at!==null)continue;
+   db.update('task',{id:t.id},merged?{merged_at:t.merged_at??store.now(),closed_at:null}:{closed_at:store.now()});
    // Where it was merged, so metrics tell a fix on the default branch from a step of a stack.
    const into=merged&&typeof i.base?.ref==='string'?{base:i.base.ref,...typeof record(p.repository)?.default_branch==='string'?{default_branch:p.repository.default_branch}:{}}:{};
    emit(merged?'result.merged':'result.closed',String(t.id),{...resultBase(t,s),by,...into});
@@ -188,7 +189,7 @@ export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:
    if(at!==null&&at<=latest){
     // A pull request merges once: its merge is told once, also when a later webhook that showed it merged came
     // first. The item stays as that one set it.
-    const merge=action==='closed'&&i.merged===true&&before?.state==='closed'&&before.merged===1,told=merge&&mergeTold(repo,i.number);
+    const merge=action==='closed'&&i.merged===true&&before?.state==='closed'&&before.merged===1,told=merge&&mergeTold(db,repo,i.number).length>0;
     if(at<latest){
      if(!merge||told)return 'stale';
      return closed(emit,{...fromRow(before),repo},p,i);
