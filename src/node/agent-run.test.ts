@@ -473,6 +473,36 @@ test('a long review with a late same-verdict note still ends with its one verdic
  expect(verdictOf(done.output)).toBe('changes');
 });
 
+// #270: a review whose check runs in the background, waited for within the turn or not.
+const reads=()=>assignment({kind:'pr',number:7,ref:head,role:{name:'review',prompt:'You review.',kind:'reads'}});
+const APPROVAL='Review of the parser change: every criterion holds.\n\nRAN: bun test, 122 pass 0 fail\nVERDICT: approve';
+
+test('a review that waits for its check within the turn finishes with its one report, unchanged, and its verdict',async()=>{
+ const h=harness('check-inside',reads());
+ expect((await h.run.end).outcome).toBe('done');
+ // What the CLI was launched with asks for this.
+ expect(h.calls()[0].prompt).toContain('Wait for those checks within the turn');
+ expect(h.of('task.journal').flatMap(j=>j.entries).filter((e:any)=>e.subtype==='task_notification').length).toBe(1);
+ expect(resultsOf(h).length).toBe(1);
+ expect(h.of('task.done').map(d=>d.output)).toEqual([APPROVAL]);
+ expect(verdictOf(APPROVAL)).toBe('approve');
+});
+
+test('an approval after one or two progress messages sent as results gives no verdict, and the output says why',async()=>{
+ for(const [mode,progress] of [['progress',1],['progress-twice',2]] as const){
+  const h=harness(mode,reads());
+  expect([mode,(await h.run.end).outcome]).toEqual([mode,'done']);
+  expect(resultsOf(h).length).toBe(progress+1);
+  const done=h.of('task.done');
+  expect(done.length).toBe(1);
+  expect([mode,verdictOf(done[0].output)]).toEqual([mode,null]);
+  expect(verdictLines(done[0].output)).toEqual([]);
+  expect(done[0].output).toStartWith('Progress 1: ');
+  expect(done[0].output).toContain('every criterion holds');
+  expect(done[0].output).toContain('The two results disagree: a later result gave the verdict approve, this report none.');
+ }
+});
+
 test('a late reply goes before the report\'s closing lines, or at its end when it has none',()=>{
  expect(withAddendum('Body.\n\n**VERDICT: approve**\n','Late.')).toBe('Body.\n\nLate.\n\n**VERDICT: approve**');
  expect(withAddendum('Body.\nSCOPE: partial\nMore prose.','Late.')).toBe('Body.\nSCOPE: partial\nMore prose.\n\nLate.');

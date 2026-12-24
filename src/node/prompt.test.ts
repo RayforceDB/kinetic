@@ -108,3 +108,33 @@ test.each([...AGENT_NAMES])('%s: cleanup is limited to verified children of this
  expect(p).toContain('Never stop processes by name or pattern');
  expect(p).toContain('If ownership is uncertain, leave the process alone and report it');
 });
+
+// #270: a review that ended its turn with "waiting for checks" had its later approval refused (finalPicker, by design).
+test('a read that gives a verdict is told once to wait for its checks within the turn and to give one final report; a writer and an issue\'s read are not',()=>{
+ const about=(a:TaskAssign)=>{
+  const p=buildPrompt(a),final=p.slice(p.indexOf('## Your final message'));
+  expect(p.split('ending your turn submits it').length).toBe(final.split('ending your turn submits it').length);
+  return final.split('\n').filter(l=>l.includes('ending your turn submits it'));
+ };
+ for(const {name,a,keys} of cases){
+  // The retro's verdict is its role's own, on an issue: no change to run checks on.
+  const verdict=keys.includes('VERDICT')&&a.role.name!=='retro';
+  for(const tools of [{mcp,room},{mcp:undefined,room:undefined}]){
+   const said=about({...a,...tools});
+   expect([name,said.length]).toEqual([name,verdict?1:0]);
+   if(!verdict)continue;
+   expect(said[0]).toContain('one final report');
+   expect(said[0]).toContain('Wait for those checks within the turn');
+   expect(said[0]).toContain('run them in the foreground, or poll');
+   expect(said[0]).toContain('each end within the tool\'s time limit');
+   expect(said[0]).toContain('is no evidence for an approval');
+   expect([name,said[0]!.includes('room_post')]).toEqual([name,!!tools.mcp]);
+   expect(said[0]).toContain(tools.mcp?'Post progress with room_post in your task\'s room, never as a final message':'Never send progress as a final message');
+   // An older hub does not say whether its task on a pull request reads or writes.
+   expect([name,said[0]!.startsWith('When you review or check the pull request rather than change it: ')]).toEqual([name,!a.role.kind&&!a.draft]);
+  }
+ }
+ // A writer on a pull request or continuing a draft has none either.
+ expect(about(assignment({role:role('fix'),kind:'pr',number:9,mcp,room}))).toEqual([]);
+ expect(about(assignment({role:role('fix'),draft:{revision:2},mcp,room}))).toEqual([]);
+});

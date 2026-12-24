@@ -53,8 +53,10 @@ The agent on a volunteer's node gets one prompt, in this order
    cannot be done; the machine, scratch directories and their limits.
 5. **Rooms**: the room tools, asking a person with `room_ask`, approvals,
    messages while it works.
-6. **Your final message**: what the report says, then the lines the hub
-   reads, each defined once.
+6. **Your final message**: what the report says; for a read on a pull request
+   or a draft revision, that ending the turn submits it, so it waits for its
+   checks within the turn, posts progress in the room and gives one final
+   report; then the lines the hub reads, each defined once.
 
 So a brief from the lead carries only what this task needs past all that:
 the goal in a sentence, the revision or finding it starts from, what is out
