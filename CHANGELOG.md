@@ -3,7 +3,42 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
-## Unreleased
+## 1.11.26
+
+### Upgrade and recovery
+
+**Upgrade the hub first, then the nodes (#225).** An older hub ignores a
+new node's warning that a checkpoint left out a nested Git repository and
+can accept an incomplete result. Keep scratch clones under `$TMPDIR`, outside
+the checkout.
+
+- **Original attempt still running:** do not cancel it. Ask the agent to
+  move the clone outside the checkout before finishing. The next complete
+  checkpoint or result replaces the partial one. `omitted` alone does not
+  mean the original workspace is gone.
+- **Original workspace gone:** a later attempt cannot restore the omitted
+  files. Inspect `task_patch_read` and `task_get` (`omitted`). Preserve useful
+  changes, cancel the task (`task_cancel`) if still live, even if it is open
+  between attempts. Then use `item_give`
+  with recovery instructions. Reopening does not clear the omission.
+
+- **Working directories (#279).** New attempt directories have hidden names.
+  This reduces accidental matches by shell wildcards, not access: `find` and
+  explicit paths can still reach sibling workspaces. Use your own `$TMPDIR`.
+  Existing directories stay in place. Older nodes may leave hidden managed
+  records on disk until upgraded again.
+- **Resumed attempts (#255).** Updated nodes record `kinetic.launch` after
+  spawning the CLI. Its `recovery` field is null without a continuation
+  section. Otherwise it reports how many earlier events the node put in
+  `.kinetic/journal.jsonl` and whether saved work was applied. This does not
+  prove the CLI read the prompt or the model used it. No receipt means unknown.
+- **Inbox delivery (#294, #298).** Follow the exact message pointer when a
+  preview ends early. Updated nodes deliver smaller batches and leave messages
+  for the main agent when they recognize a child hook. A hook receipt means
+  handoff to the CLI. Naming a path or showing only part of a message does
+  not count as a full file read.
+
+### Changes for contributors and leads
 
 - **The hub answers while it works out the backlog.** A pass over the backlog, which
   `lead_actions`, `capacity`, `backlog` and auto-fill all make, asked the database
@@ -16,6 +51,35 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   steadily never finished. It now reads them again at most every 15 seconds, and
   `lead_actions` always answers: when things change during three reads in a row the
   third counts, and nothing begins or ends for an item that changed during it.
+- **Blocked merges (#233, #235, #236, #241, #243).** An unexplained GitHub
+  block no longer implies a missing review. The hub rechecks readiness and
+  reads the whole dependency list, including the last entry
+  after a serial comma. It checks at most five named dependencies besides
+  the base. If you name more, automatic merging waits for a shorter list.
+  If it cannot check a base branch, automatic merging
+  waits. Retarget work based on a merged or missing `kinetic/task-N` branch.
+- **Delayed events (#240, #247, #259, #260, #283).** A later metadata update
+  no longer hides a merge. An opening review can still run when the new head
+  arrived first, respecting applicable skips and deferrals. Publication checks
+  the reviewed revision again before writing. A recovered merge can support
+  a waiver; this does not repair earlier records automatically.
+- **Holds and notifications (#273, #275, #277, #278, #301, #304, #315).**
+  Closing an item silences reminders without releasing the hold. Pending
+  decisions remain discoverable beyond 30 days. The board captures counts
+  and the event cursor together and refreshes after a slow permission lookup.
+  A lead-first question can trigger push when it reaches people. If the board
+  already alerted you at the deadline, a later handoff does not alert you again.
+- **Briefs and evidence (#291, #292, #293, #302, #317).** Automatic corrections
+  retain selected references within the context limit. Replacement writers
+  keep their evidence and partial scope. A selected source supplying carried
+  findings counts once. Long briefs leave space for acceptance criteria.
+  Shorten a live update if its formatted message exceeds the limit.
+- **Other changes.** Hub queries reuse engine names (#269). Updated Claude
+  reviewer instructions ask for checks to finish before the final report;
+  this is guidance, not an enforcement mechanism (#270).
+
+### Publication, review and checkpoint details
+
 - **A lost pull request found merged or closed is recorded so, for an open draft
   too (#284).** When the reply to the request that opened a draft's pull request
   was lost, and it was merged or closed before the hub found it, the hub recorded
@@ -208,12 +272,6 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   checkpoint. An attempt that undoes everything the patch did and then yields
   now sends that empty checkpoint, so the next one does not get the removed
   files back.
-- **Migration: update the hub before the nodes.** An older hub ignores what a
-  newer node says it left out, and takes the next attempt's incomplete
-  result. A run that leaves an untracked Git repository in its checkout now
-  fails, where one with a commit used to finish: clone other repositories
-  under `$TMPDIR`, or remove them, move them out or ignore them before the run
-  finishes.
 - **Late pull request webhooks no longer undo newer ones or open work the pull
   request excludes (#242).** A webhook, comment or read of the API older than
   what the hub knows leaves the title, labels and draft it has, and rules judge
