@@ -45,6 +45,7 @@ import {prStatus,type Later} from './prs';
 import {metrics as makeMetrics} from './metrics';
 import {retention} from './retention';
 import {drafts as makeDrafts,defaultRounds} from './drafts';
+import {repairOutcomes} from './outcome-repair';
 import {liveText} from './scope-conflict';
 import {findings as makeFindings} from './findings';
 import {retro as makeRetro} from './retro';
@@ -337,8 +338,10 @@ export function createHub(options:Options){
  return Object.assign(handle,{
   websocket:bus.websocket,
   store,coord,rooms,bus,publish,prs,pipeline:flow,settings:projectSettings,metrics:measure,drafts:draftsApi,releases:release,github,app,access:acl,web,board:boardData,items,capacity,backlog:work,idleWatch,actions,nudges:nudger,push,behind,rules:pipeline,projects:switcher,pullRounds:githubRounds,findings:found,retro:retros,
-  // Once the listener is up: reconcile with GitHub, then publish what was left unpublished.
+  // Once the listener is up: repair what an older hub's records say of its pull requests (outcome-repair.ts, no GitHub), reconcile
+  // with GitHub, then publish what was left unpublished.
   async start(){
+   repairOutcomes(store,draftsApi,log);
    void release.check();
    try{const r=await github.reconcile();if(r)log({level:'info',job:'reconcile',...r})}
    catch(e){log({level:'error',job:'reconcile',error:String((e as Error)?.message??e).slice(0,500)})}

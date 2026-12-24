@@ -5,6 +5,20 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+- **Pull requests an earlier version left open are repaired at start (#285).** When
+  1.11.25 or older recovered a lost pull request that was merged or closed by
+  then, it linked it to its task as open, for good: an operator could not waive
+  the merged one, and a dead one blocked its issue. Now each start records the outcome from the
+  webhook the hub has on record, once, with one `result.merged` or `result.closed`
+  whose `recorded` points to that event, and closes the draft it published. GitHub
+  is not asked, no event is changed and nothing is waived. A closing counts only
+  while no record shows the pull request open since; without the webhook or the
+  link on record, or where records disagree, nothing changes. A draft with a newer
+  revision, a pending publication or live work is kept, and the lead told once.
+  **On upgrade, an approved newer draft that only such a closed pull request blocked
+  is published by the hub itself, where `autopublish` is on**: hold it
+  (`draft_hold`) before the upgrade to keep it back. See HUB.md, *An older hub's
+  link without its outcome*.
 - **A lost pull request found merged or closed is recorded so, for an open draft
   too (#284).** When the reply to the request that opened a draft's pull request
   was lost, and it was merged or closed before the hub found it, the hub recorded
@@ -20,8 +34,7 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   decides, and once one was taken, a merge told later of the other stops every
   further write to it. When it is not known what became of one, as when two
   webhooks of one second disagree, nothing is recorded, opened, closed or waived. One whose head or base is in another repository is refused.
-  Pull requests an earlier version recorded wrongly are not corrected. See HUB.md,
-  *What became of it*.
+  See HUB.md, *What became of it*.
 - **A scope that changes after the pull request opened stops its merge (#310).**
   A draft opened as a fix and then given `partial` still said `Fixes #N` and
   closed unfinished work; the reverse left a finished issue open. Now `pr_status`
