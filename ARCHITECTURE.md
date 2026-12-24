@@ -236,7 +236,9 @@ socket that misses two pings is closed. A closed socket is the event
   (`Coordinator.open`, `publishedWriter`) opens on its issue instead. A
   draft's base moves when it conflicts with its base branch: the hub merges
   the revision into the newer commit (`merge3.ts`, three-way, through the
-  API) and a round resolves what is marked; retention compacts revisions no longer needed.
+  API; in the root `CHANGELOG.md` also by its headings) and a round resolves
+  what is marked. The same merge of what is published gates a merge
+  (`publish.ts`, `mergeBlocker`: `pr_status`, `item_merge`, auto-merge); retention compacts revisions no longer needed.
 - **Rounds from GitHub** (`pull-rounds.ts`, HUB.md Reviews and checks on a
   draft's pull request). After a draft is published, a person's review on
   its pull request (`item.reviewed`, not a bot's, changes requested or

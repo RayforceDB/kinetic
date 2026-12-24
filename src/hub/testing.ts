@@ -488,7 +488,8 @@ export function fakeGitHub(){
    const all=(c:string)=>{const out=new Set<string>(),todo=[c];while(todo.length){const x=todo.pop()!;if(out.has(x))continue;out.add(x);todo.push(...commits.get(x)?.parents??[])}return out};
    const ofA=all(a);
    if(![...all(b)].some(c=>ofA.has(c)))return json({message:`No common ancestor between ${a} and ${b}.`},404);
-   return json({status:a===b?'identical':ancestor(a,b)?'ahead':ancestor(b,a)?'behind':'diverged'});
+   const both=[...all(b)].filter(c=>ofA.has(c)),merge_base=both.find(c=>!both.some(x=>x!==c&&ancestor(c,x)))!;
+   return json({merge_base_commit:{sha:merge_base},status:a===b?'identical':ancestor(a,b)?'ahead':ancestor(b,a)?'behind':'diverged'});
   }
   if((m=/^\/git\/ref\/heads\/(.+)$/.exec(rest))){const s=refs.get(`${name} ${m[1]}`);return s?json({object:{sha:s}}):json({message:'Not Found'},404)}
   if((m=/^\/issues\/(\d+)\/timeline$/.exec(rest))&&method==='GET')return json(page(timelines.get(`${name}#${m[1]}`)??[],url));
@@ -512,11 +513,13 @@ export function fakeGitHub(){
  }
  return {key,fetch:fetcher,calls,limits,hold,permissions,accounts,installations,items,labels,comments,pulls,refs,blobs,trees,commits,addRepo,files,reviews,checkRuns,checkSuites,statuses,timelines,graphql,threads,jobLogs,actions,annotations,jobs,actionRuns,reruns,runReruns,
   // A push to a branch: a new commit on it with these files changed (null: deleted). Returns its sha.
-  push(repoName:string,branch:string,changed:Record<string,string|null>){
+  push(repoName:string,branch:string,changed:Record<string,string|Buffer|null>){
    const parent=refs.get(`${repoName} ${branch}`)!,base=new Map(trees.get(commits.get(parent)!.tree)!.map(e=>[e.path,e]));
    for(const [path,content] of Object.entries(changed)){
     if(content===null){base.delete(path);continue}
-    const b=sha1('blob '+content);blobs.set(b,content);base.set(path,{path,mode:'100644',type:'blob',sha:b});
+    const b=typeof content==='string'?sha1('blob '+content):sha1('bytes '+content.toString('base64'));
+    if(typeof content==='string')blobs.set(b,content);else binaries.set(b,content);
+    base.set(path,{path,mode:'100644',type:'blob',sha:b});
    }
    const entries=[...base.values()],tree=sha1('tree '+JSON.stringify(entries));trees.set(tree,entries);
    const sha=sha1('commit '+tree+parent);commits.set(sha,{tree,parents:[parent],message:'push'});

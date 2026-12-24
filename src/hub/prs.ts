@@ -36,7 +36,7 @@ import {notRunAt,type Ci} from './pull-rounds';
 // pr.held     subject OWNER/REPO#N, data {repo, number, by, by_kind, why, at, was?: {by, by_kind, why, at}}
 // pr.released subject OWNER/REPO#N, data {repo, number, by, by_kind, held: {by, by_kind, why, at}, merged?}
 
-export type Blocker={kind:'closed'|'draft'|'held'|'conflicts'|'checks-failing'|'checks-pending'|'changes-requested'|'review-required'|'behind-base'|'blocked-by-protection'|'mergeability-unknown'
+export type Blocker={kind:'closed'|'draft'|'held'|'conflicts'|'base-conflict'|'checks-failing'|'checks-pending'|'changes-requested'|'review-required'|'behind-base'|'blocked-by-protection'|'mergeability-unknown'
  |'verdict-changes'|'findings-unresolved'|'verdict-unclear'|'verdict-missing'|'running'|'missing-role'|'dependency'|'scope-mismatch',detail:string,tasks?:string[]};
 export type Hold={by:string,by_kind:'lead'|'operator'|'maintainer',why:string,at:number};
 // What people said on GitHub since the head (comments, reviews): no blocker by itself, but the lead reads it.
@@ -281,6 +281,8 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
   // REST's merge state, else GraphQL's; one GraphQL gave for another head says nothing of this one.
   const restState=knownState(pr.mergeable_state),graphqlState=otherHead?null:knownState(mergeStateStatus),ghState=restState??graphqlState;
   if(pr.mergeable===false||ghState==='dirty')blockers.push({kind:'conflicts',detail:ghState==='dirty'?'conflicts with its base branch: an agent must resolve them':`GitHub says ${ghState??'not mergeable'}`});
+  // GitHub sees none: what a draft has published at this head, merged by the hub into the base as it is now (publish.ts, #332).
+  else if(state==='open'&&head&&baseRef){const stuck=await need().mergeBlocker(repo,number,head,baseRef);if(stuck)blockers.push(stuck)}
   if(gate?.failing.length)blockers.push({kind:'checks-failing',detail:`${gate.required?'required ':''}checks failing: ${gate.failing.join(', ')}`});
   if(gate?.pending.length)blockers.push({kind:'checks-pending',detail:`${gate.required?'required ':''}checks pending: ${gate.pending.join(', ')}`});
   // A credit commit (draft_credit, #110) changes no file, but it is a new head: the checks that ran at the head it was

@@ -55,6 +55,21 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   answer records nothing and leaves a newer action for the same item
   unacknowledged; settling an action needs no acknowledgement. An id that is
   no lead action is still refused. See HUB.md, *Lead actions*.
+- **A release no longer swallows a draft's changelog note (#332).** When a
+  release renamed the heading a draft's note was under, or both added the same
+  section, git and the hub merged the root `CHANGELOG.md` cleanly, with the
+  note in released text or the section there twice. The hub now finds that by
+  comparing the `#` and `##` headings, and gives the draft its usual round on
+  the new base, which takes none of its writer rounds and is told to keep the
+  base's text. A heading renamed for another reason costs such a round too.
+- **What is published decides a merge (#332).** `pr_status` said a draft's
+  pull request was ready, and auto-merge merged it, while the hub knew of a
+  conflict or had a corrected revision still to publish. Now the hub merges
+  what is at the pull request's head into the base as it is then:
+  `pr_status` has a `base-conflict` blocker, and `item_merge` (with `force`
+  too) and auto-merge refuse until a revision brought up to the base is
+  published. When GitHub does not give what the check needs, nothing is
+  merged. See HUB.md, *Pull request status*.
 
 ## 1.11.26
 

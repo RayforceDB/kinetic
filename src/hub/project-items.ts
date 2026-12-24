@@ -59,7 +59,9 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
  write?:<T>(f:()=>T)=>T,push?:(notes:Noted[])=>void,
  // Reconciles an open pull request give just read with what the hub knows, and says which head the work is for
  // (github-events.ts, seen). unordered: why a result at that head cannot be cited as the pull request's.
- seen?:(repo:string,pr:Record<string,any>)=>{head:string|null,unordered?:string}}={}){
+ seen?:(repo:string,pr:Record<string,any>)=>{head:string|null,unordered?:string},
+ // Why what a draft's pull request has at head does not merge into the branch base as that is now, or null (publish.ts, #332).
+ mergeBlocker?:(repo:string,number:number,head:string,base:string)=>Promise<{kind:'base-conflict'|'mergeability-unknown',detail:string}|null>}={}){
  const now=options.now??Date.now,log=options.log??(()=>{});
  const write=options.write??(<T>(f:()=>T)=>f());
  const cache=new Map<string,{items:Item[],at:number,truncated:boolean}>();
@@ -426,7 +428,7 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
    return {repo:p.full_name,number:b.number as number,url:typeof b?.html_url==='string'?b.html_url as string:`https://github.com/${p.full_name}/issues/${b.number}`};
   },
   // Merges a pull request through the App (HUB.md, The lead). Refused, with the reason, when it is a draft,
-  // closed, conflicting, its head moved from sha, the method is not allowed, or (unless force) its checks
+  // closed, conflicting (for a draft's, by the hub's own merge too), its head moved from sha, the method is not allowed, or (unless force) its checks
   // (the base branch's required ones when GitHub says which) fail or have not finished. A branch Kinetic
   // pushed for a task (kinetic/task-N) is deleted once merged. An issue proposal of Kinetic's whose base is no longer on
   // the target branch, or cannot be proved, is refused, with force too (ancestry.ts). beforeMerge throws to refuse at the last moment:
@@ -477,6 +479,10 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
    let commits:Awaited<ReturnType<typeof allCommits>>=[],last=pr;
    if(scope?.said==='partial')try{commits=await allCommits(path=>call(inst,'GET',path),full,number,pr)}
    catch(e){throw unmerged(`whether its commits close #${scope.s.draft.number} could not be read (${String((e as Error)?.message??e).slice(0,120)}). Try again, or ${giveAgain(scope.s.draft.number)}`)}
+   // What it has at this head against the base as it is now, by the hub's own merge (#332): with force too, as any conflict. Not
+   // GitHub's word, nor what the hub recorded of a revision that is not published.
+   const stuck=head?await api.mergeBlocker(full,number,head,String(pr.base?.ref??'')):null;
+   if(stuck)throw new ItemsError(stuck.kind==='base-conflict'?'invalid':'unavailable',`${full}#${number} was not merged: ${stuck.detail}`,true);
    // Retargeted since: neither its checks nor its bases were read for the branch it would merge into (#176).
    if(proposal||o.observedBase!==undefined||scope?.said){
     const now=await pull(inst,full,number).catch(e=>{throw new ItemsError('unavailable',`${full}#${number} was not merged: could not check that its target is still ${pr.base?.ref} (${String((e as Error)?.message??e).slice(0,100)}). Try again at the same head`,true)});
@@ -608,6 +614,7 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
    const body=r?.status===200?(r.body as any):null;
    return body&&!body.errors&&body.data&&typeof body.data==='object'?body.data:null;
   },
+  mergeBlocker:async(repo:string,number:number,head:string,base:string)=>await options.mergeBlocker?.(repo,number,head,base)??null,
   gate:(repo:string,head:string,baseRef:string)=>{const p=project(repo);need();return gate(p.installation_id,p.full_name,head,baseRef)},
   invalidate:(repo:string)=>{for(const st of ['open','closed','all'] as const)cache.delete(key(repo,st))},
  };
