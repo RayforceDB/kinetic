@@ -41,8 +41,23 @@ export type Peer={
  // A board signed in with GitHub: the session its upgrade carried, used once auth gives its CSRF token.
  session?:{id:string,csrf:string,login:string,account:number},
  topics:Set<string>|null,missed:number,window:{start:number,count:number},replaced?:boolean,
+ // What it is still owed from the log, while GitHub is asked about its person (live events wait behind it); and the
+ // repositories whose lookup took longer than a feed waits, until it answers.
+ feed?:Feed,late?:Set<string>,
 };
-export type BusOptions={pingMs?:number,
+// A peer's way through the log to its head: at is the last event dealt with. Only this cursor is kept, never the events.
+// A board stays open longer than GitHub's answer about its person is good for (access.ts): at a private event that the
+// answer decides, the feed of that board alone stops, one lookup is asked for (shared with whoever else waits on it),
+// and it goes on from the cursor. Public events wait behind the private one: a client's cursor is the last event it got,
+// so one sent ahead would lose the private one for good. All its waits together take at most renewMs; after that, as after
+// a refusal or a failed lookup, private events are passed over and the public ones go on.
+type Feed={topics:Set<string>,at:number,sent:number,more:boolean,
+ repo:string,            // whose lookup it waits on
+ asked:number,           // the event it waited for last: one wait per event
+ budget:Budget|null,     // from its first wait
+ done:Promise<void>};
+type Budget={spent:boolean,over:Promise<void>,timer?:ReturnType<typeof setTimeout>};
+export type BusOptions={pingMs?:number,renewMs?:number,
  // A lead token began or stopped listening for what the hub asks it (capacity.ts).
  onLead?:(listens:boolean)=>void,
  proposals?:Proposals,projects?:ProjectSwitch,log?:(line:Record<string,unknown>)=>void,
@@ -63,7 +78,7 @@ export type BusOptions={pingMs?:number,
 type Socket=ServerWebSocket<Peer>;
 
 const rates={anonymous:120,node:6000,token:1200,person:600};
-const anonymousPerAddress=16,anonymousTotal=2000,replayLimit=10000;
+const anonymousPerAddress=16,anonymousTotal=2000,replayLimit=10000,renewWait=10_000;
 const anonymousTopics=new Set(['public','rooms','tasks','projects','roles']);
 const nodeTopics=new Set([...anonymousTopics,'nodes','self']);
 // Every issue and pull request of the projects (item.*) and what became of Kinetic's pull requests (result.*):
@@ -75,6 +90,8 @@ const allTopics=new Set([...nodeTopics,...leadTopics,'all']);
 const topicOf:Record<string,string>={task:'tasks',node:'nodes',room:'rooms',role:'roles',project:'projects',item:'items',result:'results',pr:'items',draft:'items',hub:'capacity',backlog:'capacity',rule:'rules'};
 // Roles and their prompts are not secret: their events reach every client that subscribes to roles.
 const roleEvents=new Set(['role.defined','role.removed']);
+// What a task's maintainers and contributors alone see of it, beside its room.
+const taskPrivate=new Set(['task.journal','task.checkpoint','task.instructed']);
 // Events after which an assignment may have become possible.
 const triggers=new Set(['task.opened','task.released','task.reopened','task.prioritized','task.required','task.done','task.cancelled','task.superseded','node.ready','role.defined','project.resumed']);
 
@@ -115,7 +132,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
    // A signed-in board: rooms it may read, and the journal and checkpoints of tasks it may see. Never node identities.
    if(e.type.startsWith('room.'))return rooms.canRead(person(p)!,e.subject);
    if(e.type.startsWith('item.')||e.type.startsWith('result.')||e.type.startsWith('pr.')||e.type.startsWith('hub.')||e.type.startsWith('rule.'))return !!options.access?.operator(who(p));
-   if(e.type==='task.journal'||e.type==='task.checkpoint'||e.type==='task.instructed'){const id=Number(e.subject);return Number.isSafeInteger(id)&&!!options.access?.seesTask(who(p),id)}
+   if(taskPrivate.has(e.type)){const id=Number(e.subject);return Number.isSafeInteger(id)&&!!options.access?.seesTask(who(p),id)}
    // A node's comings and goings: for the operators and the node's owner.
    if(e.type.startsWith('node.'))return !!options.access?.operator(who(p))||(p.account!=null&&views?.owner(e.subject)===p.account);
    return false;
@@ -124,6 +141,17 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   if(e.subject===p.pin)return true;
   if(e.type.startsWith('room.'))return rooms.canRead(person(p)??{kind:'anonymous'},e.subject);
   return false;
+ }
+ // The repository whose lookup decides an event this board does not see now; null when nothing GitHub may say changes that.
+ function undecided(p:Peer,e:HubEvent):string|null{
+  const access=options.access;
+  if(p.kind!=='person'||!access)return null;
+  let repo:string|null=null;
+  if(e.type.startsWith('room.')){
+   const r=rooms.room(e.subject),task=r&&(r.task??taskOf(r.name));
+   repo=r&&itemOf(r.name)?.repo||(task?access.repoOf(task):null);
+  }else if(taskPrivate.has(e.type)&&Number.isSafeInteger(Number(e.subject)))repo=access.repoOf(Number(e.subject));
+  return repo&&!p.late?.has(repo.toLowerCase())&&access.unsettled(who(p),repo)?repo:null;
  }
  // Operators, the lead and those who see a task get its events whole; everyone else without the agent's words.
  function shown(p:Peer,e:HubEvent){
@@ -144,7 +172,14 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
  store.listen(e=>{
   for(const ws of sockets){
    const p=ws.data;
-   if(p.topics&&matches(p.topics,p,e)&&visible(p,e))send(ws,notify('event',shown(p,e)));
+   if(!p.topics||p.feed||!matches(p.topics,p,e))continue;
+   if(visible(p,e)){send(ws,notify('event',shown(p,e)));continue}
+   const repo=undecided(p,e);
+   if(repo===null)continue;
+   const f=feed(p.topics,e.seq-1);
+   f.asked=e.seq;
+   // Too much to catch up with: the client reconnects with since, as one that is too slow does.
+   void renew(ws,f,repo).then(()=>{if(f.more)ws.close(1013,'slow')},err=>{if(!(err instanceof Refused))log({level:'error',bus:'event',error:String((err as Error)?.message??err).slice(0,300)})});
   }
   if(e.type==='task.released'&&e.data.reason==='cancelled'){
    const a=coord.attempt(Number(e.subject),e.data.attempt),ws=a&&nodes.get(a.node);
@@ -253,6 +288,75 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   return db.get<Row>('device_pair_keys',{public_key:device},{cols});
  }
 
+ const feed=(topics:Set<string>,at:number,budget:Budget|null=null):Feed=>({topics,at,sent:0,more:false,repo:'',asked:0,budget,done:Promise.resolve()});
+ function budget():Budget{
+  let end!:()=>void;
+  const b:Budget={spent:false,over:new Promise(r=>{end=r})};
+  b.timer=setTimeout(()=>{b.spent=true;end()},options.renewMs??renewWait);
+  b.timer.unref?.();
+  return b;
+ }
+ // Sends what the log has after the feed's cursor, up to its head or a replay's limit, or to an event that waits on
+ // GitHub's answer: the repository to ask about, else null.
+ function drain(ws:Socket,f:Feed):string|null{
+  const p=ws.data;
+  for(;;){
+   const batch=store.since(f.at,1000);
+   if(!batch.length)return null;
+   for(const e of batch){
+    if(matches(f.topics,p,e)){
+     if(visible(p,e)){send(ws,notify('event',shown(p,e)));f.sent++}
+     else if(f.asked!==e.seq){
+      const repo=undecided(p,e);
+      if(repo!==null&&!f.budget?.spent){f.asked=e.seq;return repo}
+      if(repo!==null)leave(p,repo);
+     }
+    }
+    f.at=e.seq;
+   }
+   if(f.sent>=replayLimit){f.more=true;return null}
+  }
+ }
+ // Not waited for any more: its private events are passed over until the lookup, still shared, answers.
+ function leave(p:Peer,repo:string){
+  const k=repo.toLowerCase(),late=p.late??=new Set();
+  late.add(k);
+  void options.access!.prepare(who(p),[repo]).catch(()=>{}).then(()=>late.delete(k));
+ }
+ // The feed is over. Live events follow with nothing in between: delivery is synchronous.
+ function ended(p:Peer,f:Feed){
+  clearTimeout(f.budget?.timer);
+  p.feed=undefined;
+  p.topics=f.more?null:f.topics;
+ }
+ // Waits for GitHub's answer about repo, then goes on, until the feed is over. What the peer was before a wait is
+ // checked again after it: still connected, this subscription, the session; and, event by event, what it may see.
+ function renew(ws:Socket,f:Feed,repo:string):Promise<void>{
+  const p=ws.data;
+  p.feed=f;
+  // Notices that are not in the log (presence, lead.status, room.seen) do not wait.
+  p.topics=f.topics;
+  const run=async()=>{
+   try{
+    for(let next:string|null=repo;next!==null;next=drain(ws,f)){
+     f.repo=next;
+     const b=f.budget??=budget();
+     await Promise.race([options.access!.prepare(who(p),[next]).catch(()=>{}),b.over]);
+     if(p.feed!==f||ws.readyState!==1)throw new Refused('stale','Subscribed again, or disconnected, meanwhile');
+     if(!options.sessions?.alive(p.session!.id)){f.more=true;ws.close(4001,'signed out');throw new Refused('denied','Sign in again')}
+     if(b.spent)leave(p,next);
+    }
+   }catch(e){
+    // Never on with a gap: the client reconnects with since.
+    if(!(e instanceof Refused)&&p.feed===f){f.more=true;ws.close(1013,'retry')}
+    throw e;
+   }finally{if(p.feed===f)ended(p,f)}
+  };
+  const over=run();
+  f.done=over.catch(()=>{});
+  return over;
+ }
+
  function subscribe(ws:Socket,params:unknown){
   const p=ws.data,s=check.subscribe(params);
   if(!s)throw new Refused('invalid','subscribe takes {topics, since?}');
@@ -262,22 +366,14 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   const bad=s.topics.filter(t=>!allowed.has(t));
   if(bad.length)throw new Refused('denied',`Topics not open to this client: ${bad.join(', ')}`);
   const topics=new Set(s.topics);
-  let last=s.since??store.head(),sent=0,more=false;
-  if(s.since!==undefined){
-   for(;;){
-    const batch=store.since(last,1000);
-    if(!batch.length)break;
-    for(const e of batch){
-     last=e.seq;
-     if(matches(topics,p,e)&&visible(p,e)){send(ws,notify('event',shown(p,e)));sent++}
-    }
-    if(sent>=replayLimit){more=true;break}
-   }
-  }
-  // Live events follow with nothing in between: delivery is synchronous.
-  p.topics=more?null:topics;
+  // Subscribing again while a feed waits takes over from it: what it still owed (without since), and the rest of its time.
+  const old=p.feed,f=feed(topics,s.since??old?.at??store.head(),old?.budget);
+  const result=()=>({seq:f.at,replayed:f.sent,more:f.more});
+  const repo=drain(ws,f);
+  if(repo!==null)return renew(ws,f,repo).then(result);
+  ended(p,f);
   if(p.kind==='token')presence();
-  return {seq:last,replayed:sent,more};
+  return result();
  }
 
  async function snapshot(p:Peer){
@@ -853,7 +949,11 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
    try{
     const result=call(ws,m.method,m.params);
     // The board's reads may wait on GitHub (permissions); everything else answers at once.
-    if(result instanceof Promise)result.then(v=>{if(id!==undefined&&ws.readyState===1)send(ws,reply(id,v))},failed);
+    if(result instanceof Promise){
+     const answer=(v:unknown)=>{if(id!==undefined&&ws.readyState===1)send(ws,reply(id,v))};
+     // A read that waited for the same lookup as the peer's feed may count events the feed still holds: those go first.
+     result.then(v=>p.feed&&!options.access!.unsettled(who(p),p.feed.repo)?p.feed.done.then(()=>answer(v)):answer(v),failed);
+    }
     else if(id!==undefined)send(ws,reply(id,result));
    }catch(e){failed(e)}
   },
@@ -862,6 +962,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
    queries.drop(ws);
    sockets.delete(ws);
    const p=ws.data;
+   if(p.feed)ended(p,p.feed);
    if(p.kind==='token')presence();
    if(p.kind==='node'&&!p.replaced&&nodes.get(p.pin!)===ws){nodes.delete(p.pin!);coord.lost(p.pin!)}
   },

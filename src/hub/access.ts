@@ -24,7 +24,8 @@ const loginPattern=/^[A-Za-z0-9-]{1,39}$/,repoPattern=/^[A-Za-z0-9-]{1,39}\/[A-Z
 
 export function access(db:Rdb,app:GitHubApp|null,operators:ReadonlySet<string>=new Set(),options:{now?:()=>number,log?:(line:Record<string,unknown>)=>void}={}){
  const now=options.now??Date.now,log=options.log??(()=>{});
- const cache=new Map<string,{ok:boolean,until:number}>();
+ // failed: GitHub did not answer, and had not refused the person before.
+ const cache=new Map<string,{ok:boolean,until:number,failed?:boolean}>();
  const pending=new Map<string,Promise<boolean>>();
  const key=(login:string,repo:string)=>`${login.toLowerCase()}\n${repo.toLowerCase()}`;
  const repoOf=(task:number)=>db.get<{repo:string}>('task',{id:task},{cols:['repo']})?.repo??null;
@@ -55,7 +56,7 @@ export function access(db:Rdb,app:GitHubApp|null,operators:ReadonlySet<string>=n
   if(!p){
    p=ask(login,repo).then(ok=>{cache.set(k,{ok,until:now()+(ok?positiveMs:negativeMs)});return ok},e=>{
     log({level:'warn',job:'permission',repo,error:String((e as Error)?.message??e).slice(0,200)});
-    cache.set(k,{ok:false,until:now()+errorMs});
+    cache.set(k,{ok:false,until:now()+errorMs,failed:!c||c.ok||!!c.failed});
     return false;
    }).finally(()=>pending.delete(k));
    pending.set(k,p);
@@ -66,6 +67,7 @@ export function access(db:Rdb,app:GitHubApp|null,operators:ReadonlySet<string>=n
 
  const api={
   operator,
+  repoOf,
   // Synchronous answers from what is known now; prepare() fills in what GitHub knows.
   seesTask(who:Who,task:number):boolean{
    if(operator(who))return true;
@@ -93,6 +95,14 @@ export function access(db:Rdb,app:GitHubApp|null,operators:ReadonlySet<string>=n
   maintains:(who:Who,repo:string)=>operator(who)||(who.kind==='person'&&known(who.login,repo)),
   // Whether GitHub says this person maintains repo, operator or not: who @maintainers addresses.
   isMaintainer:(who:Who,repo:string)=>who.kind==='person'&&known(who.login,repo),
+  // Whether a "no" for this person is only for want of an answer: GitHub was never asked or has yet to
+  // answer, or a grant or a failed lookup has run out. prepare() settles it, one lookup for everyone who waits on it; ask again
+  // what they may see after that. A refusal stands until a request of theirs asks anew: events ask nothing for it.
+  unsettled(who:Who,repo:string):boolean{
+   if(who.kind!=='person'||operator(who))return false;
+   const c=cache.get(key(who.login,repo));
+   return !c||(c.until<=now()&&(c.ok||!!c.failed));
+  },
   // Asks GitHub about the repositories given (or every active project) for this person.
   async prepare(who:Who,repos?:string[]){
    if(who.kind!=='person'||operator(who))return;
