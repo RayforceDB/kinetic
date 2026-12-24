@@ -5,6 +5,16 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+- **A closed issue or a hold stops a publication under way (#261).** Closing the
+  issue while its draft was being published still let the rest go out, up to the
+  pull request, and `draft_hold` did not stop a later revision's push. Now the
+  hub checks both right before each write, once its token is there: nothing more
+  is sent, no try is counted, no failure is said, and `draft_publish` or
+  `task_republish` is refused naming the hold or the closure. A release publishes
+  the revision once; a closed draft stays closed, also when the issue is
+  reopened. What GitHub had accepted, also with its answer lost, is recorded on
+  the closed draft by reading only, and the issue given again gets no second pull
+  request. See HUB.md, *The pipeline*.
 - **A newer revision no longer opens a second pull request (#264).** It did when
   the draft's first one was accepted with its answer lost, or was still in
   flight. Now the hub settles that first: the pull request it finds is recorded

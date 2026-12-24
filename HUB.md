@@ -3503,7 +3503,8 @@ off` or the hub runs with `KINETIC_HUB_AUTOPUBLISH=off`. `draft.ready` says whic
 when the hub publishes that revision. On start the hub publishes the drafts
 that became ready meanwhile.
 
-A hold also stops a first publication already under way (#199). Its retry
+A hold also stops a publication already under way: a first one (#199) and a
+later revision's push (#261, below). A first one's retry
 timer and each start write nothing while the draft is held and count no try.
 A try that is reading GitHub when the hold is placed writes nothing after the
 read: the hold is checked again right before each write (blobs, tree,
@@ -3559,6 +3560,44 @@ and a start write nothing then: they look for a pull request, and a start also
 for a commit, that an earlier try left with its answer lost, and record it. An
 explicit try that was already reading GitHub records it too. With a newer
 revision and nothing found, the older publication is skipped as `superseded`.
+
+The draft held, or closed, stops a publication under way at that same boundary
+(#261), whichever revision it is for. Closed is the draft whose issue closed, or
+whose pull request closed or merged, as the hub was told. A stop counts no try,
+records and says no failure, and keeps no `pending_sha` for a ref update that
+was not sent; `draft_publish` and `task_republish` are refused naming the hold
+or the closure. A write already sent keeps the answer it gets.
+
+- *Held*: the hold survives a start, which writes nothing, and the release
+  publishes the revision once, if it is ready and the hub publishes it by
+  itself. `pr_hold` on the pull request stops its merge only, never a push. A
+  hold released before the next write changes nothing.
+- *Closed*: for good. The issue reopened, also while a write was waiting, begins
+  a new draft. What GitHub accepted for the closed one is recorded on it, once
+  (`pull_url`, `published_rev`, `draft.published`), and it stays `closed`; the
+  hub does not close that pull request. A consolidation's closes none of those it
+  was to replace, and the lead is told which stay open (below).
+
+After a closure the hub only reads. A pull request asked for with its answer
+lost is looked for by the task's retry timer and at each start, and recorded as
+GitHub has it, also when someone closed it or pushed to it since. While GitHub
+shows none, a request without a clear answer may still open one (as below for a
+newer revision): the task's error stays and each start looks again, until the
+branch `kinetic/task-ID` is gone and GitHub has no pull request of its commit
+(`task.proposal_refused` with `settled: true`). No one is told. A later
+revision's commit is looked for at each start on the branch and at the pull
+request's head; one in neither, ten minutes or more after it was sent, never
+landed, and its `pending_sha` is cleared.
+
+The first publication of a new draft of that issue settles this first, so that
+the issue closed and reopened gets no second pull request. One found blocks the
+new draft as any other (`fixed-elsewhere`). While it is not known the new draft
+is refused for now, but not for a request that still shows none ten minutes
+after it was sent.
+
+The hub knows of a closure once GitHub told it. These do not check it, or a hold,
+again: `draft_credit`, `draft_breaking`, a correction pushed to a pull request,
+and closing what a consolidation replaces once its pull request is recorded.
 
 When the writer is cancelled, abandoned or ends without a revision, the hub
 publishes the revision it stopped, if it is still ready and the hub publishes
@@ -3654,7 +3693,8 @@ written to them:
   publication. What this hub read when it tried that one again is no
   substitute: it may have moved before;
 - all of them, when the consolidation's own pull request is closed unmerged, or
-  is not known to be at the commit Kinetic proposed.
+  is not known to be at the commit Kinetic proposed, or when its draft was closed
+  before that was recorded (#261).
 
 The consolidation is recorded all the same, so no second one opens, and the lead
 is told once which stay open and why. The hub does not close them later: close
@@ -3924,8 +3964,9 @@ pull request when the work is ready, and later only ready revisions of it.
   records `pending_sha` or touches the ref: the pull request (still open,
   not merged, still on Kinetic's branch), the branch's head (still the
   head it built on), and the draft's own pins (`pushed_sha`,
-  `pending_sha`, `published_rev` unchanged), with no writer at work on the
-  draft and no newer revision. A change in any of them is
+  `pending_sha`, `published_rev` unchanged), neither closed nor held, with no
+  writer at work on the draft and no newer revision. The draft's own part is
+  read last, once the token for the ref update is there. A change in any of them is
   refused as stale (`... while revision N was written: nothing was
   pushed`): no ref update, nothing recorded, and the commit just built is
   left unreferenced. This matters because the ref update uses
@@ -4295,7 +4336,8 @@ full try.
 **Answers lost.** A pull request opened, or a revision's commit pushed, whose
 answer never came back is recorded at the next start, with no further write:
 the pull request found on its branch, the commit found on the branch
-(`pending_sha`). This holds when the writer finished more than 24 hours ago,
+(`pending_sha`). So is one of a draft closed since, which stays closed (#261).
+This holds when the writer finished more than 24 hours ago,
 and also after a lead's retry that followed a recorded denial. The pull request
 of a first publication whose tries are used up is looked for at each start too,
 reading only, also while the draft is held or a writer is at work on it. A
