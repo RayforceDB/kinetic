@@ -779,7 +779,7 @@ for(const opened of [false,true])test(`on Rayforce dev a revision whose message 
  const fetch=(async(input:string,init:RequestInit={})=>{
   const call=`${init.method??'GET'} ${new URL(input).pathname}`,r=await gh.fetch(input,init);
   calls.push(call);
-  if(call===`GET /repos/${ray}/pulls`)return Response.json(gh.pulls.map(p=>({...p,head:{sha:gh.refs.get(`${ray} ${p.head}`)},base:{ref:p.base}})));
+  if(call===`GET /repos/${ray}/pulls`)return Response.json(gh.pulls.map(p=>({...p,user:{id:99,login:'kinetic[bot]',type:'Bot'},head:{sha:gh.refs.get(`${ray} ${p.head}`)},base:{ref:p.base}})));
   if(lose&&call===`POST /repos/${ray}/pulls`){lose=false;throw Error('connection reset')}
   return r;
  }) as typeof globalThis.fetch;

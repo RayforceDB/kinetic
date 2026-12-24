@@ -1225,17 +1225,42 @@ upgrade('a start goes on with the new draft\'s publication only once the closed 
  expect(w.gh.pulls).toHaveLength(1);
 });
 
+// Pull request 88 on the new draft's branch, as the older hub's lost request left it: a commit on the base with this tree.
+function lostPull(w:World,t:number,tree:string){
+ const at=w.gh.refs.get(`${repo} main`)!;
+ w.gh.commits.set('d'.repeat(40),{tree,parents:[at],message:'Fix #6'});
+ w.items().push({number:88,title:'Fix #6',body:'Fixes #6.',labels:[],user:bot,pr:{head:'d'.repeat(40),headRef:`kinetic/task-${t}`,base:'main',mergeableState:'clean'}});
+}
 upgrade('a start records the new draft\'s own lost pull request while the closed one\'s request is not settled',async w=>{
  await sent(w,502,{cleared:true});
  const t=await reopen(w);
  started(w,t);
- const url=`https://github.com/${repo}/pull/88`,at=w.gh.refs.get(`${repo} main`)!;
- w.gh.commits.set('d'.repeat(40),{tree:w.gh.commits.get(at)!.tree,parents:[at],message:'Fix #6'});
- w.items().push({number:88,title:'Fix #6',body:'Fixes #6.',labels:[],user:bot,pr:{head:'d'.repeat(40),headRef:`kinetic/task-${t}`,base:'main',mergeableState:'clean'}});
+ const url=`https://github.com/${repo}/pull/88`;
+ // The reviewed patch, as the closed draft's commit has it too.
+ lostPull(w,t,w.gh.commits.get(w.head()!)!.tree);
  const n=w.log.length;
  await w.restart();
  expect(w.writes(n)).toEqual([]);
  expect(w.row(t)).toMatchObject({pull_url:url,publish_error:null});
+});
+
+upgrade('a start does not take a pull request of the new draft whose commit is empty for its lost one (#272)',async w=>{
+ await sent(w,502,{cleared:true});
+ const t=await reopen(w);
+ started(w,t);
+ lostPull(w,t,w.gh.commits.get(w.gh.refs.get(`${repo} main`)!)!.tree);
+ const n=w.log.length,made=posts(w);
+ for(let i=0;i<2;i++){
+  await w.restart();
+  expect(w.row(t)).toMatchObject({pull_url:null,publish_error:expect.stringContaining('not the reviewed patch on its base')});
+  expect((await ask(w.publish())).a?.published??false).toBe(false);
+ }
+ expect(w.writes(n)).toEqual([]);
+ expect(posts(w)).toBe(made);
+ expect(w.h.db.get<Row>('draft',{state:'open'})).toMatchObject({pull_task:t,pull_url:null,published_rev:null});
+ // Nor is the closed draft's request settled by it.
+ expect(w.row().pull_url).toBeNull();
+ expect(events(w.h,'task.proposal_refused').filter(e=>e.settled)).toEqual([]);
 });
 
 for(const s of ['closes','holds'] as const)upgrade(`${stops[s]} while the new draft's publication reads what the closed one had sent: a stop, with no write and no failure`,async w=>{
