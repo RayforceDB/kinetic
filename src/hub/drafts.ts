@@ -4,6 +4,7 @@ import {createRoom,itemRoom,leadFirst,taskOf} from './rooms';
 import type {Emit,Store} from './store';
 import {isLeadKind,LEAD_WIRE} from '../shared/bus';
 import type {Access} from './access';
+import {draftEvents} from './kept-events';
 import {overlapsWith,triageOf} from './quality';
 import {describeFixing,fixingPulls,reopenWaiver,type FixingPull,type ReopenWaiver} from './fixed-elsewhere';
 import {markerOurs} from './merge3';
@@ -52,7 +53,7 @@ export const defaultRounds=3;
 export const parseCi=(v:string|null|undefined):Record<string,unknown>|null=>{try{return v?JSON.parse(v):null}catch{return null}};
 const live=oneOf(['open','assigned','waiting']);
 // Events where admits, oldest first, their data parsed.
-export const eventsOf=(db:Rdb,where:Where)=>db.find<{seq:number,type:string,subject:string,data:string}>('event',where,{order:'seq',cols:['seq','type','subject','data']})
+export const eventsOf=(db:Rdb,where:Where)=>(draftEvents(db,where)??db.find<{seq:number,type:string,subject:string,data:string}>('event',where,{order:'seq',cols:['seq','type','subject','data']}))
  .map(e=>({seq:e.seq,type:e.type,subject:e.subject,data:JSON.parse(e.data)}));
 // Message q has a reply (settle.ts). The lead's own word under a question, not given as its answer, is none: the question stays open.
 // The data's text names reply_to first (the hub writes it with JSON.stringify), then the reply's data says it exactly.
@@ -322,7 +323,18 @@ export function migrationFixes(corrections:BreakingCorrection[]):Map<string,Migr
   fixes.set(`${r.revision}:${r.index}`,{digest:r.digest,...c.text?{text:c.text}:{},...r.superseded_by?{superseded_by:r.superseded_by}:{}});
  return fixes;
 }
-export const liveDraft=(db:Rdb,repo:string,number:number)=>db.get<Draft>('draft',{repo:ci(repo),number,state:ne('closed')});
+// The drafts not closed, by their issue and by their pull request, read again only once a draft changed.
+const liveDrafts=(db:Rdb)=>db.memo('drafts.live',['draft'],()=>{
+ const issue=new Map<string,Draft>(),pull=new Map<string,Draft>();
+ for(const d of db.find<Draft>('draft',{state:ne('closed')})){
+  const k=`${d.repo.toLowerCase()}#${d.number}`,u=d.pull_url?.toLowerCase();
+  if(!issue.has(k))issue.set(k,d);
+  if(u&&!pull.has(u))pull.set(u,d);
+ }
+ return {issue,pull};
+});
+const own=(d:Draft|undefined):Draft|null=>d?{...d}:null;
+export const liveDraft=(db:Rdb,repo:string,number:number)=>own(liveDrafts(db).issue.get(`${repo.toLowerCase()}#${number}`));
 export const draftById=(db:Rdb,id:number)=>db.get<Draft>('draft',{id});
 export const latestRevision=(db:Rdb,draft:number)=>db.get<Revision>('draft_revision',{draft},{order:[['n','desc']]});
 export const revisionAt=(db:Rdb,draft:number,n:number)=>db.get<Revision>('draft_revision',{draft,n});
@@ -355,7 +367,7 @@ export function scopeAt(db:Rdb,r:Revision):Scope|undefined{
 // The writer rounds a draft used: its revisions after the first, without those that only brought it up to its base.
 export const roundsUsed=(db:Rdb,draft:number)=>db.count('draft_revision',{draft,n:gt(1),refresh:0});
 // The draft a pull request publishes (its pull_url), not closed, or null.
-export const draftOfPull=(db:Rdb,repo:string,number:number)=>db.get<Draft>('draft',{state:ne('closed'),pull_url:ci(`https://github.com/${repo}/pull/${number}`)});
+export const draftOfPull=(db:Rdb,repo:string,number:number)=>own(liveDrafts(db).pull.get(`https://github.com/${repo}/pull/${number}`.toLowerCase()));
 // A task that reviews a draft revision: it needs a node that applies the revision first (ready drafts).
 export const reviewsDraft=(t:{kind:string,draft?:number|null,draft_rev?:number|null,role:string,parent:number|null})=>
  t.kind==='issue'&&t.draft!=null&&t.draft_rev!=null&&!isWriter(t.role);

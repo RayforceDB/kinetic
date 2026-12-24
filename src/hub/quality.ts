@@ -63,7 +63,9 @@ export const triageOf=(db:Rdb,repo:string,number:number)=>db.get<{id:number,outp
 // yet (the triage plan's paths). source says where the paths come from; paths [] means none known.
 // live: a writer task is live (open, assigned or waiting) on the item now.
 export type Work={repo:string,number:number,draft:number|null,revision:number|null,writer:string|null,live:boolean,source:'revision'|'triage'|'none',paths:string[]};
-export function liveWork(db:Rdb,repo?:string|null):Work[]{
+// Asked for with each item of a project: read again only once a draft, a revision or a task changed. Never changed by who asks.
+export const liveWork=(db:Rdb,repo?:string|null):readonly Work[]=>db.memo(`work ${repo?.toLowerCase()??''}`,['draft','draft_revision','task'],()=>readWork(db,repo));
+function readWork(db:Rdb,repo?:string|null):Work[]{
  const out=new Map<string,Work>();
  const key=(r:string,n:number)=>`${r.toLowerCase()}#${n}`;
  const plan=(r:string,n:number)=>pathsSaid(triageOf(db,r,n)?.output);

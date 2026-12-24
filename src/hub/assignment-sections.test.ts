@@ -23,7 +23,7 @@ async function world(o:{criteria?:string[],issues?:number[],idle?:{delayMs:numbe
  const gh=fakeGitHub();
  gh.addRepo(9,{id:100,full_name:repo,files:{'src/a.ts':'export const a=1;\n'}});
  for(const number of o.issues??[6,7])gh.items.get(repo)!.push({number,title:`Issue ${number}`,labels:[],user});
- const start=(db?:StartedHub['db'])=>startHub({fake:gh,catalog:true,autofill:false,backlog:{refreshMs:0,minMs:0},...o.idle?{idle:o.idle}:{},...db?{db}:{}});
+ const start=(db?:StartedHub['db'])=>startHub({fake:gh,catalog:true,autofill:false,backlog:{refreshMs:0,minMs:0},...o.idle?{idle:o.idle,leadActions:{everyMs:1500}}:{},...db?{db}:{}});
  let h=await start();
  await h.hub.start();
  const lead=createToken(h.db,'morsel',Date.now(),'lead','morsel-ray'),alice=h.pairNode({login:'alice',id:7}),bob=h.pairNode({login:'bob',id:8});

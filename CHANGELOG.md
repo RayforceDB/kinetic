@@ -5,6 +5,17 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+- **The hub answers while it works out the backlog.** A pass over the backlog, which
+  `lead_actions`, `capacity`, `backlog` and auto-fill all make, asked the database
+  about each open item by itself, and each question went over the whole event log on
+  the hub's one thread: with a hundred open items everyone waited, a click under
+  *Waiting on you* too, and longer with every event the hub kept. Now what a pass
+  needs of all items is read once and kept until it changes, and of the log only the
+  events since. The hub also re-read its lead actions 1.5 seconds after every
+  event, started over whenever something happened meanwhile, and with events coming
+  steadily never finished. It now reads them again at most every 15 seconds, and
+  `lead_actions` always answers: when things change during three reads in a row the
+  third counts, and nothing begins or ends for an item that changed during it.
 - **A lost pull request found merged or closed is recorded so, for an open draft
   too (#284).** When the reply to the request that opened a draft's pull request
   was lost, and it was merged or closed before the hub found it, the hub recorded

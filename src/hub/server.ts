@@ -80,6 +80,8 @@ export type Options={
  // The lead's turn on the backlog: leadWaitMs before auto-fill takes what it left unanswered (KINETIC_HUB_LEAD_WAIT), askMs
  // between two questions, graceMs until a lead that went away counts as gone, minuteMs the unit of asking again (capacity.ts).
  idle?:{delayMs?:number,quietMs?:number,lowMs?:number,leadWaitMs?:number,askMs?:number,graceMs?:number,minuteMs?:number},
+ // How soon after a change the hub reads its lead actions again by itself, and how often at most (lead-actions.ts).
+ leadActions?:{settleMs?:number,everyMs?:number},
  // What waits on someone while agents are free, asked about (nudges.ts): tests make the times short.
  nudges?:{holdMs?:number,waitMs?:number,everyMs?:number,mergeWaitMs?:number},
  // The backlog reads a project's open items from GitHub again at most every refreshMs, and no sooner
@@ -214,7 +216,7 @@ export function createHub(options:Options){
  // A merge into the default branch that changes what an open draft changes too, told to the lead (stale-drafts.ts).
  const behind=staleDrafts(store,{app,log});
  // Unresolved lead decisions and blockers (lead-actions.ts); capacity reconciles them when the queue drains.
- const actions=leadActions(store,coord,work,log);
+ const actions=leadActions(store,coord,work,log,options.leadActions);
  const capacity=makeCapacity(store,coord,()=>release.latest(),{backlog:work,autofill:filler,lead:()=>bus.leadListens(),nudges:nudger,actions});
  const boardData=makeBoard(store,rooms,acl,{rules:pipeline,capacity});
  // Web Push: what is for a person, to their browsers, with no board open (push.ts).
