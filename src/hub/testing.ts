@@ -201,6 +201,8 @@ export function fakeGitHub(){
  const timelines=new Map<string,unknown[]>(),graphql=new Map<string,{reviewDecision?:string|null,mergeStateStatus?:string|null,headRefOid?:string}>();
  // Collaborator permissions: 'owner/repo login' (lowercase) -> admin, maintain, write, triage or read.
  const permissions=new Map<string,string>();
+ // The account id a login (lowercase) has, as the permission's user names it; none said for the others.
+ const accounts=new Map<string,number>();
  const sha1=(s:string)=>createHash('sha1').update(s).digest('hex');
  const json=(v:unknown,status=200)=>Response.json(v,{status});
  const repoOf=(name:string)=>[...installations.values()].flat().find(r=>r.full_name.toLowerCase()===name.toLowerCase());
@@ -325,7 +327,7 @@ export function fakeGitHub(){
   if((m=/^\/collaborators\/([^/]+)\/permission$/.exec(rest))){
    const role=permissions.get(`${name.toLowerCase()} ${m[1]!.toLowerCase()}`);
    if(!role)return json({message:'Not Found'},404);
-   return json({permission:role==='maintain'?'write':role==='triage'?'read':role,role_name:role,user:{login:m[1]}});
+   return json({permission:role==='maintain'?'write':role==='triage'?'read':role,role_name:role,user:{login:m[1],...accounts.has(m[1]!.toLowerCase())?{id:accounts.get(m[1]!.toLowerCase())}:{}}});
   }
   // A new issue (a finding filed): the next number past every item's.
   if(rest==='/issues'&&method==='POST'){
@@ -507,7 +509,7 @@ export function fakeGitHub(){
    html_url:`https://github.com/${repo.full_name}/pull/${i.number}`,mergeable:i.pr!.mergeable===undefined?true:i.pr!.mergeable,mergeable_state:i.pr!.mergeableState??(i.pr!.mergeable===false?'dirty':'clean'),additions:3,deletions:1,changed_files:(files.get(`${repo.full_name}#${i.number}`)??[]).length,commits:i.pr!.commits??(commits.has(i.pr!.head)?pullCommits(repo,i).length:1),
    head:{sha:i.pr!.head,ref:i.pr!.headRef??'feature',repo:{id:repo.id,full_name:repo.full_name}},base:{sha:repo.head,ref:i.pr!.base??repo.default_branch??'main',repo:{id:repo.id,full_name:repo.full_name,private:!!repo.private,default_branch:repo.default_branch??'main'}}};
  }
- return {key,fetch:fetcher,calls,limits,hold,permissions,installations,items,labels,comments,pulls,refs,blobs,trees,commits,addRepo,files,reviews,checkRuns,checkSuites,statuses,timelines,graphql,threads,jobLogs,actions,annotations,jobs,actionRuns,reruns,runReruns,
+ return {key,fetch:fetcher,calls,limits,hold,permissions,accounts,installations,items,labels,comments,pulls,refs,blobs,trees,commits,addRepo,files,reviews,checkRuns,checkSuites,statuses,timelines,graphql,threads,jobLogs,actions,annotations,jobs,actionRuns,reruns,runReruns,
   // A push to a branch: a new commit on it with these files changed (null: deleted). Returns its sha.
   push(repoName:string,branch:string,changed:Record<string,string|null>){
    const parent=refs.get(`${repoName} ${branch}`)!,base=new Map(trees.get(commits.get(parent)!.tree)!.map(e=>[e.path,e]));

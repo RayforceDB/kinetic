@@ -1761,6 +1761,35 @@ part of every handoff. Operators and the lead may create more rooms
   says is gone; nothing else is involved. Who hears what follows the unread
   rules above (`push_sub`: a person's browsers, at most 20). The home-screen
   app's icon carries the count of "Needs you".
+- **Pushes for what was the lead's first.** A question that goes to the lead
+  first is pushed when it reaches people, not when it is written: at
+  `lead_until`, a day after the lead passed it on and nobody answered, or as
+  its item reopens when it was closed at that time. One the lead passed on
+  about a hold while its item was closed is pushed as the item reopens. It
+  goes to each browser of whoever has the question on "Needs you" and has not
+  read it. The hub first asks GitHub again who maintains the project when what
+  it knows is older than five minutes; when GitHub cannot be asked, it tries
+  again each minute of the hour below. The answer counts only when it names
+  the GitHub account that subscribed. Operators are the exception: GitHub is
+  not asked about them, and they are known by the login the hub is configured
+  with, here as everywhere, not by account. Each person is told once
+  (`push_told`, kept 30 days, and longer while the question is unanswered):
+  not again after a restart or when the item closes and reopens, nor of the
+  question as the lead passed it on when they were told of the original, or
+  the other way round. One passed on more than once while its item was closed
+  is pushed as last worded. Whoever turns notifications on gets what reached
+  them within the hour below. Limits:
+  - One hour of catch-up: a question that reached people more than an hour
+    before the hub looks (an upgrade, a long downtime) is not pushed. It is on
+    "Needs you".
+  - One try: the hub records a push before it sends it, so a crash in between,
+    or a push service that fails or does not answer (logged), loses that push
+    and never repeats it.
+  - A reopening the hub never heard of (a missed webhook) pushes nothing.
+  - Everything else (a question to someone by name, a mention, an approval,
+    the lead's reply) is pushed as it is written, once, with no catch-up, and
+    by what the hub knows of the person's permission then: a maintainer whose
+    permission it has not asked about for five minutes may miss it.
 - **Decisions.** A message of kind `decision` (people and the lead; never
   delivered to agents), or a line `DECISION: ...` in the lead's message,
   records what was settled: `decision.recorded {text, by, message}`, private,

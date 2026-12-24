@@ -140,22 +140,22 @@ test('a pull request ready to merge that stands unmerged while agents are free i
 const holdMs=60_000,leadMs=10_000,B='b'.repeat(40);
 async function held(o:{number?:number,hold?:'pr_hold'|'draft_hold'}={}){
  const number=o.number??27,gh=fakeGitHub(),user={id:42,login:'maintainer'};
- let clock=Date.now(),at=1000,pushed=0;
+ let clock=Date.now(),at=1000;const pushed:string[]=[];
  gh.addRepo(9,{id:100,full_name:repo,files:{'a.ts':'a\n'}});
  const items=gh.items.get(repo)!;
  items.push({number:6,title:'Crash',labels:[],user},{number:27,title:'Parallel joins',labels:[],user,pr:{head:A,headRef:'joins',mergeableState:'clean'}},
   {number:28,title:'Parallel joins again',labels:[],user,pr:{head:B,headRef:'joins-2',mergeableState:'clean'}});
  const h=await startHub({fake:gh,prStatus:{delayMs:0},operators:['boss'],now:()=>clock,drafts:{rounds:1},idle:{delayMs:60_000,leadWaitMs:leadMs},
-  push:{fetch:(async()=>{pushed++;return new Response(null,{status:201})}) as unknown as typeof fetch,allowed:()=>true},nudges:{holdMs,everyMs:3_600_000}});
+  push:{fetch:(async(_:string,init:RequestInit)=>{pushed.push(new Headers(init.headers).get('topic')!);return new Response(null,{status:201})}) as unknown as typeof fetch,allowed:()=>true},nudges:{holdMs,everyMs:3_600_000}});
  await h.hub.start();
  const lead=createToken(h.db,'morsel',Date.now(),'lead'),listening=await h.connect(lead);
  await listening.request('subscribe',{topics:['rooms']});
  const boss=await h.board(h.signIn('boss',5));
  await boss.request('snapshot');   // the first look: everything so far is read
  const w={h,lead,boss,number,
-  // The operator's browser gets notifications from here on; pushed: how many it got.
+  // The operator's browser gets notifications from here on; pushed: the questions it was told of.
   subscribe:()=>boss.request('push.subscribe',{endpoint:'https://push.test/boss',keys:{p256dh:createECDH('prime256v1').generateKeys().toString('base64url'),auth:randomBytes(16).toString('base64url')}}),
-  pushed:()=>pushed,
+  pushed:()=>pushed.map(t=>Number(/^need-(\d+)$/.exec(t)?.[1])),
   pass:(ms:number)=>{clock+=ms;h.hub.nudges.holds()},
   hold:(n=number,tool:string=o.hold??'pr_hold')=>h.tool(lead,tool,{repo,number:n,why:'Waiting for the benchmark.'}),
   // GitHub closes or reopens an item and says so.
@@ -296,7 +296,7 @@ test('a hold question the lead passed on to a person leaves their list and unrea
  }finally{await w.h.stop()}
 });
 
-test('a hold question the lead passes on once the pull request is closed notifies nobody and is on nobody\'s list (#273)',async()=>{
+test('a hold question the lead passes on once the pull request is closed notifies nobody and is on nobody\'s list; reopened, it notifies once, as one passed on then does (#273, #278)',async()=>{
  const w=await held();
  try{
   await w.hold();
@@ -305,12 +305,14 @@ test('a hold question the lead passes on once the pull request is closed notifie
   await w.subscribe();
   await w.say('closed');
   const first=await passOn();
-  expect(w.pushed()).toBe(0);
   expect(await w.people()).toEqual(nobody);
+  expect(w.pushed()).toEqual([]);
   await w.say('reopened');
   expect(await w.people()).toEqual({needs:[first],unread:1});
-  await passOn();
-  expect(w.pushed()).toBe(1);
+  expect(w.pushed()).toEqual([first]);
+  const second=await passOn();
+  expect(second).not.toBe(first);
+  expect(w.pushed()).toEqual([first,second]);
  }finally{await w.h.stop()}
 });
 
