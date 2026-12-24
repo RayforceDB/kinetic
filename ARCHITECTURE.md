@@ -142,7 +142,7 @@ exist. Nothing polls.
 | method | params | meaning |
 | --- | --- | --- |
 | `subscribe` | `{topics:['public'\|'tasks'\|'nodes'\|...], since?}` | Stream `event` notifications, starting after `since`. A topic is an event family (`tasks`, `rooms`, `roles`, `projects`, `nodes`); `items` and `results` (the `item.*` and `result.*` events) `capacity` (`hub.*`) and `rules` (`rule.*`) are for tokens and operators signed in on the board only. |
-| `snapshot` | `{}` | Stats, open tasks and roles, for a first render; `board` adds what the board shows, filtered for the caller. |
+| `snapshot` | `{}` | Stats, open tasks and roles, for a first render; `board` adds what the board shows, filtered for the caller. `seq` is the moment all of it was read: `subscribe {since: seq}` goes on from there with nothing missed or counted twice. For a person the hub first asks GitHub what they may see, for at most 2.5 s; when the answer comes later, private rooms are left out, and what was said in them up to `seq` is not replayed: `rooms.list` and `needs.list` have it. |
 | `task.get` | `{task}` | One task as the caller may see it. |
 | `room.read` | `{room, since?, last?}` | A room's messages. |
 | `messages.by` | `{login, limit?}` | A person's recent messages, in rooms the caller may read. |

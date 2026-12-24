@@ -372,9 +372,13 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
    const mentions=(Array.isArray(d.mentions)?d.mentions:[]).map((x:unknown)=>String(x).toLowerCase());
    return [me,a.operators,a.maintainers].filter(Boolean).some(x=>mentions.includes(x))?'you':null;
   },
-  // The board's first paint, after which events keep it current.
-  async snapshot(who:Who){
+  /** Asks GitHub what a person may see, before their snapshot: at most 2.5 s, after which it leaves out what is not known. */
+  async prepare(who:Who){
    if(who.kind==='person')await Promise.race([access.prepare(who),new Promise(r=>setTimeout(r,2500))]);
+  },
+  // The board's first paint, after which events keep it current. Never async: it must be as old as the seq it is sent with
+  // (bus-server.ts, snapshot).
+  snapshot(who:Who){
    const day=dayStart();
    // paused: an operator turned the project off (HUB.md, Projects on and off).
    const projects=activeProjects().map(p=>({repo:p.full_name,paused:p.paused===1}));
