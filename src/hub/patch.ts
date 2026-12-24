@@ -13,6 +13,8 @@ import {inflateSync} from 'node:zlib';
 // otherwise content is the text itself.
 export type FileChange={path:string,from:string|null,mode:string|null,content:string|null,encoding?:'base64'};
 export class PatchError extends Error{}
+// A file that was read and is not UTF-8: no text to patch or to merge. bytes: what it is.
+export class NotText extends PatchError{constructor(path:string,readonly bytes:Buffer){super(`${path} is not text`)}}
 // Bounds on binary literals: each new file, and all of a patch's together (decoded bytes).
 export const maxBinaryBytes=1024*1024,maxBinaryTotal=4*1024*1024;
 

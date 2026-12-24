@@ -11,7 +11,7 @@ import type {PrStatusApi} from './prs';
 import {isPaused} from './registry';
 import {createRoom,itemRoom} from './rooms';
 import {isWriter,type RuleItem,type Rules} from './rules';
-import type {Conflict,Merged} from './merge3';
+import {changelog,type Conflict,type Merged} from './merge3';
 import {settingsOf} from './settings';
 import type {Emit,Store} from './store';
 import {ci,ne,notNull,type Rdb} from './rdb';
@@ -76,6 +76,7 @@ export function willAutopublish(db:Rdb,repo:string,s:{ready:boolean,state?:strin
 // What a round that brings a draft up to its base is told: where it starts, and each place both sides changed.
 export function refreshText(revision:number,base:string,m:{base_sha:string,conflicts:Conflict[]},more:boolean){
  const what:Record<Conflict['what'],string>={content:'both changed the same lines: marked in the file',
+  sections:`the draft's lines, marked in the file, would land under another heading than the draft put them under, or both added the same section`,
   'deleted-in-base':`${base} no longer has it: the draft's version is in your checkout; move its change to where the code went, or delete it`,
   'changed-in-base':`the draft deletes it and ${base} changed it since: it is there as ${base} has it; delete it if that is still right`,
   'not-text':`it is not text to merge (a binary file or a link): it is there as ${base} has it; redo the draft's change to it if it is still needed`,
@@ -85,6 +86,10 @@ export function refreshText(revision:number,base:string,m:{base_sha:string,confl
   `The draft conflicted with ${base}. Your checkout is ${base} at ${m.base_sha} with draft revision ${revision} already merged into it: do not merge or rebase anything yourself.`+
   (at.length?` Resolve these, keeping what ${base} changed and what the draft changes:`:' It merged without a conflict here, though GitHub reported one: check that the result holds.'),
   ...at,...m.conflicts.length>50?[`- and ${m.conflicts.length-50} more: look for the markers`]:[],
+  // Taking out the markers alone would leave the draft's lines in text the base has released since (#332).
+  ...m.conflicts.some(c=>c.path===changelog&&(c.what==='content'||c.what==='sections'))?['',`In ${changelog}, keep ${base}'s text as it is at ${m.base_sha}, byte for byte: every section, heading and line of it. `+
+   `Put only the draft's own lines back, under the heading the draft had them under; where ${base} has renamed that heading or no longer has it, add the heading again where new entries go, above the section it became. `+
+   `Drop the draft's edits to lines that are in another section of ${base} now. Then \`git diff ${m.base_sha} -- ${changelog}\` shows the draft's own lines added, and nothing else.`]:[],
   ...at.length?['',`Conflicts are marked \`<<<<<<< ${oursLabel(revision)}\`, \`=======\`, \`>>>>>>> ${base}\`; leave no marker behind.`]:[],
   '',`Then run the tests.${more?'':' Change nothing else: this round only brings the draft up to the current base.'}`].join('\n');
 }
@@ -549,7 +554,10 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
    const d=draftOfPull(db,data.repo,data.number);
    const has=(v:unknown,kind:string)=>Array.isArray(v)&&v.some(b=>b===kind||b?.kind===kind),head=typeof data.head==='string'?data.head:null;
    // Added, or still there at a new head: what was said of the head before was not about this one.
-   if(d&&(has(data.added,'conflicts')||has(data.blockers,'conflicts')&&data.was&&data.was.head!==head))void serial(`draft:${d.id}`,()=>pullConflict(d.id,head));
+   const told=(kind:string)=>has(data.added,kind)||has(data.blockers,kind)&&data.was&&data.was.head!==head;
+   // The hub's own word (base-conflict) is of the revision the pull request has: the draft's latest is merged to see.
+   if(d&&told('base-conflict'))void serial(`draft:${d.id}`,()=>checkBase(d.id));
+   if(d&&told('conflicts'))void serial(`draft:${d.id}`,()=>pullConflict(d.id,head));
    if(data.ready_to_merge===true&&data.kinetic===true)void serial(`merge:${k(data.repo,data.number)}`,()=>automerge(data.repo,data.number));
   }
   else if(e.type==='draft.published'||e.type==='draft.credited'||e.type==='draft.breaking'){

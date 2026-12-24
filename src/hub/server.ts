@@ -205,7 +205,8 @@ export function createHub(options:Options){
   ...app?{pullText:(repo:string,number:number)=>items.scopeRead.pull(repo,number).then(pr=>({...liveText(pr),state:String(pr.state)}))}:{}});
  const release=makeReleases({current:options.releases?.current??pkg.version,url:options.releases?(options.releases.url??GITHUB_LATEST):null,
   fetch:options.releases?.fetch,refreshMs:options.releases?.refreshMs,settleMs:options.releases?.settleMs,now,log,onChange:latest=>bus.announce(latest)});
- const items=projectItems(options.db,app,{now,log,coord,write:f=>store.write(()=>f()),push:rooms.push,seen:(repo,pr)=>github.seen(repo,pr)});
+ const items=projectItems(options.db,app,{now,log,coord,write:f=>store.write(()=>f()),push:rooms.push,seen:(repo,pr)=>github.seen(repo,pr),
+  mergeBlocker:(repo,number,head,base)=>publish.mergeBlocker(repo,number,head,base)});
  const prs=prStatus(store,coord,app?items:null,pipeline,{delayMs:options.prStatus?.delayMs,recheckMs:options.prStatus?.recheckMs,later:options.prStatus?.later,log});
  // The real backlog (backlog.ts): what free agents could take, read from the hub, the projects' cached item
  // lists and, for Kinetic's own pull requests, pr_status.

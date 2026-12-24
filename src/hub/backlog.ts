@@ -4,7 +4,7 @@ import {takes,type Coordinator} from './coordinator';
 import {plannedSteps} from './plans';
 import {graph,itemRef,planRef} from './graph';
 import {defaultRole} from './github-events';
-import {defaultRounds,draftOfPull,latestRevision,liveDraft,parseCi,roundsUsed,type Draft,type Drafts} from './drafts';
+import {defaultRounds,draftOfPull,eventsOf,latestRevision,liveDraft,parseCi,roundsUsed,type Draft,type Drafts} from './drafts';
 import {keptEvents} from './kept-events';
 import type {Item,ProjectItems} from './project-items';
 import type {PrStatus,PrStatusApi} from './prs';
@@ -351,7 +351,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   // Ready to merge is a person's or the lead's call (or auto-merge's), unless nothing of Kinetic's ever read it.
   if(s.ready_to_merge&&(!legacy||read))return null;
   const b=(k:string)=>s.blockers.find(x=>x.kind===k);
-  const conflict=b('conflicts');
+  const conflict=b('conflicts')??b('base-conflict');
   if(conflict)return {step:'round',from:'conflict',detail:conflict.detail};
   const checks=b('checks-failing');
   if(checks)return {step:'round',from:'checks',detail:checks.detail};
@@ -454,6 +454,13 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
     if(step.from==='checks')return [acc(ci?.state==='failing'?'lead-decides':'waits',ci?.state==='failing'
      ?`#${pull}: a checks round already ran for ${sha12(ci.head)} and its checks still fail: the lead decides`
      :`#${pull}: ${shortWhy(step.detail)}; a checks round follows once its pipeline reports them`,pull,s)];
+    // The conflict is of what is published: a newer revision, approved and not found in conflict itself, waits for its
+    // publication, not for one more round (#332).
+    if(step.from==='conflict'&&last.n!==d.published_rev&&(await o.drafts?.status(repo,i.number))?.ready
+     &&!eventsOf(db,{type:'draft.conflict',subject:`${d.repo}#${d.number}`}).some(e=>e.data?.draft===d.id&&e.data.revision===last.n))
+     return [s.head.sha===d.pushed_sha?acc('ready-to-publish',`#${pull} conflicts with its base, and its draft's revision ${last.n}, approved, is not published there yet: auto-publish or the lead publishes it`,pull)
+      // Kinetic publishes nothing over a commit someone else wrote (publish.ts, publishDraft).
+      :acc('lead-decides',`#${pull} conflicts with its base, and its draft's revision ${last.n}, approved, is not published over ${sha12(s.head.sha)}, which someone else pushed: the lead decides: the conflict corrected on the branch by hand, or the branch moved back to ${sha12(d.pushed_sha??'')}`,pull,s)];
     const w=db.find<{id:number,role:string}>('task',{draft:d.id,draft_rev:last.n,parent:null},{order:'id',cols:['id','role']}).find(t=>isWriter(t.role));
     if(w)return [acc('lead-decides',`a writer, ${w.role} (task ${w.id}), went from revision ${last.n} and #${pull} still: ${shortWhy(step.detail)}`,pull,s)];
     if(!hasRole('fix',repo))return [acc('no-role',`#${pull} wants a round (${step.from}), and the project has no fix role`,pull)];
@@ -674,9 +681,9 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
    // A chain whose bottom, the link into the project's branch, conflicts with it or fails its checks: the tip is
    // ready against the link below it, the inner links wait for the tip, so nobody would take that up by itself.
    const bottom=chain.length?ours.get(chain.at(-1)!)?.s:undefined;
-   const stuck=bottom?.blockers.find(x=>x.kind==='conflicts'||x.kind==='checks-failing');
+   const stuck=bottom?.blockers.find(x=>x.kind==='conflicts'||x.kind==='base-conflict'||x.kind==='checks-failing');
    if(!step&&bottom&&stuck){
-    put(acc('lead-decides',`it tops a chain of Kinetic's pull requests stacked on #${bottom.number}, which ${stuck.kind==='conflicts'?`conflicts with ${bottom.base.ref}`:'fails its checks'}: the lead decides: a round on #${bottom.number} (item_give fix on it), or the chain folded into one pull request`));
+    put(acc('lead-decides',`it tops a chain of Kinetic's pull requests stacked on #${bottom.number}, which ${stuck.kind==='checks-failing'?'fails its checks':`conflicts with ${bottom.base.ref}`}: the lead decides: a round on #${bottom.number} (item_give fix on it), or the chain folded into one pull request`));
     continue;
    }
    if(!step){const w=waiting(s);put(acc(w.reason,w.detail));continue}

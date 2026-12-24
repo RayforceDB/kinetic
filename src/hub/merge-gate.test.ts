@@ -159,7 +159,7 @@ test('a draft review at the revision published as the head asks for changes: it 
   expect(kinds(s)).toEqual(['verdict-changes']);
   expect(s.blockers[0].tasks).toEqual([String(review)]);
   // Someone pushed on top: the revision is no longer the head, and its findings stand.
-  gh.items.get(repo)!.find(i=>i.number===pull.number)!.pr!.head=B;
+  gh.items.get(repo)!.find(i=>i.number===pull.number)!.pr!.head=gh.push(repo,pull.head,{'README.md':'# Theirs\n'});
   s=await h.hub.prs.get(repo,pull.number,true);
   expect(kinds(s)).toEqual(['findings-unresolved']);
   expect(s.blockers[0].detail).toContain(`review (task ${review}, at draft revision 1)`);

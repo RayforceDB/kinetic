@@ -6,7 +6,7 @@ import {LEAD_WIRE} from '../shared/bus';
 import {createHash} from 'node:crypto';
 import {answerWhy,GitHubError,isTransient,isUnanswered,messageOf,type GitHubApp} from './github-app';
 import {clip,HeldRefused,Refused,type Coordinator,type Task} from './coordinator';
-import {applyPatch,blobId,parsePatch,patchContained,PatchError} from './patch';
+import {applyPatch,blobId,NotText,parsePatch,patchContained,PatchError} from './patch';
 import {omittedText,withoutGitlinks} from '../shared/omitted';
 import {closingDirective,closingRef,references,scopeKey,scopeStored,scopeOf,scopeWritten,type Scope} from './scope';
 import {closeResults,describeFixing,fixingPulls,listFixing,mergeResults,mergeTold,pullOf,reopenWaiver} from './fixed-elsewhere';
@@ -16,7 +16,7 @@ import {isWriter} from './rules';
 import {isPaused} from './registry';
 import type {Emit,Store} from './store';
 import {baseAbout,baseRefusal,breakingCorrections,deniedAbout,deniedAt,deniedNotice,deniedPrefix,forbiddenAbout,forbiddenNotice,maxTries,rejectedPrefix,retriedPrefix,stuckAbout,stuckNotice,taskFailure,tellOnce as tellLead,leftOpenAbout,leftOpenNotice,mergedBesideAbout,mergedBesideNotice,severalAbout,severalNotice,unreadAbout,unreadNotice,unlookedAbout,unlookedNotice,unsettledAbout,unsettledNotice,unsettledClosedAbout,unsettledClosedNotice,tellSpent,usedUp,type Failure,refusedPublication,consolidationOf,covers,migrationFixes,coverageFormat,creditedFor,creditSourcesOf,draftById,eventsOf,latestRevision,liveDraft,oursLabel,pinned,revisionAt,sourceList,overtaken,outputOf,scopeAt,unsafeFix,writersOn,type Consolidation,type CreditSources,type Draft,type Drafts,type DraftStatus,type Revision} from './drafts';
-import {mergePatch,type Merged} from './merge3';
+import {changelog,changelogWrong,mergePatch,type Merged} from './merge3';
 import {Ancestry,draftBases,onTarget,parentIs,startsOn,type Get} from './ancestry';
 
 // Publishing a finished task, as soon as task.done is in the log. An issue's
@@ -308,8 +308,9 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    if(!b){b=(async()=>{
     const blob=record((await call(inst,'GET',`/repos/${repo}/git/blobs/${e.sha}`,undefined,[200,201],bigBytes)).body);
     if(typeof blob?.content!=='string')throw Error('Invalid blob response');
-    try{return new TextDecoder('utf-8',{fatal:true}).decode(Buffer.from(blob.content,blob.encoding==='base64'?'base64':'utf8'))}
-    catch{throw new PatchError(`${path} is not text`)}
+    const bytes=Buffer.from(blob.content,blob.encoding==='base64'?'base64':'utf8');
+    try{return new TextDecoder('utf-8',{fatal:true}).decode(bytes)}
+    catch{throw new NotText(path,bytes)}
    })();blobs.set(e.sha,b)}
    return {content:await b,mode:e.mode};
   },{changed});
@@ -3019,6 +3020,56 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   }catch(e){log({level:'warn',job:'publish',draft:d.id,refreshed:String((e as Error)?.message??e).slice(0,200)});return null}
  }
 
+ // Whether a draft's pull request would merge into its base branch as that is now, by the hub's own merge (#332): what blocks it,
+ // or null. GitHub's word is of lines alone, and draft.conflict of the draft's latest revision, which may not be published. This
+ // is of what is published, at head: the revision Kinetic wrote there, whole; at a head someone else wrote (or of a revision whose
+ // patch is not kept any more), the root changelog, which is what GitHub's own merge gets wrong. Not a draft's: null, nothing read.
+ // What was found holds for a head and a base commit, so it is worked out once for both: asked again, only the base is read.
+ const merges=new Map<string,Promise<string[]>>();
+ async function mergeBlocker(repo:string,number:number,head:string,target:string):Promise<{kind:'base-conflict'|'mergeability-unknown',detail:string}|null>{
+  const d=db.get<Draft>('draft',{pull_url:ci(`https://github.com/${repo}/pull/${number}`)});
+  if(!d)return null;
+  const unknown=(why:string)=>({kind:'mergeability-unknown' as const,detail:`the hub could not check that what is published at ${head.slice(0,12)} merges into ${target}: ${why}. Ask again in a moment`});
+  const inst=app?installation(d.repo):null;
+  if(inst===null)return unknown('the project is not registered');
+  try{
+   const tip=async()=>{
+    const sha=record(record((await call(inst,'GET',`/repos/${d.repo}/git/ref/heads/${target}`)).body)?.object)?.sha;
+    if(typeof sha!=='string'||!/^[0-9a-f]{40}$/.test(sha))throw Error(`GitHub did not say where ${target} is`);
+    return sha;
+   };
+   const n=head===d.pushed_sha?d.published_rev:head===d.pending_sha?d.pending_rev:null;
+   // Once more when the base moved while it was read, never on and on.
+   for(let sha=await tip(),again=false;;again=true){
+    const key=`${d.id} ${n} ${head} ${target} ${sha}`;
+    let found=merges.get(key);
+    const fresh=!found;
+    if(!found){
+     merges.set(key,found=published(d,inst,head,n,target,sha));
+     found.catch(()=>{if(merges.get(key)===found)merges.delete(key)});
+     if(merges.size>500)merges.delete(merges.keys().next().value!);
+    }
+    const paths=await found,now=fresh?await tip():sha;
+    if(now===sha)return paths.length?{kind:'base-conflict',detail:`${n===null?'what is':`draft revision ${n},`} published at ${head.slice(0,12)} does not merge into ${target} at ${sha.slice(0,12)} by the hub's own merge, whatever GitHub says: `+
+     `${paths.slice(0,10).join(', ')}${paths.length>10?` and ${paths.length-10} more`:''}. `+
+     // Kinetic publishes no revision over a commit it did not write (publishDraft).
+     (n===null&&d.pushed_sha?`Kinetic did not write that commit and publishes no revision over it: correct ${changelog} on the branch by hand, or move the branch back to ${d.pushed_sha.slice(0,12)}`:'It goes once a revision brought up to that base is published')}:null;
+    if(again)return unknown(`${target} moved while it was read`);
+    sha=now;
+   }
+  }catch(e){return unknown(String((e as Error)?.message??e).slice(0,200))}
+ }
+ // The files of what is published at head that do not merge into the commit sha of target. n: the revision Kinetic wrote there.
+ async function published(d:Draft,inst:number,head:string,n:number|null,target:string,sha:string):Promise<string[]>{
+  const read=reader(inst,d.repo),at=async(c:string)=>read((await commitAt(inst,d.repo,c)).tree);
+  const rev=n??d.published_rev,r=rev===null?null:revisionAt(db,d.id,rev),kept=r&&r.patch.trim()&&r.base_ref&&/^[0-9a-f]{40}$/.test(r.base_ref)?{patch:r.patch,base:r.base_ref}:null;
+  if(n!==null&&kept)return kept.base===sha?[]:(await mergePatch(kept.patch,await at(kept.base),await at(sha),{ours:oursLabel(n),theirs:target})).conflicts.map(c=>c.path);
+  // The commit of the base branch it has: the second page leaves the list of files out (ancestry.ts).
+  const merged=record(record((await call(inst,'GET',`/repos/${d.repo}/compare/${sha}...${head}?per_page=1&page=2`)).body)?.merge_base_commit)?.sha;
+  if(typeof merged!=='string')throw Error(`GitHub did not say what ${head.slice(0,12)} and ${target} have in common`);
+  return await changelogWrong({head:await at(head),merged:await at(merged),next:await at(sha),...kept?{patch:kept.patch,base:await at(kept.base)}:{}})?[changelog]:[];
+ }
+
  const publish=(id:number,mode:Mode='auto',force=false,o:{start?:boolean,look?:boolean}={})=>{
   const r=running.get(id);
   // A previous attempt can still be waiting on GitHub when the new result arrives.
@@ -3057,7 +3108,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   if(at)void released(at.repo,at.number).catch(x=>log({level:'error',job:'publish',released:String((x as Error)?.message??x).slice(0,300)}));
  });
  const api={
-  publish,publishDraft,recover,regranted,creditDraft,breakingDraft,migrationView,previewRetire,retireLines,successorPreview,acknowledgeSuccessor,recordCreditSources,markConsolidation,refreshed,
+  publish,publishDraft,recover,regranted,creditDraft,breakingDraft,migrationView,previewRetire,retireLines,successorPreview,acknowledgeSuccessor,recordCreditSources,markConsolidation,refreshed,mergeBlocker,
   // drafts.ts (a waived draft's status): the timeline's fixing pull requests, or why they cannot be read.
   async timelineFixes(repo:string,number:number,own:number[]){
    if(!app)throw Error('This hub does not act as a GitHub App');

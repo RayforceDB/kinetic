@@ -2,8 +2,9 @@ import {test,expect} from 'bun:test';
 import {mkdtempSync,rmSync,writeFileSync,readFileSync,existsSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {diffLines,filePatch,merge3,mergePatch} from './merge3';
-import {PatchError} from './patch';
+import {changelogWrong,diffLines,filePatch,merge3,mergePatch} from './merge3';
+import {applyPatch,PatchError} from './patch';
+import {before,released} from './fixtures/changelog';
 
 // The hub's three-way merge against git's own, on random texts: the same answer to "does it conflict", the
 // same text where it does not, and patches git applies.
@@ -111,4 +112,149 @@ test('what is no text on the base, a link both changed, a rename whose target is
  // A bare CR before what looks like a file's header does not split the patch.
  const cr=filePatch('c',f('1\n'),f('x\rdiff --git y\n'));
  expect((await mergePatch(cr+edit,at({c:f('1\n'),'a.c':f('1\n')}),at({c:f('1\n'),'a.c':f('1\n')}),labels)).patch).toBe(cr+edit);
+});
+
+// ---- The root changelog's sections (#332) ----
+
+const note='- **A new note (#9).** Its text.\n';
+const file=(content:string)=>({content,mode:'100644'});
+const changed=(path:string,base:string,ours:string,theirs:string)=>mergePatch(filePatch(path,file(base),file(ours)),reader({[path]:base}),reader({[path]:theirs}),labels);
+const swap=(text:string,from:string,to:string)=>{expect(text.split(from)).toHaveLength(2);return text.replace(from,()=>to)};
+// The text after the merge's patch, markers and all.
+const after=async(patch:string,path:string,theirs:string)=>patch?(await applyPatch(patch,reader({[path]:theirs})))[0]!.content!:theirs;
+const block=(ours:string,theirs='')=>`<<<<<<< draft revision 2\n${ours}=======\n${theirs}>>>>>>> dev\n`;
+
+// The release only renames the heading: the draft's note under it, or as a fresh Unreleased section above the release it renamed too.
+const small='# Changelog\n\nWhat changed.\n\n## Unreleased\n\n- One.\n- Two.\n\n## 1.0\n\n- Old.\n';
+const cut=swap(small,'## Unreleased','## 1.1');
+for(const [name,base,theirs] of [['small',small,cut],['this project\'s',before,swap(before,'\n## Unreleased\n','\n## 1.11.26\n')]] as const)test(`a release that only renames the heading, ${name} changelog: a conflict in both layouts, where line by line it merges silently`,async()=>{
+ const heading=theirs===cut?'## 1.1':'## 1.11.26',next=theirs===cut?'\n## 1.0\n':'\n## 1.11.25\n';
+ const under=swap(base,next,note+next),fresh=swap(theirs,`${heading}\n`,`## Unreleased\n\n${note}\n${heading}\n`);
+ for(const ours of [under,fresh]){
+  expect(merge3(base,ours,theirs,labels).conflicts).toBe(0);
+  const m=await changed('CHANGELOG.md',base,ours,theirs);
+  expect(m.conflicts).toEqual([{path:'CHANGELOG.md',what:'sections'}]);
+  // Marked where the draft's lines are, and theirs otherwise to the byte.
+  const text=await after(m.patch,'CHANGELOG.md',theirs);
+  expect(text).toContain('<<<<<<< draft revision 2\n');expect(text).toContain(note);
+  expect(text.replace(/<<<<<<< draft revision 2\n[^]*?=======\n([^]*?)>>>>>>> dev\n/g,'$1')).toBe(theirs);
+ }
+ expect(await after((await changed('CHANGELOG.md',base,under,theirs)).patch,'CHANGELOG.md',theirs)).toBe(swap(theirs,next,block(note)+next));
+ // Silently: the note in the release, or the release there twice and no Unreleased.
+ expect(merge3(base,fresh,theirs,labels).text.split(`\n${heading}\n`)).toHaveLength(3);
+ expect(merge3(base,fresh,theirs,labels).text).not.toContain('\n## Unreleased\n');
+ // On the new base: the draft's own section above the release, and nothing left to find.
+ expect((await changed('CHANGELOG.md',theirs,fresh,theirs.replace('- Old','- Older'))).conflicts).toEqual([]);
+});
+
+test('this project\'s changelog across release 1.11.26 (a4322b7 to d520455): a note anywhere under Unreleased, or a fresh Unreleased, is a conflict',async()=>{
+ const l=before.split(/(?<=\n)/),from=l.indexOf('## Unreleased\n'),to=l.indexOf('## 1.11.25\n');
+ let silent=0,places=0;
+ for(let k=from+2;k<to;k++)if(l[k]!.startsWith('- ')||k===to-1){
+  const ours=[...l.slice(0,k),note,...l.slice(k)].join('');
+  places++;
+  if(!merge3(before,ours,released,labels).conflicts)silent++;
+  const m=await changed('CHANGELOG.md',before,ours,released);
+  expect(m.conflicts).toEqual([{path:'CHANGELOG.md',what:expect.stringMatching(/^(content|sections)$/)}]);
+  expect(m.patch).toContain('+<<<<<<< draft revision 2\n');
+ }
+ expect(places).toBeGreaterThan(15);expect(silent).toBeGreaterThan(10);
+ // The other layout: the released text with a fresh section on top, written on the old base.
+ expect((await changed('CHANGELOG.md',before,swap(released,'\n## 1.11.26\n',`\n## Unreleased\n\n${note}\n## 1.11.26\n`),released)).conflicts).toHaveLength(1);
+});
+
+test('the changelog\'s headings are only compared: no version, no Unreleased, `#` or `##`',async()=>{
+ for(const [was,now] of [['## Coming up','## The spring edition'],['# Next','# Aurora'],['  ## Next ##','## Aurora']] as const){
+  const base=`${was}\n\n- One.\n- Two.\n\n${was.trim().split(' ')[0]} Before\n\n- Old.\n`,ours=swap(base,'- Two.\n',`- Two.\n${note}`),theirs=swap(base,was,now);
+  expect(merge3(base,ours,theirs,labels).conflicts).toBe(0);
+  expect((await changed('CHANGELOG.md',base,ours,theirs)).conflicts).toEqual([{path:'CHANGELOG.md',what:'sections'}]);
+ }
+ // The `#` above a `##` that stays.
+ const base='# Next\n\n## Fixed\n\n- One.\n- Two.\n\n# Before\n\n## Fixed\n\n- Old.\n';
+ expect((await changed('CHANGELOG.md',base,swap(base,'- Two.\n',`- Two.\n${note}`),swap(base,'# Next','# Aurora'))).conflicts).toHaveLength(1);
+ // An edit of a line that is released now, and one taken out of it.
+ expect((await changed('CHANGELOG.md',small,swap(small,'- Two.','- Two, better.'),cut)).conflicts).toHaveLength(1);
+ expect((await changed('CHANGELOG.md',small,swap(small,'- Two.\n',''),cut)).conflicts).toHaveLength(1);
+});
+
+test('a section both sides newly add is a conflict, at other places and with the same text too; one under another `#` is not the same',async()=>{
+ const base='# Log\n\n## B\n\n- b\n- bb\n\n## A\n\n- a\n',ours=swap(base,'\n## B\n','\n## New\n\n- ours\n\n## B\n'),theirs=base+'\n## New\n\n- theirs\n';
+ expect(merge3(base,ours,theirs,labels).conflicts).toBe(0);
+ expect((await changed('CHANGELOG.md',base,ours,theirs)).conflicts).toEqual([{path:'CHANGELOG.md',what:'sections'}]);
+ // Both released it under the same name, and the draft says more.
+ const both=swap(small,'## Unreleased','## 1.1');
+ const m=await changed('CHANGELOG.md',small,swap(both,'- Two.\n',`- Two.\n${note}`),both);
+ expect(m.conflicts).toHaveLength(1);
+ expect(await after(m.patch,'CHANGELOG.md',both)).toBe(swap(both,'## 1.1\n',block('## 1.1\n','## 1.1\n')).replace('- Two.\n',`- Two.\n${note}`));
+ // The very same change is no conflict: nothing of the draft's is left to place.
+ expect(await changed('CHANGELOG.md',small,both,both)).toEqual({patch:'',conflicts:[]});
+ const tops='# Two\n\n- b\n- bb\n\n# One\n\n- a\n';
+ expect((await changed('CHANGELOG.md',tops,swap(tops,'- b\n','- b\n\n## Fixed\n\n- x\n\n'),tops+'\n## Fixed\n\n- y\n')).conflicts).toEqual([]);
+});
+
+test('what stays a clean merge: one side only, the same heading, ### headings, headings in fenced examples, any other file',async()=>{
+ const under=swap(small,'- Two.\n',`- Two.\n${note}`),clean=async(base:string,ours:string,theirs:string,path='CHANGELOG.md')=>{
+  const m=await changed(path,base,ours,theirs);
+  expect(m.conflicts).toEqual([]);
+  expect(await after(m.patch,path,theirs)).toBe(merge3(base,ours,theirs,labels).text);
+ };
+ // Only the draft changed it, or only the base did (the draft changes another file).
+ await clean(small,under,small);
+ const other=filePatch('a.c',file('1\n'),file('2\n'));
+ expect(await mergePatch(other,reader({'a.c':'1\n','CHANGELOG.md':small}),reader({'a.c':'1\n','CHANGELOG.md':cut}),labels)).toEqual({patch:other,conflicts:[]});
+ // Two notes at different places under one heading, and a release cut elsewhere in the file.
+ await clean(small,under,swap(small,'- One.\n','- Zero.\n- One.\n'));
+ await clean(small,swap(small,'- Old.\n','- Old.\n- Forgotten.\n'),cut);
+ // A section only one side adds, the other's note beside it.
+ await clean(small,swap(small,'\n## 1.0\n',`\n## Security\n\n${note}\n## 1.0\n`),swap(small,'- One.\n','- Zero.\n- One.\n'));
+ // Subheadings are part of their section.
+ const sub='# Log\n\n## Next\n\n### Fixed\n\n- One.\n- Two.\n\n## 1.0\n\n- Old.\n';
+ await clean(sub,swap(sub,'- Two.\n',`- Two.\n${note}`),swap(sub,'### Fixed','### Repaired'));
+ // A heading shown in an example, in either kind of fence, one of them inside a longer one and one inside a list.
+ for(const [open,close] of [['```md','```'],['~~~','~~~'],['````\n```','```\n````'],['  ```','  ```']] as const){
+  const pad=open.startsWith(' ')?'  ':'',shown=`# Log\n\n## Next\n\n- One, as in\n${open}\n${pad}## Unreleased\n${close}\n- Two.\n\n## 1.0\n\n- Old.\n`;
+  await clean(shown,swap(shown,'- Two.\n',`- Two.\n${note}`),swap(shown,'## Unreleased','## 1.1'));
+  // Both show the same new heading in an example of their own.
+  await clean(shown,swap(shown,'- Two.\n',`- Two.\n${open}\n${pad}## 9\n${close}\n`),shown+`\n${open}\n${pad}## 9\n${close}\n`);
+ }
+ // A fence that is closed: headings after it count again.
+ const closed='# Log\n\n```\n## 9\n```\n\n## Next\n\n- One.\n- Two.\n';
+ expect((await changed('CHANGELOG.md',closed,closed+note,swap(closed,'## Next','## 1.1'))).conflicts).toHaveLength(1);
+ // Another file, whatever its name, is merged by lines alone.
+ for(const path of ['docs/CHANGELOG.md','packages/a/CHANGELOG.md','NEWS.md','README.md','changelog.md'])await clean(small,under,cut,path);
+});
+
+test('a fence opened on a list line is one: headings in it are none, and those after it count, however it ends',async()=>{
+ const base=(fence:string)=>`# Log\n\n${fence}\n\n## Next\n\n- One.\n- Two.\n\n## 1.0\n\n- Old.\n`;
+ for(const fence of [
+  '- ```md\n  ## Example\n  ```','1. ```sh\n   ls\n   ```','10. ~~~\n    ## Example\n    ~~~','  * ```\n    x\n      ```','- 1) ````md\n     ```\n     ## Example\n     ````','-\t```\n\tx\n\t```',
+  // Closed at the margin, or by the end of its list item.
+  '- ```md\n  ## Example\n```','- ```md\n  ## Example\n\n- Next item.','- ```md\n  ## Example\n\nText.',
+ ]){
+  const text=base(fence);
+  // A release after it is seen, and a note under a heading that stays is clean.
+  expect((await changed('CHANGELOG.md',text,swap(text,'- Two.\n',`- Two.\n${note}`),swap(text,'## Next','## 1.1'))).conflicts).toEqual([{path:'CHANGELOG.md',what:'sections'}]);
+  expect((await changed('CHANGELOG.md',text,swap(text,'- Two.\n',`- Two.\n${note}`),text+'- Older.\n')).conflicts).toEqual([]);
+  // One in the draft's own section: an example is no section, and the release above it is seen past it.
+  const shown=`# Log\n\n## Next\n\n- One.\n\n${fence}\n\n- Two.\n\n## 1.0\n\n- Old.\n`,ours=swap(shown,'- Two.\n',`- Two.\n${note}`);
+  expect((await changed('CHANGELOG.md',shown,ours,swap(shown,'## Next','## 1.1'))).conflicts).toHaveLength(1);
+  if(fence.includes('## Example'))expect((await changed('CHANGELOG.md',shown,ours,swap(shown,'## Example','## Other'))).conflicts).toEqual([]);
+ }
+ // Not a fence: inline code on a list line.
+ const inline=base('- ```a``` and more');
+ expect((await changed('CHANGELOG.md',inline,swap(inline,'- Two.\n',`- Two.\n${note}`),swap(inline,'## Next','## 1.1'))).conflicts).toHaveLength(1);
+});
+
+test('the changelog at a head merged with its base by GitHub: wrong while it is just that merge, a person\'s once changed',async()=>{
+ const at=(s:string)=>reader({'CHANGELOG.md':s}),under=swap(small,'- Two.\n',`- Two.\n${note}`),patch=filePatch('CHANGELOG.md',file(small),file(under));
+ const silent=merge3(small,under,cut,labels).text,right=swap(cut,'## 1.1\n',`## Unreleased\n\n${note}\n## 1.1\n`);
+ const wrong=(head:string,merged:string,next:string,p=patch)=>changelogWrong({head:at(head),merged:at(merged),next:at(next),patch:p,base:at(small)});
+ // Not merged with the release yet; merged silently; put right by hand; the draft never touched the changelog.
+ expect(await wrong(under,small,cut)).toBe(true);
+ expect(await wrong(silent,cut,cut)).toBe(true);
+ expect(await wrong(right,cut,cut)).toBe(false);
+ expect(await wrong(cut,cut,cut,filePatch('a.c',file('1\n'),file('2\n')))).toBe(false);
+ expect(await wrong(under,small,small)).toBe(false);
+ // No changelog there.
+ expect(await changelogWrong({head:reader({}),merged:reader({}),next:reader({}),patch,base:at(small)})).toBe(false);
 });

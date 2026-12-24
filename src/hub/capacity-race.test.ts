@@ -511,7 +511,7 @@ async function shipped(){
  return {...w,number,pr,hook,reason};
 }
 test('an issue whose draft\'s pull request is ready to merge: not asked about when that is held or pushed to while the backlog is read, and asked about once when not',async()=>{
- const {h,token,check,during,pass,number,pr,hook}=await shipped();
+ const {gh,h,token,check,during,pass,number,pr,hook}=await shipped();
  try{
   await during(()=>h.tool(token,'pr_hold',{repo,number,why:'After the release.'}));
   expect(nudged(h)).toEqual([]);
@@ -520,7 +520,7 @@ test('an issue whose draft\'s pull request is ready to merge: not asked about wh
   await h.tool(token,'pr_release',{repo,number,why:'Released.'});
   await check();
   pass(wait+1000);
-  await during(()=>{pr.head='c'.repeat(40);return hook('synchronize')});
+  await during(()=>{pr.head=gh.push(repo,pr.headRef,{'OTHER.md':'more\n'});return hook('synchronize')});
   expect(nudged(h)).toEqual([]);
   await during(()=>{});await check();
   expect(nudged(h)).toEqual([5]);
