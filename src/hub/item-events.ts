@@ -74,6 +74,13 @@ export function currentPull(db:Rdb,repo:string,pr:Record<string,any>,opened=fals
   head:{...pr.head,sha:row.head??pr.head?.sha},base};
 }
 
+// Whether the hub knows an item is closed, by its row. Not known: no row, or a pull request a later comment showed
+// open (meta_state), whose reopening the hub may have missed.
+export const knownClosed=(db:Rdb,repo:string,number:number)=>{
+ const row=db.get<{state:string,meta_state:string|null}>('item',{repo:ci(repo),number},{cols:['state','meta_state']});
+ return row?.state==='closed'&&(row.meta_state===null||row.meta_state==='closed');
+};
+
 export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line:Record<string,unknown>)=>void=()=>{}){
  const {db}=store;
  type Row={pr_observation:string|null,repo:string,number:number,kind:'pr'|'issue',title:string,author:string|null,labels:string,state:string,merged:number,draft:number,url:string,head:string|null,head_at:number|null,meta_at:number|null,meta_state:string|null,checks:string|null};

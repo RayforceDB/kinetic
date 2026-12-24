@@ -3040,6 +3040,14 @@ on people's "Needs you" only once the lead leaves it:
   project, or the lead for a lead's hold, answers release; kept, it is asked
   about again a day after the answer. A question about a hold holds back no
   work on its item (`about: hold`).
+  While the hub knows the issue or pull request closed, the hold is not
+  asked about, and a question still unanswered (also one the lead passed on)
+  is on nobody's "Needs you" and in no unread count. The hold itself stays,
+  and nothing is answered or released: once the item is reopened the same
+  question is listed again, or, with none unanswered, the hold is asked about
+  on the next check if a day has passed since it, or since it was last kept.
+  An item the hub has not seen, or a pull request a later comment showed open
+  after its closing, does not count as closed.
 - **A pull request ready to merge that stands unmerged** (backlog
   `ready-to-merge`: its checks pass, its reviews approve it, nothing holds
   it) for three hours while agents are free: the lead merges it or says what
