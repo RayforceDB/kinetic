@@ -670,6 +670,52 @@ for(const from of ['a request this hub recorded','its branch, seen once','the co
  expect(w.gh.refs.has(`${repo} ${w.branch}`)).toBe(false);
 });
 
+// Someone puts the branch back while this hub looks: GitHub may accept the first request again.
+for(const recorded of [false,true])for(const during of ['list','commit'] as const)for(const by of ['draft_publish','a start'] as const)
+upgrade(`${recorded?'recorded by this hub':'an older hub\'s'}, not answered, its commit known and its branch gone, but back during the look of ${by} at the ${during}: nothing is settled, also after a restart, and one accepted then is adopted`,async w=>{
+ await sent(w,'unanswered',{recorded});
+ await w.restart();
+ await reopen(w);
+ const head=w.head()!,at=`${repo} ${w.branch}`,of=`GET /repos/${repo}/commits/${head}/pulls`,n=w.log.length;
+ for(let i=0;i<2;i++){
+  w.gh.refs.delete(at);
+  const q=w.pause(during==='list'?list:of),p=by==='a start'?w.restart():blocked(w,'which it may still open');
+  expect(await q.there).toBe(during==='list'?list:of);
+  w.gh.refs.set(at,head);q.go();
+  await p;
+  expect(events(w.h,'task.proposal_refused')).toEqual([]);
+  await w.restart();
+  await blocked(w,'which it may still open');
+  expect(w.writes(n)).toEqual([]);
+ }
+ await w.accept();
+ await adopted(w,n);
+});
+
+upgrade('its commit known, its branch gone, but read again after the look at the commit it answered 502, then is back: refused; gone for good, settled, and the new draft is published once',async w=>{
+ await sent(w,'unanswered',{recorded:true});
+ await w.restart();
+ await reopen(w);
+ const head=w.head()!,at=`${repo} ${w.branch}`,of=`GET /repos/${repo}/commits/${head}/pulls`;
+ w.gh.refs.delete(at);
+ for(const again of ['502','back']){
+  const q=w.pause(of),p=blocked(w,again==='502'?'GitHub response 502':'which it may still open');
+  await q.there;
+  if(again==='502')w.answers.set(ref(w),502);else w.gh.refs.set(at,head);
+  q.go();
+  await p;
+  expect(events(w.h,'task.proposal_refused')).toEqual([]);
+ }
+ w.gh.refs.delete(at);
+ const n=w.log.length;
+ expect(await w.publish()).toMatchObject({published:true,revision:1});
+ expect(w.log.slice(n).filter(c=>c===ref(w)||c===list||c===of).slice(0,4)).toEqual([ref(w),list,of,ref(w)]);
+ expect(events(w.h,'task.proposal_refused')).toEqual([expect.objectContaining({settled:true})]);
+ await w.restart();
+ expect(w.gh.pulls).toHaveLength(1);
+ expect(posts(w)).toBe(2);
+});
+
 // The branch gone before this hub ever saw it: no record tells the commit.
 async function unknown(w:World,cleared=true){
  await sent(w,502,{cleared});
@@ -729,6 +775,20 @@ upgrade('its commit not known, ten minutes on, the branch back after the empty l
  const n=w.log.length;
  expect(await w.publish()).toMatchObject({published:true});
  expect(w.log.slice(n)).toContain(`GET /repos/${repo}/commits/${head}/pulls`);
+});
+
+upgrade('its commit not known, as the first look at its branch was answered 502, and the branch there ten minutes on: refused, and one accepted later is adopted',async w=>{
+ await sent(w,'unanswered',{cleared:true});
+ const n=w.log.length;
+ w.answers.set(ref(w),502);
+ await w.restart();
+ expect(events(w.h,'task.proposal_sent')).toEqual([]);
+ await reopen(w);
+ w.pass(ten+1000);
+ await blocked(w,'a person settles it');
+ expect(events(w.h,'task.proposal_sent')).toEqual([expect.objectContaining({sha:w.head(),found:true})]);
+ await w.accept();
+ await adopted(w,n);
 });
 
 for(const how of ['answered 502','garbled'] as const)upgrade(`its commit not known, the first list ${how}, the branch deleted then: the commit seen on it is checked, with no ten minutes' fallback`,async w=>{
@@ -885,6 +945,24 @@ upgrade('its branch gone, a pull request a person put the line on, and the branc
  expect(w.gh.pulls).toHaveLength(1);
 });
 
+upgrade('its branch gone, its patch compacted since, and the branch back after the read for the scope of a pull request a person put the line on: refused',async w=>{
+ await sent(w,'unanswered');
+ await w.restart();
+ await reopen(w);
+ w.h.db.update('draft_revision',{task:w.task},{patch:'',compacted:1});
+ w.h.db.update('task',{id:w.task},{patch:'',compacted:1});
+ const head=w.head()!;
+ byHand(w,'closed').body=marker(w.task);
+ w.gh.refs.delete(`${repo} ${w.branch}`);
+ let q=w.pause(ref(w));
+ const p=blocked(w,'which it may still open');
+ // The first look, the one for the scope, and the last.
+ for(let i=0;i<2;i++){await q.there;const next=w.pause(ref(w));q.go();q=next}
+ await q.there;w.gh.refs.set(`${repo} ${w.branch}`,head);q.go();
+ await p;
+ expect(w.row().pull_url).toBeNull();
+});
+
 upgrade('its branch gone, two pull requests that have the line: refused when people opened both; else the App\'s is recorded, and the new draft opens its own',async w=>{
  await sent(w,'lost',{cleared:true});
  const own=w.items().find(i=>i.pr)!;
@@ -898,6 +976,43 @@ upgrade('its branch gone, two pull requests that have the line: refused when peo
  expect(await w.publish()).toMatchObject({published:true,revision:1});
  expect(w.row().pull_url).toBe(w.gh.pulls[0]!.html_url);
  expect(w.gh.pulls).toHaveLength(2);
+});
+
+// The operator's way (a person's with the line) is for when the App opened none: its own, the line edited out, says what became of
+// the request.
+for(const state of ['merged','closed'] as const)upgrade(`its branch gone, the App's own pull request ${state} without the line, beside a person's closed one with it: refused naming the App's, also after a restart; the line back on it, it is recorded`,async w=>{
+ await sent(w,'lost',{cleared:true});
+ const own=w.items().find(i=>i.pr)!,url=w.gh.pulls[0]!.html_url,body=own.body!,copy=byHand(w,'closed');
+ copy.body=marker(w.task);
+ Object.assign(own,{state:'closed',body:'Edited.',pr:{...own.pr!,merged:state==='merged'}});
+ w.gh.refs.delete(`${repo} ${w.branch}`);
+ const n=w.log.length;
+ await w.restart();
+ await reopen(w);
+ for(let i=0;i<2;i++){
+  await blocked(w,`Kinetic's App (kinetic[bot]) opened ${url} without the line`);
+  // Nor while GitHub does not say who the App is.
+  w.answers.set('GET /app',502);
+  await blocked(w,'GitHub response 502 for /app');
+  w.pass(ten+1000);
+  await w.restart();
+ }
+ // A second person's with the line changes nothing.
+ const second={...copy,number:78};
+ w.items().push(second);
+ await blocked(w,`Kinetic's App (kinetic[bot]) opened ${url} without the line`);
+ expect(w.row().pull_url).toBeNull();
+ expect(w.draft()).toMatchObject({state:'closed',pull_url:null});
+ expect(events(w.h,'draft.published')).toEqual([]);
+ expect(w.told()).toHaveLength(1);
+ expect(w.told()[0].text).toContain(`opened ${url} without the line`);
+ expect(w.writes(n)).toEqual([]);
+ // Its line is back: it goes before those of people that have it too.
+ own.body=body;
+ if(state==='merged')await blocked(w,`${url} (merged, scope fix) already fixes ${repo}#6`);
+ else expect(await w.publish()).toMatchObject({published:true,revision:1});
+ expect(w.row().pull_url).toBe(url);
+ expect(posts(w)).toBe(state==='merged'?1:2);
 });
 
 // HUB.md, Left to a person: the line goes on one that is not merged.

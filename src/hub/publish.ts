@@ -504,18 +504,21 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  // line of its own (not named in a sentence or quoted), also when it is alone: one someone opened by hand says nothing of what the
  // hub asked for, which GitHub may still accept. Anyone can write that line, and one opened by hand has the same head: this hub's
  // App must have opened it too. gone: the branch was gone before the list, so none can open any more; the one that has the line is
- // then taken whoever opened it, on an operator's word (HUB.md, Left to a person).
+ // then taken whoever opened it, on an operator's word (HUB.md, Left to a person), but not beside one of this App's that lost the
+ // line: that one says what became of the request.
  async function sentPull(t:Task,inst:number,gone:boolean){
   const branch=branchName(t.id),line=marker(t.id);
   const {body}=await call(inst,'GET',`/repos/${t.repo}/pulls?head=${t.repo.split('/')[0]!}:${branch}&state=all&per_page=100`);
   if(!Array.isArray(body)||body.length>=100||body.some(p=>typeof p?.html_url!=='string'||p.head?.ref!==branch))throw Error(`Invalid list of the pull requests of ${branch}`);
   if(!body.length)return null;
   const said=body.filter(p=>String(p.body??'').split(/\r?\n/).includes(line));
-  if(gone&&said.length===1)return said[0] as Record<string,any>;
-  const login=said.length?await appLogin():'',own=said.filter(p=>p.user?.type==='Bot'&&p.user.login===login);
+  if(gone&&said.length===1&&body.length===1)return said[0] as Record<string,any>;
+  const login=said.length?await appLogin():'',apps=body.filter(p=>p.user?.type==='Bot'&&p.user.login===login),own=apps.filter(p=>said.includes(p));
   if(own.length===1)return own[0] as Record<string,any>;
+  if(gone&&said.length===1&&!apps.length)return said[0] as Record<string,any>;
   const one=body.length===1,which=`GitHub has ${one?'a pull request':`${body.length} pull requests`} of ${branch} (${body.map(p=>p.html_url).join(', ')})`;
   throw new PatchError(!said.length?`${which}${one?' without':', none of them with'} the line \`${line}\` that says which is Kinetic's`
+   :!own.length&&apps.length?`${which}: Kinetic's App (${login}) opened ${apps.map(p=>p.html_url).join(', ')} without the line \`${line}\` it had, and only what others opened has it (${said.map(p=>p.html_url).join(', ')}): which answers the hub's request is not known until the App's has it again`
    :`${which}${one?' with':`, ${said.length} of them with`} the line \`${line}\`, but ${own.length?`${own.length} of these were opened by Kinetic's App (${login}): which answers the hub's request is not known`
     :`${one?'it was not':'none of these was'} opened by Kinetic's App (${login}): anyone can write that line, so what became of the hub's request is not known`}`);
  }
@@ -2017,9 +2020,10 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  }
  // What the first publication t of draft d, closed since, had sent (#261), reading GitHub only: its pull request, if there is one,
  // is recorded on the draft, which stays closed, whatever became of it since. Nothing is published from it any more, so it need
- // not be as it was proposed. Returns once it is recorded, or none can come; throws while that is not known. An older hub's request
- // whose commit no record and no branch tells cannot be ruled out: long after (settleMs from this hub's start), with its branch gone
- // before and after an empty list, a new draft may go on. That proves no refusal, so nothing is recorded: the next look is afresh (#268).
+ // not be as it was proposed. Returns once it is recorded, or none can come; throws while that is not known. What is taken because
+ // the branch is gone holds only if it is still gone after all else was read. An older hub's request whose commit no record and no
+ // branch tells cannot be ruled out: long after (settleMs from this hub's start), with its branch gone before and after an empty
+ // list, a new draft may go on. That proves no refusal, so nothing is recorded: the next look is afresh (#268).
  async function receipt(d:Draft,t:Proposal):Promise<void>{
   const open=unanswered(d,t),inst=app?installation(t.repo):null;
   if(!open)return;
@@ -2027,20 +2031,20 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   const due=store.now()>=open.until,ref=await branchRef(t,inst);
   // A list that settles nothing still leaves the commit known: the branch may be gone by the next look.
   const found=await sentPull(t,inst,ref.status===404).catch(e=>{sawBranch(t,open,ref);throw e});
-  const unknown=!found&&!open.heads.length&&due;
-  // What is taken because the branch is gone holds only if it is still gone after the list.
-  if(ref.status===404&&(found||unknown)){
+  // Its patch compacted since (retention.ts), the scope it was proposed with is the one the pull request says.
+  const scope=found&&await foundScope(t.made||t.patch.trim()?t:{...t,lost:'compacted'},inst,found);
+  const unknown=!found&&ref.status===404&&!open.heads.length&&due;
+  if(!found&&!unknown)await ruledOut(t,open,ref,inst);
+  if(ref.status===404){
    const again=await branchRef(t,inst);
    if(again.status!==404)await ruledOut(t,open,again,inst);
-   if(unknown)return;
   }
-  if(!found){
-   await ruledOut(t,open,ref,inst);
+  if(unknown)return;
+  if(!found||!scope){
    store.write(emit=>emit('task.proposal_refused',String(t.id),{attempt:t.attempts,settled:true},false));
    return;
   }
-  // Its patch compacted since (retention.ts), the scope it was proposed with is the one the pull request says.
-  const scope=await foundScope(t.made||t.patch.trim()?t:{...t,lost:'compacted'},inst,found),head=sha40(record(found.head)?.sha),state=stateOf(found);
+  const head=sha40(record(found.head)?.sha),state=stateOf(found);
   if(coord.task(t.id)?.pull_url)return;
   // The commit Kinetic proposed, not what someone pushed on it since.
   const sha=head&&open.heads.includes(head)?head:open.heads.at(-1)??head;

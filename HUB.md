@@ -3604,12 +3604,18 @@ last: what became of a newer revision says nothing of what an older one sent.
   also when GitHub lists no other. The text in a sentence or a quote does not
   count, nor does the line on one that a person or another App opened: anyone can
   write it, and the commit is the same, so it does not say what became of the
-  hub's request. Once the branch is gone, exactly one that has the line is taken,
-  whoever opened it (*Left to a person*, below). With none, with more than one, or
-  while GitHub does not say who the App is, the new draft stays refused.
+  hub's request. When several have the line, the App's goes first, whether or not
+  the branch is there: it is taken when exactly one of them is the App's. Once the
+  branch is gone, one that a person or another App opened is taken too (*Left to a
+  person*, below), but only when no other has the line and the App has none in the
+  list. One the App opened that lost its line refuses that: the refusal names it.
+  In every other case, or while GitHub does not say who the App is, the new draft
+  stays refused. Only a lone pull request with the line, its branch gone, is taken
+  without asking who the App is.
 - *None, and none can come*: no request was sent, GitHub refused each (a 4xx, as
   below), or the branch is gone and GitHub has no pull request of it nor of its
-  commit. The new draft goes on at once.
+  commit. The new draft goes on at once. A commit not known is another case, with
+  a wait of ten minutes (*Upgrading*, below).
 - *Not known*: the new draft is refused for now, with nothing written, however
   long ago the request was sent and whatever restarted since. An empty list is no
   answer while the branch is there, nor is a lookup that failed or that GitHub
@@ -3621,6 +3627,15 @@ last: what became of a newer revision says nothing of what an older one sent.
 This is checked when `draft_publish` (or the hub) starts, and again by any try,
 a start's too, right before the first write of a new draft's publication. The hub
 never deletes, moves or recreates a closed draft's branch.
+
+What is taken because the branch is gone needs it gone twice: before the list of
+its pull requests and after everything else was read, the pull requests of its
+commit too. A branch that is back by then, or a second read that fails, settles
+nothing. What the hub cannot see is a branch put back after that last read, or
+put back and deleted again between the two. After `settled: true` it does not look
+at that request again, so GitHub could still accept it from a branch put back
+later, beside the new draft's pull request: do not put `kinetic/task-ID` back once
+the new draft waits for it to be gone, nor afterwards.
 
 The hub knows of a closure once GitHub told it. These do not check it, or a hold,
 again: `draft_credit`, `draft_breaking`, a correction pushed to a pull request,
@@ -3785,9 +3800,11 @@ older hub took its error off after the closure. Only there, and only when no
 record and no branch tells the commit, a new draft goes on without knowing it:
 ten minutes or more after this hub's start, when the branch is absent, the whole
 list of its pull requests, in any state, is empty, and the branch is still
-absent when read again. This lets the work go on; it does not prove that GitHub
-refused the old request. So nothing is recorded, and the next publication or
-start looks again.
+absent when read again. The ten minutes begin again with each start of the hub.
+This lets the work go on; it does not prove that GitHub refused the old request.
+So nothing is recorded, and the next publication or start looks again. With the
+commit known there is no such wait, and no such way out: GitHub has to answer for
+the commit.
 
 An open draft whose newer revision an older hub made its publishing task already
 is not looked at for what the earlier revision sent. If that was accepted with
@@ -3842,8 +3859,10 @@ reviewed credits: put that pull request's branch back, then `draft_publish`.
   opened and that has `<!-- kinetic:task:ID -->` as a line of its own in its
   description. GitHub shows who opened each.
   - *The App opened one*: it had the line then. Put it back there if someone edited
-    it out, then `draft_publish`. If the App opened more than one, leave the line
-    only on the one of the closed draft's request.
+    it out, then `draft_publish`, also when the branch is gone. The line on another
+    does not stand in for it: the hub refuses that and names the App's. With the
+    line back, the App's is taken, whoever else's has it. If the App opened more
+    than one, leave the line only on the one of the closed draft's request.
   - *The App opened none*: its request may still open one, and nothing on the others
     says otherwise. Do not add the line to one while the branch is there: the hub
     does not take it. Do steps 2 and 3 first, and look again for one the App opened.
