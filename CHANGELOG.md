@@ -5,6 +5,26 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+- **No second pull request for an open draft an older hub had moved on (#272).**
+  Up to 1.11.25, and in the first builds after it, a newer revision took over a
+  draft while an earlier one's request, accepted with its answer lost, was still
+  open: the draft then got a second pull request, from `draft_publish`,
+  `task_republish`, a start or the hub's own publication. Now the hub settles
+  what every revision of the draft had sent before it records or writes anything,
+  one publication of a draft at a time. The one pull request it finds is recorded
+  at its own revision and the latest revision goes on it. While any attempt is not
+  known nothing is written, also when another attempt's pull request is found;
+  that one is kept as evidence (`draft.pull_seen`). Two pull requests of two
+  revisions are both named to the lead, once, and neither is taken nor closed.
+  A pull request is taken only when Kinetic's App opened it, into the target
+  branch, and, like a leftover branch, only at the commit the hub recorded or,
+  from an older hub, with exactly the reviewed patch on its base, file modes too.
+  Someone else's, or a head someone replaced, is refused and left alone, and
+  closes nothing. When GitHub cannot be read for ten minutes the lead is told,
+  once. An empty list no longer lets the same revision open another when the hub or
+  GitHub knows of an earlier one, such as one merged since. After an upgrade this can hold back a draft until a person
+  settles an old request; no time that passes does. Closing and reopening the
+  issue is not a safe way around it. See HUB.md, *Left to a person*.
 - **A closed issue or a hold stops a publication under way (#261).** Closing the
   issue while its draft was being published still let the rest go out, up to the
   pull request, and `draft_hold` did not stop a later revision's push. Now the

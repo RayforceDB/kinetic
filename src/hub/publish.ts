@@ -14,7 +14,7 @@ import {linkedIssues} from './prs';
 import {isWriter} from './rules';
 import {isPaused} from './registry';
 import type {Store} from './store';
-import {baseAbout,baseRefusal,breakingCorrections,deniedAbout,deniedAt,deniedNotice,deniedPrefix,forbiddenAbout,forbiddenNotice,maxTries,rejectedPrefix,retriedPrefix,stuckAbout,stuckNotice,taskFailure,tellOnce as tellLead,leftOpenAbout,leftOpenNotice,unlookedAbout,unlookedNotice,unsettledAbout,unsettledNotice,unsettledClosedAbout,unsettledClosedNotice,tellSpent,usedUp,type Failure,refusedPublication,consolidationOf,covers,migrationFixes,coverageFormat,creditedFor,creditSourcesOf,draftById,eventsOf,latestRevision,liveDraft,oursLabel,pinned,revisionAt,sourceList,overtaken,outputOf,scopeAt,writersOn,type Consolidation,type CreditSources,type Draft,type Drafts,type Revision} from './drafts';
+import {baseAbout,baseRefusal,breakingCorrections,deniedAbout,deniedAt,deniedNotice,deniedPrefix,forbiddenAbout,forbiddenNotice,maxTries,rejectedPrefix,retriedPrefix,stuckAbout,stuckNotice,taskFailure,tellOnce as tellLead,leftOpenAbout,leftOpenNotice,severalAbout,severalNotice,unreadAbout,unreadNotice,unlookedAbout,unlookedNotice,unsettledAbout,unsettledNotice,unsettledClosedAbout,unsettledClosedNotice,tellSpent,usedUp,type Failure,refusedPublication,consolidationOf,covers,migrationFixes,coverageFormat,creditedFor,creditSourcesOf,draftById,eventsOf,latestRevision,liveDraft,oursLabel,pinned,revisionAt,sourceList,overtaken,outputOf,scopeAt,writersOn,type Consolidation,type CreditSources,type Draft,type Drafts,type Revision} from './drafts';
 import {mergePatch,type Merged} from './merge3';
 import {Ancestry,draftBases,onTarget,parentIs,startsOn,type Get} from './ancestry';
 
@@ -60,6 +60,9 @@ export type SkipReason='prior-correction'|'stale'|'superseded'|'item-closed'|'fi
 export class Skipped extends Error{constructor(readonly reason:SkipReason,detail:string,readonly whole=false){super(detail)}}
 // A pull request only looked for (leftBehind) is not there: nothing was written.
 class Unwritten extends Error{}
+// Of a branch of Kinetic's, GitHub has only pull requests that people opened (numbers), none with Kinetic's line, each closed unmerged:
+// none is what the hub asked for, and they do not say what became of that (#272).
+class Others extends PatchError{constructor(readonly numbers:number[],text:string){super(text)}}
 // None is there, but GitHub gave no clear answer to a request to open it (none, or a 5xx), so it may still open (#264):
 // no newer revision opens another. until: when the hub looks once more by itself, and tells the lead if that is still so
 // (settleMs; late). head: the commit it is of; gone: why its branch being gone does not settle it.
@@ -112,6 +115,8 @@ const remark='Mark it again (draft_consolidate) and have the draft reviewed agai
 // mark cannot change: the way on is a new revision, which a new mark and a new review then cover.
 const anew=(task:number)=>`The first publication in progress (task ${task}) keeps the sources it started with, so the mark cannot change and it is not tried again: `+
  'give a fix round for a new revision (item_give fix or draft_round), then mark that one again (draft_consolidate) and have it reviewed';
+// How many pages of an issue's timeline, of 100 events, are read for a pull request (notAsked): a longer one is not known.
+const timelinePages=30;
 // A co-author trailer as trailer() writes it: the login, and the account in GitHub's noreply address.
 const coAuthor=/^Co-authored-by:\s*([A-Za-z0-9-]{1,39})\s*<(\d{1,15})\+([A-Za-z0-9-]{1,39})@users\.noreply\.github\.com>\s*$/i;
 // GitHub lists at most this many commits of a pull request (GET /pulls/N/commits).
@@ -272,7 +277,25 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    }
    return null;
   };
-  return (root:string)=>async(path:string)=>{
+  // The paths where tree b is not as tree a, each with the file b has there (null: none), or null once one is not in within: the
+  // rest is not read then. A directory that is the same in both is not read either.
+  async function changed(a:string,b:string,within:{has(path:string):boolean}){
+   const out=new Map<string,{sha:string,mode:string}|null>(),todo:[string|null,string|null,string][]=[[a,b,'']];
+   for(let next=todo.pop();next;next=todo.pop()){
+    const [x,y,at]=next,was=x===null?null:await dir(x),now=y===null?null:await dir(y);
+    for(const name of new Set([...was?.keys()??[],...now?.keys()??[]])){
+     const p=was?.get(name),q=now?.get(name);
+     if(p&&q&&p.sha===q.sha&&p.mode===q.mode)continue;
+     const under=[p,q].map(e=>e?.type==='tree'?e.sha:null) as [string|null,string|null];
+     if(under[0]!==null||under[1]!==null)todo.push([...under,`${at}${name}/`]);
+     if((!p||p.type==='tree')&&(!q||q.type==='tree'))continue;
+     if(!within.has(at+name))return null;
+     out.set(at+name,q&&q.type!=='tree'?q:null);
+    }
+   }
+   return out;
+  }
+  return Object.assign((root:string)=>async(path:string)=>{
    const e=await lookup(root,path);
    if(!e)return null;
    let b=blobs.get(e.sha);
@@ -283,7 +306,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
     catch{throw new PatchError(`${path} is not text`)}
    })();blobs.set(e.sha,b)}
    return {content:await b,mode:e.mode};
-  };
+  },{changed});
  }
  // The commit and its tree; the commit alone (git/commits), not /commits/REF: that one also carries the commit's whole diff.
  async function commitAt(inst:number,repo:string,ref:string){
@@ -483,15 +506,31 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  }
 
  const sha40=(v:unknown)=>typeof v==='string'&&/^[0-9a-f]{40}$/.test(v)?v:null;
- // The pull request on the branch of task t, in any state, as GitHub lists it, or null.
- async function foundPull(t:Task,inst:number){
+ // The pull request on the branch of task t, in any state, as GitHub lists it, or null. Of several, the one that is Kinetic's
+ // (ownPull), wherever it is in the list: which came first says nothing (#272). One that is alone is not proved Kinetic's here (asked).
+ async function foundPull(t:Proposal,inst:number){
   const branch=branchName(t.id);
-  const {body}=await call(inst,'GET',`/repos/${t.repo}/pulls?head=${t.repo.split('/')[0]!}:${branch}&state=all&per_page=1`);
-  const found=Array.isArray(body)?record(body[0]):null;
-  // Only an empty list says there is none (#264).
-  if(!Array.isArray(body)||body.length&&typeof found?.html_url!=='string'||typeof found?.head?.ref==='string'&&found.head.ref!==branch)
-   throw Error(`Invalid list of the pull requests of ${branch}`);
-  return found;
+  const {body}=await call(inst,'GET',`/repos/${t.repo}/pulls?head=${t.repo.split('/')[0]!}:${branch}&state=all&per_page=100`);
+  // Only an empty list says there is none (#264), and one that contradicts itself, or links to another repository or number, says nothing.
+  const at=`https://github.com/${t.repo}/pull/`.toLowerCase();
+  const odd=(p:any)=>!Number.isSafeInteger(p?.number)||p.number<=0||String(p.html_url).toLowerCase()!==at+p.number||typeof p.head?.ref==='string'&&p.head.ref!==branch||p.state==='open'&&(p.merged===true||p.merged_at!=null);
+  if(!Array.isArray(body)||body.length>=100||body.some(odd)||new Set(body.map(p=>p.html_url)).size<body.length)throw Error(`Invalid list of the pull requests of ${branch}`);
+  if(body.length&&t.revision!==undefined&&body.every(p=>p.user?.type==='User'&&!lined(t,p)&&p.state==='closed'&&p.merged_at===null&&p.merged!==true))
+   throw new Others(body.map(p=>p.number),`GitHub has only pull requests of ${branch} that people opened and closed (${body.map(p=>p.html_url).join(', ')}): what became of the hub's own request is not known while ${branch} is there`);
+  return body.length>1?ownPull(t,body,false):record(body[0]);
+ }
+ // Whether pull request p has t's marker as a line of its own, and whether the App with that login opened it.
+ const lined=(t:Task,p:Record<string,any>)=>String(p.body??'').split(/\r?\n/).includes(marker(t.id));
+ const byApp=(p:Record<string,any>,login:string)=>p.user?.type==='Bot'&&p.user.login===login;
+ // Throws unless found, the pull request of the branch of a draft's publication t, is the one the hub asked for: opened by its App,
+ // into target (#272). Anyone can open one from that branch, at the same commit and into any, and GitHub may still accept the hub's
+ // own beside it: that one is not recorded, revised, nor taken for what closes a consolidation's sources. Its line may be edited out.
+ async function asked(t:Task,found:Record<string,any>,target:string){
+  const into=record(found.base)?.ref,of=`the pull request of ${branchName(t.id)}, ${found.html_url},`;
+  if(typeof into!=='string')throw Error(`Invalid list of the pull requests of ${branchName(t.id)}`);
+  if(into!==target)throw new PatchError(`${of} is into ${into}, not ${target}, which Kinetic asked for`);
+  const login=await appLogin();
+  if(!byApp(found,login))throw new PatchError(`${of} was not opened by Kinetic's App (${login}): what became of the hub's own request is not known`);
  }
  // The login GitHub gives what this hub's App opens, SLUG[bot]. Asked for each time: an App can be renamed.
  async function appLogin(){
@@ -507,13 +546,17 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  // then taken whoever opened it, on an operator's word (HUB.md, Left to a person), but not beside one of this App's that lost the
  // line: that one says what became of the request.
  async function sentPull(t:Task,inst:number,gone:boolean){
-  const branch=branchName(t.id),line=marker(t.id);
+  const branch=branchName(t.id);
   const {body}=await call(inst,'GET',`/repos/${t.repo}/pulls?head=${t.repo.split('/')[0]!}:${branch}&state=all&per_page=100`);
   if(!Array.isArray(body)||body.length>=100||body.some(p=>typeof p?.html_url!=='string'||p.head?.ref!==branch))throw Error(`Invalid list of the pull requests of ${branch}`);
-  if(!body.length)return null;
-  const said=body.filter(p=>String(p.body??'').split(/\r?\n/).includes(line));
+  return body.length?ownPull(t,body,gone):null;
+ }
+ // Which of the pull requests of t's branch (body, not empty) is Kinetic's, as sentPull says; throws when that is not told.
+ async function ownPull(t:Task,body:Record<string,any>[],gone:boolean){
+  const branch=branchName(t.id),line=marker(t.id);
+  const said=body.filter(p=>lined(t,p));
   if(gone&&said.length===1&&body.length===1)return said[0] as Record<string,any>;
-  const login=said.length?await appLogin():'',apps=body.filter(p=>p.user?.type==='Bot'&&p.user.login===login),own=apps.filter(p=>said.includes(p));
+  const login=said.length?await appLogin():'',apps=body.filter(p=>byApp(p,login)),own=apps.filter(p=>said.includes(p));
   if(own.length===1)return own[0] as Record<string,any>;
   if(gone&&said.length===1&&!apps.length)return said[0] as Record<string,any>;
   const one=body.length===1,which=`GitHub has ${one?'a pull request':`${body.length} pull requests`} of ${branch} (${body.map(p=>p.html_url).join(', ')})`;
@@ -521,6 +564,45 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    :!own.length&&apps.length?`${which}: Kinetic's App (${login}) opened ${apps.map(p=>p.html_url).join(', ')} without the line \`${line}\` it had, and only what others opened has it (${said.map(p=>p.html_url).join(', ')}): which answers the hub's request is not known until the App's has it again`
    :`${which}${one?' with':`, ${said.length} of them with`} the line \`${line}\`, but ${own.length?`${own.length} of these were opened by Kinetic's App (${login}): which answers the hub's request is not known`
     :`${one?'it was not':'none of these was'} opened by Kinetic's App (${login}): anyone can write that line, so what became of the hub's request is not known`}`);
+ }
+ // The commits recorded as sent for t: what a pull request was asked of. Not one only seen on its branch (found), which someone may
+ // have moved, nor one of another revision the task made.
+ const proposed=(t:Proposal)=>eventsOf(db,{subject:String(t.id),type:'task.proposal_sent'})
+  .filter(e=>e.data?.found!==true&&sha40(e.data?.sha)!==null&&(t.revision===undefined||e.data.revision===undefined||e.data.revision===t.revision)).map(e=>e.data.sha as string);
+ // Whether commit sha is the patch of t on its base and nothing else: its one parent is t's ref, and its tree has every change of
+ // the patch and no other. What an older hub sent it did not record, so only that tells its commit (#272).
+ async function carries(t:Proposal,inst:number,sha:string){
+  const c=record((await call(inst,'GET',`/repos/${t.repo}/git/commits/${sha}`)).body),tree=record(c?.tree)?.sha;
+  if(typeof tree!=='string'||!Array.isArray(c?.parents))throw Error('Invalid commit response');
+  const base=await commitAt(inst,t.repo,t.ref),files=reader(inst,t.repo);
+  if(c.parents.length!==1||c.parents[0]?.sha!==base.sha)return false;
+  try{
+   const want=new Map((await applyPatch(t.patch,files(base.tree))).map(x=>[x.path,x])),now=await files.changed(base.tree,tree,want);
+   if(!now)return false;
+   for(const [path,x] of want){
+    const at=now.get(path);
+    // Not among what changed: the patch leaves that file as it was, its mode too.
+    if(at===undefined){
+     const was=await files(base.tree)(path);
+     if(x.content===null?was!==null:was?.content!==x.content||was.mode!==x.mode)return false;
+     continue;
+    }
+    if(x.content===null||at===null){if(x.content!==null||at!==null)return false;continue}
+    if(at.mode!==x.mode)return false;
+    if(x.encoding==='base64'?at.sha!==blobId(Buffer.from(x.content,'base64')):(await files(tree)(path))?.content!==x.content)return false;
+   }
+   return true;
+  }catch(e){if(e instanceof PatchError)return false;throw e}
+ }
+ // Throws unless sha, the head of what an earlier try left on GitHub (of), is what Kinetic proposed for t: the commit recorded or, only
+ // when none is, the reviewed patch on its base. Another one on the same base is someone's work: not taken for Kinetic's, nor written to (#272).
+ async function isProposed(t:Proposal,inst:number,sha:string,of:string){
+  const sent=proposed(t);
+  if(sent.includes(sha))return;
+  if(sent.length)throw new PatchError(`its head is ${sha.slice(0,12)}, not ${sent.at(-1)!.slice(0,12)} Kinetic sent (${of}): someone replaced it`);
+  if(!t.patch.trim())throw new PatchError(`the head of ${of}, ${sha.slice(0,12)}, cannot be compared: the reviewed patch is not kept any more, nor is the commit Kinetic sent`);
+  parsePatch(t.patch);
+  if(!await carries(t,inst,sha))throw new PatchError(`the head of ${of} is ${sha.slice(0,12)}, not the reviewed patch on its base: someone replaced it`);
  }
  const stateOf=(pull:Record<string,any>|null):PullState=>pull?.merged_at||pull?.merged===true?'merged':pull?.state==='open'||pull?.state==='closed'?pull.state:null;
  // The scope of the pull request found for t: the one it was proposed with or, when that is lost, the one it says.
@@ -546,12 +628,20 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   const onRef=async(sha:string|null,of:string)=>{if(t.kind==='issue')await based(()=>parentIs(reads(inst),repo,sha,t.ref,`the head of ${of} (someone may have pushed on it since)`))};
   // Before any return or write: a pull request found (a lost answer) is recorded only for work still on the target.
   await current();
+  // A draft's is only taken as the one the hub asked for, with a head to compare (#272).
+  if(found&&t.revision!==undefined){
+   const head=sha40(record(found.head)?.sha);
+   if(!head)throw Error(`Invalid list of the pull requests of ${branch}`);
+   await onRef(head,'the pull request an earlier try opened');
+   await asked(t,found,target);
+  }
   const preparing=ray?eventsOf(db,{subject:String(t.id),type:'task.proposal_prepared'}).at(-1):undefined,prepared=preparing?.data;
   // Rayforce dev's is compared with its message below; one whose message is lost, with the commit prepared for it.
   if(typeof found?.html_url==='string'&&(!ray||t.lost!==undefined&&prepared?.attempt===t.attempts&&sha40(prepared.sha)!==null&&record(found.head)?.sha===prepared.sha)){
    const head=sha40(record(found.head)?.sha);
    // Without a head in the answer it is recorded without one, and a merge of it checks its oldest commit (startsOn).
-   if(head)await onRef(head,'the pull request an earlier try opened');
+   if(head&&t.revision===undefined)await onRef(head,'the pull request an earlier try opened');
+   if(head&&!ray&&t.revision!==undefined)await isProposed(t,inst,head,'the pull request an earlier try opened');
    const scope=await foundScope(t,inst,found);
    return {url:found.html_url,fresh:false,residual:scope.partial&&await closes(t,inst,found),sha:head,scope,state};
   }
@@ -563,7 +653,11 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   // The branch of a pull request found may be deleted since, as on its merge: its head is the commit then.
   const written=ref.status===200||!!found;
   let sha=ref.status===200?sha40(record(record(ref.body)?.object)?.sha):sha40(record(found?.head)?.sha);
-  if(ref.status===200)await onRef(sha,`${branch}, which an earlier try left`);
+  if(ref.status===200){
+   await onRef(sha,`${branch}, which an earlier try left`);
+   if(sha&&!ray&&t.revision!==undefined)await isProposed(t,inst,sha,`${branch}, which an earlier try left`);
+  }
+  if(!found&&t.revision!==undefined)await notAsked(t,inst,ref.status===200?sha:null);
   let title=ray?raySubject(t,scope):refs.title.slice(0,250);
   const body=[refs.body,'',`Proposed by the coding agents of ${credit(people)} through Kinetic (task ${t.id}, role ${t.role}). Review it like any contribution.`,'',
    ...residual?['Its commit, made by an earlier attempt, still has a closing keyword for the issue: reword it when merging (squash), or the issue will close.','']:[],
@@ -643,6 +737,8 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   // (unanswered). Only a 4xx is one: behind a 408 or a 5xx GitHub may have opened it, or still do. Nor is a 422 one that says
   // there is one already (it is not listed yet), or that does not say why.
   let sent=false,unclear=false,pull:Record<string,any>|null;
+  // A branch an earlier try left may have been moved since it was read.
+  if(ref.status===200&&t.revision!==undefined&&record(record((await branchRef(t,inst)).body)?.object)?.sha!==sha)throw Error(`${branch} moved while its pull request was prepared`);
   ready();
   try{
    const answer=await call(inst,'POST',`/repos/${repo}/pulls`,{title,head:branch,base:target,body},[200,201,422],undefined,()=>{
@@ -740,9 +836,11 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   if(t.stale_at!==null)return new Skipped('stale',`Done for ${t.ref.slice(0,12)}; ${t.repo}#${t.number} has moved to a newer head since`);
   // For a draft's first publication, a finished writer that made no revision of it replaced nothing (#259).
   const none=(n:{id:number,draft:number|null})=>(t as Proposal).revision!==undefined&&n.draft===t.draft&&!db.exists('draft_revision',{task:n.id});
-  const newer=db.find<Row&{state:string,published_at:number|null,publish_error:string|null,draft:number|null}>('task',{repo:ci(t.repo),number:t.number,role:t.role,parent:null,id:gt(t.id)},
-   {order:'id',cols:['id','repo','number','attempts','state','published_at','publish_error','draft']})
-   .find(n=>['open','assigned','waiting'].includes(n.state)||n.published_at!==null||(n.publish_error===null&&!none(n)&&reportedRow(n)));
+  // Nor one whose pull request this consolidation replaces, whichever of the two a start reports first (#272).
+  const from=supersededBy(t).map(n=>`https://github.com/${t.repo}/pull/${n}`.toLowerCase());
+  const newer=db.find<Row&{state:string,published_at:number|null,publish_error:string|null,draft:number|null,pull_url:string|null}>('task',{repo:ci(t.repo),number:t.number,role:t.role,parent:null,id:gt(t.id)},
+   {order:'id',cols:['id','repo','number','attempts','state','published_at','publish_error','draft','pull_url']})
+   .find(n=>!from.includes(String(n.pull_url).toLowerCase())&&(['open','assigned','waiting'].includes(n.state)||n.published_at!==null||(n.publish_error===null&&!none(n)&&reportedRow(n))));
   if(newer)return new Skipped('superseded',`Task ${newer.id}, newer ${t.role} work on ${t.repo}#${t.number}, is ${newer.state==='done'?'published':newer.state}`);
   const item=db.get<{state:string,merged:number}>('item',{repo:ci(t.repo),number:t.number},{cols:['state','merged']});
   if(item?.state==='closed')return new Skipped('item-closed',`${t.repo}#${t.number} is ${item.merged?'merged':'closed'}`);
@@ -758,8 +856,8 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   // A pull request by anyone that says it fixes the issue: GitHub's timeline names those that mention it. The
   // one waived for this task's draft after a reopen is not another (the waiver is checked again here).
   try{
-   const w=waivedFor(t),replaced=supersededBy(t).map(n=>`https://github.com/${t.repo}/pull/${n}`.toLowerCase());
-   const one=(await timelineFixes(t.repo,t.number,[t.id],inst)??[]).find(p=>!(w&&p.url.toLowerCase()===w.pull_url.toLowerCase())&&!replaced.includes(p.url.toLowerCase()));
+   const w=waivedFor(t);
+   const one=(await timelineFixes(t.repo,t.number,[t.id],inst)??[]).find(p=>!(w&&p.url.toLowerCase()===w.pull_url.toLowerCase())&&!from.includes(p.url.toLowerCase()));
    if(one)return new Skipped('fixed-elsewhere',`${one.url} (${one.state}) already fixes ${t.repo}#${t.number}`);
   }catch(e){log({level:'warn',job:'publish',task:t.id,timeline:String((e as Error)?.message??e).slice(0,200)})}
   return null;
@@ -784,14 +882,14 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   }
   return out;
  }
- // The draft whose first publication task t is, in any state; drafts.publishing gives one that is not closed. A closed draft's
- // are all that ever started one (#268): what a newer revision then came to says nothing of what an earlier one had sent.
+ // The draft whose first publication task t is, in any state; drafts.publishing gives one that is not closed. An unpublished draft's
+ // are all that ever started one (#268, #272): what a newer revision then came to says nothing of what an earlier one had sent.
  const draftOf=(t:{id:number,kind:string}):Draft|null=>{
   if(!drafts||t.kind!=='issue')return null;
   const d=db.get<Draft>('draft',{pull_task:t.id});
   if(d)return d;
   const of=db.get<{draft:number}>('draft_revision',{task:t.id},{cols:['draft']}),was=of&&draftById(db,of.draft);
-  return was?.state==='closed'&&publishers([was])[0]!.tasks.includes(t.id)?was:null;
+  return was&&was.state!=='published'&&publishers([was])[0]!.tasks.includes(t.id)?was:null;
  };
  // The tasks that started a first publication of each of these drafts, oldest first.
  function publishers(of:Draft[]):{d:Draft,tasks:number[]}[]{
@@ -1622,7 +1720,20 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  }
  // o.start: the resumption at start (pending), which alone tries again a draft's first publication that failed only for a while
  // past its tries (#198). o.look: only the pull request an earlier try left is looked for (leftBehind).
- async function run(id:number,mode:Mode,force:boolean,o:{start?:boolean,look?:boolean}={}):Promise<Outcome>{
+ // One at a time for an unpublished draft (serial), whichever revision's: each settles what the others had sent before it writes.
+ function run(id:number,mode:Mode,force:boolean,o:{start?:boolean,look?:boolean}={}):Promise<Outcome>{
+  const t=coord.task(id),d=t?.kind==='issue'&&!t.pull_url?drafts?.publishing(t):null;
+  // A new result of a task whose revision is being published is only reported.
+  return d?.state==='open'&&!(mode==='first'&&redone(id))?serial(firstKey(d.id),()=>attempt(id,mode,force,o)):attempt(id,mode,force,o);
+ }
+ const firstKey=(draft:number)=>`first ${draft}`;
+ // A first publication without the sources its draft is marked with (draft_consolidate).
+ const unmarked=(t:Proposal)=>{
+  const d=t.kind==='issue'?drafts?.publishing(t):null,mark=d?pinned(db,d):null;
+  return mark&&!sameSet(supersededBy(t),mark.sources.map(s=>s.number))?new Skipped('consolidation',
+   `The draft of ${t.repo}#${t.number} is marked as a consolidation of ${sourceList(mark)}: its first publication is the lead's, with exactly those (draft_publish supersedes)`):null;
+ };
+ async function attempt(id:number,mode:Mode,force:boolean,o:{start?:boolean,look?:boolean}):Promise<Outcome>{
   const row=coord.task(id);
   // Subtasks return to their parent; only the top-level result goes to GitHub.
   if(!row||row.parent!==null)return;
@@ -1638,7 +1749,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    if(row.state==='done')report(row);
    if(!revision&&!over||mode==='first')return;
   }
-  if(!t.patch.trim()&&!t.pull_url&&!over){
+  if(!t.patch.trim()&&!t.pull_url&&!over&&!o.look){
    store.write(()=>{
     report(t);
     if(t.publish_error)db.update('task',{id},{publish_error:null,publish_tries:0});
@@ -1649,8 +1760,9 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   // the draft, which makes its task the draft's pull request (publishing).
   if(drafts&&t.kind==='issue'&&!t.pull_url&&!drafts.publishing(t)){
    if(over)return ended(t,mode,!o.start);
+   if(row.state!=='done')return;
    store.write(()=>{
-    report(t,drafts.noteFor(t));
+    report(row,drafts.noteFor(row));
     if(t.publish_error)db.update('task',{id},{publish_error:null,publish_tries:0});
    });
    return;
@@ -1734,7 +1846,26 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    // writer's end): only a pull request an earlier try opened, its answer lost, is looked for and recorded (#259). With the
    // writer still at work, or GitHub not telling, nothing is counted and the earlier error stays: the writer's end or the next
    // start looks again. A newer revision and nothing found: superseded (leftBehind).
-   if(mode!=='explicit'&&!pull&&overtakenFirst(t)&&(!await leftBehind(t,!o.start)||coord.task(id)?.pull_url||overtakenFirst(t)))return;
+   if(mode!=='explicit'&&!pull&&overtakenFirst(t)&&(!await leftBehind(t,!o.start)||coord.task(id)?.pull_url||!drafts!.publishing(t)||overtakenFirst(t)))return;
+   // What every other revision of the draft had sent is settled before anything of this one is taken, skipped or written (#272).
+   // Not settled, no try is counted: the hub looks again, or a person settles it (missed). Another's pull request is the draft's.
+   // Not for one republished over a newer revision of a draft marked since: it never goes out, and says so (republish).
+   const first=!pull&&t.kind==='issue'?drafts?.publishing(t):null,never=first&&mode==='explicit'&&overtakenFirst(t)?unmarked(t):null;
+   if(never)return skip(t,never);
+   if(first?.state==='open'&&(mode==='explicit'||!heldFirst(t))){
+    let r:Awaited<ReturnType<typeof reconcile>>;
+    try{r=await reconcile(first.id,inst,{tell:mode!=='explicit'})}
+    catch(e){
+     if(!(e instanceof Refused))throw e;
+     log({level:'warn',job:'publish',task:id,unsettled:e.message.slice(0,300)});
+     return e instanceof HeldRefused?e:Object.assign(new HeldRefused(e.code,e.message),{failure:failureOf(e)});
+    }
+    if(r.adopted){
+     const n=revisionOf(first,t),d=draftById(db,first.id)!;
+     if(!o.start)store.write(emit=>emit('draft.settled',`${d.repo}#${d.number}`,{repo:d.repo,number:d.number,draft:d.id,task:r.adopted!.id,revision:latestRevision(db,d.id)!.n},false));
+     return new HeldRefused('invalid',`GitHub has the pull request of revision ${d.published_rev} of this draft, ${d.pull_url}, recorded now: revision ${n} goes on it as a commit. Publish it with draft_publish`);
+    }
+   }
    if(mode==='auto'&&!pull&&(!t.comment_url||retry)){
     const s=await stale(t,inst);
     // Closed while GitHub was read: a stop, no skip (#261).
@@ -1790,8 +1921,8 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
     // A consolidation mark (draft_consolidate): its first publication replaces exactly its sources, still at their
     // heads, or nothing is written (a publication started without them is the lead's to start again).
     const replaced=supersededBy(t),marked=t.kind==='issue'?drafts?.publishing(t):null,mark=marked?pinned(db,marked):null;
-    if(mark&&!sameSet(replaced,mark.sources.map(s=>s.number)))return skip(t,new Skipped('consolidation',
-     `The draft of ${t.repo}#${t.number} is marked as a consolidation of ${sourceList(mark)}: its first publication is the lead's, with exactly those (draft_publish supersedes)`));
+    const other=unmarked(t);
+    if(other)return skip(t,other);
     // A source moved since the mark: skipped, not retried (nothing a retry can change), with the way on.
     if(replaced.length){
      try{people=plus(people,await inherited(inst,t.repo,replaced,mark?{heads:headsOf(mark)}:{}))}
@@ -1969,17 +2100,19 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   return since>0&&/^[ab]*$/.test(log)||/^[ab]*(?:soa|rob|t[oxab]*)+$/.test(log);
  }
  // An unanswered request, still not known: looked at once more at the end of its wait, then the lead is told, once.
- function undecided(d:Draft,t:Task,e:Undecided){
-  if(!e.late)return lookAt(t.id,e.until);
+ function undecided(d:Draft,t:Task,e:Undecided,also:string){
+  if(!e.late)return lookAt(d.pull_task??t.id,e.until);
   const n=revisionOf(d,t);
-  if(n!==null)store.write(emit=>tellLead(db,store,emit,d,n,unsettledAbout,unsettledNotice(n,branchName(t.id),e.head)));
+  if(n!==null)store.write(emit=>tellLead(db,store,emit,d,n,unsettledAbout,unsettledNotice(n,branchName(t.id),e.head)+also));
  }
  // A look for the pull request of t, which a newer revision waits for, that failed says nothing of it: it is looked for again
  // after as long (settleMs), until GitHub answers. One it will not answer by itself (no permission, not as Kinetic proposed it)
  // is said to the lead, once (tell: not when that is the answer to a draft_publish).
  // For a closed draft (#261) no one is told, unless a new draft of the issue waits for it (#268): once, with the way on.
- function missed(d:Draft,t:Task,e:unknown,tell:boolean){
-  const final=e instanceof PatchError||e instanceof Skipped||e instanceof Provenance||e instanceof GitHubError&&failureOf(e)!=='transient';
+ // An open draft's looks are its publishing task's, for all its revisions (leftBehind). also: what else is known, for the lead. When
+ // they go on failing for as long (unread), the lead is told that too, once, and they go on, a minute apart at least (#272).
+ function missed(d:Draft,t:Task,e:unknown,tell:boolean,also=''){
+  const final=unfit(e)||e instanceof GitHubError&&failureOf(e)!=='transient';
   if(draftById(db,d.id)?.state==='closed'){
    if(e instanceof Undecided?!e.late:!final)return lookAt(t.id,e instanceof Undecided?e.until:store.now()+settling);
    const n=revisionOf(d,t),open=unanswered(d,t),head=e instanceof Undecided?e.head:open?.heads.at(-1)??null;
@@ -1987,14 +2120,27 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
     store.write(emit=>tellLead(db,store,emit,d,n,unsettledClosedAbout,unsettledClosedNotice(n,t.id,branchName(t.id),marker(t.id),head,open?.seen===true,String((e as Error).message).slice(0,600))));
    return;
   }
-  if(e instanceof Undecided)return undecided(d,t,e);
+  if(e instanceof Undecided)return undecided(d,t,e,also);
   const n=revisionOf(d,t);
-  if(n===null||!replacedBy(d,n)||e instanceof HeldRefused)return;
-  if(!final)return lookAt(t.id,store.now()+settling);
-  if(tell)store.write(emit=>tellLead(db,store,emit,d,n,unlookedAbout,unlookedNotice(n,branchName(t.id),String((e as Error).message).slice(0,300))));
+  if(n===null||e instanceof HeldRefused)return;
+  if(!final){
+   const since=unread(t),now=store.now(),late=now>=(since??now)+settling,error=String((e as Error)?.message??e).slice(0,300);
+   store.write(emit=>{
+    if(since===null)emit('task.proposal_unread',String(t.id),{attempt:t.attempts,revision:n,error},false);
+    if(late)tellLead(db,store,emit,d,n,unreadAbout,unreadNotice(n,branchName(t.id),error)+also);
+   });
+   return lookAt(d.pull_task??t.id,late?now+Math.max(settling,60_000):(since??now)+settling);
+  }
+  if(tell)store.write(emit=>tellLead(db,store,emit,d,n,unlookedAbout,unlookedNotice(n,branchName(t.id),String((e as Error).message).slice(0,300))+also));
  }
- // Whether revision n of draft d has a newer one, for good.
- const replacedBy=(d:Draft,n:number|null)=>{const last=latestRevision(db,d.id);return n!==null&&last&&last.n>n?last:null};
+ // Found, but not what Kinetic proposed or can take: looking again does not change that.
+ const unfit=(e:unknown)=>e instanceof PatchError||e instanceof Skipped||e instanceof Provenance;
+ // Since when the looks for what t had sent fail (missed), over restarts too; null: the last one was answered (heard).
+ function unread(t:Task){
+  const last=db.find<{ts:number,data:string}>('event',{subject:String(t.id),type:'task.proposal_unread'},{order:'seq',cols:['ts','data']}).at(-1);
+  return last&&JSON.parse(last.data).answered!==true?last.ts:null;
+ }
+ const heard=(t:Task)=>{if(unread(t)!==null)store.write(emit=>emit('task.proposal_unread',String(t.id),{attempt:t.attempts,answered:true},false))};
  const branchRef=(t:Task,inst:number)=>call(inst,'GET',`/repos/${t.repo}/git/ref/heads/${branchName(t.id)}`,undefined,[200,404]);
  // What an older hub sent for t: the commit its branch (ref) has, kept for when the branch is gone.
  function sawBranch(t:Proposal,open:{heads:string[]},ref:{status:number,body:unknown}){
@@ -2003,8 +2149,8 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   return typeof sha==='string'?sha:null;
  }
  // GitHub lists no pull request of t, whose requests to open one (open) got no clear answer: returns when none can open any more,
- // its branch (ref, read before that list) being gone and GitHub having none of its commits. Throws Undecided else.
- async function ruledOut(t:Proposal,open:{until:number,heads:string[]},ref:{status:number,body:unknown},inst:number){
+ // its branch (ref, read before that list) being gone and GitHub having none of its commits, but people's own (others). Throws Undecided else.
+ async function ruledOut(t:Proposal,open:{until:number,heads:string[]},ref:{status:number,body:unknown},inst:number,others:number[]=[]){
   const branch=branchName(t.id),late=store.now()>=open.until;
   if(ref.status!==404){
    const sha=sawBranch(t,open,ref);
@@ -2012,10 +2158,40 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   }
   if(!open.heads.length)throw new Undecided(open.until,late,null,'its branch is gone and its commit is not known');
   for(const head of open.heads){
-   const of=await call(inst,'GET',`/repos/${t.repo}/commits/${head}/pulls?per_page=100`,undefined,[200,404,422]);
-   if(of.status!==200)throw new Undecided(open.until,late,head,`its branch is gone and GitHub does not find its commit ${head}`);
-   if(!Array.isArray(of.body)||of.body.length>=100||of.body.some(p=>typeof p?.head?.sha!=='string'||p.head.sha===head||p.head.ref===branch))
-    throw new Undecided(open.until,late,head,`its branch is gone and GitHub does not rule one out for its commit ${head}`);
+   const not=await ofCommit(t,inst,head,others);
+   if(not)throw new Undecided(open.until,late,head,`its branch is gone and GitHub ${not}`);
+  }
+ }
+ // Why GitHub does not rule out a pull request of t for its commit head, or null when it has none but others.
+ async function ofCommit(t:Task,inst:number,head:string,others:number[]=[]){
+  const branch=branchName(t.id),of=await call(inst,'GET',`/repos/${t.repo}/commits/${head}/pulls?per_page=100`,undefined,[200,404,422]);
+  if(of.status!==200)return `does not find its commit ${head}`;
+  return !Array.isArray(of.body)||of.body.length>=100||of.body.some(p=>typeof p?.head?.sha!=='string'||(p.head.sha===head||p.head.ref===branch)&&!others.includes(p.number))?`does not rule one out for its commit ${head}`:null;
+ }
+ // A pull request the hub was told of (item), but others, whose head is one of these commits: one GitHub accepted, whatever a list says now.
+ const toldPull=(repo:string,heads:string[],others:number[]=[])=>heads.length?db.find<{number:number,url:string}>('item',{repo:ci(repo),kind:'pr',head:oneOf(heads)},{cols:['number','url']}).find(i=>!others.includes(i.number))?.url??null:null;
+ // GitHub lists no pull request of t, which is about to ask for one: refused for now when an earlier request of t may have opened
+ // one (#272). Asked again from the same branch, GitHub refuses a second while the first is open, but not once it is merged or
+ // closed. So neither the hub's own record nor GitHub's of the commit, nor, with no commit known, the issue's timeline, may name one.
+ // head: what its branch has now, null when it is gone.
+ async function notAsked(t:Proposal,inst:number,head:string|null){
+  const d=draftOf(t),open=d&&unanswered(d,t),heads=[...new Set([...proposed(t),...open?.heads??[],...head?[head]:[]])];
+  const no=(why:string)=>Object.assign(Error(`GitHub lists no pull request of ${branchName(t.id)}, but ${why}: no other is asked for`),{failure:'transient' as const});
+  const told=toldPull(t.repo,heads);
+  if(told)throw no(`the hub knows of ${told}, which is at the commit Kinetic proposed`);
+  if(!open)return;
+  for(const sha of heads){
+   const not=await ofCommit(t,inst,sha);
+   if(not)throw no(`it ${not}`);
+  }
+  if(heads.length)return;
+  // Oldest first, the whole of it: the mention of a late one is on its last page.
+  for(let page=1;;page++){
+   const line=page<=timelinePages?await call(inst,'GET',`/repos/${t.repo}/issues/${t.number}/timeline?per_page=100&page=${page}`):null;
+   if(!Array.isArray(line?.body))throw no('its timeline of the issue cannot be read whole');
+   const by=line.body.map(e=>record(record(record(e)?.source)?.issue)).find(i=>i?.pull_request&&String(i.body??'').includes(marker(t.id)));
+   if(by)throw no(`the issue's timeline names ${by.html_url??`#${by.number}`}`);
+   if(line.body.length<100)return;
   }
  }
  // What the first publication t of draft d, closed since, had sent (#261), reading GitHub only: its pull request, if there is one,
@@ -2096,82 +2272,162 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
     `${String((error as Error)?.message??error)}. Nothing was written. Publish it again later`),{failure:'transient' as const});
   }
  }
- // The pull request of t, a first publication, looked for: found, it is recorded at its own revision, and those it was recorded to
- // replace close, but those retire leaves open. false: GitHub has none; a newer revision then supersedes it. Throws when GitHub
- // cannot tell (Undecided for a request that may still be accepted: not once its branch is gone, as none can open from it then,
- // and GitHub has none, in any state, of the branch nor of its commit) or the pull request is not the one t proposed.
- async function settled(d:Draft,t:Proposal,inst:number):Promise<boolean>{
-  const open=unanswered(d,t),replaced=supersededBy(t),own=draftPeople(t)??coord.contributors(t.id);
+ // The pull request of t, a first publication of the open draft d, looked for, reading GitHub only: null, there is none. Throws when
+ // GitHub cannot tell or the pull request is not the one t proposed. sure: another revision goes on once there is none, so a request
+ // that may still be accepted throws too (Undecided): not once its branch is gone, before and after all else was read, as none can
+ // open from it then, and GitHub has none, in any state, of the branch nor of its commit. Those people opened from the branch by hand and
+ // closed (Others) are none of t's, but say so only once the branch is gone.
+ async function probe(d:Draft,t:Proposal,inst:number,sure:boolean):Promise<Opened|null>{
+  const open=unanswered(d,t),replaced=supersededBy(t),own=draftPeople(t)??coord.contributors(t.id),was=t.pull_url;
   // Read before the list, which then has one that opened before the branch was deleted.
   const ref=open&&await branchRef(t,inst);
-  let found:Awaited<ReturnType<typeof openPull>>;
   // Whom its commit credits, as recorded when it was made: what it replaces may have moved since.
   const credited=async()=>creditedIn(t)??plus(own,await inherited(inst,t.repo,replaced));
-  try{found=await openPull(t,inst,replaced.length?credited:own,false,[],()=>{},true)}
+  let found:Opened,others:number[]=[];
+  try{found=await openPull(t.made||t.patch.trim()?t:{...t,lost:'compacted'},inst,replaced.length?credited:own,false,[],()=>{},true)}
   catch(e){
-   if(!(e instanceof Unwritten))throw e;
-   const n=revisionOf(d,t),last=replacedBy(d,n);
-   if(!last)return false;
-   if(open)await ruledOut(t,open,ref!,inst);
-   clearTimeout(retries.get(t.id));retries.delete(t.id);
-   if(!coord.task(t.id)?.publish_error?.startsWith('Skipped (superseded)'))
-    skip(t,new Skipped('superseded',`Revision ${last.n} (task ${last.task}) of the draft of ${t.repo}#${t.number} replaced revision ${n}, and GitHub has no pull request of it`),false,true);
-   return false;
+   if(e instanceof Others&&(ref??await branchRef(t,inst)).status===404)others=e.numbers;
+   else if(!(e instanceof Unwritten)){
+    // A list that settles nothing still leaves the commit known: the branch may be gone by the next look.
+    if(open&&(e instanceof Others||!unfit(e)))sawBranch(t,open,ref!);
+    throw e;
+   }
+   const told=was??toldPull(t.repo,[...proposed(t),...open?.heads??[]],others);
+   if(told)throw Error(`GitHub lists none, but the hub knows of ${told}`);
+   if(open&&sure){
+    await ruledOut(t,open,ref!,inst,others);
+    const again=await branchRef(t,inst);
+    if(again.status!==404)await ruledOut(t,open,again,inst,others);
+   }
+   return null;
   }
-  const sent=eventsOf(db,{subject:String(t.id),type:'task.proposal_sent'}).map(e=>e.data?.sha);
-  if(found.sha&&sent.length&&!sent.includes(found.sha))throw new PatchError(`its head is ${found.sha.slice(0,12)}, not ${String(sent.at(-1)).slice(0,12)} Kinetic opened it at`);
-  if(!currentResult(t))return true;
+  const sent=proposed(t);
+  if(found.sha&&sent.length&&!sent.includes(found.sha))throw new PatchError(`its head is ${found.sha.slice(0,12)}, not ${sent.at(-1)!.slice(0,12)} Kinetic opened it at`);
+  return found;
+ }
+ // The task t as the attempt it made at the first publication of draft d: with the revision it proposed.
+ const attemptOf=(d:Draft,t:Task):Proposal=>{
+  const r=db.get<Revision>('draft_revision',{draft:d.id,task:t.id},{order:[['n','desc']]});
+  return r&&!r.compacted?reviewedAs(t,r):{...t,...r?{revision:r.n,patch:''}:{}};
+ };
+ // What every revision of an open draft had sent for its first publication, settled before anything is recorded or written for one
+ // (#272), so that a draft never has two pull requests, whichever revision, timer, start or request goes on. Under the draft's lock
+ // (firstKey). Each attempt is looked at by itself: what one came to says nothing of another. The latest revision's own is looked at
+ // here only when that decides something (another's pull request found or not known), or to look alone (look); its publication does it else.
+ // - one not known: refused, nothing recorded as published, each that was found kept as evidence (draft.pull_seen);
+ // - one pull request, the others ruled out: recorded at its own revision (adopted), and those it replaces close, but those retire
+ //   leaves open. The latest's own is its publication's to record, unless look. One closed unmerged gives way to one that is not;
+ // - more: refused, each named, none closed: a person decides;
+ // - none: the latest may open its own.
+ // tell: nobody asked, so the lead is told what is refused. cleared: a request that held the draft back is settled now.
+ async function reconcile(id:number,inst:number,o:{look?:boolean,tell?:boolean}={}):Promise<{adopted:Task|null,cleared:boolean}>{
+  const d=draftById(db,id);
+  if(d?.state!=='open')return {adopted:null,cleared:false};
+  const last=latestRevision(db,d.id)!,seen:{t:Proposal,pull:Opened}[]=[],open:{t:Proposal,e:unknown}[]=[];
+  const tasks=publishers([d])[0]!.tasks.map(x=>coord.task(x)).filter(t=>t!==null),own=tasks.find(t=>t.id===last.task);
+  const look=async(t:Proposal,sure:boolean)=>{
+   try{
+    const pull=await probe(d,t,inst,sure);
+    heard(t);
+    if(pull)seen.push({t,pull});
+    return !pull;
+   }catch(e){
+    if(draftById(db,d.id)?.state==='closed')throw closedRefusal(d,true);
+    if(e instanceof Undecided||unfit(e))heard(t);
+    open.push({t,e});
+    return false;
+   }
+  };
+  let cleared=false;
+  for(const row of tasks)if(row!==own){
+   const t=attemptOf(d,row),asked=!!row.pull_url||unanswered(d,t)!==null;
+   if(!asked&&row.id!==d.pull_task||!await look(t,true))continue;
+   cleared||=asked;
+   if(row.id===d.pull_task){
+    clearTimeout(retries.get(t.id));retries.delete(t.id);
+    if(!row.publish_error?.startsWith('Skipped (superseded)')||asked)
+     skip(t,new Skipped('superseded',`Revision ${last.n} (task ${last.task}) of the draft of ${t.repo}#${t.number} replaced revision ${t.revision}, and GitHub has no pull request of it`),false,true);
+   }else store.write(emit=>emit('task.proposal_refused',String(t.id),{attempt:t.attempts,settled:true},false));
+  }
+  const others=seen.length+open.length>0;
+  if(own){
+   const t=attemptOf(d,own);
+   if(others?!!own.pull_url||unanswered(d,t)!==null:o.look&&own.id===d.pull_task)await look(t,others);
+  }
+  const named=(x:{t:Proposal})=>`revision ${x.t.revision} (task ${x.t.id}, ${branchName(x.t.id)})`;
+  const live=seen.filter(x=>x.pull.state!=='closed'),one=live.length===1?live[0]!:seen.length===1?seen[0]!:null;
+  if(open.length||seen.length&&!one)keepSeen(d,seen);
+  if(open.length){
+   const found=seen.map(x=>`${x.pull.url} of ${named(x)}`).join(', ');
+   // The latest's own, when nothing else is in question, is its publication's to try again and to tell of.
+   if(others)for(const x of open)missed(d,x.t,x.e,o.tell===true,found?` GitHub has ${found}: the hub keeps that as evidence and records nothing as published before this is settled.`:'');
+   throw notSettled(d,last.n,open,named,found);
+  }
+  if(!seen.length)return {adopted:null,cleared};
+  if(!one){
+   const n=Math.min(...seen.map(x=>x.t.revision??0)),list=seen.map(x=>`${x.pull.url} (${x.pull.state??'state not told'}) of ${named(x)}`).join(' and ');
+   store.write(emit=>tellLead(db,store,emit,d,n,severalAbout,severalNotice(list)));
+   throw Object.assign(new Refused('invalid',`Revision ${last.n} of the draft of ${d.repo}#${d.number} is not published: GitHub has ${seen.length} pull requests of this draft, ${list}. `+
+    'The hub closes none of them and wrote nothing. A person decides which one stays (HUB.md, Left to a person), then draft_publish goes on'),{unsettled:true});
+  }
+  const {t,pull}=one,replaced=supersededBy(t);
+  if(t.id===own?.id&&(!o.look||replaced.length||pinned(db,d)))return {adopted:null,cleared};
   // Closing what it replaces is a write: held meanwhile, it is looked for again.
-  if(replaced.length&&heldFirst(t))throw heldRefusal(t,true);
-  clearTimeout(retries.get(t.id));retries.delete(t.id);
-  savePull(t,found.url,found.fresh,found.scope,found.sha);
-  if(replaced.length)await retire(d,t,found,replaced,inst);
-  return true;
+  if(replaced.length&&draftHeld(d))throw heldRefusal(d,true);
+  for(const x of [t.id,d.pull_task!]){clearTimeout(retries.get(x));retries.delete(x)}
+  savePull(t,pull.url,pull.fresh,pull.scope,pull.sha);
+  if(replaced.length)await retire(d,t,pull,replaced,inst);
+  return {adopted:t,cleared:true};
+ }
+ // The pull requests found for revisions of open draft d while another is not settled, kept as evidence, once each as it is.
+ function keepSeen(d:Draft,seen:{t:Proposal,pull:Opened}[]){
+  const had=eventsOf(db,{subject:`${d.repo}#${d.number}`,type:'draft.pull_seen'}).map(e=>e.data);
+  store.write(emit=>{
+   for(const {t,pull} of seen)if(!had.some(x=>x?.task===t.id&&x.url===pull.url&&x.head===pull.sha&&x.state===pull.state))
+    emit('draft.pull_seen',`${d.repo}#${d.number}`,{repo:d.repo,number:d.number,draft:d.id,revision:t.revision??null,task:t.id,url:pull.url,head:pull.sha,state:pull.state},false);
+  });
+ }
+ // Why revision n of draft d is not published while what others had sent (open) is not known, or is there but not as proposed.
+ function notSettled(d:Draft,n:number,open:{t:Proposal,e:unknown}[],named:(x:{t:Proposal})=>string,found:string):Refused{
+  const held=open.find(x=>x.e instanceof HeldRefused)?.e as HeldRefused|undefined;
+  if(held)return held;
+  const text=(x:{e:unknown})=>String((x.e as Error)?.message??x.e),final=(x:{e:unknown})=>unfit(x.e);
+  const x=open.find(final)??open[0]!,rest=open.filter(y=>y!==x).map(y=>` ${final(y)?'Nor can it take over':'Nor is it known whether GitHub has'} that of ${named(y)}: ${text(y)}.`).join('');
+  const kept=found?` GitHub has ${found}, which is kept as evidence only.`:'',was=`the pull request of ${named(x)}`;
+  // An older hub did not record whom its commit credits (Rayforce dev): read from what it replaces, which may be what changed.
+  const from=supersededBy(x.t),other=from.length&&rayforceDev(d.repo,x.t.target??x.t.base)&&!creditedIn(x.t)?` (or ${from.map(y=>`#${y}`).join(', ')}, which it replaces, moved since, and an older hub did not record whom it credited: put that back instead)`:'';
+  if(final(x))return Object.assign(new Refused('invalid',`Revision ${n} of the draft of ${d.repo}#${d.number} is not published: GitHub has ${was}, which Kinetic cannot take over: ${text(x)}.${rest}${kept} Nothing was written. `+
+   `Put it back as Kinetic opened it${other} and publish again, or have a person settle it (HUB.md, Left to a person)`),{unsettled:true});
+  return Object.assign(new Refused('invalid',`Revision ${n} of the draft of ${d.repo}#${d.number} is not published yet: it is not known whether GitHub has ${was}: ${text(x)}.${rest}${kept} Nothing was written. Publish it again later`),
+   {failure:'transient' as const,unsettled:true});
  }
  // A draft's first publication no start resumes (its tries used up, or its guarded retry stopped and the draft held since), or one
- // overtaken: the pull request a try may have opened, its answer lost, is looked for and recorded. Whatever fails leaves the task
- // as it was, for the next start or draft_publish. Not a consolidation's, as recording it closes the pull requests it replaces,
- // which draft_publish does; unless a newer revision overtook it and the draft is not held. false: not known.
- // tell: the hub may publish the newer revision, which waited for this (draft.settled; pipeline.ts): not at start, which does so itself.
+ // overtaken, or one beside which another revision's is not settled: the pull requests tries may have opened, their answer lost, are
+ // looked for and recorded (reconcile). Whatever fails leaves the task as it was, for the next start or draft_publish. Not a
+ // consolidation's, as recording it closes the pull requests it replaces, which draft_publish does; unless a newer revision overtook
+ // it and the draft is not held. false: not known.
+ // tell: the hub may publish the latest revision, which waited for this (draft.settled; pipeline.ts): not at start, which does so itself.
  async function leftBehind(t:Task,tell=false):Promise<boolean>{
   const d=t.kind==='issue'?drafts?.publishing(t):null,inst=app?installation(t.repo):null;
-  if(!d||inst===null||t.pull_url)return true;
-  const newer=()=>replacedBy(d,revisionOf(d,t)),closes=supersededBy(t).length>0;
-  if(!newer()&&(closes||pinned(db,d)))return true;
-  try{await settled(d,t,inst)}
+  if(d?.state!=='open'||inst===null||t.pull_url)return true;
+  let r:Awaited<ReturnType<typeof reconcile>>;
+  try{r=await reconcile(d.id,inst,{look:true,tell:true})}
   catch(e){
-   missed(d,t,e,true);
    log({level:'warn',job:'publish',task:t.id,left:String((e as Error)?.message??e).slice(0,200)});
    return false;
   }
-  const last=newer();
-  if(tell&&last)store.write(emit=>emit('draft.settled',`${d.repo}#${d.number}`,{repo:d.repo,number:d.number,draft:d.id,task:t.id,revision:last.n},false));
+  const last=latestRevision(db,d.id)!,now=draftById(db,d.id)!;
+  if(tell&&(r.adopted?(now.published_rev??0)<last.n:last.task!==t.id||r.cleared))
+   store.write(emit=>emit('draft.settled',`${d.repo}#${d.number}`,{repo:d.repo,number:d.number,draft:d.id,task:r.adopted?.id??t.id,revision:last.n},false));
   return true;
  }
- // Before revision n of draft d, never published, takes over the first publication of an earlier one (task id): what that one sent
- // is settled (#264), so that a draft never has two pull requests. Its running try ends first, then its pull request is looked
- // for. Refused, with nothing written, while it is not known, or when it is there but not as it was proposed.
- async function settle(d:Draft,n:number,id:number):Promise<void>{
-  for(let r=running.get(id);r;r=running.get(id))await r.p;
-  const now=draftById(db,d.id),row=coord.task(id);
-  if(now?.state!=='open'||now.pull_task!==id||!row||row.pull_url)return;
+ // Before the latest revision of draft d, never published, goes out over earlier ones (draft_publish, or the hub's own): what they
+ // had sent is settled (reconcile), their running tries ended first. Refused, with nothing written, while that is not known.
+ function settle(d:Draft,tell:boolean){
   if(!app)throw new Refused('invalid','This hub does not act as a GitHub App');
   const inst=installation(d.repo);
   if(inst===null)throw new Refused('invalid','The project is not registered');
-  let error:unknown=null;
-  const p=settled(now,proposal(row),inst).then(()=>{},e=>{error=e}).finally(()=>running.delete(id));
-  running.set(id,{p,mode:'auto',force:false,attempt:row.attempts});
-  await p;
-  if(error===null)return;
-  missed(now,row,error,false);
-  if(draftById(db,d.id)?.state==='closed')throw closedRefusal(d,true);
-  if(error instanceof HeldRefused)throw error;
-  const text=String((error as Error)?.message??error),was=`the pull request of revision ${revisionOf(d,row)} (task ${id}, ${branchName(id)})`;
-  // An older hub did not record whom its commit credits (Rayforce dev): read from what it replaces, which may be what changed.
-  const from=supersededBy(row),other=from.length&&rayforceDev(d.repo,row.target??row.base)&&!creditedIn(row)?` (or ${from.map(x=>`#${x}`).join(', ')}, which it replaces, moved since, and an older hub did not record whom it credited: put that back instead)`:'';
-  if(error instanceof PatchError||error instanceof Skipped||error instanceof Provenance)
-   throw new Refused('invalid',`Revision ${n} of the draft of ${d.repo}#${d.number} is not published: GitHub has ${was}, which Kinetic cannot take over: ${text}. Nothing was written. Put it back as Kinetic opened it${other}, or close it, then close and reopen the issue for a new draft`);
-  throw Object.assign(new Refused('invalid',`Revision ${n} of the draft of ${d.repo}#${d.number} is not published yet: it is not known whether GitHub has ${was}: ${text}. Nothing was written. Publish it again later`),{failure:'transient' as const});
+  return serial(firstKey(d.id),()=>reconcile(d.id,inst,{tell}));
  }
  // Revision n of draft d refused for the App's permissions: recorded with GitHub's status, the path and the grants seen (no
  // body, no token), and said to the lead once per revision with the way on (draft_publish).
@@ -2185,7 +2441,12 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   const d=draftById(db,id),t=d?.state==='open'&&d.pull_task!==null?coord.task(d.pull_task):null;
   // Also one with no failure recorded that a writer or a newer revision overtook (#259): a try the hub's stop cut off. And one
   // skipped as superseded whose draft no newer revision took over yet: an older hub may not have looked for it (#264).
-  if(t&&!t.pull_url&&!running.has(t.id)&&(t.publish_error&&!t.publish_error.startsWith('Skipped (superseded)')?usedUp(t)&&!passing(t):overtakenFirst(t)))await publish(t.id,'auto',false,{look:true,start:true});
+  const own=!!t&&!t.pull_url&&!running.has(t.id)&&!!(t.publish_error&&!t.publish_error.startsWith('Skipped (superseded)')?usedUp(t)&&!passing(t):overtakenFirst(t));
+  // Nor does a start resume it, when it was refused, though an earlier revision's request may have opened one: an older hub made
+  // this task the draft's without looking (#272).
+  const beside=()=>{const now=draftById(db,id);return now?.state==='open'&&now.pull_task===t!.id&&publishers([now])[0]!.tasks.some(x=>{const o=x===t!.id?null:coord.task(x);return !!o&&(!!o.pull_url||unanswered(now,o)!==null)})};
+  if(t&&!own)for(let r=running.get(t.id);r&&beside();r=running.get(t.id))await r.p;
+  if(t&&(own||beside()))await publish(t.id,'auto',false,{look:true,start:true});
   const r=await landed(id);
   tellSpent(db,store,id);
   return r;
@@ -2475,19 +2736,18 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    return last?.state==='closed'?closedRefusal(last):new Refused('not-found',`${repo}#${number} has no draft`);
   };
   if(!st||!d)throw none();
-  // An earlier revision's first publication, not known to have a pull request (#264): settled before this one takes over, once
-  // nothing but another pull request for the issue is in the way (those the earlier one replaces close with it). Everything is
-  // then read again: this revision goes on the pull request found, or opens its own.
-  const n=st.revision,before=d.state==='open'&&d.pull_task!==null&&d.pull_task!==latestRevision(db,d.id)!.task?coord.task(d.pull_task):null;
-  if(before&&!before.pull_url&&!overtaken(db,d.id,n)&&st.blockers.every(b=>b.kind==='publish-refused'||b.kind.startsWith('fixed-elsewhere'))){
-   const was=supersededBy(before);
-   await settle(d,n,before.id);
+  // Earlier revisions' first publications (#264), each that ever started one (#272), not only the last: settled before this one goes
+  // on, also when it was tried before, once nothing but another pull request for the issue is in the way (those an earlier one
+  // replaces close with it). Everything is then read again: this revision goes on the pull request found, or opens its own.
+  const n=st.revision,latest=latestRevision(db,d.id)!.task;
+  if(d.state==='open'&&publishers([d])[0]!.tasks.some(x=>x!==latest)&&!overtaken(db,d.id,n)&&st.blockers.every(b=>b.kind==='publish-refused'||b.kind.startsWith('fixed-elsewhere'))){
+   await settle(d,o.own===true);
    st=await drafts.status(repo,number);d=liveDraft(db,repo,number);
    if(!st||!d)throw none();
    const late=overtaken(db,d.id,n);
    if(late)throw overtakenRefusal(d,n,late);
    // Those the pull request found replaced are closed: nothing more to replace. Others are refused below.
-   if(d.state==='published')supersedes=supersedes.filter(x=>!was.includes(x));
+   if(d.state==='published'){const was=supersededBy(coord.task(d.pull_task!)!);supersedes=supersedes.filter(x=>!was.includes(x))}
   }
   // Pull requests this consolidation replaces: Kinetic's own, open, in the same repository. They do not
   // block it as fixed-elsewhere; every other blocker does.
