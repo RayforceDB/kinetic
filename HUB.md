@@ -1700,8 +1700,9 @@ part of every handoff. Operators and the lead may create more rooms
   work went on without it; it stays in its room, marked unanswered. In an
   item's room the board shows what waits on the viewer above the topics, and
   marks and opens the topics that hold it. Questions and
-  mentions of the last 30 days are listed. Operators get the same list, not
-  every room.
+  mentions of the last 30 days are listed, at most 100; a question about a
+  hold ([Nudges](#nudges)) is listed beside them for as long as that hold
+  stands. Operators get the same list, not every room.
 - **The lead's conversation.** Each signed-in person has their own room with
   the lead, `#lead/LOGIN` (the board's "The lead", `/lead`): private to them,
   the lead and the operators, made when they first open it. Whatever they
@@ -1785,9 +1786,10 @@ part of every handoff. Operators and the lead may create more rooms
   person in its own words, with options and what it recommends: `ask {who,
   text, options?, passes: SEQ}`. People then see that question only, and
   the answer answers both; one nobody answered for a day is shown as it was
-  asked, too. What the lead leaves unanswered is on people's lists when the
-  time is over; without a lead, at once. What the lead says under a question
-  that is a person's, other than as its answer, leaves the question open.
+  asked, too (about a hold, only to whom the lead's did not go). What the
+  lead leaves unanswered is on people's lists when the time is over; without
+  a lead, at once. What the lead says under a question that is a person's,
+  other than as its answer, leaves the question open.
 - **Who decides.** Whoever reads a room may reply in it. The hub's questions
   about a draft (rounds, trying again) are decided by the lead, an operator,
   or a maintainer of the project, also when the lead passes them on: `ask
@@ -3045,6 +3047,13 @@ on people's "Needs you" only once the lead leaves it:
   project, or the lead for a lead's hold, answers release; kept, it is asked
   about again a day after the answer. A question about a hold holds back no
   work on its item (`about: hold`).
+  It is asked once and, unanswered, stays on people's "Needs you" as long as
+  the hold stands, also past the 30 days other questions are listed for, one
+  entry a person for each hold: the newest question that reaches them, what
+  the lead passed on to them (also while they have that put aside), else the
+  hub's own once the lead's time is over. Once the hold is released, or given
+  again (the hub then asks about the new one), a question about it is on
+  nobody's list.
   While the hub knows the issue or pull request closed, the hold is not
   asked about, and a question still unanswered (also one the lead passed on)
   is on nobody's "Needs you" and in no unread count. The hold itself stays,

@@ -1,6 +1,6 @@
 import type {Choice} from '../shared/choices';
 import {parseContext} from './coordinator';
-import {itemOf,roomOfTask,taskRoom,taskOf,taskOfMessage,toMessage,passedMs,type Message,type Reader,type Rooms} from './rooms';
+import {itemOf,itemRoom,roomOfTask,taskRoom,taskOf,taskOfMessage,toMessage,passedMs,type Message,type Reader,type Rooms} from './rooms';
 import type {Access,Who} from './access';
 import {redact,type Store} from './store';
 import {defaultRole} from './github-events';
@@ -19,7 +19,8 @@ import {ci,gt,ge,ne,noneOf,notNull,oneOf,raw,likePattern,type FindOptions,type W
 // viewer who may not see them.
 
 const recentMs=7*24*3600_000;
-// How far back "Needs you" looks for questions and mentions (approvals wait as long as their task).
+// How far back "Needs you" looks for questions and mentions (approvals wait as long as their task, a question about a
+// hold as long as the hold).
 const needsMs=30*24*3600_000;
 // A question put aside for later (needs.dismiss later) and still unanswered this long after comes back to "Needs you".
 export const backAfterMs=24*3600_000;
@@ -155,19 +156,34 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
   const operator=access.operator(who),maintains=!!repo&&access.isMaintainer(who,repo);
   return {login,decides:operator||maintains?1:0,operators:operator?'operators':'',maintainers:maintains||operator?'maintainers':''};
  }
- // Which of these messages are questions about a hold (nudges.ts), the hub's or the lead's that passed one on, whose
- // item is known closed: nothing to decide now. They stay in their room, off people's lists and counts
- // until the item is open again.
- function shelved(ms:{seq:number,room:string,about:string|null,passes:number|null}[]):Set<number>{
+ // Those of these messages that are questions about a hold (nudges.ts): the hub's, or the lead's that passed one on.
+ function aboutHold<M extends {about:string|null,passes:number|null}>(ms:M[]):M[]{
   const passed=[...new Set(ms.flatMap(m=>m.passes!==null?[m.passes]:[]))];
   const holds=new Set(passed.length?db.find<{seq:number}>('message',{seq:oneOf(passed),about:'hold'},{cols:['seq']}).map(m=>m.seq):[]);
+  return ms.filter(m=>m.about==='hold'||(m.passes!==null&&holds.has(m.passes)));
+ }
+ // Which of these messages are questions about a hold whose item is known closed: nothing to decide now. They stay in
+ // their room, off people's lists and counts until the item is open again.
+ function shelved(ms:{seq:number,room:string,about:string|null,passes:number|null}[]):Set<number>{
   const closed=new Map<string,boolean>(),out=new Set<number>();
-  for(const m of ms){
-   if(m.about!=='hold'&&!(m.passes!==null&&holds.has(m.passes)))continue;
+  for(const m of aboutHold(ms)){
    let c=closed.get(m.room);
    if(c===undefined){const item=itemOf(m.room);closed.set(m.room,c=!!item&&knownClosed(db,item.repo,item.number))}
    if(c)out.add(m.seq);
   }
+  return out;
+ }
+ // The questions that decide the holds standing now, however old: of each hold on an item not known closed the newest
+ // one the hub asked since it was given (one given again is another hold), and the lead's that passed that one on. By
+ // message, the hub's question it is or passes on. Found by the holds' rooms, so what it reads grows with the holds.
+ function holdDecisions():Map<number,number>{
+  const held=new Map(db.find<{repo:string,number:number,at:number}>('pr_hold',{},{cols:['repo','number','at']}).map(h=>[itemRoom(h.repo,h.number),h]));
+  const newest=new Map<string,number>();
+  if(held.size)for(const q of db.find<{seq:number,room:string,ts:number}>('message',{room:oneOf([...held.keys()]),about:'hold',kind:'question',passes:null},{cols:['seq','room','ts']}))
+   if(q.ts>held.get(q.room)!.at)newest.set(q.room,Math.max(newest.get(q.room)??0,q.seq));
+  const asked=[...newest].flatMap(([room,seq])=>{const h=held.get(room)!;return knownClosed(db,h.repo,h.number)?[]:[seq]});
+  const out=new Map(asked.map(seq=>[seq,seq]));
+  if(asked.length)for(const c of db.find<{seq:number,passes:number}>('message',{passes:oneOf(asked),kind:'question'},{cols:['seq','passes']}))out.set(c.seq,c.passes);
   return out;
  }
  // Rooms the viewer may read, newest activity first, with their last messages; settled ones (their
@@ -240,7 +256,8 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
  // What waits on this viewer ("Needs you"): approvals they may decide, questions put to them and
  // messages that mention them, each until it is answered, decided or dismissed (needs.dismiss); a
  // mention also once they wrote in its room after it. Operators get the same: what addresses them,
- // not every room. Questions and mentions of the last 30 days.
+ // not every room. Questions and mentions of the last 30 days; a question about a hold as long as that hold stands,
+ // one entry for each hold (holdDecisions).
  function needs(who:Who):Need[]{
   const account=who.kind==='person'?who.account:null;
   // What the viewer took off their list: for good, or a question put aside for later (until), which comes back
@@ -251,20 +268,26 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
    .map(w=>({kind:'approval',request:w.request,ts:w.ts,room:w.room,task:w.task,repo:w.repo,number:w.number,role:w.role,from:w.from,text:w.text}));
   if(who.kind!=='person')return approvals;
   const operator=access.operator(who),me=who.login.toLowerCase(),t=now();
-  // The last 30 days' messages that mention the viewer (or operators, maintainers), not their own, unanswered: newest first, at most 500.
+  // The last 30 days' messages that mention the viewer (or operators, maintainers), not their own, unanswered: newest first,
+  // at most 500; and the questions about holds, read by their seqs, beside those and past every limit.
   type M={seq:number,ts:number,subject:string,kind:string,fk:string,fl:string,m:unknown,about:string|null,passes:number|null};
   // The message table's columns (messages.ts): those that mention anyone, read without their JSON.
-  const msgs=db.find<{seq:number,ts:number,room:string,kind:string,from_kind:string,from_login:string|null,about:string|null,passes:number|null,mentions:string}>('message',
-   {ts:gt(t-needsMs),kind:oneOf(['message','question','note']),mentions:ne(' ')},{cols:['seq','ts','room','kind','from_kind','from_login','about','passes','mentions']})
+  const addressed=(where:Where)=>db.find<{seq:number,ts:number,room:string,kind:string,from_kind:string,from_login:string|null,about:string|null,passes:number|null,mentions:string}>('message',
+   {...where,kind:oneOf(['message','question','note']),mentions:ne(' ')},{cols:['seq','ts','room','kind','from_kind','from_login','about','passes','mentions']})
    .map(r=>({seq:r.seq,ts:r.ts,subject:r.room,kind:r.kind,fk:r.from_kind,fl:r.from_login??'',m:r.mentions.trim().split(' '),about:r.about,passes:r.passes}) as M)
    .filter(r=>['message','question','note'].includes(r.kind)&&!(r.fk==='person'&&r.fl.toLowerCase()===me)
     &&mentionsOf({mentions:r.m}).some(m=>{const l=m.toLowerCase();return l===me||l==='operators'||l==='maintainers'}));
+  const recent=addressed({ts:gt(t-needsMs)}),onHolds=new Set(aboutHold(recent)),msgs=recent.filter(r=>!onHolds.has(r));
+  // holds: which question about a hold still decides one; decisions: those that address the viewer, whatever their age.
+  const holds=holdDecisions(),decisions=holds.size?addressed({seq:oneOf([...holds.keys()])}):[];
   // What came after the oldest of them in their rooms: replies, the lead passing a question on, the viewer's own words.
   // Only what can take care of one: a reply, a question passed on, a person's own words.
-  const after=msgs.length?db.find<{seq:number,ts:number,room:string,kind:string,from_kind:string,from_login:string|null,from_scope:string|null,reply_to:number|null,passes:number|null,undecided:number}>('message',
-   {seq:gt(msgs.reduce((a,r)=>Math.min(a,r.seq),Infinity)),...raw('(or (not (nil? reply_to)) (not (nil? passes)) (== from_kind "person"))')},
+  const following=(where:Where)=>db.find<{seq:number,ts:number,room:string,kind:string,from_kind:string,from_login:string|null,from_scope:string|null,reply_to:number|null,passes:number|null,undecided:number}>('message',where,
    {cols:['seq','ts','room','kind','from_kind','from_login','from_scope','reply_to','passes','undecided']})
-   .map(x=>({seq:x.seq,ts:x.ts,subject:x.room,kind:x.kind,fk:x.from_kind,fl:x.from_login??'',scope:x.from_scope??'',reply:x.reply_to,passes:x.passes,undecided:x.undecided})):[];
+   .map(x=>({seq:x.seq,ts:x.ts,subject:x.room,kind:x.kind,fk:x.from_kind,fl:x.from_login??'',scope:x.from_scope??'',reply:x.reply_to,passes:x.passes,undecided:x.undecided}));
+  const after=[...msgs.length?following({seq:gt(msgs.reduce((a,r)=>Math.min(a,r.seq),Infinity)),...raw('(or (not (nil? reply_to)) (not (nil? passes)) (== from_kind "person"))')}):[],
+   // What takes care of a question about a hold: by the seq it names, not everything since an old one was asked.
+   ...decisions.length?following(raw('(or (in reply_to @decisions) (in passes @decisions))',{decisions:decisions.map(r=>r.seq)})):[]];
   const later=(m:Map<string,number[]>,room:string,seq:unknown)=>m.get(`${room} ${seq}`)??[];
   const add=(m:Map<string,number[]>,room:string,seq:unknown,v:number)=>{const k=`${room} ${seq}`;const l=m.get(k);if(l)l.push(v);else m.set(k,[v])};
   // replies: a reply to a message (the lead's own word under it, not given as its answer, is none); passes: the lead put it to a person
@@ -275,19 +298,24 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
    if(typeof x.passes==='number'&&x.ts>t-passedMs)add(passes,x.subject,x.passes,x.seq);
    if(x.fk==='person'&&x.fl.toLowerCase()===me)wrote.set(x.subject,Math.max(wrote.get(x.subject)??0,x.seq));
   }
-  const off=shelved(msgs.map(r=>({...r,room:r.subject})));
-  const rows=msgs.filter(r=>!off.has(r.seq)&&!later(replies,r.subject,r.seq).some(s=>s>r.seq)).sort((a,b)=>b.seq-a.seq).slice(0,500);
+  const open=(ms:M[])=>ms.filter(r=>!later(replies,r.subject,r.seq).some(s=>s>r.seq)).sort((a,b)=>b.seq-a.seq);
+  const rows=[...open(msgs).slice(0,500),...open(decisions)].sort((a,b)=>b.seq-a.seq);
   const data=new Map(db.find<{seq:number,data:string}>('event',{seq:oneOf(rows.map(r=>r.seq))},{cols:['seq','data']}).map(r=>[r.seq,r.data]));
-  const out:Need[]=[],drafted=new Set<number>();
+  // decided: the holds whose entry for the viewer was found, by the hub's question.
+  const out:Need[]=[],drafted=new Set<number>(),decided=new Set<number>();
   for(const r of rows){
-   const put=aside.get(r.seq);
-   if(put&&!(r.kind==='question'&&put.until!==null&&t>=put.until))continue;
    const d=JSON.parse(data.get(r.seq)!),mentions=mentionsOf(d).map(m=>m.toLowerCase());
    const repo=repoOf(r.subject);
    // Operators decide everything on the hub: what asks a project's maintainers reaches them too.
    const to=mentions.includes(me)?'you':operator&&mentions.includes('operators')?'operators'
     :mentions.includes('maintainers')&&(operator||(repo&&access.isMaintainer(who,repo)))?'maintainers':null;
    if(!to||!rooms.canRead(who as Reader,r.subject))continue;
+   // A hold is one entry: the newest question about it that reaches the viewer (what the lead put to them, else the
+   // hub's), also while they have that one put aside.
+   const hold=holds.get(r.seq);
+   if(hold!==undefined){if(decided.has(hold))continue;decided.add(hold)}
+   const put=aside.get(r.seq);
+   if(put&&!(r.kind==='question'&&put.until!==null&&t>=put.until))continue;
    // The lead's first: here only once its time is over, unless it passed the question on in its own words (rooms.ts, withLead).
    if(typeof d.lead_until==='number'&&(t<d.lead_until||later(passes,r.subject,r.seq).some(s=>s>r.seq)))continue;
    const m=toMessage({seq:r.seq,ts:r.ts,type:'room.message',subject:r.subject,data:d,public:false});
@@ -298,17 +326,20 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
    // A mention is taken care of once they wrote in the room after it.
    if(kind==='mention'&&(wrote.get(r.subject)??0)>r.seq)continue;
    const about=aboutOf(r.subject);
-   if(d.about)drafted.add(r.seq);
+   if(d.about||hold!==undefined)drafted.add(r.seq);
    out.push({kind,request:r.seq,ts:r.ts,room:r.subject,task:taskOfMessage(m),...about?{repo:about.repo,number:about.number}:{},from:m.from,text:m.text,...m.options?{options:m.options,...m.derived?{derived:true as const}:{}}:{},to,
     ...put?{back:put.at}:{}});
   }
   // An agent's, the lead's or the hub's question for a task that has ended: nobody waits on the answer any more
   // (the work went on without it), so it stays in its room, marked unanswered, and leaves the list. A person's stays.
-  // The hub's questions about a draft (about: rounds, refresh) are about the draft, not a task: they stay.
+  // The hub's questions about a draft (about: rounds, refresh) are about the draft, not a task: they stay. So does
+  // one about a hold, also as the lead passed it on.
   const forTask=(n:Need)=>n.kind==='question'&&n.from.kind!=='person'&&n.task!==null&&!drafted.has(n.request);
   const ended=new Set(db.find<{id:number}>('task',{id:oneOf([...new Set(out.flatMap(n=>forTask(n)?[n.task!]:[]))]),
    state:noneOf(['open','assigned','waiting'])},{cols:['id']}).map(t=>t.id));
-  return [...approvals,...out.filter(n=>!(forTask(n)&&ended.has(n.task!))).slice(0,100)];
+  // At most 100; the questions about holds are beside them.
+  let left=100;
+  return [...approvals,...out.filter(n=>!(forTask(n)&&ended.has(n.task!))&&(holds.has(n.request)||left-->0))];
  }
  // A task's messages: its own thread, and in its item's room those about it and those about no task
  // in particular while it was live.
