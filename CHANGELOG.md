@@ -18,7 +18,8 @@ the checkout.
   mean the original workspace is gone.
 - **Original workspace gone:** a later attempt cannot restore the omitted
   files. Inspect `task_patch_read` and `task_get` (`omitted`). Preserve useful
-  changes, cancel any still-live replacement attempt, then use `item_give`
+  changes, cancel the task (`task_cancel`) if still live, even if it is open
+  between attempts. Then use `item_give`
   with recovery instructions. Reopening does not clear the omission.
 
 - **Working directories (#279).** New attempt directories have hidden names.
