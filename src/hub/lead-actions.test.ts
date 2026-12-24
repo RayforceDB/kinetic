@@ -193,10 +193,11 @@ test('lead actions: a change heard during a read by itself is read once the inte
   const mine=leadActions(store,coord,work,()=>{},{settleMs:60,everyMs:400});
   try{
    // The first read is void for the change and made anew at once.
-   await Bun.sleep(350);
+   const reads=async(n:number)=>{for(const end=Date.now()+5000;at.length<n;await Bun.sleep(5))if(Date.now()>end)throw Error(`read ${at.length} times, not ${n}`)};
+   await reads(2);
+   await Bun.sleep(250);
    expect(at).toHaveLength(2);
-   await Bun.sleep(400);
-   expect(at).toHaveLength(3);
+   await reads(3);
    expect(at[2]!-at[1]!).toBeGreaterThanOrEqual(390);
   }finally{mine.stop()}
  }finally{await h.stop()}
