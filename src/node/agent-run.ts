@@ -208,6 +208,12 @@ const LINES={
   (draft?' An approval without at least one of them is not counted as one: it counts as comment.':''),
  verdict:(what:string,maybe:boolean)=>`- \`VERDICT: approve\`, \`VERDICT: changes\` or \`VERDICT: comment\` as the very last line, exactly so${maybe?` (when you review or check the ${what} rather than change it)`:''}: approve when it can be merged as it is, changes when it needs changes first, comment when you cannot tell. Your role may say more precisely what each means for it. A verdict in any other form (PASS, LGTM, request changes) counts as none, and a review the project requires passes only with \`VERDICT: approve\`.`,
 };
+// Said once to a task asked for a verdict (#270): a CLI's turn ends with a result while a background command still runs,
+// and an approval after one without a verdict is refused (harness/claude.ts finalPicker), so the wait belongs in the turn.
+const oneReport=(rooms:boolean,maybe:boolean)=>`${maybe?'When you review or check the pull request rather than change it: give':'Give'} one final report, when every check your verdict needs has ended: ending your turn submits it, also while a command or a subagent still runs in the background, and an approval sent after a progress message gives no verdict. `+
+ 'Wait for those checks within the turn: run them in the foreground, or poll their log and exit status with foreground commands that each end within the tool\'s time limit. '+
+ (rooms?'Post progress with room_post in your task\'s room, never as a final message. ':'Never send progress as a final message. ')+
+ 'If a check cannot finish, stop it and say in the report what is missing: a check that did not finish is no evidence for an approval.';
 
 // Inspect shapes only. Even agent tags, start/cut markers and tool IDs can be forged.
 const record=(v:unknown):JournalEntry=>v&&typeof v==='object'&&!Array.isArray(v)?v as JournalEntry:{};
@@ -441,6 +447,7 @@ export function launchInput(a:TaskAssign,delivery:'hook'|'file'='hook',tools?:To
  const verdict=a.kind==='pr'||reviewsRevision?kind!=='writes':false;
  lines.push('','## Your final message','',
   'It is posted in the task room for people and the lead. Write it for a maintainer who did not watch you work: what you found or changed and why (files and lines), what you ran and its results, what you only read, what you could not check, and what remains. No log of your steps.','',
+  ...verdict?[oneReport(!!a.mcp,kind===null),'']:[],
   'The hub reads the lines below, and any your role asks for above: each at the start of a line of its own, in plain text, after the report. A verdict, when one is asked for, is always the very last line.','',
   LINES.finding);
  if(a.kind==='issue'&&kind==='writes')lines.push(LINES.scope);

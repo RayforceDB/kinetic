@@ -3,6 +3,7 @@
 // FAKE_MODE (or FAKE_MODE_<AGENT> for one agent): edit (default) · slow (edits, then waits to be stopped) · quota · fail · approval · handoff
 // · notify, notify-long, notify-correction, notify-error, notify-subtype, two-results (two results, see below)
 // · late-same, late-same-long, late-relax, late-repeat (a review, then a late result with lines of its own, #219)
+// · progress, progress-twice, check-inside (a review whose check runs in the background, #270)
 // · review-long (a review report longer than the hub takes, ending in VERDICT: changes) · inbox (after its first tool, runs the PostToolUse hook from --settings until it prints a room message, and says what it heard)
 // · steps: FAKE_STEPS is a JSON list of turns, each {path: hex bytes, or {hex, repeat}} written exactly, a key '$ COMMAND' run with sh; before turn i>0 it waits
 //   for the file FAKE_GO/i (its only other edit is README.md, without a turn); FAKE_HOLD=1 waits to be stopped after the last turn, else it finishes as edit does
@@ -116,6 +117,35 @@ if(mode.startsWith('late-')){
  assistant([{type:'text',text:'SECRET-late intermediate.'}],usage(3,8));
  assistant([{type:'text',text:late}],usage(4,9));
  out({type:'result',subtype:'success',is_error:false,result:late,total_cost_usd:0.03,num_turns:1,usage:usage(6,117),modelUsage:model(329)});
+ process.exit(0);
+}
+// A review whose check runs in the background (#270). progress: the turn ends with a progress message while it runs, a
+// notification, then the review with VERDICT: approve · progress-twice: two such progress messages before it
+// · check-inside: the check is polled in the foreground and its notification comes within the turn, then the one review.
+if(mode.startsWith('progress')||mode==='check-inside'){
+ const review='Review of the parser change: every criterion holds.\n\nRAN: bun test, 122 pass 0 fail\nVERDICT: approve';
+ const check=(n:number)=>{
+  assistant([{type:'tool_use',id:`toolu_c${n}`,name:'Bash',input:{command:'bun test > log 2>&1',run_in_background:true}}],usage(1,5));
+  toolResult(`toolu_c${n}`,`Command running in background with ID: c${n}`);
+  out({type:'system',subtype:'task_started',task_id:`c${n}`,tool_use_id:`toolu_c${n}`});
+ };
+ const ended=(n:number)=>out({type:'system',subtype:'task_notification',task_id:`c${n}`,tool_use_id:`toolu_c${n}`,status:'completed',summary:'Background command "bun test" completed (exit code 0)'});
+ const result=(text:string)=>{
+  assistant([{type:'text',text}],usage(4,9));
+  out({type:'result',subtype:'success',is_error:false,result:text,total_cost_usd:0.02,num_turns:2,usage:usage(6,117)});
+ };
+ if(mode==='check-inside'){
+  check(1);
+  assistant([{type:'tool_use',id:'toolu_p1',name:'Bash',input:{command:'timeout 60 sh -c "until test -s exit; do sleep 1; done"; cat exit'}}],usage(1,5));
+  ended(1);
+  toolResult('toolu_p1','0');
+ }else for(let n=1;n<=(mode==='progress-twice'?2:1);n++){
+  check(n);
+  result(`Progress ${n}: the suite is running in the background; I'll finish the report when it completes.`);
+  ended(n);
+  out({type:'system',subtype:'init',cwd:process.cwd(),tools:['Bash'],mcp_servers:[],model:'claude-fable-5',permissionMode:'bypassPermissions',apiKeySource:'none'});
+ }
+ result(review);
  process.exit(0);
 }
 if(mode==='steps'){
