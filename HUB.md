@@ -705,6 +705,35 @@ off](#projects-on-and-off)). With the App ID, key and webhook secret set:
     any node's final message, so a coordinator's instructions for the task
     can ask for it; without it, their work gets the path guess alone, and a
     partial source change from them still says "Fixes #N".
+  - a draft's report of partial work stands (#309): a revision whose final
+    message has no `SCOPE:` line, on code, is partial work when the draft's
+    last revision that said its scope said partial (its `SCOPE: partial`
+    line, or the `partial` scope its writer had then, also one withdrawn
+    since, and also for a documentation-only or tests-only revision, whose
+    `SCOPE: fix` that scope overrode), so a silent correction round does not
+    turn it into "Fixes #N".
+    It is a fix again by a later writer's own `SCOPE: fix`, or by `scope:
+    "fix"` given after the report (one given before it, carried from before
+    it, or repeated by a change of only the writer's context, does not
+    count); a partial scope given still wins over both. The merge guard of
+    *A scope that changed* reads it so too: a fix carried to a writer after
+    such a report does not stand against a "Part of #N" pull request.
+    Revisions that said nothing, and their paths, are no report: a
+    documentation-only revision without the line, followed by silent code,
+    still makes a fix. A revision whose message an older hub replaced counts
+    as partial unless it was kept as a fix. The report is never a scope given
+    (`scope_given`, `task.scope_given`): no later writer is assigned it, but a
+    writer continuing such a draft is told in its instructions ("The scope
+    reported so far") to write `SCOPE: fix` if its revision resolves the
+    whole issue. `draft.revised` says which report a revision was kept as
+    (`report`). A revision an older hub made before this that says nothing
+    after a partial report and is a fix as it was kept (or, made by 1.11.25,
+    which kept no scope of revisions, by its message and grant) is refused at its first
+    publication, saying why, with nothing written to GitHub: a pull request
+    an earlier try opened, its answer lost, is first recorded with the scope
+    it says (never relabeled, never opened again; a mismatch with the report
+    stops its merge, see *A scope that changed*); otherwise give a writer for
+    a new revision, reviewed, and publish that.
   - the scope is kept with the pull request's link (`task.scope`: `fix`,
     `docs`, `tests`, `docs-tests` or `part`; null for pull requests opened
     before it, which said "Fixes #N"), so it holds after retention empties
@@ -4475,7 +4504,7 @@ pull request when the work is ready, and later only ready revisions of it.
   its task starts on the draft's base with the latest revision applied (as a
   previous agent's work is, `task.assign` `patch` and `draft {revision}`),
   and its result is the next revision, a private
-  `draft.revised {repo, number, draft, revision, task}`. Nothing is written
+  `draft.revised {repo, number, draft, revision, task, report}`. Nothing is written
   to GitHub. A result that does not continue the latest revision (a role
   that reviews it, a writer that started from an older revision, no change)
   stays on its task, said in its report and in a private `draft.kept`.
@@ -5624,6 +5653,9 @@ stops the merge instead (#310):
   pull request and gives no writer a scope: where the other one was given, the
   next writer carries it and the mismatch is back, unless it is given the `scope`
   that was settled.
+  A carried `fix` given before a revision that reported partial work does not
+  count against that report either (#309): the silent revisions after it stay
+  partial, so it does not stop the merge of their "Part of #N".
 - Everything is read from the hub's record, so a restart changes nothing and
   a mismatch from before this check is seen, as is a scope said before the pull
   request opened that a later, silent round did not repeat. When an older hub
