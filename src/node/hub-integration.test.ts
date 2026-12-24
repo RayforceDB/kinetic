@@ -1,10 +1,10 @@
 import {test,expect} from 'bun:test';
-import {existsSync,mkdtempSync,mkdirSync,rmSync} from 'node:fs';
+import {existsSync,mkdtempSync,mkdirSync,readdirSync,readFileSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {startNode} from './node';
 import {Rdb} from './rdb';
-import {writeSettings,pause} from './settings';
+import {writeSettings,pause,resume} from './settings';
 import {QUOTA_FALLBACK} from './agents';
 import {fixtureRepo,fakeClaude} from './fixtures';
 
@@ -12,11 +12,18 @@ import {fixtureRepo,fakeClaude} from './fixtures';
 const helper=join(import.meta.dir,'..','hub','testing.ts');
 const maybe=existsSync(helper)?test:test.skip;
 
-async function setup(mode:string,o:{now?:()=>Date,env?:Record<string,string>}={}){
- const {startHub}=await import(helper);
- const h=await startHub();
+// github: the hub acts as an App with issue 3 of octo/demo, whose main is the fixture's, so work can be given (item_give).
+async function setup(mode:string,o:{now?:()=>Date,env?:Record<string,string>,github?:boolean}={}){
+ const {startHub,fakeGitHub}=await import(helper);
  const root=mkdtempSync(join(tmpdir(),'kinetic-int-'));
  const {gitBase}=fixtureRepo(root);
+ const fake=o.github?fakeGitHub():undefined;
+ if(fake){
+  fake.addRepo(9,{id:100,full_name:'octo/demo',head:Bun.spawnSync(['git','rev-parse','main'],{cwd:join(gitBase,'octo','demo')}).stdout.toString().trim()});
+  fake.items.get('octo/demo').push({number:3,title:'Fix the readme',labels:[],user:{id:1,login:'maintainer'}});
+ }
+ const h=await startHub(fake?{fake}:{});
+ if(fake)await h.hub.start();
  const n=h.pairNode({login:'contributor',id:77});
  const dir=join(root,'state');mkdirSync(dir);
  const db=new Rdb({dir:join(dir,'node.rdb')});
@@ -69,6 +76,72 @@ maybe('a message in the task thread reaches the running agent through its hook; 
   expect(t.events('room.delivered').map(e=>[e.subject,e.task,e.state])).toEqual([[room,Number(id),'delivered'],[room,Number(id),'read']]);
  }finally{await t.close()}
 },30000);
+
+// Issue #293: the node ignores a note over 16 KiB, its heading included, and the hub said delivered. Here each note
+// the hub sends must reach the agent's inbox, and each it refuses must leave no trace.
+maybe('a note at the limit reaches the working agent\'s inbox, one byte more is refused by task_instruct and item_give, and a retry gets the whole text',async()=>{
+ const env:Record<string,string>={};
+ const t=await setup('slow',{env,github:true});
+ env.FAKE_LOG=t.root;
+ const fill=(n:number,ch:string)=>ch.repeat(Math.floor(n/Buffer.byteLength(ch)))+'x'.repeat(n%Buffer.byteLength(ch));
+ try{
+  await t.until(()=>t.node.bus.online());
+  const op=t.h.token('chief');
+  const id=(await t.h.tool(op,'item_give',{repo:'octo/demo',number:3,role:'fix'})).task as string;
+  const working=()=>t.node.snapshot().running.some(r=>r.task===id&&r.phase==='running');
+  await t.until(working);
+  const state=()=>JSON.stringify([t.h.db.get('task',{id:Number(id)},{cols:['instructions','context','requires','why','priority']}),t.events('room.message').length,t.events('task.instructed').length,t.events('task.context').length]);
+  const last=()=>t.h.db.find('event',{type:'room.message'},{order:'seq',cols:['seq','data']}).at(-1) as {seq:number,data:string};
+  const arrived=(seq:number)=>t.events('room.delivered').some(e=>e.seq===seq&&e.state==='delivered');
+  const taken:number[]=[];
+  const instruct=(a:Record<string,unknown>)=>t.h.tool(op,'task_instruct',{task:id,...a});
+  const give=(a:Record<string,unknown>)=>t.h.tool(op,'item_give',{repo:'octo/demo',number:3,role:'fix',...a});
+  const takes=async(call:Promise<any>,size?:number)=>{
+   const r=await call,m=last();
+   expect(r.instructions?.delivered??r.delivered).toBe(true);
+   if(size!==undefined)expect(Buffer.byteLength(JSON.parse(m.data).text)).toBe(size);
+   taken.push(m.seq);
+   await t.until(()=>arrived(m.seq));
+  };
+  const refuses=async(call:()=>Promise<unknown>)=>{
+   const was=state();
+   await expect(call()).rejects.toThrow('16385 bytes with its heading, 1 over the 16384 a node takes');
+   expect(state()).toBe(was);
+  };
+  for(const ch of ['x','😀']){
+   await refuses(()=>instruct({instructions:fill(16_356,ch)}));
+   await takes(instruct({instructions:fill(16_355,ch)}),16_384);
+   await refuses(()=>instruct({instructions:fill(16_324,ch)}));
+   await refuses(()=>give({instructions:fill(16_324,ch),priority:5}));
+   await takes(give({instructions:fill(16_323,ch)}),16_384);
+   await takes(instruct({instructions:'Short.'}));
+   await refuses(()=>instruct({instructions:fill(16_343,ch),append:true,requires:['rust']}));
+   await takes(instruct({instructions:fill(16_342,ch),append:true}),16_384);
+   await takes(instruct({instructions:''}));
+  }
+  // Related work: over the limit it is refused, also after instructions that fit; fewer entries arrive whole.
+  const said:number[]=[];
+  for(let i=0;i<10;i++)said.push((await t.h.tool(op,'room_post',{room:'#lobby',text:`Excerpt ${i} ${'e'.repeat(1500)}`})).seq);
+  const context=said.map(message=>({message,note:'n'.repeat(400)})),was=state();
+  await expect(instruct({instructions:'Goal: the parser.',context})).rejects.toThrow('Give context with fewer entries or shorter notes.');
+  await expect(give({instructions:'Goal: the parser.',context})).rejects.toThrow('Give context with fewer entries or shorter notes.');
+  expect(state()).toBe(was);
+  await takes(instruct({context:context.slice(0,7)}));
+  expect(JSON.parse(last().data).text).toEndWith('e'.repeat(100));
+  // Every note the hub sent got there, and nothing else did.
+  expect(t.events('room.delivered').filter(e=>e.state==='delivered').map(e=>e.seq)).toEqual(taken);
+  // Paused, nobody works on it: the full 16 KiB are kept, and the next attempt's prompt has them whole.
+  pause(t.db);t.node.refresh();
+  await t.until(()=>t.events('task.released').some(e=>e.subject===id));
+  const whole=fill(16_384,'é');
+  expect(await instruct({instructions:whole})).toMatchObject({length:16_384,delivered:false});
+  resume(t.db);t.node.refresh();
+  await t.until(()=>t.h.db.count('attempt',{task:Number(id)})===2&&working());
+  const prompts=()=>readdirSync(t.root).filter(f=>f.startsWith('call-')).sort().map(f=>JSON.parse(readFileSync(join(t.root,f),'utf8')).prompt as string);
+  await t.until(()=>prompts().length===2);
+  expect(prompts()[1]).toContain(whole);
+ }finally{await t.close()}
+},60000);
 
 // Issue #46: a second usage limit, after the first block ended, used to leave the agent ready, so the
 // hub handed the task straight back to the same node, attempt after attempt.
