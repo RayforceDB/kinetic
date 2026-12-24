@@ -8,7 +8,8 @@ import {isPaused} from './registry';
 import {pausedText,Refused,type Coordinator,type Opening,type Origin} from './coordinator';
 import {publishedWriter} from './drafts';
 import {contextLimits,type ContextEntry} from '../shared/context';
-import {carriedFor,handCarried} from './carried';
+import {carriedFor,handCarried,type Given} from './carried';
+import type {Noted} from './rooms';
 import {Ancestry,proposalOnTarget} from './ancestry';
 
 // A project's open issues and pull requests as the board shows them (HUB.md,
@@ -42,15 +43,21 @@ export const coordinatorBody=(text:string)=>`${quiet(text.trim())}\n\n<sub>Poste
 
 // How a give opens its task: who asks, and the context and scope it comes with (item_give).
 // handoff: opens it (its carried findings included) in a write of the caller's, which may change more with it.
+// given: what the caller changes of a live task, handed over with those findings (carried.ts); a task that supersedes it takes it too.
+// noted: the notes that write makes for a working agent; those of the carried findings are added, and the caller pushes them all
+// once it is committed. Without it, give pushes its own.
 // pull: told GitHub's answer for a pull request before its task opens, with nothing awaited in between; it may throw to stop.
-export type Giving={pull?:(pr:Record<string,any>)=>void,handoff?:<T extends {id:number}>(open:()=>T)=>T,origin:Origin,context?:ContextEntry[],scope?:'partial'|'fix',refresh?:Opening['refresh']};
+export type Giving={pull?:(pr:Record<string,any>)=>void,handoff?:<T extends {id:number}>(open:(given?:Given)=>T)=>T,noted?:Noted[],origin:Origin,context?:ContextEntry[],scope?:'partial'|'fix',refresh?:Opening['refresh']};
 export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,log?:(line:Record<string,unknown>)=>void,
  // Opens and ends tasks (the coordinator); without it, give and withdraw are not available.
  coord?:Pick<Coordinator,'open'|'cancelItem'|'instruct'|'setContext'>,
+ // One write for a task and what it opens with (store.ts), and its notes to a working agent, pushed after it (rooms.ts).
+ write?:<T>(f:()=>T)=>T,push?:(notes:Noted[])=>void,
  // Reconciles an open pull request give just read with what the hub knows, and says which head the work is for
  // (github-events.ts, seen). unordered: why a result at that head cannot be cited as the pull request's.
  seen?:(repo:string,pr:Record<string,any>)=>{head:string|null,unordered?:string}}={}){
  const now=options.now??Date.now,log=options.log??(()=>{});
+ const write=options.write??(<T>(f:()=>T)=>f());
  const cache=new Map<string,{items:Item[],at:number,truncated:boolean}>();
  const pending=new Map<string,Promise<{items:Item[],at:number,truncated:boolean}>>();
  const key=(repo:string,state:ItemState='open')=>`${state} ${repo.toLowerCase()}`;
@@ -259,9 +266,12 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
    before?.(kind,name,unordered);
    const opening:Opening={...o,role:name,origin:how.origin,...how.context!==undefined?{context:how.context}:{},...how.scope?{scope:how.scope}:{},...how.refresh?{refresh:how.refresh}:{}};
    let opened:{id:number,created:boolean};
-   const open=()=>{const t=coord.open(opening);handCarried(db,coord,t.id,carry);return t};
+   // One write: a refusal leaves nothing.
+   const noted=how.noted??[];
+   const open=(given?:Given)=>write(()=>{const t=coord.open(opening);noted.push(...handCarried(db,coord,t.id,carry,given));return t});
    try{opened=how.handoff?how.handoff(open):open()}
    catch(e){throw e instanceof Refused?new ItemsError(e.code==='not-found'?'not-found':'invalid',e.message):e}
+   if(!how.noted)options.push?.(noted);
    return {repo:p.full_name,number,kind,role:name,task:opened.id,created:opened.created||had!==opened.id};
   },
   // Ends the item's live tasks (or only those of role), on the hub; GitHub is not touched. A writer on a

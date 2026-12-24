@@ -91,7 +91,7 @@ const withoutRounds=(text:string,blocks:string[]):{brief:string,found:string[]}=
 // the lead gave it. Instructions the events do not account for (carried from a superseded task, or changed outside
 // them) are left out, and their task is named in unattributed, for the lead to be told.
 type BriefRow={id:number,role:string,origin:string|null,instructions:string|null,brief:string|null};
-const automatic=(by:any)=>by?.scope==='hub'&&by?.token==='hub'||by?.scope==='lead'&&typeof by?.token==='string'&&by.token.startsWith('rule ');
+export const automatic=(by:any)=>by?.scope==='hub'&&by?.token==='hub'||by?.scope==='lead'&&typeof by?.token==='string'&&by.token.startsWith('rule ');
 export function draftBrief(db:Rdb,draft:number):{text:string|null,from:number,unattributed:number[]}{
  const writers=db.find<BriefRow>('task',{draft,parent:null},{order:[['id','desc']],cols:['id','role','origin','instructions','brief']}).filter(t=>kindOf(t.role)==='writes');
  const at=(i:number):{text:string|null,unattributed:number[]}=>{
@@ -195,13 +195,19 @@ export const clip=(text:string,max:number)=>{
  return out;
 };
 const live=oneOf(['open','assigned','waiting']);
-type By={login:string}|{token:string,scope:string};
+export type By={login:string}|{token:string,scope:string};
 // A node ignores a room message longer than textLimit (checkFromHub['room.message']), the heading of a note included: a
 // change that is pushed to a working agent as such a note is refused whole instead.
 function sendable(id:number,note:string,way:string){
  const size=Buffer.byteLength(note);
  if(size>textLimit)throw new Refused('invalid',`Nothing was changed: an agent is working on task ${id}, and the note to it would be ${size} bytes with its heading, ${size-textLimit} over the ${textLimit} a node takes. ${way}`);
 }
+// What a note to a working agent says of its instructions, given or replaced, and of its related work or scope.
+export const instructionsNote=(had:string|null,next:string)=>`${had?'The instructions for this task were replaced. They are now':'Instructions for this task'}:\n\n${next}`;
+export const contextNote=(context:ContextEntry[],scope:string|null|undefined,work:boolean)=>{
+ const rendered=renderContext(context,scope==='partial'||scope==='fix'?scope:null);
+ return rendered?`${work?'Related work':'A scope'} for this task:\n\n${rendered}`:'The related work given to this task was withdrawn.';
+};
 // Who a note to a working agent is from, as rooms.ts records a post: a person, the hub, or a token with its
 // scope and (a lead's) GitHub login as they are now. The hub's own changes (rules, retros) name no real token
 // and keep the scope they were given.
@@ -717,8 +723,9 @@ export function coordinator(store:Store,origin?:string){
   },
   // The referenced work (and scope) one live task is given with, replacing what it had: private like its
   // instructions. An agent working now gets it at once, as a note in its thread (to, message and push, as instruct);
-  // a note that is not pushed is only the room's record, and cut to fit.
-  setContext(id:number,context:ContextEntry[]|undefined,scope:'partial'|'fix'|undefined,by?:By,push=false){
+  // a note that is not pushed is only the room's record, and cut to fit. note: what it says instead; null: the agent has
+  // all of it, and is told nothing.
+  setContext(id:number,context:ContextEntry[]|undefined,scope:'partial'|'fix'|undefined,by?:By,push=false,note?:string|null){
    return store.write(emit=>{
     const t=task(id);
     if(!t)throw new Refused('not-found','No such task');
@@ -727,10 +734,9 @@ export function coordinator(store:Store,origin?:string){
     if(scope!==undefined)db.update('task',{id},{scope_given:scope});
     const now=task(id)!;
     emit('task.context',String(id),{context:parseContext(now.context),...now.scope_given?{scope:now.scope_given}:{},selected:context!==undefined&&!!by&&!automatic(by),...by?{by}:{}},false);
-    const running=db.get<{n:number,node:string}>('attempt',{task:id,outcome:null},{cols:['n','node']});
+    const running=note===null?null:db.get<{n:number,node:string}>('attempt',{task:id,outcome:null},{cols:['n','node']});
     if(!running)return {task:String(id)};
-    const rendered=renderContext(parseContext(now.context),now.scope_given);
-    const text=rendered?`${context!==undefined?'Related work':'A scope'} for this task:\n\n${rendered}`:'The related work given to this task was withdrawn.';
+    const text=note??contextNote(parseContext(now.context),now.scope_given,context!==undefined);
     if(push)sendable(id,text,'Give context with fewer entries or shorter notes.');
     const room=roomOfTask(db,id);
     const message=emit('room.message',room,{from:noteFrom(db,by),kind:'note',text:push?text:clip(text,16*1024-64),mentions:[],...itemOf(room)?{task:id}:{}},false);
@@ -742,9 +748,10 @@ export function coordinator(store:Store,origin?:string){
   // attempt is running, the change also goes into the task thread as a note from whoever gave it,
   // for the bus to push to that agent (message and to; rooms.deliver, once the write is committed).
   // push: the caller will push that note, so one longer than a node takes is refused, with nothing changed.
+  // note: what the note says instead; null: the agent has all of it, and is told nothing.
   // round: what is added is a round's own section (item_give on a draft in conflict, a pull request's round's findings), which the draft's next writer
   // does not carry. The brief (pipeline.ts) follows the rest: a replacement is all of it, an addition is added to it.
-  instruct(id:number,text:string,opts:{append?:boolean,by?:By,round?:boolean,push?:boolean}={}){
+  instruct(id:number,text:string,opts:{append?:boolean,by?:By,round?:boolean,push?:boolean,note?:string|null}={}){
    const add=instructionsText(text);
    if(opts.append&&!add)throw new Refused('invalid','Give the instructions to add');
    return store.write(emit=>{
@@ -760,12 +767,12 @@ export function coordinator(store:Store,origin?:string){
     const brief=opts.round?briefJson(kept):opts.append&&t.brief!=null?briefJson(kept?`${kept}\n\n${add}`:add):replaced?.found.length?briefJson(replaced.brief):null;
     const rounds=opts.round?[...opts.append&&t.instructions?blocks:[],add].filter(Boolean):opts.append?blocks:replaced?.found??[];
     db.update('task',{id},{instructions:next||null,brief:next?brief:null,rounds:next&&rounds.length?JSON.stringify(rounds):null});
-    const running=db.get<{n:number,node:string}>('attempt',{task:id,outcome:null},{cols:['n','node']});
+    const running=opts.note===null?null:db.get<{n:number,node:string}>('attempt',{task:id,outcome:null},{cols:['n','node']});
     let message:HubEvent|null=null;
     if(running){
-     const body=!next?'The instructions for this task were withdrawn: follow your role\'s prompt and the task.'
+     const body=opts.note??(!next?'The instructions for this task were withdrawn: follow your role\'s prompt and the task.'
       :opts.append&&t.instructions?`Added to the instructions for this task:\n\n${add}`
-      :`${t.instructions?'The instructions for this task were replaced. They are now':'Instructions for this task'}:\n\n${next}`;
+      :instructionsNote(t.instructions,next));
      if(opts.push)sendable(id,body,'Shorten the text, or give its first part and append the rest (split it at a blank line).');
      const room=roomOfTask(db,id);
      message=emit('room.message',room,{from:noteFrom(db,opts.by),kind:'note',text:body,mentions:[],...itemOf(room)?{task:id}:{}},false);

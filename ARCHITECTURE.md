@@ -643,7 +643,7 @@ events), so they are ordered, replayable and remembered.
   and `setContext` refuse a change whose note, heading included, would be
   longer, when their caller pushes it (`push`: `task_instruct`, `item_give`).
   Those tools make all of a call's changes in one `store.write` and push its
-  notes (`rooms.deliver`) after the commit; their `delivered` is that push's
+  notes (`rooms.push`) after the commit; their `delivered` is that push's
   answer: sent to the node, not yet in the inbox or read.
 - **Someone always answers.** A `room.message` event carries `for` when the
   lead is the one expected to answer: a person's message (a message, question

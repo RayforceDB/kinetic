@@ -3549,13 +3549,21 @@ else, and the work they refer to travels with them.
   instructions, or give the first part and `append` the rest (split at a blank
   line, the task then has exactly the whole text); give `context` with fewer
   entries or shorter notes. With no agent working the full 16 KiB are kept for
-  the next attempt. Instructions and context the hub adds itself (a rule's, a
-  round's, carried findings) are not held to the note's limit.
+  the next attempt. An `item_give` that repeats what the task was last given
+  stores nothing of its `instructions`, `context`, `scope` and `why`, and sends
+  nothing; one that changes them sends a note for each of the first two that
+  changed. What the hub added to them (carried findings, a round's section when
+  the give is repeated) stays: a new text comes with it, a new list names it.
+  A source task that is only marked stale since is no change; another report,
+  state or body in the excerpt is. Instructions and context the hub adds
+  itself (a rule's, a round's) are not held to the note's limit; carried
+  findings are fitted to it (*Findings handed to a review at work*, below).
 - **What `delivered` says.** `delivered: true` in the answer means the hub sent
   the note to the agent's node, after the change was saved; `false`, that no
-  agent is working on the task or the note could not be sent (the change is
-  saved, and the next attempt gets it). What became of the note is in the
-  `room.delivered` events of the task's room, with the note's `seq` (the
+  agent is working on the task, the note could not be sent (the change is
+  saved, and the next attempt gets it) or the give repeated the last one.
+  What became of the note is in the `room.delivered` events of the task's
+  room, with the note's `seq` (the
   answer's `message` of `task_instruct`): `state: delivered` when it is in the
   agent's inbox, `read` when it was shown to the agent. Neither says that the
   agent understood it or acts on it.
@@ -5107,7 +5115,8 @@ even when a review already finished at this head, with the source tasks as
 context and instructions asking for a disposition of each (a second give while
 it runs answers that task; once each is disposed of, `already`); a review that
 is already running, or one a rule opens at a new head, is handed the same
-context and instructions, once per source task. Context given with
+context and instructions, once per source task (*Findings handed to a review at
+work*, below). Context given with
 `item_give` that would not fit beside the source tasks is refused, not cut.
 `item_give` of the retired role is refused, naming `review` and the tasks.
 Each disposition is recorded as a private `task.dispositions` event {task,
@@ -5128,6 +5137,55 @@ this head is queued or running), `missing-role` (the rules want a role not
 yet run), `dependency` (a pull request it depends on is not merged; or its
 description names more than five, see below; or its base branch is not one to
 merge into, or cannot be told to be, see below).
+
+**Findings handed to a review at work.** When `item_give` or the board gives
+`review` while one runs, the agent gets two notes once the change is saved: the
+source tasks as related work, then the request for a `DISPOSITION` of each.
+`room.delivered` in the task's room says for each that it is in the agent's
+inbox (`delivered`), then that its CLI was handed it (`read`); neither says that
+the agent made the call a note gives for a report. Giving it again, with the
+same `instructions` and `context` or none, sends nothing more, and an attempt
+that takes over has both in its assignment. An `item_give` with other
+instructions or context sends those, not the evidence again. Where there is no
+room:
+
+- The related work is over the 16,384 bytes of a note: its last entries are
+  left out of the note, not of the task. The note starts with which, and how to
+  get each one's report (below).
+- The instructions cannot hold the request (16,384 bytes): they stay as they
+  are. The request is on each source task in the context, after the note the
+  lead gave with that task, if any, and the note to a working agent starts with
+  it. A review a rule opens is handed them so too. Such a review does not count
+  as asked: if it says nothing of a task, another review can be given at that
+  head.
+- The context has its 10 entries: the request says which source tasks are not
+  attached and how to get each one's report (below). The next give after there
+  is room attaches them and sends them.
+- Neither has room (the request must also fit in the 500 characters of a note
+  of the lead's): the give is refused with nothing changed, and says by how
+  much to shorten the instructions, the context or that note. So is an
+  `item_give` whose own instructions would push out a request the task's
+  instructions already had. A rule still opens its review, without them, and
+  the hub logs it.
+
+For a source task left out, the text gives the call that returns its report
+alone, however busy the room: `room_read {room, since, limit: 1}`, `since` being
+the message's `seq` less one. It does so only when the report of the task's last
+attempt is in the room of the review's own item, as an agent may read no other
+item's. Otherwise it names the source task and says to ask `@lead`: a draft's
+reviews report in the issue's room and those of its pull request in the pull
+request's, so a review of one cannot read the other's; or the report was not
+posted yet.
+
+An agent's node shows it the first 8,000 characters of a note and says how to
+read the rest (`room_read`).
+
+A node that does not say `context: true` (before 1.5) gets related work in the
+room its instructions leave (*Delivery*, above). When the request is on the
+related work because the instructions are nearly full, its assignment may have
+neither the evidence nor the request, only the names of the source tasks left
+out. Such a review does not count as asked either: shorten its instructions, or
+give another once it is done. Notes to a working agent are the same on any node.
 
 **More than five named.** A status read looks up at most five pull requests
 its description names (and the one under its base branch, which is never one

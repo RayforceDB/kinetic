@@ -600,10 +600,15 @@ test('a round that made no revision is asked about, the lead or people say wheth
   expect(fixOn(h)).toBeUndefined();
   expect(ask(h)).toHaveLength(1);
   // The lead gives a writer itself: on the newer base, told what conflicts; it is a writer round.
-  await h.tool(lead,'item_give',{repo,number:6,role:'fix',why:'Go on.',instructions:'Goal: bound the input. Must not change: the rest. Done when: the tests pass.'});
+  const byHand={repo,number:6,role:'fix',why:'Go on.',instructions:'Goal: bound the input. Must not change: the rest. Done when: the tests pass.'};
+  await h.tool(lead,'item_give',byHand);
   expect(fixOn(h)).toMatchObject({ref:base});
   expect(fixOn(h).instructions).toContain('Goal: bound the input.');
   expect(fixOn(h).instructions).toContain('draft revision 1 already merged into it');
+  // The same give again (#296) leaves what the hub added to it.
+  const given=fixOn(h);
+  await h.tool(lead,'item_give',byHand);
+  expect(fixOn(h)).toEqual(given);
   await finish(h,c,'Done.',diff('src/a.ts','export const a=4;','export const a=5;'),'fix');
   expect(await h.tool(lead,'draft_status',{repo,number:6})).toMatchObject({revision:2,base_ref:base,rounds:{used:1}});
  }finally{await h.stop()}
