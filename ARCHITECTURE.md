@@ -629,16 +629,34 @@ events), so they are ordered, replayable and remembered.
   attempt, seq, state:'delivered'}`. The agent CLI's own hook, run after each
   tool call (Claude Code and Codex: PostToolUse, and Stop, which keeps the
   agent going when a message came as it finished; Gemini CLI: AfterTool),
-  moves new messages to `seen/` and prints them as the hook's
-  `additionalContext`, so the model reads them at its next step; the node
-  then sends `state:'read'`. An agent without such a hook (OpenCode) is told
-  to read `.kinetic/inbox.md`. A call of the hub's own tools, `room_read`
-  included, marks nothing as read: a message waiting in the inbox is still
-  shown. A text over 8,000 UTF-16 units is cut there in both places, never
-  inside a surrogate pair, and followed by the call that returns that message
-  alone and whole: `room_read {room, since: SEQ-1, limit: 1}`. The hub records
-  both states as private
-  `room.delivered {seq, task, attempt, state}` events in the room. A node
+  claims the oldest new messages into `showing/`, prints them as the hook's
+  `additionalContext`, so the model reads them at its next step, and moves
+  them to `seen/`; the node then sends `state:'read'`. One run prints at most
+  9,500 bytes of escaped text (AfterTool: 30,000), which these CLIs show
+  whole, or one longer message alone; the rest waits for the next call or
+  Stop, for which Claude Code's cap on Stop blocks in a row is raised
+  (`CLAUDE_CODE_STOP_HOOK_BLOCK_CAP`). Gemini CLI has no Stop hook here: what
+  comes after its last tool call stays `delivered`. What a hook could not
+  print, or had claimed when it was killed, goes back to `new/`.
+  A subagent's tool calls run the hook too, but show and claim nothing: the
+  messages are the main agent's. Claude Code and Codex name the subagent in
+  the hook's input (`agent_id`). Gemini CLI does not, so the node holds the
+  messages back while its stream has an `invoke_agent` call open; that call
+  itself shows them as it ends.
+  An agent without such a hook (OpenCode) is told to read
+  `.kinetic/inbox.md`; a message is `read` once the output of a tool that
+  completed has its first line and whole text, or `room_read`'s answer has it.
+  What a tool call names marks nothing as read, for any agent, and for one
+  with a hook neither does `room_read`: a message waiting in the inbox is
+  still shown. So `read` says the message was handed to the CLI, within what
+  it shows; not that the model understood it. A text over 8,000 UTF-16 units
+  is cut there in both places, never inside a surrogate pair, and followed by
+  the call that returns that message alone and whole:
+  `room_read {room, since: SEQ-1, limit: 1}`. A shorter one of more than 9,500
+  bytes as shown is not cut, but ends with that call, as Codex drops the
+  middle of what is over 10,000. For an agent without a hook a cut text is
+  `read` only once `room_read` returned it whole. The hub records both states
+  as private `room.delivered {seq, task, attempt, state}` events in the room. A node
   ignores a `room.message` whose text is over 16 KiB. So `Coordinator.instruct`
   and `setContext` refuse a change whose note, heading included, would be
   longer, when their caller pushes it (`push`: `task_instruct`, `item_give`).

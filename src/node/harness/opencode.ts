@@ -60,7 +60,7 @@ export const opencode:Harness={
     if(e.type==='tool_use'&&part&&typeof part.tool==='string'){
      const id=String(part.callID??part.id??''),st=part.state??{};
      out.push({kind:'tool',...id?{id}:{},name:part.tool,...part.tool.startsWith('kinetic_')?{kinetic:part.tool.slice(8)}:{},input:st.input&&typeof st.input==='object'?st.input:{}});
-     if(id&&(st.status==='completed'||st.status==='error'))out.push({kind:'tool-result',id,error:st.status==='error'});
+     if(id&&(st.status==='completed'||st.status==='error'))out.push({kind:'tool-result',id,error:st.status==='error',...st.status==='completed'&&typeof st.output==='string'?{output:st.output}:{}});
      out.push({kind:'turn'});
     }
     if(e.type==='step_finish'&&part){

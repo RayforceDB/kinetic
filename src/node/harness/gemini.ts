@@ -18,7 +18,9 @@ import {addModel,ask} from './ask';
 // hence GEMINI_CLI_TRUST_WORKSPACE. MCP tools are named mcp_<server>_<tool>.
 // Room messages: the same settings.json has an AfterTool hook running the inbox hook (inbox.ts), with
 // hooksConfig.enabled; gemini appends its hookSpecificOutput.additionalContext to the tool result as
-// <hook_context> (read in gemini-cli 0.73's source; not run against a signed-in gemini here).
+// <hook_context> (read in gemini-cli 0.73's source; not run against a signed-in gemini here). A subagent (invoke_agent)
+// runs the hook too, with nothing in its input or environment that tells it from the main agent, whose calls alone are in
+// the stream (gemini-cli 0.74.1, run against a mock API): the node holds the messages back until invoke_agent returned.
 const dir=(home:string)=>join(home,'.gemini');
 const n=(v:unknown)=>Number.isSafeInteger(v)&&(v as number)>0?v as number:0;
 function settings(home:string):Record<string,any>{
@@ -65,7 +67,7 @@ export const gemini:Harness={
     if(e.type==='tool_use'&&typeof e.tool_name==='string'){
      text='';
      out.push({kind:'tool',...typeof e.tool_id==='string'?{id:e.tool_id}:{},name:e.tool_name,
-      ...e.tool_name.startsWith('mcp_kinetic_')?{kinetic:e.tool_name.slice(12)}:{},input:(e.parameters&&typeof e.parameters==='object'?e.parameters:{}) as Record<string,unknown>});
+      ...e.tool_name.startsWith('mcp_kinetic_')?{kinetic:e.tool_name.slice(12)}:{},...e.tool_name==='invoke_agent'?{subagent:true}:{},input:(e.parameters&&typeof e.parameters==='object'?e.parameters:{}) as Record<string,unknown>});
     }
     if(e.type==='tool_result'&&typeof e.tool_id==='string')out.push({kind:'tool-result',id:e.tool_id,error:e.status==='error'},{kind:'turn'});
     if(e.type==='error'&&e.severity==='error'&&typeof e.message==='string')error=e.message;
