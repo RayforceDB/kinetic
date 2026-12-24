@@ -50,6 +50,14 @@ export function outcome(r:{pull_url?:unknown,merged_at?:unknown,closed_at?:unkno
  return {state:r.merged_at?'merged':r.closed_at?'closed':'open',merged_at:(r.merged_at as number|null)??null,closed_at:(r.closed_at as number|null)??null,
   review:(r.review_state as string|null)??null,checks:st?.state??null,failing:st?.failing??[]};
 }
+// What became of task t's pull request s, on the task and told as result.merged or result.closed: the one writer of it, for the webhook
+// (closed), the recovery of a lost publication (publish.ts, outcomeFound) and the repair of an older hub's record (outcome-repair.ts).
+// at: when, as the hub knows it. more: what its event says besides; null: no event, as it is told already or proves nothing.
+export function recordOutcome(db:Rdb,emit:Emit,t:Pick<Task,'id'|'role'|'number'|'kind'>,s:{repo:string,number:number,url:string},state:'merged'|'closed',at:number,more:Record<string,unknown>|null){
+ db.update('task',{id:t.id},r=>state==='merged'?{merged_at:r.merged_at??at,closed_at:null}:{closed_at:at});
+ if(more)emit(`result.${state}`,String(t.id),{...resultBase(t,s),...more});
+}
+const resultBase=(t:Pick<Task,'id'|'role'|'number'|'kind'>,s:{repo:string,number:number,url:string})=>({task:String(t.id),repo:s.repo,number:s.number,url:s.url,role:t.role,item:t.number,item_kind:t.kind});
 export type ItemSummary={repo:string,number:number,kind:'pr'|'issue',title:string,author:string|null,labels:string[],state:'open'|'closed',merged?:boolean,draft?:boolean,url:string};
 // GitHub's own limit for an item: rules look for a pull request's labels here (current), so none may be cut.
 const labelsMax=100;
@@ -94,7 +102,7 @@ export type PullState='open'|'merged'|'closed'|null;
 // (conflict: two webhooks, or one and a comment), or only a comment told the closing, not whether it was merged. unmergedAt: when an
 // observation had it closed without merging.
 type Told={state:PullState,last:string,at:number|null,unmergedAt:number|null,conflict:boolean};
-function toldState(db:Rdb,repo:string,number:number):Told|null{
+export function toldState(db:Rdb,repo:string,number:number):Told|null{
  const row=db.get<{state:string,merged:number,head_at:number|null,meta_at:number|null,meta_state:string|null,pr_observation:string|null}>('item',{repo:ci(repo),number,kind:'pr'},
   {cols:['state','merged','head_at','meta_at','meta_state','pr_observation']});
  if(row?.merged===1||mergeTold(db,repo,number).length)return {state:'merged',last:'closed',at:null,unmergedAt:null,conflict:false};
@@ -201,7 +209,6 @@ export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:
  }
  const updatedAt=(i:Record<string,any>)=>typeof i.updated_at==='string'?Date.parse(i.updated_at):null;
  const subject=(s:{repo:string,number:number})=>`${s.repo}#${s.number}`;
- const resultBase=(t:Task,s:{repo:string,number:number,url:string})=>({task:String(t.id),repo:s.repo,number:s.number,url:s.url,role:t.role,item:t.number,item_kind:t.kind});
 
  // Whether the opening of a pull request was told (a reopening is not it): its `opened` webhook came in order.
  const openingTold=(repo:string,number:number)=>db.find<{data:string}>('event',{type:'item.opened',subject:ci(`${repo}#${number}`)},{cols:['data']})
@@ -214,12 +221,12 @@ export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:
    const merged=s.merged===true;
    // Merged is for good: not closed unmerged by a webhook that comes late, nor told twice, as when a lost publication was found
    // merged before its webhook came (publish.ts, receipt; #283).
-   // Nor is a closing without a merge that such a recovery told (#284).
-   if(merged?mergeResults(db,t).length>0:t.merged_at!==null||t.closed_at!==null&&closeResults(db,t).at(-1)?.data.found===true)continue;
-   db.update('task',{id:t.id},merged?{merged_at:t.merged_at??store.now(),closed_at:null}:{closed_at:store.now()});
+   // Nor is a closing without a merge that such a recovery told (#284), or the repair of an older hub's record (#285).
+   const last=merged||t.closed_at===null?null:closeResults(db,t).at(-1)?.data;
+   if(merged?mergeResults(db,t).length>0:t.merged_at!==null||last&&(last.found===true||last.recorded))continue;
    // Where it was merged, so metrics tell a fix on the default branch from a step of a stack.
    const into=merged&&typeof i.base?.ref==='string'?{base:i.base.ref,...typeof record(p.repository)?.default_branch==='string'?{default_branch:p.repository.default_branch}:{}}:{};
-   emit(merged?'result.merged':'result.closed',String(t.id),{...resultBase(t,s),by,...into});
+   recordOutcome(db,emit,t,s,merged?'merged':'closed',store.now(),{by,...into});
   }
   return 'closed';
  }

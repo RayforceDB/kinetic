@@ -2412,7 +2412,7 @@ anyone else. Long texts are cut to an excerpt of 1000 characters
 | `item.commented` | `OWNER/REPO#N` | the item, `action`, `by`, `comment {id, author, excerpt, truncated, length, url, kinetic}`; `kinetic` is true for the App's own comments |
 | `item.reviewed` | `OWNER/REPO#N` | the item, `action`, `by`, `review {id, author, state, excerpt, truncated, length, url}`; `state` is `approved`, `changes_requested`, `commented` or `dismissed` |
 | `item.checks` | `OWNER/REPO#N` | the item, `action: completed`, `check {name, conclusion, sha, url?, source}` (`source`: `check_suite` or `status`), `checks` (`success` or `failure` over every check finished at that head), `failing [names]` |
-| `result.merged` / `result.closed` | task id | `{task, repo, number, url, role, item, item_kind, by, base?, default_branch?}`: Kinetic's pull request `number` for the task, opened for `item`, was merged (into `base`; the repository's default branch is `default_branch`), or closed without merging. A merge is told once per task. `found: true` (`by` null, `github_merged_at?` what GitHub says, for people only): the hub found it so when it recovered a lost publication, at some time after it was merged or closed (#283, #284) |
+| `result.merged` / `result.closed` | task id | `{task, repo, number, url, role, item, item_kind, by, base?, default_branch?}`: Kinetic's pull request `number` for the task, opened for `item`, was merged (into `base`; the repository's default branch is `default_branch`), or closed without merging. A merge is told once per task. `found: true` (`by` null, `github_merged_at?` what GitHub says, for people only): the hub found it so when it recovered a lost publication, at some time after it was merged or closed (#283, #284). `recorded: {seq, ts}`: added at a start for a pull request an older hub linked without its outcome; the `item.closed` that says it (#285) |
 | `result.reviewed` | task id | the same, and `review {...}` as above |
 | `result.checks` | task id | the same, and `check`, `checks`, `failing` as above |
 
@@ -2433,7 +2433,7 @@ is told once: the same webhook sent again writes nothing. So does an `opened`
 sent again after a newer comment. A task's merged pull request stays merged: a
 `closed` without a merge that comes late does not make it closed unmerged. Nor is
 a merge or a closing told again that the recovery of a lost publication told
-first (`found: true`). A late `opened` changes nothing here, but the
+first (`found: true`), or the repair of an older hub's record (`recorded`). A late `opened` changes nothing here, but the
 rules on the opening may still open their work (see [Rules](#rules)).
 
 A pull request's title, labels and draft move forward the same way: the hub
@@ -4010,6 +4010,48 @@ by itself.
 
 A pull request whose head or base is in another repository, such as a fork's
 branch of the same name, is not Kinetic's: it is refused, naming it.
+
+*An older hub's link without its outcome (#285).* Before that (1.11.25 and
+older), a recovered pull request that was merged or closed already was linked to
+its task and left open. Its webhook had come while no task had the link, and is on
+record (`item.closed`). Each start, before anything else, repairs such a task from
+the hub's own records. It asks GitHub nothing, changes no event, waives nothing
+and closes no pull request. It sets `merged_at` or `closed_at` to the time of that
+event and adds one `result.merged` or `result.closed` that points to it
+(`recorded: {seq, ts}`); that new event itself has the time of the start.
+What came first, the merge or a reopening of the issue, is told by the original
+event: `draft_waive` works as it would have, for an operator only.
+
+- Only a task with no outcome yet, whose pull request no other task, draft or
+  publication names, and only by an event before the task's `task.published` for
+  that very URL. Without either event nothing is inferred.
+- *Merged* is for good: a comment that came late does not count against it. An
+  opening told after it, or a closing without a merge beside it, does.
+- *Closed without merging* holds only while every record agrees: the closing is the
+  last opening or closing told, the item is closed, GitHub's time of it is known
+  and nothing of that second says otherwise, and nothing since showed the pull
+  request open: a webhook, a comment, a `pr.status`, a commit the hub pushed, its
+  own `item_reopen` or `item_update_branch` (`action.*`), or another draft that
+  carries it as a source. These count without a webhook of their own, and also when
+  the closing's webhook came after them, by GitHub's time of it. One the hub merged
+  (`item_merge`, `automerge`) or saw merged is never recorded as closed.
+- Anything else stays as it is, and blocks as before. A reopening made on GitHub
+  that it never told the hub of cannot be seen.
+
+The task's own published draft (the same `pull_task` and URL) closes in the same
+write, as with the webhook. With a newer revision, a publication or correction
+pending, or a task at work on it or its pull request, it is kept, and the lead is
+told once, in the issue's room, why: see what is still wanted, then close the
+issue, and reopen it if there is more to do. Nothing else ends a kept draft: it
+stays `published`, and `draft_publish` refuses it, as its pull request is merged
+or closed. No other draft, hold or waiver changes.
+
+**An upgrade may publish a draft.** A pull request repaired as closed no longer
+blocks a newer draft of its issue. If that draft is approved and nothing else
+blocks it, and the hub publishes by itself (`KINETIC_HUB_AUTOPUBLISH` and the
+project's `autopublish`), the same start opens its pull request, once, with every
+usual check. To prevent that, hold it (`draft_hold`) or turn `autopublish` off
+before the upgrade. One repaired as merged still blocks until an operator waives it.
 
 What an earlier draft had sent is checked when `draft_publish` (or the hub) starts, and again by any try,
 a start's too, right before the first write of a new draft's publication. The hub

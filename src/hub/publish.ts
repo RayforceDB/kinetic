@@ -10,7 +10,7 @@ import {applyPatch,blobId,parsePatch,patchContained,PatchError} from './patch';
 import {omittedText,withoutGitlinks} from '../shared/omitted';
 import {closingDirective,closingRef,references,scopeKey,scopeStored,scopeOf,scopeWritten,type Scope} from './scope';
 import {closeResults,describeFixing,fixingPulls,listFixing,mergeResults,mergeTold,pullOf,reopenWaiver} from './fixed-elsewhere';
-import {pullState,type PullState} from './item-events';
+import {pullState,recordOutcome,type PullState} from './item-events';
 import {linkedIssues} from './prs';
 import {isWriter} from './rules';
 import {isPaused} from './registry';
@@ -486,11 +486,10 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  // told is recorded, but is no evidence of when (fixed-elsewhere.ts): its own webhook tells it then.
  function outcomeFound(emit:Emit,t:Task,url:string,p:Record<string,any>,state:'merged'|'closed',dated:boolean){
   const {repo,number}=pullOf(url)!,merged=state==='merged',of={id:t.id,pull_url:url};
-  db.update('task',{id:t.id},r=>merged?{merged_at:r.merged_at??store.now(),closed_at:null}:{closed_at:r.closed_at??store.now()});
-  if(merged?!dated&&!mergeTold(db,repo,number).length||mergeResults(db,of).length:closeResults(db,of).length)return;
+  const told=merged?!dated&&!mergeTold(db,repo,number).length||mergeResults(db,of).length>0:closeResults(db,of).length>0;
   const base=record(p.base),main=record(base?.repo)?.default_branch;
-  emit(merged?'result.merged':'result.closed',String(t.id),{task:String(t.id),repo:t.repo,number,url,role:t.role,item:t.number,item_kind:t.kind,by:null,found:true,
-   ...merged&&typeof base?.ref==='string'?{base:base.ref,...typeof main==='string'?{default_branch:main}:{}}:{},...merged&&dated?{github_merged_at:p.merged_at}:{}},false);
+  recordOutcome(db,emit,t,{repo:t.repo,number,url},state,(merged?null:coord.task(t.id)?.closed_at)??store.now(),told?null:{by:null,found:true,
+   ...merged&&typeof base?.ref==='string'?{base:base.ref,...typeof main==='string'?{default_branch:main}:{}}:{},...merged&&dated?{github_merged_at:p.merged_at}:{}});
  }
  // GitHub's list of the pull requests of a branch does not say what became of p, or not what the hub was told: it settles nothing.
  const contradiction=(p:Record<string,any>)=>`GitHub's list contradicts itself on its pull request, or what the hub was told of it (${(['number','html_url','state','merged_at','updated_at'] as const).map(k=>`${k} ${clip(JSON.stringify(p[k])??'absent',100)}`).join(', ')}), which settles nothing: delete nothing, and publish again once GitHub lists it plainly`;

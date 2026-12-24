@@ -5,6 +5,21 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+- **Pull requests an earlier version left open are repaired at start (#285).** When
+  1.11.25 or older recovered a lost pull request that was merged or closed by
+  then, it linked it to its task as open, for good: an operator could not waive
+  the merged one, and a dead one blocked its issue. Now each start records the outcome from the
+  webhook the hub has on record, once, with one `result.merged` or `result.closed`
+  whose `recorded` points to that event, and closes the draft it published. GitHub
+  is not asked, no event is changed and nothing is waived. A closing counts only
+  while no record shows the pull request open or merged since, what the hub itself
+  did there included (`item_reopen`, `item_merge`, a commit it pushed); without the
+  webhook or the link on record, or where records disagree, nothing changes. A draft with a newer
+  revision, a pending publication or live work is kept, and the lead told once.
+  **On upgrade, an approved newer draft that only such a closed pull request blocked
+  is published by the hub itself, where `autopublish` is on**: hold it
+  (`draft_hold`) before the upgrade to keep it back. See HUB.md, *An older hub's
+  link without its outcome*.
 - **A silent correction no longer closes work reported partial (#309).** With no
   scope given, a writer whose report said `SCOPE: partial`, followed by an
   automatic round whose writer left the line out, was published as "Fixes #N"

@@ -585,7 +585,8 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
  store.listen((e:HubEvent)=>{
   let at:{repo:string,number:number}|null=null;
   if(e.type.startsWith('item.')&&e.data?.kind==='pr')at={repo:e.data.repo,number:e.data.number};
-  else if(e.type.startsWith('result.'))at={repo:e.data?.repo,number:e.data?.number};
+  // An outcome repaired at start from the hub's own record (outcome-repair.ts) asks GitHub nothing.
+  else if(e.type.startsWith('result.')&&!e.data?.recorded)at={repo:e.data?.repo,number:e.data?.number};
   else if(e.type==='task.published'&&e.data?.kind==='pull_request')at=pullOf(e.data.url);
   else if(taskTypes.has(e.type)){
    const t=coord.task(Number(e.subject));

@@ -225,8 +225,14 @@ export const mergedBesideNotice=(refused:string)=>`${refused}. @lead: the hub cl
 export const leftOpenAbout='supersedes-left-open';
 export const leftOpenNotice=(url:string,failed:{number:number,error:string}[])=>`${url} is recorded as this draft's pull request, but not all it was to replace is closed: ${failed.map(f=>`#${f.number} (${f.error})`).join('; ')}. `+
  '@lead: the hub does not try again. Close each by hand only once its work is in a pull request that stays; until then leave it open.';
+// A published draft whose pull request an older hub linked without its outcome, which the repair at start recorded (outcome-repair.ts,
+// #285), and kept for what is unfinished on it (why).
+export const keptOpenAbout='repaired-outcome-draft-kept';
+export const keptOpenNotice=(url:string,state:'merged'|'closed',why:string)=>`${url}, this draft's pull request, was ${state==='merged'?'merged':'closed without merging'} before an earlier version of the hub linked it, and is recorded so now. `+
+ `Its draft would end with it, but is kept: ${why}. Nothing more can be published to that pull request. `+
+ '@lead: see what of this work is still wanted. To end the draft, close the issue, and reopen it if there is more to do: the next writer then begins a new draft.';
 // The lead told once per draft, revision and about (deniedAbout, forbiddenAbout, stuckAbout, unsettledAbout, unsettledClosedAbout, unlookedAbout,
-// unreadAbout, severalAbout, mergedBesideAbout, leftOpenAbout), in the issue's room.
+// unreadAbout, severalAbout, mergedBesideAbout, leftOpenAbout, keptOpenAbout), in the issue's room.
 const toldOf=(db:Rdb,d:Draft,n:number,about:string)=>eventsOf(db,{subject:itemRoom(d.repo,d.number),type:'room.message',data:like(`%"about":"${about}"%`)})
  .some(m=>m.data?.about===about&&m.data.draft===d.id&&m.data.revision===n);
 export function tellOnce(db:Rdb,store:Store,emit:Emit,d:Draft,n:number,about:string,text:string){
@@ -824,7 +830,7 @@ export function drafts(store:Store,o:{rounds?:number,leadFirst?:()=>number,acces
  }
 
  // Closes draft d, once: for good. Its pull request merged or closed, as a webhook told or the recovery of a lost publication found
- // (publish.ts, savePull; #284), or its issue closed. Whether it was open until now.
+ // (publish.ts, savePull; #284), or an older hub's record said (outcome-repair.ts, #285), or its issue closed. Whether it was open until now.
  function end(d:Draft,why:'merged'|'pull request closed'|'issue closed'){
   return store.write(emit=>{
    if(draftById(db,d.id)?.state==='closed')return false;
