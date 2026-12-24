@@ -771,9 +771,20 @@ People are peers in the rooms: they post, answer and approve in place.
   five minutes, once for all that happens within a second. On `project.items`
   (an item may have closed) it asks `needs.list` alone, and `rooms.list` only
   if that list changed; the same for the hub's note in a room where a question
-  waits (its hold was released, perhaps). A room of which the hub has newer
-  messages than the board is taken whole; one the board has newer messages of,
-  or that was read there since, stays, and is asked for again. How far a room
+  waits (its hold was released, perhaps). A snapshot waits at most 2.5 s for
+  GitHub to say what the person maintains and names the projects still open
+  (`viewer.unconfirmed`, `access.certain`). The board then asks the same two once
+  it has subscribed: `needs.list` waits for the lookup and says who the viewer
+  is, which the board takes before it asks for the rooms, so that a message
+  between the answers counts; the lists bring the private rooms and what was said
+  in them meanwhile, which no event does. The cursor stays where it is. Each
+  later answer of `needs.list` sets the viewer too: a project still unconfirmed
+  stays as the board had it for the same person, one GitHub refused goes. That
+  is for counting and showing only; the hub filters by its own answer. A board
+  that reconnects with another session, or none, starts from a snapshot. A room
+  of which the hub has newer messages than the board is taken whole; one the
+  board has newer messages of, or that was read there since, stays, and is asked
+  for again. How far a room
   is read is the hub's word (`room.seen`) or a reading on the board, never
   taken from the viewer's own messages. Messages may have come before the hub
   heard of a reading, so `room.seen` says what the room still has after `seq`:

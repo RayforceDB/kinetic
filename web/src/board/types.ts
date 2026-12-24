@@ -104,7 +104,8 @@ export type Waiting = {
   /** A question the viewer put aside then, back because nobody answered it since. */
   back?: number;
 };
-export type Viewer = { kind: "anonymous" | "person" | "lead" | "agent"; login?: string; operator: boolean; maintains: string[] };
+/** unconfirmed: the projects GitHub has not answered about now (an older hub does not say). */
+export type Viewer = { kind: "anonymous" | "person" | "lead" | "agent"; login?: string; operator: boolean; maintains: string[]; unconfirmed?: string[] };
 export type Snapshot = {
   seq: number;
   lead?: { online: boolean; name?: string; github?: string; activity?: { at: number; tool: string }; status?: LeadStatus };
