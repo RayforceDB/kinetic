@@ -17,7 +17,7 @@ const diff=(path:string,from:string,to:string)=>`diff --git a/${path} b/${path}\
 const rev1=diff('src/a.ts','export const a=1;','export const a=2;');
 const trailers=(message:string)=>message.split('\n').filter(l=>l.startsWith('Co-authored-by: '));
 const co=(login:string,id:number)=>`Co-authored-by: ${login} <${id}+${login}@users.noreply.github.com>`;
-const writes=(gh:ReturnType<typeof fakeGitHub>)=>gh.calls.filter(c=>!c.startsWith('GET ')&&!c.endsWith('/access_tokens'));
+const writes=(gh:ReturnType<typeof fakeGitHub>)=>gh.writes;
 const commitPosts=(gh:ReturnType<typeof fakeGitHub>)=>gh.calls.filter(c=>c===`POST /repos/${repo}/git/commits`).length;
 const state=(gh:ReturnType<typeof fakeGitHub>,n:number)=>gh.items.get(repo)!.find(i=>i.number===n)!.state??'open';
 const pushedSha=(h:StartedHub)=>h.db.get<{pushed_sha:string}>('draft',{},{cols:['pushed_sha']})!.pushed_sha;
@@ -85,6 +85,37 @@ async function review(w:World){
  await w.h.tool(w.lead,'item_give',{repo:w.repo,number:6,role:'review',why:'Check the coverage of the recorded sources.'});
  return solo(w.h,'erin',11,`${events(w.h,'draft.credit_sources').at(-1).sources.map((s:{number:number,head:string})=>checked(s.number,s.head)).join('\n')}\nVERDICT: approve`,'');
 }
+
+test('#338: the status checks\' GraphQL reads are no writes; mutations, documents not known to only read and REST writes are',async()=>{
+ const {gh,h,pull}=await published();
+ try{
+  const calls=gh.calls.length,before=writes(gh).length;
+  for(const n of [900,pull.number])await h.hub.prs.check(repo,n);
+  // At least: a check the hub runs by itself may read meanwhile.
+  expect(gh.calls.slice(calls).filter(c=>c==='POST /graphql').length).toBeGreaterThanOrEqual(2);
+  expect(writes(gh).slice(before)).toEqual([]);
+  const post=(path:string,body:unknown)=>gh.fetch(`https://api.github.com${path}`,{method:'POST',body:JSON.stringify(body)});
+  const thread={id:'T1',isResolved:false,isOutdated:false,path:null,line:null,comments:[]};
+  gh.threads.set(`${repo}#900`,[thread]);
+  const resolve='mutation($thread:ID!){resolveReviewThread(input:{threadId:$thread}){thread{id}}}',read='query Read{viewer{login}}';
+  for(const body of [
+   {query:resolve,variables:{thread:'T1'}},
+   {query:`# query\n${resolve}`,variables:{thread:'T1'}},
+   {query:`${read}\n${resolve}`,variables:{thread:'T1'}},
+   {query:'fragment F on User{login}'},{query:'queryless'},{},
+  ]){
+   const at=writes(gh).length,all=gh.calls.length;
+   await post('/graphql',body);
+   expect(writes(gh).slice(at),JSON.stringify(body)).toEqual(['POST /graphql']);
+   expect(gh.calls.slice(all)).toContain('POST /graphql');
+  }
+  expect(thread.isResolved).toBe(true);
+  const at=writes(gh).length;
+  await post(`/repos/${repo}/issues/6/labels`,{labels:['bug']});
+  expect(writes(gh).slice(at)).toEqual([`POST /repos/${repo}/issues/6/labels`]);
+  expect(gh.calls).toContain(`POST /repos/${repo}/issues/6/labels`);
+ }finally{await h.stop()}
+});
 
 test('#116: a published consolidation without recorded sources cannot be repaired by draft_credit, draft_consolidate or draft_publish supersedes',async()=>{
  const w=await published();

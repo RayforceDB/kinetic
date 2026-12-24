@@ -163,6 +163,10 @@ export function fakeGitHub(){
   git?:{author?:{name:string,email:string,date?:string},committer?:{name:string,email:string,date?:string}}}>();
  const binaries=new Map<string,Buffer>();   // blobs posted as base64: sha -> bytes
  const calls:string[]=[];
+ // Those of calls that may change something on GitHub: not a GET, a token request, or a GraphQL document known to only
+ // read (it starts with query and names no mutation, even in a comment). Any other document counts, so a mistake shows.
+ const writes:string[]=[];
+ const readOnly=(document:unknown)=>typeof document==='string'&&/^\s*query\b/.test(document)&&!/\bmutation\b/.test(document);
  // Directories of a commit's tree, as non-recursive tree reads name them: sha -> the root tree and the directory's path.
  const subtrees=new Map<string,{root:string,prefix:string}>();
  // recursiveTreeBytes: a recursive tree read answers this many bytes (a repository too large for one response).
@@ -227,6 +231,7 @@ export function fakeGitHub(){
   const url=new URL(String(input)),method=init.method??'GET',path=url.pathname;
   const body=init.body?JSON.parse(String(init.body)):undefined;
   calls.push(`${method} ${path}${url.search}`);
+  if(method!=='GET'&&!path.endsWith('/access_tokens')&&!(method==='POST'&&path==='/graphql'&&readOnly(body?.query)))writes.push(`${method} ${path}${url.search}`);
   const held=holds.findIndex(h=>`${method} ${path}${url.search}`.startsWith(h.call));
   if(held>=0){const h=holds.splice(held,1)[0]!;h.arrive();await h.wait}
   if(limits.fail&&limits.fail.times>0&&`${method} ${path}${url.search}`.startsWith(limits.fail.call)){limits.fail.times--;return json({message:'Server Error'},limits.fail.status)}
@@ -556,6 +561,7 @@ export function fakeGitHub(){
    const b=e?binaries.get(e.sha)??(blobs.has(e.sha)?Buffer.from(blobs.get(e.sha)!):undefined):undefined;
    return e&&b?{sha:e.sha,mode:e.mode,bytes:b}:null;
   },
+  writes,
  };
 }
 
