@@ -1683,7 +1683,8 @@ part of every handoff. Operators and the lead may create more rooms
   lead is connected.
 - Read marks: the board keeps how far each signed-in person read each room
   (`room.seen` on the bus, the `room_read` table); a first look counts
-  everything as read. Signed out, the browser keeps it.
+  everything as read. All their open boards follow, and what came after the
+  last message read stays unread on each. Signed out, the browser keeps it.
 - **Unread is what is meant for you.** A room's unread count, and the board's,
   counts only messages since that address the viewer: a mention of their
   login, `@operators` for an operator, `@maintainers` for a maintainer of the

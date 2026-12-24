@@ -5,6 +5,14 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+- **A newer mention stays unread when an earlier reading reaches the hub late
+  (#290).** You read a message, left the room, and another came before the hub
+  had heard of the reading: every open board then dropped the new one from its
+  unread count, until a reload or the next look at Rooms. Now the hub tells the
+  boards what the room still has after the message read (`room.seen` also
+  carries `last`, `unread` and `new`), and each keeps that. A reading never raises
+  a count or notifies, and says nothing of a room the person may not read. An
+  open page from before the upgrade works as it did until it is reloaded.
 - **A closed issue or a hold stops a publication under way (#261).** Closing the
   issue while its draft was being published still let the rest go out, up to the
   pull request, and `draft_hold` did not stop a later revision's push. Now the

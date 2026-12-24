@@ -62,7 +62,10 @@ async function world(o:{delays?:number[],autopublish?:boolean,settleMs?:number,s
   if(tokens&&call.endsWith('/access_tokens'))return Response.json({token:'ghs_9',expires_at:new Date(Date.now()+1000).toISOString()},{status:201});
   return send(input,init);
  }) as typeof globalThis.fetch;
- const start=(db?:StartedHub['db'])=>startHub({githubApp:githubApp({appId:1,privateKey:gh.key,fetch}),operators:['boss'],catalog:true,rules:true,autopublish:o.autopublish??false,prStatus:{delayMs:0},now:()=>Date.now()+passed,
+ // The hub's clock, read once for what runs without a wait: all that one write records has one time, also when a millisecond ends in it.
+ let read:number|null=null;
+ const clock=()=>{if(read===null){read=Date.now()+passed;queueMicrotask(()=>{read=null})}return read};
+ const start=(db?:StartedHub['db'])=>startHub({githubApp:githubApp({appId:1,privateKey:gh.key,fetch}),operators:['boss'],catalog:true,rules:true,autopublish:o.autopublish??false,prStatus:{delayMs:0},now:clock,
   publish:{delays:o.delays??[],...o.settleMs!==undefined?{settleMs:o.settleMs}:{}},...db?{db}:{}});
  let h=await start(),c:BusClient;
  const node=h.pairNode({login:'alice',id:7});

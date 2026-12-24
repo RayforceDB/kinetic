@@ -495,6 +495,19 @@ export function markRead(room: string, seq: number | null | undefined) {
   else remember(room, seq, r.messages);
 }
 
+/**
+ * The hub's word that the viewer read a room up to seq, on this board or another. What came after that stays unread: as many
+ * as the hub counts (unread, new, up to its message last), never more than the board has, for a reading adds nothing. Where the
+ * hub does not say, or counted a message this board does not have, the board asks for the rooms.
+ */
+function seenTo(p: { room: string; seq: number; last?: number; unread?: number; new?: boolean }) {
+  const r = state.rooms.get(p?.room);
+  if (!r || p.seq < (r.seen ?? 0)) return;
+  const told = typeof p.unread === "number", all = p.seq >= (r.last ?? 0);
+  setRoom(r.room, { seen: p.seq, ...(all ? { unread: 0, new: false } : told ? { unread: Math.min(r.unread ?? 0, p.unread!), new: !!r.new && !!p.new } : {}) });
+  if (told ? (p.last ?? 0) > Math.max(p.seq, r.last ?? 0) : !all && (r.unread || r.new)) reconcile();
+}
+
 /** A room as its view shows it. */
 export type RoomThread = {
   messages: Message[] | null;
@@ -689,11 +702,7 @@ async function open() {
     if (m.method === "presence") return set({ lead: !!(m.params?.lead ?? m.params?.brain) });
     if (m.method === "lead.status" && (m.params?.state === "ok" || m.params?.state === "unavailable")) return set({ leadStatus: m.params as LeadStatus });
     if (m.method === "lead.activity" && typeof m.params?.at === "number") return set({ leadActivity: { at: m.params.at, tool: String(m.params.tool ?? "") } });
-    if (m.method === "room.seen") {
-      const r = state.rooms.get(m.params?.room);
-      if (r && m.params.seq >= (r.seen ?? 0)) setRoom(r.room, { seen: m.params.seq, unread: 0, new: false });
-      return;
-    }
+    if (m.method === "room.seen") return seenTo(m.params);
     // Another of this person's boards took an entry off their "Needs you".
     if (m.method === "needs.dismissed") {
       gone.add(m.params?.seq);
