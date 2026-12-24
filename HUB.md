@@ -3493,7 +3493,12 @@ else, and the work they refer to travels with them.
   private `task.context` event records each change, with `selected`: whether
   the lead or a person chose that context (also `[]`), or it was attached by
   a rule or the hub, or left as it was by a `scope` given alone. `from` names
-  the replaced writer whose selection or scope a new one keeps.
+  the replaced writer whose selection or scope a new one keeps, `scope_from`
+  the writer a scope was given to, on a task that opens carrying it. Reopening
+  such a writer records what it has then where that changed, with `reopened`:
+  `scope` and `scope_from`, or neither. A scope `item_give` gives a live task,
+  also the same, is a private `task.scope_given`; a `task.context` with `by` only
+  repeats the scope the task has.
 - **Carrying a decision forward.** As lead, check which constraints still
   bind this project and put them and their rationale in the writer's
   instructions, e.g. “Must not change: keep the old field name because
@@ -3536,7 +3541,8 @@ else, and the work they refer to travels with them.
     scope itself (an automatic round's, for one), that is the one last given to
     a writer of that draft before it: the evidence by the rules above (a
     clearing or another brief ends it, reports the draft had moved past are left
-    out), the scope whatever brief came since. Writers withdrawn from the draft
+    out), the scope by when it was given, whatever brief came since (*Carrying
+    the scope forward*, below). Writers withdrawn from the draft
     do not count: their scope is passed over, and their evidence is not kept,
     nor is the evidence it had replaced.
   - Only a writer still running leaves anything to the next: after one that
@@ -3563,6 +3569,63 @@ else, and the work they refer to travels with them.
   or the agent's `SCOPE:` line wins. Refused on a read role or a pull
   request. Once the pull request is open, another scope does not change it: see
   [A scope that changed](#a-scope-that-changed).
+- **Carrying the scope forward.** The scope last given to a draft's writers goes
+  to each later writer of that draft that is not given one: an automatic round's
+  (reviews, conflicts, failed checks, people's reviews) and one the lead gives
+  without `scope`. It is in the writer's first assignment and every retry.
+  - Only another `scope` changes it, `fix` or `partial`, given with a new writer
+    or to one at work; later rounds then carry that one. When it was given
+    counts, not which writer opened last: `partial` given to a reopened writer
+    goes before the `fix` a later writer has, and the reverse. Leaving it out, or
+    giving only `instructions` or `context`, does not. It is not selected
+    evidence, and another draft has it only through a running writer replaced
+    (above).
+  - It is never read from a report's `SCOPE:` line or from paths. A report of
+    partial work makes its own revision partial and binds no later writer; with a
+    `partial` carried, a report of `SCOPE: fix` does not close the issue: give
+    `scope: "fix"` for that. With a `fix` carried, a revision of documentation or
+    tests only is a fix.
+  - A scope is *given* to a writer (`item_give` names it, also the one it has) or
+    *carried* by it. Only a given one counts, for as long as the writer it was
+    given to is not withdrawn. Writer A is given `partial`, B comes after it:
+
+    | Then | The next writer has |
+    | --- | --- |
+    | B is given nothing | `partial`, carried from A, as B has |
+    | B is given `fix` | `fix`, carried from B |
+    | B is given `fix`, then A, reopened, `partial` | `partial`: given last |
+    | B carries `partial`; A is withdrawn | What was given before A's, or none |
+    | B is given `partial` itself; A is withdrawn | `partial`, carried from B |
+    | B is given `fix` and withdrawn | `partial`, carried from A |
+    | B is given `fix` and withdrawn, then reopened | `fix`: B is not withdrawn any more |
+
+    A writer that ended is withdrawn by reopening it first. Revisions and pull
+    requests keep the scope they have.
+  - `task_reopen` gives nothing. A writer that only carried its scope, or had
+    none, is assigned what the next writer would have then, or none. One given its
+    scope itself has that again, also where another was given a different one
+    since: give it the `scope` it should have.
+  - A writer that is replaced (superseded, above) is not withdrawn. With A
+    replaced by B on a new draft:
+
+    | B is given | Then | The next writer on B's draft has |
+    | --- | --- | --- |
+    | nothing: it carries A's `partial` | B is withdrawn | `partial`, carried from A |
+    | nothing | A is withdrawn | What still stands on A's draft, or none |
+    | `fix` | B is withdrawn | None: B kept nothing of A's draft |
+  - With none left the next writer has no scope, and its code change is a fix
+    unless its report says partial: withdrawing a `partial` does not say the
+    work is complete, so give the next writer its `scope`.
+  - After an upgrade, a writer an older hub opened without the draft's scope is
+    passed over too, so the next writer has it again. What that hub left is not
+    changed: a revision keeps the scope it was stored with, and a writer still at
+    work has none. Before such a draft's first publication, give the writer at
+    work its `scope`, or a new writer for another revision. A pull request
+    already opened keeps its title and description, whatever is given later (see
+    [A scope that changed](#a-scope-that-changed)).
+    Where an older hub's replacement kept a scope, whom it was given to was not
+    recorded: it counts as given to that writer, also once the writer it
+    came from is withdrawn. Give the next writer its `scope` then.
 - **Delivery.** `task.assign` carries `context: [{kind, ref, title, text,
   url?, note?}]` and `scope` to nodes that say `context: true` in `ready`
   (1.5 and later); the node renders them in the prompt after the
@@ -5477,19 +5540,33 @@ stops the merge instead (#310):
   while that writer works, when it is withdrawn, when its result changed
   nothing, when its review asks for changes and until its revision is published.
   A writer withdrawn after it was given the other scope clears nothing either,
-  though it wrote nothing: settle it with `draft_scope`. (What a replacement
-  writer inherits is another matter: see Instructions and context.)
+  though it wrote nothing: settle it with `draft_scope`. (What the next writer
+  has is another matter: see *Carrying the scope forward* under Instructions
+  and context.)
+- **A report does not undo a `partial` that is carried.** The writers after one
+  given `partial` carry it, and a partial said by either wins: with
+  `SCOPE: fix` in its report such a writer still makes a partial revision, so
+  on a pull request opened as a fix the mismatch stays. Give the next writer
+  `scope: "fix"` and publish its revision, or settle it with `draft_scope`. A
+  `partial` that was only reported is not carried, so a later report of `fix`
+  clears it once delivered; so does a report of `partial` by a writer that
+  carries `fix`, on a pull request opened as partial work.
 - **A writer reopened goes on with its scope.** `task_reopen` of a writer whose
   last word was the other scope (`partial` it was given, else what it was given
   or its report said last) stops the merge again from then, also after
   `draft_scope` settled it: the decision is stale, whether or not `item_give`
   says the scope again, until it is settled once more after that writer ended.
   Reopening gives nobody a scope. A writer reopened with the scope the pull
-  request has stops nothing and clears nothing: its report has to say `SCOPE:`,
-  or settle it with `draft_scope`. (Giving it the same scope once more changes
-  that only on a hub that records such a repeat, `task.scope_given`.) A scope
-  carried to a writer from another, which nobody said to it, counts the same
-  way: against a merge, never for one.
+  request has stops nothing and clears nothing: give it that scope once more
+  (`task.scope_given`), or its report has to say `SCOPE:`, or settle it with
+  `draft_scope`.
+- **A carried scope counts against a merge, never for one**, as nobody said it to
+  that writer (`scope_from` in its `task.context`), as it opens or is reopened. A
+  writer reopened with another carried scope than before, or none, goes on with
+  that; a `partial` its own report said still counts. `draft_scope` settles the
+  pull request and gives no writer a scope: where the other one was given, the
+  next writer carries it and the mismatch is back, unless it is given the `scope`
+  that was settled.
 - Everything is read from the hub's record, so a restart changes nothing and
   a mismatch from before this check is seen, as is a scope said before the pull
   request opened that a later, silent round did not repeat. When an older hub

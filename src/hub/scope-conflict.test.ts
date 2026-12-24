@@ -15,6 +15,7 @@ type Say='partial'|'fix';
 const other=(s:Say):Say=>s==='fix'?'partial':'fix';
 const says=(s:Say)=>`\nSCOPE: ${s}`;
 const events=(h:StartedHub,type:string)=>h.db.find<{subject:string,data:string}>('event',{type},{order:'seq',cols:['subject','data']}).map(e=>({subject:e.subject,...JSON.parse(e.data)}));
+const contexts=(w:World,task:unknown)=>events(w.h,'task.context').filter(e=>e.subject===String(task));
 const diff=(n:number)=>`diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-export const a=1;\n+export const a=${n};\n`;
 const approve='Sound.\nRAN: bun test\nVERDICT: approve';
 const settled=async(h:StartedHub)=>{for(let i=0;i<4;i++){await h.hub.publish.idle();await h.hub.pipeline.idle();await h.hub.pullRounds.idle();await h.hub.prs.idle();await Bun.sleep(5)}};
@@ -85,7 +86,18 @@ async function world(scope:Say,o:{repo?:string,earlier?:boolean}={}){
    await settled(h);
    green();
   },
-  async correct(scope?:Say,output?:string){await w.give(scope);await w.write(output);await w.publish()},
+  async correct(scope?:Say,output?:string){await w.give(scope);const {task}=await w.write(output);await w.publish();return String(task)},
+  // A writer that ended, or is at work, withdrawn; and one given scope that is withdrawn before it writes anything.
+  async withdraw(id:string){
+   if(h.hub.coord.task(Number(id))!.state==='done'){await h.tool(op,'task_reopen',{id});await c.next('task.assign')}
+   await h.tool(op,'task_cancel',{id,reason:'Not needed.'});
+  },
+  async withdrawn(scope:Say){
+   await w.give(scope);
+   const id=String((await c.next('task.assign')).task);
+   await w.withdraw(id);
+   return id;
+  },
   status:()=>h.hub.prs.check(repo,p.number),
   async blocker(){return (await h.tool(lead,'pr_status',{repo,number:p.number})).blockers.find((b:any)=>b.kind==='scope-mismatch')},
   async fresh(){await w.status();return w.blocker()},
@@ -260,12 +272,42 @@ for(const published of ['fix','partial'] as const){
   await blocked(w);
  });
  on(`a report's SCOPE: ${published} line counts once it is on GitHub`,async w=>{
-  await w.correct(given);
+  // The other scope was only reported: no later writer carries it (#306).
+  await w.correct(undefined,`Done.${says(given)}`);
   await w.give();
   await w.write(`Done.${says(published)}`);
   await blocked(w,/said by revision 3 .*since, which counts only once/);
   await w.publish();
   expect(await w.fresh()).toBeUndefined();
+ });
+ on(`a report's SCOPE: ${published} line of a writer that carries ${given}`,async w=>{
+  await w.correct(given);
+  const {task}=await w.give();
+  expect(contexts(w,task)).toMatchObject([{scope:given,scope_from:expect.any(String)}]);
+  await w.write(`Done.${says(published)}`);
+  // A partial said by either wins: carried, it outweighs the report, and reported, the fix that is carried.
+  expect(w.h.db.get('draft_revision',{n:3},{cols:['scope']})).toEqual({scope:'part'});
+  if(published==='partial'){
+   await blocked(w,/said by revision 3 .*since, which counts only once/);
+   await w.publish();
+   expect(await w.fresh()).toBeUndefined();
+   return;
+  }
+  await blocked(w,'its scope is partial now');
+  await w.publish();
+  await blocked(w,'its scope is partial now');
+  await w.automerge();
+  await w.restart();
+  await blocked(w,'its scope is partial now');
+  expect(events(w.h,'action.automerge')).toEqual([]);
+  // The scope given does it, once delivered.
+  await w.node();
+  await w.give('fix');
+  await blocked(w,/fix was given to task \d+ since, which counts only once/);
+  await w.write();
+  await w.publish();
+  expect(await w.mismatch()).toBeUndefined();
+  expect(w.sent).toHaveLength(1);
  });
  on(`scope ${given} given to a writer that is withdrawn still has to be settled`,async w=>{
   await w.give(given);
@@ -378,14 +420,8 @@ for(const published of ['fix','partial'] as const){
   await blocked(w);
  });
  on(`a writer reopened with scope ${published} is no grant: it stops nothing settled and clears no mismatch`,async w=>{
-  const withdrawn=async(scope:Say)=>{
-   await w.give(scope);
-   const task=String((await w.next()).task);
-   await w.h.tool(w.op,'task_cancel',{id:task,reason:'Not needed.'});
-   return task;
-  };
-  const task=await withdrawn(published);
-  await withdrawn(given);
+  const task=await w.withdrawn(published);
+  await w.withdrawn(given);
   await w.h.tool(w.op,'task_reopen',{id:task});
   await blocked(w,`its scope is ${given} now`);
   // It is not a scope that waits to be delivered either.
@@ -400,9 +436,7 @@ for(const published of ['fix','partial'] as const){
   expect(await w.fresh()).toBeUndefined();
   expect(await w.mismatch()).toBeUndefined();
  });
- // The records of the scope inheritance work (#306), written here as it defines them; the hub only reads them.
- const record=(w:World,type:string,task:string,data:Record<string,unknown>)=>w.h.hub.store.write(emit=>{emit(type,task,data,false)});
- on(`scope ${published} given again to a writer that has it counts once delivered, where the hub records it`,async w=>{
+ on(`scope ${published} given again to a writer that has it counts once delivered`,async w=>{
   await w.give(published);
   const task=String((await w.next()).task);
   await w.h.tool(w.op,'task_cancel',{id:task,reason:'Not needed.'});
@@ -410,8 +444,13 @@ for(const published of ['fix','partial'] as const){
   const other=String((await w.next()).task);
   await w.h.tool(w.op,'task_cancel',{id:other,reason:'Not needed.'});
   await w.h.tool(w.op,'task_reopen',{id:task});
+  // Its context given alone says no scope again, though the record of it repeats the one it has.
+  await w.give(undefined,{context:[]});
+  expect(contexts(w,task).at(-1)).toMatchObject({scope:published,by:expect.anything()});
+  expect(events(w.h,'task.scope_given')).toEqual([]);
+  expect((await w.mismatch()).reason).not.toContain('counts only once');
   await w.give(published);
-  record(w,'task.scope_given',task,{scope:published,by:{token:'morsel',scope:'lead'}});
+  expect(events(w.h,'task.scope_given')).toEqual([{subject:task,scope:published}]);
   await blocked(w,new RegExp(`its scope is ${given} now .*${published} was given to task ${task} since, which counts only once`));
   await w.write();
   await blocked(w);
@@ -419,28 +458,80 @@ for(const published of ['fix','partial'] as const){
   expect(await w.fresh()).toBeUndefined();
  });
  on('a scope carried from another writer stands against the pull request, and never for it',async w=>{
-  const carried=async(scope:Say)=>{
-   await w.give();
-   const task=String((await w.next()).task);
-   w.h.db.update('task',{id:Number(task)},{scope_given:scope});
-   record(w,'task.context',task,{context:[],scope,selected:false,scope_from:'1'});
-   await settled(w.h);
-   return task;
-  };
-  // Opened with the one the pull request has, after the other was said: nobody took that back.
-  await w.correct(given);
-  await carried(published);
-  await blocked(w,`its scope is ${given} now (given to task`);
-  const t=w.h.db.get<{id:number,attempts:number}>('task',{role:'fix',state:'assigned'})!;
-  await w.done(t,'Done.',diff(50));
-  await w.finish(approve);
+  const source=await w.correct(published);
+  const other=await w.withdrawn(given);
+  // Carries the one the pull request has, after the other was said: nobody took that back.
+  const {task}=await w.give();
+  expect(contexts(w,task)).toMatchObject([{scope:published,scope_from:source}]);
+  await blocked(w,`its scope is ${given} now (given to task ${other})`);
+  expect((await w.mismatch()).reason).not.toContain('counts only once');
+  await w.write();
   await w.publish();
   expect(w.draft()).toMatchObject({published_rev:3});
-  await blocked(w,`its scope is ${given} now (given to task`);
+  await blocked(w,`its scope is ${given} now (given to task ${other})`);
   expect(await w.settle(published)).toMatchObject({scope:published});
   expect(await w.fresh()).toBeUndefined();
-  await carried(given);
-  await blocked(w,/\(carried to task \d+\).* is stale/);
+  // One that carries the other scope after the decision.
+  const against=await w.correct(given);
+  expect(await w.settle(published)).toMatchObject({scope:published});
+  expect(await w.fresh()).toBeUndefined();
+  const next=(await w.give()).task;
+  expect(contexts(w,next)).toMatchObject([{scope:given,scope_from:against}]);
+  await blocked(w,new RegExp(`\\(carried to task ${next}\\).* is stale`));
+  await w.automerge();
+  await w.restart();
+  await blocked(w,new RegExp(`\\(carried to task ${next}\\).* is stale`));
+ });
+ for(const own of [false,true])
+  on(`a writer that carried ${given}, reopened once that was withdrawn${own?', with a report that said it too':''}`,async w=>{
+   const source=await w.correct(given);
+   await w.give();
+   const carrier=String((await w.write(`Done.${own?says(given):''}`)).task);
+   await w.publish();
+   await w.withdraw(source);
+   expect(await w.settle(published)).toMatchObject({scope:published});
+   expect(await w.fresh()).toBeUndefined();
+   await w.restart();
+   await w.node();
+   await w.h.tool(w.op,'task_reopen',{id:carrier});
+   // Assigned no scope, and recorded so just before it was reopened.
+   expect((await w.next()).scope).toBeUndefined();
+   expect(contexts(w,carrier)).toEqual([expect.objectContaining({scope:given,scope_from:source}),{subject:carrier,context:[],selected:false,reopened:true}]);
+   expect(events(w.h,'task.reopened').at(-1)).toEqual({subject:carrier,from:'done',...own?{said:given}:{}});
+   if(own)await blocked(w,new RegExp(`its scope is ${given} now \\(task ${carrier} was reopened with it\\)`));
+   else{
+    expect(await w.fresh()).toBeUndefined();
+    expect(await w.mismatch()).toBeUndefined();
+   }
+   // Given to it now, it is its own and counts.
+   await w.give(given);
+   await blocked(w,`its scope is ${given} now (given to task ${carrier})`);
+  });
+ on(`a writer that carried ${published}, reopened once ${given} was given to a later one`,async w=>{
+  const source=await w.correct(published);
+  await w.give();
+  const carrier=String((await w.write()).task);
+  await w.publish();
+  const later=await w.correct(given);
+  expect(await w.settle(published)).toMatchObject({scope:published});
+  await w.h.tool(w.op,'task_reopen',{id:carrier});
+  expect(await w.next()).toMatchObject({task:carrier});
+  expect(contexts(w,carrier)).toMatchObject([{scope:published,scope_from:source},{scope:given,scope_from:later,reopened:true}]);
+  await blocked(w,new RegExp(`its scope is ${given} now \\(task ${carrier} was reopened with it\\).* is stale`));
+  expect(events(w.h,'task.scope_given')).toEqual([]);
+ });
+ on(`a writer whose report said SCOPE: ${given}, reopened carrying ${published}`,async w=>{
+  await w.give();
+  const carrier=String((await w.write(`Done.${says(given)}`)).task);
+  await w.publish();
+  const source=await w.correct(published);
+  expect(await w.fresh()).toBeUndefined();
+  await w.h.tool(w.op,'task_reopen',{id:carrier});
+  expect(await w.next()).toMatchObject({task:carrier});
+  expect(contexts(w,carrier).at(-1)).toMatchObject({scope:published,scope_from:source,reopened:true});
+  // A partial it said itself stands against the fix it only carries. One it carries makes its work partial, whatever it said.
+  if(given==='partial')await blocked(w,`its scope is partial now (task ${carrier} was reopened with it)`);
+  else expect(await w.fresh()).toBeUndefined();
  });
  on('a writer reopened while the merge is on its way stops it',async w=>{
   await w.give(given);

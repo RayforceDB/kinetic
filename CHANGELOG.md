@@ -195,6 +195,20 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   be established, nothing opens. A `task.done` chain follows a retargeted pull
   request to its new base. `item.*` events carry up to 100 labels (was 30). See
   HUB.md, *Rules*.
+- **Partial work stays partial through a draft's corrections (#306).** A writer
+  given `scope: "partial"` and followed by an automatic round (requested
+  changes, a conflict, failed checks, a person's review), or by a writer given
+  no scope, could be published as "Fixes #N" and close unfinished work. Now the
+  scope last given goes to every later writer of the draft until another is
+  given; one given to a writer withdrawn since does not count, also where a
+  round carried it. A reopened writer that only carried its scope is assigned
+  the one that counts then. To let such a draft close its issue, give `scope: "fix"`
+  before it is first published. Revisions and pull requests made before keep
+  the scope they have. On a pull request opened as a fix, a carried `partial`
+  keeps the `scope-mismatch` (#310) also when the writer's report says
+  `SCOPE: fix`: give `scope: "fix"` and publish that revision, or settle it with
+  `draft_scope`. A carried scope never clears one. See HUB.md, *Instructions and
+  context* and *A scope that changed*.
 
 ## 1.11.25
 

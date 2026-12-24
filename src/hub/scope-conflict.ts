@@ -21,16 +21,16 @@ import type {Store} from './store';
 // then the head there is still the one the mismatch is about, and a writer that is withdrawn never delivers it.
 // A writer that is reopened (task_reopen) goes on with the scope it had: one the pull request does not agree with counts again
 // from then, whatever was decided in between. That is no grant: one it agrees with clears nothing, and nothing is recorded
-// that another writer could inherit. So does one opened with a scope carried from another writer (scope_from in its first
-// task.context, #306), which nobody said to it. Giving a live writer the scope it has is somebody's word where the hub records
-// it (task.scope_given, #306); hubs without either record go by the changes of task.context alone.
+// that another writer could inherit. So does one opened or reopened with a scope carried from another writer (scope_from in its
+// task.context, #306), which nobody said to it. Giving a live writer the scope it has is somebody's word (task.scope_given,
+// #306); records of older hubs have neither and go by the changes of task.context alone.
 //
 // draft.scope_settled subject OWNER/REPO#N, data {repo, number, draft, pull_url, published, from, scope, head, base, revision, evidence, why, by}
 //  published: the scope the pull request was opened with; evidence: the explicit scope it was decided on, null for none.
 
 export type Say='partial'|'fix';
 // Where a scope was said: given to a writer, or by a revision's or another result's SCOPE: line; reopened: the one a writer
-// had when it was reopened; inherited: carried to it from another as it opened. scope null: the report was lost under an
+// had when it was reopened; inherited: carried to it from another as it opened or was reopened. scope null: the report was lost under an
 // older hub, so nobody can tell what it said. revision: the one that says it, or the first its writer made while it was the
 // scope given.
 export type Statement={seq:number,scope:Say|null,by:'given'|'report'|'lost'|'reopened'|'inherited',task:string,revision?:number};
@@ -93,13 +93,15 @@ function statements(db:Rdb,d:Draft):Statement[]{
   if(said)out.push({...at,scope:givenAt(db,r.task,made.get(r.n))==='partial'?'partial':said,by:'report'});
  }
  out.sort((a,b)=>a.seq-b.seq);
- // What each reopened writer goes on with: its last word, or partial when that is what it was given (as scopeOf).
+ // What each reopened writer goes on with: partial when that is the scope it has then (as scopeOf), else its last own word,
+ // else the scope it carries. Its reopening may have changed or ended what it carried (task.context just before, #306): a
+ // scope it has no more is not counted, and one it only carries now does not take back its own word.
  const again:Statement[]=[];
  for(const [id,events] of reopened)for(const {seq} of events){
-  const own=out.filter(s=>s.task===String(id)&&s.seq<seq),last=own.at(-1);
-  if(!last)continue;
-  const scope=own.findLast(s=>s.by==='given'||s.by==='inherited')?.scope==='partial'?'partial':last.scope;
-  again.push(scope?{seq,scope,by:'reopened',task:String(id)}:{...last,seq});
+  const has=say(givenAt(db,id,seq)),own=out.findLast(s=>s.task===String(id)&&s.seq<seq&&s.by!=='inherited');
+  const scope=has==='partial'||!own?has:own.scope;
+  if(scope)again.push({seq,scope,by:'reopened',task:String(id)});
+  else if(own)again.push({...own,seq});
  }
  return [...out,...again].sort((a,b)=>a.seq-b.seq);
 }
