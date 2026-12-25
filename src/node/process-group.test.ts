@@ -1,7 +1,7 @@
 import {afterAll,beforeAll,expect,setDefaultTimeout,spyOn,test} from 'bun:test';
 import {chmodSync,existsSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
-import {assignment,fakeClaude,fixtureDir,fixtureRepo,hangingGit} from './fixtures';
+import {assignment,fakeClaude,fixtureDir,fixtureRepo} from './fixtures';
 import {runAgent,type RunOptions,type Stop} from './agent-run';
 import {GROUP,linux,processGroup,type Kernel} from './process-group';
 
@@ -122,35 +122,44 @@ for(const pipes of [false,true])linuxTest(`a helper in its own session is left a
 type Sent={sig:number,flags:number};
 function watched(change:(sig:number,flags:number)=>string|undefined=()=>undefined){
  const real=linux()!,sent:Sent[]=[];
- const kernel:Kernel={open:real.open,send(fd,sig,flags){const r=change(sig,flags)??real.send(fd,sig,flags);if(sig&&r===0)sent.push({sig,flags});return r}};
- return {kernel,sent};
+ let probe:0|string|undefined;
+ const kernel:Kernel={open:real.open,send(fd,sig,flags){
+  const r=change(sig,flags)??real.send(fd,sig,flags);
+  if(!sig&&flags===GROUP)probe??=r;
+  if(sig&&r===0)sent.push({sig,flags});return r;
+ }};
+ return {kernel,sent,probe:()=>probe};
 }
-// The leader itself may be signalled (the first call through its pidfd); what it left may not.
-function denied():Kernel{
- const real=linux()!,asked=new Set<number>();
- return {open:pid=>{const fd=real.open(pid);asked.delete(fd);return fd},
-  send:(fd,sig,flags)=>flags&&asked.has(fd)?'EPERM':(asked.add(fd),real.send(fd,sig,flags))};
-}
+// Allow liveness probes but deny signals to groups and individual members alike.
+const denied=(members=false)=>watched((sig,flags)=>members&&flags?'EINVAL':sig?'EPERM':undefined).kernel;
 const before69=(_:number,flags:number)=>flags?'EINVAL':undefined;
 // What is sent by number (process.kill), but for the probe with signal 0, which sends nothing.
 function byNumber(){
  const calls:unknown[][]=[],real=process.kill.bind(process);
- const spy=spyOn(process,'kill').mockImplementation((pid,sig)=>{if(sig!==0)calls.push([pid,sig]);return real(pid,sig as NodeJS.Signals)});
+ const spy=spyOn(process,'kill').mockImplementation((pid,sig)=>{if(sig!==0)calls.push([pid,sig,statOf(-pid)?.[0]]);return real(pid,sig as NodeJS.Signals)});
  return {calls,[Symbol.dispose]:()=>{spy.mockRestore()}};
 }
-linuxTest('nothing is signalled by number: not after a CLI ended, nor 5 s after a stopped clone, whose helper that ignores SIGTERM is gone at the end',async()=>{
+linuxTest('only a live leader permits a signal by number; a stopped clone leaves neither a helper nor a delayed signal',async()=>{
  using numbers=byNumber();
+ function checkNumbers(w:ReturnType<typeof watched>,leader:number|null){
+  expect([0,'EINVAL']).toContain(w.probe()!);
+  // Before group pidfds, stop sends TERM by number while Bun still holds the leader.
+  const expected=leader!==null&&w.probe()==='EINVAL'?[[-leader,'SIGTERM',expect.stringMatching(/^[^Z]$/)]]:[];
+  expect(numbers.calls.splice(0)).toEqual(expected);
+ }
  for(const stop of [null,'cancel'] as const){
-  const t=attempt(stop?'slow':'edit',{ignoreTerm:true});await t.helper();
+  const w=watched(),t=attempt(stop?'slow':'edit',{ignoreTerm:true},{pidfd:w.kernel}),cli=await t.cli(),helper=await t.helper();
   if(stop){await t.working();t.run.stop(stop)}
   await t.run.end;
+  expect(alive(helper)).toBe(false);checkNumbers(w,stop?cli.pid:null);
  }
  const dir=mkdtempSync(join(root,'t-')),file=join(dir,'helper'),git=join(dir,'git');
  writeFileSync(git,`#!/bin/sh\n${leave(file,{ignoreTerm:true})}exec sleep ${LIFE}\n`);chmodSync(git,0o755);
- const w=watched(),t=attempt('edit',{},{pidfd:w.kernel,env:{PATH:`${dir}:${process.env.PATH}`}}),helper=await idIn(file);
+ const w=watched(),t=attempt('edit',{},{pidfd:w.kernel,env:{PATH:`${dir}:${process.env.PATH}`}}),helper=await idIn(file),leader=groupOf(helper);
  t.run.stop('cancel');
  expect((await t.run.end).outcome).toBe('cancelled');
  expect(alive(helper)).toBe(false);
+ checkNumbers(w,leader);
  const count=w.sent.length;expect(count).toBeGreaterThan(0);
  await Bun.sleep(5200);
  expect(w.sent.length).toBe(count);expect(numbers.calls).toEqual([]);
@@ -173,9 +182,13 @@ linuxTest('the group stays the same one after its leader ended and was reaped; a
  const helper=await idIn(file);await proc.exited;
  expect(statOf(proc.pid)).toBeNull();expect(groupOf(helper)).toBe(proc.pid);expect(g.gone()).toBe(false);
  const closed=processGroup(child('exit 0','/x/closed'),'KINETIC_INBOX=/x/closed',w.kernel);closed.stop();closed.close();
+ using numbers=byNumber();
  const count=w.sent.length;closed.signal('SIGKILL');expect(w.sent.length).toBe(count);
  expect(await g.settle()).toBe(true);expect(alive(helper)).toBe(false);
- expect(w.sent.slice(count).every(s=>s.flags===GROUP)).toBe(true);
+ expect([0,'EINVAL']).toContain(w.probe()!);
+ const sent=w.sent.slice(count);expect(sent.length).toBeGreaterThan(0);
+ expect(sent.every(s=>s.flags===(w.probe()===0?GROUP:0))).toBe(true);
+ expect(numbers.calls).toEqual([]);
  g.close();
 });
 
@@ -208,6 +221,7 @@ linuxTest('before Linux 6.9 a run ends its helper too, and seals',async()=>{
 // Cleanup that cannot be proven: the result goes out as ever, the scratch stays unsealed, and the journal says so.
 for(const [what,helper,pidfd] of [
  ['a member that may not be signalled (EPERM)',{},()=>denied()],
+ ['individual pidfds denied before Linux 6.9 (EPERM)',{},()=>denied(true)],
  ['a kernel without pidfds',{},()=>null],
  ['an unproven member before Linux 6.9',{clean:true},()=>watched(before69).kernel],
 ] as [string,Helper,()=>Kernel|null][])linuxTest(`the result is sent and nothing is sealed when the group cannot be shown to be gone: ${what}`,async()=>{
@@ -216,7 +230,7 @@ for(const [what,helper,pidfd] of [
  expect((await t.run.end).outcome).toBe('done');
  expect(alive(left)).toBe(true);
  expect(t.ends()).toEqual(['task.done']);expect(t.of('task.done')[0].patch).toContain(EDIT);
- expect(t.sealed()).toBe(0);expect(t.notes().length).toBe(1);expect(t.notes()[0].text).toContain('stays unsealed');expect(numbers.calls).toEqual([]);
+ expect(t.sealed()).toBe(0);expect(t.notes().length).toBe(1);expect(t.notes()[0].text).toContain('confirmed gone and the hub accepts the result');expect(numbers.calls).toEqual([]);
 });
 
 linuxTest('without pidfds a stop still ends a running CLI and its group, and a run that leaves nothing seals',async()=>{
@@ -225,4 +239,35 @@ linuxTest('without pidfds a stop still ends a running CLI and its group, and a r
  expect((await t.run.end).outcome).toBe('yielded');expect(alive(helper)).toBe(false);
  const clean=attempt('edit',{own:true},{pidfd:null});
  expect((await clean.run.end).outcome).toBe('done');expect(clean.sealed()).toBe(1);
+});
+
+// Release the helper only after settle failed. Hold git until it has actually disappeared,
+// so the pre-submission check sees a gone group without relying on relative sleep times.
+for(const ack of [false,true])linuxTest(`a helper exits after the warning but before submission: ACK=${ack}`,async()=>{
+ const dir=mkdtempSync(join(root,'late-')),bin=join(dir,'claude'),git=join(dir,'git'),file=join(dir,'helper'),release=join(dir,'release');
+ writeFileSync(bin,`#!/bin/sh
+sh -c '${SELF} > "$0"; for i in $(seq 500); do [ -f "$1" ] && exit 0; sleep 0.02; done' "${file}" "${release}" </dev/null >/dev/null 2>&1 &
+until [ -s "${file}" ]; do sleep 0.01; done
+exec "${claude}" "$@"
+`);chmodSync(bin,0o755);
+ writeFileSync(git,`#!/bin/sh
+if [ -s "${file}" ]; then
+ read pid start < "${file}"
+ for i in $(seq 500); do
+  [ "$(cut -d' ' -f22 /proc/$pid/stat 2>/dev/null)" = "$start" ] || break
+  sleep 0.02
+ done
+fi
+PATH="$ORIGINAL_PATH" exec git "$@"
+`);chmodSync(git,0o755);
+ const submitted:any[]=[];
+ const t=attempt('edit',{},{bin,pidfd:null,env:{PATH:`${dir}:${process.env.PATH}`,ORIGINAL_PATH:process.env.PATH!,FAKE_MODE:'edit'},submitDone:async params=>{submitted.push(params);return ack}});
+ const helper=await idIn(file);
+ await until(()=>t.notes().length>0);
+ expect(alive(helper)).toBe(true);expect(t.sealed()).toBe(0);
+ expect(t.notes()[0].text).toContain('confirmed gone and the hub accepts the result');
+ writeFileSync(release,'');
+ expect((await t.run.end).outcome).toBe('done');expect(alive(helper)).toBe(false);
+ expect(t.ends()).toEqual([]);expect(submitted.length).toBe(1);expect(submitted[0].patch).toContain(EDIT);
+ expect(t.sealed()).toBe(ack?1:0);
 });

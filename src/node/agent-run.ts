@@ -839,7 +839,7 @@ export function runAgent(a:TaskAssign,o:RunOptions){
   // What the CLI left in its group ends before the workspace is read for the last time and the slot is free. A process
   // in a session of its own is not in the group, and is left alone.
   if(!await group.settle()&&stopping!=='cancel')journal([{type:'kinetic.note',text:"could not confirm that every process the agent's CLI left in its process group has ended: one may still run. The result is reported as usual."+
-   (scratch?' The private temp directory stays unsealed, so no cleanup removes it.':'')}]);
+   (scratch?' The private temp directory can only be sealed if the process group is confirmed gone and the hub accepts the result.':'')}]);
   for(const x of parser.end?.()??[])signal(x);
   shown();
   usageNow();
