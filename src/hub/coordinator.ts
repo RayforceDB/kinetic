@@ -306,9 +306,27 @@ export const takes=(n:{chosen:'all'|string[],account:number|null,tools?:Tools|nu
  (n.chosen==='all'||n.chosen.includes(t.repo.toLowerCase()))&&(n.account===null||n.account!==t.author_id)&&unmet(n.tools,t.needs).length===0&&runsNeeds(n.ready_agents,t.run)&&(!t.reviews||n.drafts===true)&&(!t.fits||t.fits(n.context===true));
 // Review independence (HUB.md, Independence and evidence): of the nodes online that may take a review
 // of a draft revision, the writer's node only when no other is among them. writer: the pin of the node
-// whose attempt wrote the revision, or null. The pump and capacity both use it, so they agree.
+// whose attempt wrote the revision, or null.
 export const reviewers=<N extends {pin:string}>(eligible:N[],writer:string|null):N[]=>
  writer!==null&&eligible.some(n=>n.pin!==writer)?eligible.filter(n=>n.pin!==writer):eligible;
+// How an account's earlier attempt at an open task ended, as far as it decides who continues it (coordinator.prior).
+export type Prior=Pick<Attempt,'task'|'account'|'node'|'outcome'|'reason'>;
+// A clean stop, and nothing else: the node handed the work back because it stopped (task.yield). The reason of any
+// other outcome is free text, and one without a reason tells nothing.
+const stoppedCleanly=(a:Prior)=>a.outcome==='yield'&&a.reason==='stopped';
+// Who may continue a task (HUB.md, Assignment), of the nodes online that offer agents, busy ones too. The pump and
+// capacity both decide by it, so what capacity calls takeable is what is handed out.
+// candidates: may take the task, review independence applied (reviewers).
+// may: those of them whose account did not fail it or hand it back, a clean stop aside; all when none is left. A task
+// waits while each of them is busy, whoever else is free.
+// untried: among the free ones of may these go first; an account that only stopped continues when none of them is free.
+export function eligibility<N extends Parameters<typeof takes>[0]&{pin:string}>(online:N[],job:Parameters<typeof takes>[1],writer:string|null,prior:readonly Prior[]){
+ const candidates=reviewers(online.filter(n=>takes(n,job)),writer);
+ const who=(account:number|null,pin:string)=>account!==null?'a'+account:'n'+pin,of=(l:readonly Prior[])=>new Set(l.map(a=>who(a.account,a.node)));
+ const tried=of(prior),heldBack=of(prior.filter(a=>!stoppedCleanly(a)));
+ const may=candidates.filter(n=>!heldBack.has(who(n.account,n.pin)));
+ return {candidates,may:may.length?may:candidates,untried:(n:N)=>!tried.has(who(n.account,n.pin))};
+}
 // Whether a node said in ready that it applies drafts (detail.drafts).
 export const draftsOf=(detail:string|null|undefined):boolean=>{try{return JSON.parse(detail||'{}')?.drafts===true}catch{return false}};
 // Whether a node said in ready that it renders context and scope itself (detail.context, 1.5.0).
@@ -577,6 +595,13 @@ export function coordinator(store:Store,origin?:string){
   task,attempt,role,roleIn,contributors,draftContributors,
   // The node whose attempt wrote the draft revision a review task reviews, or null (not a draft review).
   reviewWriter:(t:Task):string|null=>reviewsDraft(t)?writerOf(t.draft!,t.draft_rev!)?.node??null:null,
+  // The attempts at these tasks that failed or were handed back, by task (eligibility).
+  prior(tasks:readonly Task[]):Map<number,Prior[]>{
+   const out=new Map<number,Prior[]>();
+   if(tasks.length)for(const a of db.find<Prior>('attempt',{task:oneOf(tasks.map(t=>t.id)),outcome:oneOf(['failed','yield','handoff'])},{cols:['task','account','node','outcome','reason']}))
+    out.set(a.task,[...out.get(a.task)??[],a]);
+   return out;
+  },
   oversize,
   // oversize for takes, worked out once per kind of node, and only when asked.
   fits(t:Task):(context:boolean)=>boolean{
@@ -1012,23 +1037,18 @@ export function coordinator(store:Store,origin?:string){
    // A paused project's queued tasks wait until it is on again; subtasks serve live work, which finishes.
    const paused=pausedRepos(db);
    const open=db.find<Task>('task',{state:'open'},{order:[['priority','desc'],['id','asc']]}).filter(t=>t.parent!==null||!paused.has(t.repo.toLowerCase()));
+   const prior=api.prior(open);
    for(const t of open){
     const r=role(t.role,t.repo);
     if(!r)continue;
     const needs=parseRequires(t.requires)??parseRequires(r.requires)??[],run=api.runNeeds(t,r);
     // None also while what it must be told does not fit (oversize): it waits, and the others are given.
     const job={...t,needs,run,reviews:reviewsDraft(t),fits:api.fits(t)};
-    const eligible=nodes.filter(n=>takes(n,job));
-    if(!eligible.length)continue;
-    // An account whose attempt failed or was handed back waits while someone else is eligible.
-    const tried=new Set(db.find<{account:number|null,node:string}>('attempt',{task:t.id,outcome:oneOf(['failed','yield','handoff'])},{cols:['account','node']}).map(a=>a.account!==null?'a'+a.account:'n'+a.node));
-    const who=(n:typeof nodes[number])=>n.account!==null?'a'+n.account:'n'+n.pin;
-    // Review independence (HUB.md, Independence and evidence): a review of a draft revision is not run on
-    // the node that wrote the revision while any other eligible node is online, even a busy one (the
-    // review waits for it); only when no other node online may take it does the writer's node review.
-    const candidates=reviewers(eligible,api.reviewWriter(t));
-    const fresh=candidates.filter(n=>!tried.has(who(n)));
-    const pool=(fresh.length?fresh:candidates).filter(n=>n.running<n.agents);
+    // An account whose attempt failed or was handed back waits while someone else is eligible, even a busy one; one
+    // that only stopped waits for nobody busy. Review independence (HUB.md, Independence and evidence): a review of a
+    // draft revision is not run on the node that wrote it while any other eligible node is online, even a busy one.
+    const {may,untried}=eligibility(nodes,job,api.reviewWriter(t),prior.get(t.id)??[]);
+    const free=may.filter(n=>n.running<n.agents),fresh=free.filter(untried),pool=fresh.length?fresh:free;
     if(!pool.length)continue;
     // The least busy node first, then the one waiting longest; continuity first for a writer that
     // continues a draft: the node that wrote the latest revision, when it is free (its agent CLI is

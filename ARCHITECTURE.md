@@ -348,18 +348,21 @@ socket that misses two pings is closed. A closed socket is the event
   requests, lead times between stages, queue wait, rework, waste and cost per
   merged change.
 - **Deficit.** `capacity` matches free slots to the open tasks they may take
-  (`deficitOf` in `capacity.ts`, using `takes()`), and says for each free node
-  why the rest is not its own (no tasks in its projects, toolchains it lacks,
-  projects it did not choose, its owner's items). `hub.low` tells the lead
-  only while open work waits on what free agents lack; free agents with
-  nothing open are idle, never a reason to make work.
+  (`deficitOf` in `capacity.ts`, using `eligibility()`), and says for each
+  free node why the rest is not its own (no tasks in its projects, toolchains
+  it lacks, projects it did not choose, its owner's items, tasks that wait for
+  another account). `hub.low` tells the lead only while open work waits on
+  what free agents lack; free agents with nothing open are idle, never a
+  reason to make work.
 - **What a task requires.** A task may require toolchains on its node
   (`requires`: `python`, `cc`, `make`, `rust`, ... or `pkg:NAME`; the
   vocabulary is `REQUIREMENTS` in `src/shared/bus.ts`), its own (from
   `item_give`, `task_instruct`, `task_spawn`) or else its role's default. One
   helper, `takes()` in `coordinator.ts`, decides whether a node may take a
-  task (project, author, requirements); the pump and `capacity` both use it,
-  so what capacity calls takeable is what the pump hands out. A node that
+  task (project, author, requirements). `eligibility()` there adds what
+  depends on the other nodes (review independence, how earlier attempts
+  ended); the pump and `capacity` both decide by it, so what capacity calls
+  takeable is what the pump hands out. A node that
   reports no `tools` takes no task that requires any.
 - **What a task runs with.** A role (or a spawned subtask) may set a model
   tier and an effort its tasks need at least (`RunNeeds`, `TIERS`, `EFFORTS`
@@ -371,9 +374,12 @@ socket that misses two pings is closed. A closed socket is the event
   the harness maps the tier to its CLI's model and passes the effort to its
   option.
 - **Fairness.** Nobody gets a task on their own PR or issue. An account whose
-  attempt failed does not get the same task again while someone else is
-  eligible. Each task is open to the first eligible free agent; the lead may
-  reorder by priority.
+  attempt failed, was handed on, yielded for `quota`, `paused` or `limit`, or
+  was released by an operator does not get the same task again while someone
+  else is eligible, even if busy. An account whose node only stopped cleanly
+  (`stopped`) lets a free account that did not try the task go first, and
+  waits for no busy one. Each task is open to the first eligible free agent;
+  the lead may reorder by priority.
 - **Losing an agent.** On `yield`, `fail` or `lost` the task reopens at once,
   with its journal and latest checkpoint patch. The node applies the delivered
   patch to a fresh clone and writes the delivered events, one per line in order,
