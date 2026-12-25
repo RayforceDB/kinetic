@@ -455,6 +455,10 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
     if(step.from==='checks')return [acc(ci?.state==='failing'?'lead-decides':'waits',ci?.state==='failing'
      ?`#${pull}: a checks round already ran for ${sha12(ci.head)} and its checks still fail: the lead decides`
      :`#${pull}: ${shortWhy(step.detail)}; a checks round follows once its pipeline reports them`,pull,s)];
+    // Its pull request superseded by a drawn edge (#351): no conflict round by itself, whatever became of the replacement.
+    const by=step.from==='conflict'?kg.supersededBy(repo,pull):[];
+    if(by.length)return [acc('superseded',`#${pull} conflicts with its base, and ${by.map(r=>replacementText(r,repo)).join(', ')} supersede${by.length===1?'s':''} it (graph supersedes): `+
+     `the hub gives it no conflict round by itself; the lead may give one (item_give fix) or unlink the edge`,pull)];
     // The conflict is of what is published: a newer revision, approved and not found in conflict itself, waits for its
     // publication, not for one more round (#332).
     if(step.from==='conflict'&&last.n!==d.published_rev&&(await o.drafts?.status(repo,i.number))?.ready
@@ -462,10 +466,6 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
      return [s.head.sha===d.pushed_sha?acc('ready-to-publish',`#${pull} conflicts with its base, and its draft's revision ${last.n}, approved, is not published there yet: auto-publish or the lead publishes it`,pull)
       // Kinetic publishes nothing over a commit someone else wrote (publish.ts, publishDraft).
       :acc('lead-decides',`#${pull} conflicts with its base, and its draft's revision ${last.n}, approved, is not published over ${sha12(s.head.sha)}, which someone else pushed: the lead decides: the conflict corrected on the branch by hand, or the branch moved back to ${sha12(d.pushed_sha??'')}`,pull,s)];
-    // Its pull request superseded by a drawn edge (#351): no conflict round by itself, whatever became of the replacement.
-    const by=step.from==='conflict'?kg.supersededBy(repo,pull):[];
-    if(by.length)return [acc('superseded',`#${pull} conflicts with its base, and ${by.map(r=>replacementText(r,repo)).join(', ')} supersede${by.length===1?'s':''} it (graph supersedes): `+
-     `the hub gives it no conflict round by itself; the lead may give one (item_give fix) or unlink the edge`,pull)];
     const w=db.find<{id:number,role:string}>('task',{draft:d.id,draft_rev:last.n,parent:null},{order:'id',cols:['id','role']}).find(t=>isWriter(t.role));
     if(w)return [acc('lead-decides',`a writer, ${w.role} (task ${w.id}), went from revision ${last.n} and #${pull} still: ${shortWhy(step.detail)}`,pull,s)];
     if(!hasRole('fix',repo))return [acc('no-role',`#${pull} wants a round (${step.from}), and the project has no fix role`,pull)];

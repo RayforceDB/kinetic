@@ -146,9 +146,10 @@ export function graph(store:Store){
   }
   return rows;
  }
- // A replacement as the hub knows it now: one it has not seen is open.
- function replacement(repo:string,number:number):Replacement{
-  const r=db.get<{state:string,merged:number|null}>('item',{repo:ci(repo),number},{cols:['state','merged']});
+ // A replacement as the hub knows it now: one it has not seen is open. A known issue cannot replace a pull request.
+ function replacement(repo:string,number:number):Replacement|null{
+  const r=db.get<{kind:string,state:string,merged:number|null}>('item',{repo:ci(repo),number},{cols:['kind','state','merged']});
+  if(r?.kind==='issue')return null;
   return {repo,number,state:!r||r.state==='open'?'open':r.merged===1?'merged':'closed'};
  }
  function holders(rows=outcomes()):Map<Ref,Ref[]>{
@@ -165,7 +166,7 @@ export function graph(store:Store){
   heldBy(repo:string,number:number):Ref[]{const ref=itemRef(repo,number);return holders(outcomes(ref)).get(ref)??[]},
   /** The items a drawn `supersedes` edge names as replacing this one, oldest edge first. Only edges drawn (`link`), never inferred. */
   supersededBy(repo:string,number:number):Replacement[]{
-   return stored({dst:itemRef(repo,number),kind:'supersedes'}).sort((a,b)=>(a.at??0)-(b.at??0)).map(e=>itemOf(e.from)).filter(Boolean).map(i=>replacement(i!.repo,i!.number));
+   return stored({dst:itemRef(repo,number),kind:'supersedes'}).sort((a,b)=>(a.at??0)-(b.at??0)).map(e=>itemOf(e.from)).map(i=>i&&replacement(i.repo,i.number)).filter(r=>r!==null);
   },
   /** The items this one supersedes by a drawn edge. */
   supersedes(repo:string,number:number):{repo:string,number:number}[]{

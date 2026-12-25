@@ -323,7 +323,10 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
    if(!d)continue;
    const room=itemRoom(d.repo,d.number),about='superseded-closed',outcome=merged?'merged':'closed';
    const reopened=db.find<{seq:number,data:string}>('event',{type:'item.opened',subject:ci(`${repo}#${number}`)},{order:[['seq','desc']],cols:['seq','data']}).find(e=>JSON.parse(e.data).action==='reopened')?.seq??0;
-   if(eventsOf('room.message',room).some(m=>m.seq>reopened&&m.data.about===about&&m.data.pull===o.number&&m.data.replacement===number&&m.data.outcome===outcome))continue;
+   // Older notices identify the source in the qualified unlink instruction, even for a local replacement.
+   const source=repo.toLowerCase();
+   if(eventsOf('room.message',room).some(({seq,data:m})=>seq>reopened&&m.about===about&&m.pull===o.number&&m.replacement===number&&m.outcome===outcome&&
+    (m.replacement_repo?m.replacement_repo.toLowerCase()===source:String(m.text).toLowerCase().includes(`unlink {from: "${source}#${number}"`))))continue;
    const them=`${repo.toLowerCase()===d.repo.toLowerCase()?'':repo}#${number}`,ours=`#${o.number}`;
    const unlink=`unlink {from: "${repo}#${number}", to: "${o.repo}#${o.number}", kind: "supersedes"}`;
    const text=merged
@@ -331,7 +334,7 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
     :`@lead ${them}, which supersedes this draft's pull request ${ours} (graph supersedes), was closed without merging. The supersession stands: the hub gives ${ours} no conflict round by itself and closes or releases neither. To have its ordinary rounds again, ${unlink}: the hub then looks at ${ours} afresh. A fix you give yourself (item_give) opens meanwhile.`;
    store.write(emit=>{
     createRoom(emit,store,room,false);
-    emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',text,mentions:['lead'],about,draft:d.id,pull:o.number,replacement:number,outcome},false);
+    emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',text,mentions:['lead'],about,draft:d.id,pull:o.number,replacement:number,replacement_repo:source,outcome},false);
    });
   }
  }

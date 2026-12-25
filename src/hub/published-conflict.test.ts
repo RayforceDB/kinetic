@@ -187,6 +187,19 @@ run('a release that lands while a newer revision is reviewed: the published one 
  w.pushed({'README.md':'# Theirs\n'});
  await w.h.webhook('pull_request',w.gh.payload('synchronize',repo,w.number));await settle(w.h);
  expect(await w.backlog()).toMatchObject({entries:[],accounted:expect.arrayContaining([expect.objectContaining({number:6,reason:'lead-decides',detail:expect.stringContaining(`moved back to ${w.first.slice(0,12)}`)})])});
+ // A replacement takes this conflict off the lead's list, without authorizing a push over the external commit.
+ w.gh.items.get(repo)!.push({number:80,title:'Replacement',labels:[],user,pr:{head:'f'.repeat(40),headRef:'replacement'}});
+ await w.h.webhook('pull_request',w.gh.payload('opened',repo,80));
+ const edge={from:`${repo}#80`,to:`${repo}#${w.number}`,kind:'supersedes'};
+ await w.h.tool(w.lead,'link',{...edge,why:'Replacement for the old branch.'});
+ await w.h.hub.pipeline.refresh(repo,6);await settle(w.h);
+ expect(await w.backlog()).toMatchObject({accounted:expect.arrayContaining([expect.objectContaining({number:6,reason:'superseded',ref:w.number})])});
+ expect((await w.h.hub.actions.list()).filter(a=>a.number===6&&a.reason==='lead-decides')).toEqual([]);
+ expect(w.writers()).toEqual([]);
+ expect(w.gh.refs.get(branch)).toBe(w.pr.head);
+ expect(w.draft().published_rev).toBe(1);
+ await w.h.tool(w.lead,'unlink',edge);await settle(w.h);
+ expect(await w.backlog()).toMatchObject({accounted:expect.arrayContaining([expect.objectContaining({number:6,reason:'lead-decides'})])});
  w.gh.refs.set(branch,w.first);w.pr.head=w.first;
  await w.restart();
  expect(w.draft()).toMatchObject({published_rev:3});

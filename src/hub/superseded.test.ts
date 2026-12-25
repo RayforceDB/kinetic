@@ -7,6 +7,7 @@ import {itemRoom} from './rooms';
 // base push, auto-fill or the start sweep, whatever became of the replacement, until the edge is unlinked. A hold alone
 // (pr_hold) keeps its rounds; a fix the lead gives by hand opens; nothing is closed or released.
 
+const second='octo/second';
 const repo='octo/project',user={id:42,login:'maintainer'},bot={id:99,login:'kinetic[bot]'};
 const events=(h:StartedHub,type:string)=>h.db.find<{seq:number,subject:string,data:string}>('event',{type},{order:'seq',cols:['seq','subject','data']}).map(e=>({seq:e.seq,subject:e.subject,...JSON.parse(e.data)}));
 const diff=(path:string,from:string,to:string)=>`diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-${from}\n+${to}\n`;
@@ -22,9 +23,10 @@ const notices=(h:StartedHub)=>events(h,'room.message').filter(m=>m.subject===ite
 const R=80;
 
 // A published draft of #6 (its pull request open on GitHub) and a replacement pull request #80 in the given state.
-async function world(o:{replacement?:'open'|'closed'|'merged'}={}){
+async function world(o:{cross?:boolean,replacement?:'open'|'closed'|'merged'}={}){
  const gh=fakeGitHub();
  gh.addRepo(9,{id:100,full_name:repo,files:{'src/a.ts':'export const a=1;\n','README.md':'# Project\n'}});
+ if(o.cross)gh.addRepo(9,{id:101,full_name:second,files:{'README.md':'# Second'}});
  gh.items.get(repo)!.push({number:6,title:'Crash on empty input',labels:[],user});
  const h=await startHub({fake:gh,operators:['boss'],catalog:true,rules:true,autopublish:true,reviewDelivery:true,prStatus:{delayMs:0}});
  await h.hub.start();
@@ -261,5 +263,41 @@ for(const superseded of [false,true])test(`the cancelled round on a ${superseded
    expect(actions).toHaveLength(1);
   }
   expect(h.db.exists('pr_hold',{repo,number:pull})).toBe(true);
+ }finally{await h.stop()}
+});
+
+test('an issue named as replacement does not suppress the held pull request’s conflict round',async()=>{
+ const {gh,h,edge,pull}=await world();
+ try{
+  gh.items.get(repo)!.push({number:R,title:'Tracking issue',labels:[],user});
+  await h.webhook('issues',gh.payload('opened',repo,R));
+  expect(h.db.exists('item',{repo,number:R,kind:'issue'})).toBe(true);
+  await edge();
+  const base=await paths['base push'](h,gh);
+  expect(fixOn(h)).toMatchObject({ref:base,why:'rule draft-conflict on draft.conflict (revision 1)'});
+  expect(h.db.exists('pr_hold',{repo,number:pull})).toBe(true);
+ }finally{await h.stop()}
+});
+
+test('same-number replacements in two repositories each notify once, even with a legacy notice',async()=>{
+ const {gh,h,lead,pull}=await world({cross:true,replacement:'open'});
+ try{
+  const i={number:R,title:'Second replacement',labels:[],user:bot,pr:{head:'a'.repeat(40),headRef:'second'}};
+  gh.items.get(second)!.push(i);
+  await h.webhook('pull_request',gh.payload('opened',second,R));
+  await h.tool(lead,'link',{from:`${second}#${R}`,to:`${repo}#${pull}`,kind:'supersedes',why:'Another replacement.'});
+  await closeReplacement(h,gh,false);
+  Object.assign(i,{state:'closed'});
+  await h.webhook('pull_request',gh.payload('closed',second,R));
+  await settle(h);
+  const n=notices(h);
+  expect(n).toHaveLength(2);
+  expect(n.map(m=>m.replacement_repo)).toEqual([repo,second]);
+  // Before replacement_repo, the hub included the qualified source in the unlink instruction.
+  const {seq,subject,replacement_repo,...data}=n[1]!;
+  h.db.update('event',{seq},{data:JSON.stringify(data)});
+  for(const r of [repo,second])await h.webhook('pull_request',gh.payload('closed',r,R));
+  await settle(h);
+  expect(notices(h)).toHaveLength(2);
  }finally{await h.stop()}
 });
