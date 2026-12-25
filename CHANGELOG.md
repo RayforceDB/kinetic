@@ -127,6 +127,23 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   too) and auto-merge refuse until a revision brought up to the base is
   published. When GitHub does not give what the check needs, nothing is
   merged. See HUB.md, *Pull request status*.
+- **A writer can retire an obsolete migration line before the first publication
+  (#343).** On Rayforce `dev` the first commit carries the `BREAKING CHANGE:`
+  lines of every revision, and with `autopublish` on, a line a later revision
+  had made wrong went out beside its replacement before a lead could correct it.
+  Now a writer that continues an unpublished draft is told the earlier lines with
+  their pins, and may end its report with `SUPERSEDES: <revision>:<index>@<sha256>
+  BY: <n>`, naming the line and which of its own `BREAKING CHANGE:` lines replaces
+  it. The review sees the exact notes that would ship, ahead of each proposal, and
+  the publication of that revision applies it, recorded as
+  `draft.breaking_corrected`. What an assignment has no room for, the agent reads
+  whole, in pages of at most 16 KiB, with the new tool `migration_notes`; no node
+  update is needed.
+  Lines not named, credits and reports stay as they are, a lead's correction is
+  never overwritten, and nothing published is rewritten. A proposal that does not
+  hold refuses the first publication with nothing written: `draft_status` has the
+  new blocker `supersession-invalid` with the pin, the reason and how to settle
+  it. See HUB.md, *What a change breaks for users*.
 - **Subtask prompts and acceptance criteria are no longer cut before they are
   given (#337).** A subtask's role and prompt were cut at 32 KiB without a
   word, so its last instructions could be missing, and each `ACCEPT` line at

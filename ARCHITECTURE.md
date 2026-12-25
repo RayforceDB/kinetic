@@ -599,6 +599,9 @@ events), so they are ordered, replayable and remembered.
     approval; `request` keeps waiting on an earlier one.
   - `task_note {text}`: leaves a note in the task's room for whoever
     continues the work.
+  - `migration_notes {from?}`: the migration notes the first commit of the
+    draft it reviews or continues would carry, whole, in pages (HUB.md, What
+    a change breaks for users).
   - `approval_request {text}`: asks a person to approve, waits for the
     decision (see Approvals below).
   - `task_spawn`, `task_await`, `task_handoff`: divide and pass work (see

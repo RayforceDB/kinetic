@@ -10,6 +10,7 @@ import {describeFixing,fixingPulls,reopenWaiver,type FixingPull,type ReopenWaive
 import {markerOurs} from './merge3';
 import {carriedFor,unasked} from './carried';
 import {migrationLines,type MigrationFix} from './squash';
+import {proposalsShown,supersessionRefusal,type Proposal} from './supersession';
 import {scopeKey,scopeOf,scopeSaid,scopeStored,type Scope} from './scope';
 import {decisionHolds,scopeConflict,draftScope,type LiveText,type ScopeConflict,type ScopeDecision} from './scope-conflict';
 import {grantsTo} from './coordinator';
@@ -241,6 +242,10 @@ export const keptOpenAbout='repaired-outcome-draft-kept';
 export const keptOpenNotice=(url:string,state:'merged'|'closed',why:string)=>`${url}, this draft's pull request, was ${state==='merged'?'merged':'closed without merging'} before an earlier version of the hub linked it, and is recorded so now. `+
  `Its draft would end with it, but is kept: ${why}. Nothing more can be published to that pull request. `+
  '@lead: see what of this work is still wanted. To end the draft, close the issue, and reopen it if there is more to do: the next writer then begins a new draft.';
+// The current revision's proposal to retire an earlier migration line does not hold (supersession.ts), and nothing else is in the way.
+export const unsoundAbout='supersession-invalid';
+export const unsoundNotice=(revision:number,why:string)=>`Revision ${revision} of this draft is not published, and nothing was written to GitHub: ${why}. draft_status has the whole pins. `+
+ '@lead: settle it as said; a correction publishes nothing by itself: draft_publish does it then.';
 // The lead told once per draft, revision and about (deniedAbout, forbiddenAbout, stuckAbout, unsettledAbout, unsettledClosedAbout, unlookedAbout,
 // unreadAbout, severalAbout, mergedBesideAbout, leftOpenAbout, keptOpenAbout), in the issue's room.
 const toldOf=(db:Rdb,d:Draft,n:number,about:string)=>eventsOf(db,{subject:itemRoom(d.repo,d.number),type:'room.message',data:like(`%"about":"${about}"%`)})
@@ -334,8 +339,16 @@ export function tellSpent(db:Rdb,store:Store,id:number){
 // these (publish.ts, migrationNotes). The latest correction of a line holds.
 export type BreakingCorrection={seq:number,draft:number,revision:number,replaces:{revision:number,index:number,digest:string,superseded_by?:{revision:number,index:number,digest:string}}[],
  text?:string,why:string,by:Record<string,unknown>};
-export const breakingCorrections=(db:Rdb,draft:number):BreakingCorrection[]=>eventsOf(db,{type:'draft.breaking_corrected',data:like(`%"draft":${draft}%`)})
- .filter(e=>e.data?.draft===draft&&Array.isArray(e.data.replaces)).map(e=>({seq:e.seq,...e.data,by:e.data.by??{}}));
+// A writer's own (by.kind agent: a proposal its revision's publication applied, #343; supersession.ts) holds for that revision's
+// publication only: it counts where first, the revision first published, is that one. first: as given, else the revision the
+// draft's pull request opened with, else the latest.
+export function breakingCorrections(db:Rdb,draft:number,first?:number):BreakingCorrection[]{
+ const all:BreakingCorrection[]=eventsOf(db,{type:'draft.breaking_corrected',data:like(`%"draft":${draft}%`)})
+  .filter(e=>e.data?.draft===draft&&Array.isArray(e.data.replaces)).map(e=>({seq:e.seq,...e.data,by:e.data.by??{}}));
+ if(!all.some(c=>c.by.kind==='agent'))return all;
+ const n=first??eventsOf(db,{type:'draft.published',data:like(`%"draft":${draft}%`)}).find(e=>e.data?.draft===draft&&e.data.kind==='pull_request')?.data.revision??latestRevision(db,draft)?.n;
+ return all.filter(c=>c.by.kind!=='agent'||c.revision===n);
+}
 export function migrationFixes(corrections:BreakingCorrection[]):Map<string,MigrationFix>{
  const fixes=new Map<string,MigrationFix>();
  for(const c of corrections)for(const r of c.replaces)
@@ -562,7 +575,9 @@ export type GateRefusal='duplicate'|'triage'|'rounds';
 // (triedOut): it waits for an explicit retry
 // (draft_publish), which the blocker does not stop; nothing
 // clears it by itself, a correction recorded since included.
-export type DraftBlocker={kind:'held'|'published'|'running'|'verdict-changes'|'verdict-unclear'|'verdict-missing'|'missing-role'|'closed'|'approval-before-reopen'|'timeline-unread'|'consolidation-unreviewed'|'publish-refused',detail:string}
+// supersession-invalid (#343): a proposal of the current revision to retire an earlier migration line does not hold, so its
+// first publication is refused before anything is written, whoever asks: a lead's correction or a new revision settles it.
+export type DraftBlocker={kind:'held'|'published'|'running'|'verdict-changes'|'verdict-unclear'|'verdict-missing'|'missing-role'|'closed'|'approval-before-reopen'|'timeline-unread'|'consolidation-unreviewed'|'publish-refused'|'supersession-invalid',detail:string}
  |{kind:'fixed-elsewhere',detail:string,task:string,pull_url:string,pull_state:FixingPull['state'],scope:FixingPull['scope'],moved?:string}
  |{kind:'fixed-elsewhere-github',detail:string,pull_url:string,pull_state:FixingPull['state']};
 // Pull requests by anyone that GitHub's timeline of an issue names as fixing it, open or merged, but those of the
@@ -580,6 +595,8 @@ export type DraftStatus={repo:string,number:number,draft:number,state:Draft['sta
  credit_sources?:{sources:{number:number,head:string}[],head:string,revision:number,after_task:number,why:string,by:Record<string,unknown>,credited:string|null},
  // The corrections of report migration lines recorded before its first publication (draft_breaking replaces), oldest first.
  migration_corrections?:{revision:number,replaces:BreakingCorrection['replaces'],text?:string,why:string,by:Record<string,unknown>}[],
+ // What the latest revision's report proposes to retire (SUPERSEDES:, #343) before the first publication, which applies it.
+ migration_proposals?:Omit<Proposal,'resolve'>[],
  // The scope given or reported since its pull request was opened does not agree with it (scope-conflict.ts): it stops the
  // merge, not a publication, so it is no blocker here. scope_decision: the newest draft_scope, and whether it still holds.
  // Only draft_status asks for them (scopeOn), as the text is read from GitHub.
@@ -652,6 +669,8 @@ export function drafts(store:Store,o:{rounds?:number,leadFirst?:()=>number,acces
   if(h&&d.state!=='closed')blockers.push({kind:'held',detail:`held by ${h.by} (${h.by_kind}): ${h.why}`});
   const refused=refusedPublication(db,d,last);
   if(refused)blockers.push({kind:'publish-refused',detail:`the ${refused.later?'':'first '}publication of revision ${last.n} (task ${refused.task}) was refused and waits for an explicit retry (draft_publish): ${refused.error}`});
+  const unsound=supersessionRefusal(db,d,last);
+  if(unsound)blockers.push({kind:'supersession-invalid',detail:unsound});
   if(d.published_rev!==null&&d.published_rev>=last.n)blockers.push({kind:'published',detail:`revision ${last.n} is on ${d.pull_url} already`});
   const running=tasks.filter(t=>['open','assigned','waiting'].includes(t.state)).map(t=>({role:t.role,task:String(t.id),state:t.state==='open'?'queued':t.state==='assigned'?'running':'waiting',revision:t.draft_rev}));
   const writing=writersOn(db,d.id);
@@ -700,12 +719,13 @@ export function drafts(store:Store,o:{rounds?:number,leadFirst?:()=>number,acces
       blockers.push({kind:'fixed-elsewhere-github',detail:`${p.url} (${p.state}) already fixes ${d.repo}#${d.number}, as GitHub's timeline shows`,pull_url:p.url,pull_state:p.state});
    }catch(e){blockers.push({kind:'timeline-unread',detail:`GitHub's timeline of ${d.repo}#${d.number} could not be read to check for another pull request fixing it: ${String((e as Error)?.message??e).slice(0,200)}`})}
   }
-  const u=used(d);
+  const u=used(d),proposed=proposalsShown(db,d,last.n);
   return {repo:d.repo,number:d.number,draft:d.id,state:d.state,base_ref:d.base_ref,base:d.base,pull_url:d.pull_url,published_rev:d.published_rev,
    revision:last.n,revisions,required_roles:required,verdicts,running,blockers,ready:blockers.length===0,
    ...mark?{consolidation:{sources:mark.sources,revision:mark.revision,after_task:mark.after_task,why:mark.why,by:mark.by}}:{},
    ...cs?{credit_sources:{sources:cs.sources,head:cs.head,revision:cs.revision,after_task:cs.after_task,why:cs.why,by:cs.by,credited:creditedFor(db,cs)?.sha??null}}:{},
    ...corrections.length?{migration_corrections:corrections.map(c=>({revision:c.revision,replaces:c.replaces,...c.text?{text:c.text}:{},why:c.why,by:c.by}))}:{},
+   ...proposed.length?{migration_proposals:proposed}:{},
    ...w?{waiver:{task:w.task,pull_url:w.pull_url,merged:w.merged,reopened:w.reopened,why:w.why,by:w.by}}:{},
    rounds:{budget:rounds,granted:d.granted,used:u,left:Math.max(0,rounds+d.granted-u),question:d.question},
    overlaps:d.state==='closed'?[]:overlapsWith(db,d.repo,d.number,JSON.parse(last.files) as string[]),
@@ -861,6 +881,12 @@ export function drafts(store:Store,o:{rounds?:number,leadFirst?:()=>number,acces
  const announced=(d:number,rev:number)=>eventsOf(db,{type:'draft.ready'}).some(e=>e.data?.draft===d&&e.data.revision===rev);
  function checkReady(d:Draft){
   void status(d.repo,d.number).then(s=>{
+   // Only a proposal that does not hold is in the way (#343), which no review or round settles by itself: the lead is told, once.
+   if(s?.blockers.length&&s.blockers.every(b=>b.kind==='supersession-invalid'))
+    return store.write(emit=>{
+     const now=draftById(db,d.id),last=latestRevision(db,d.id),why=now&&last?.n===s.revision?supersessionRefusal(db,now,last,false):null;
+     if(why)tellOnce(db,store,emit,now!,s.revision,unsoundAbout,unsoundNotice(s.revision,why));
+    });
    if(!s||!s.ready||announced(d.id,s.revision))return;
    store.write(emit=>{
     if(announced(d.id,s.revision))return;

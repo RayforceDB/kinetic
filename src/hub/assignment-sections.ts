@@ -5,11 +5,12 @@ import {limits} from '../shared/bus';
 // they fit there (limits.instructions); those that do not are put, whole, at the end of the role's prompt of that one
 // assignment (limits.prompt), said to be instructions, so they stand as they would there. Never the brief, and never
 // related work: that is quoted data, and only ever takes the room instructions have left. The stored role is not touched.
+// The one exception is the migration notes (supersession.ts), which come at falling sizes: they never keep a task waiting.
 // What fits in neither place is not sent: the task waits (coordinator.ts, oversize) and the lead is told which bytes
 // are too many (lead-actions.ts, brief-too-large), in sizes only.
 
 // In the order an agent reads them.
-const names={incomplete:'incomplete-save note',credit_sources:'credit sources',brief:'brief',scope:'scope',reported:'scope reported',criteria:'acceptance criteria',consolidation:'consolidation pins'};
+const names={incomplete:'incomplete-save note',credit_sources:'credit sources',brief:'brief',scope:'scope',reported:'scope reported',criteria:'acceptance criteria',consolidation:'consolidation pins',migration:'migration notes'};
 export type SectionName=keyof typeof names;
 export type Section={name:SectionName,text:string};
 export type Packed={prompt:string,instructions:Section[],moved:Section[]};
@@ -38,10 +39,11 @@ function choices(sections:readonly Section[]):{kept:Section[],moved:Section[]}[]
   .sort((a,b)=>a.moved.length-b.moved.length||b.mask-a.mask)
   .map(({moved})=>({kept:sections.filter(s=>!moved.includes(s)),moved}));
 }
-export function pack(all:readonly Section[],prompt:string):Packed|null{
+// keep: bytes of the instructions to leave free, for related work (coordinator.ts, packedFor).
+export function pack(all:readonly Section[],prompt:string,keep=0):Packed|null{
  for(const {kept,moved} of choices(all)){
   const p=withMoved(prompt,moved);
-  if(bytes(joined(texts(kept)))<=limits.instructions&&bytes(p)<=limits.prompt)return {prompt:p,instructions:kept,moved};
+  if(bytes(joined(texts(kept)))<=limits.instructions-keep&&bytes(p)<=limits.prompt)return {prompt:p,instructions:kept,moved};
  }
  return null;
 }

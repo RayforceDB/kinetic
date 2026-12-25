@@ -17,6 +17,7 @@ import {isPaused} from './registry';
 import type {Emit,Store} from './store';
 import {baseAbout,baseRefusal,breakingCorrections,deniedAbout,deniedAt,deniedNotice,deniedPrefix,forbiddenAbout,forbiddenNotice,maxTries,rejectedPrefix,retriedPrefix,stuckAbout,stuckNotice,taskFailure,tellOnce as tellLead,leftOpenAbout,leftOpenNotice,mergedBesideAbout,mergedBesideNotice,severalAbout,severalNotice,unreadAbout,unreadNotice,unlookedAbout,unlookedNotice,unsettledAbout,unsettledNotice,unsettledClosedAbout,unsettledClosedNotice,tellSpent,usedUp,type Failure,refusedPublication,consolidationOf,covers,migrationFixes,coverageFormat,creditedFor,creditSourcesOf,draftById,eventsOf,latestRevision,liveDraft,oursLabel,pinned,revisionAt,sourceList,overtaken,outputOf,scopeAt,unsafeFix,writersOn,type Consolidation,type CreditSources,type Draft,type Drafts,type DraftStatus,type Revision} from './drafts';
 import {changelog,changelogWrong,mergePatch,type Merged} from './merge3';
+import {proposalsOf,refusalOf,supersessionRefusal,type Proposals} from './supersession';
 import {Ancestry,draftBases,onTarget,parentIs,startsOn,type Get} from './ancestry';
 
 // Publishing a finished task, as soon as task.done is in the log. An issue's
@@ -533,6 +534,18 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   }
   return [...notes];
  }
+ // What revision n of draft d, by task t, proposed to retire (supersession.ts), applied by the commit of its first publication: the
+ // same record as a lead's correction, by its writer, and a note that names the lines by their pins only.
+ function recordRetired(emit:Emit,d:Draft,t:Task,p:Proposals){
+  const n=p.revision,login=coord.attempt(t.id,revisionAt(db,d.id,n)!.attempt)?.login??null;
+  emit('draft.breaking_corrected',`${d.repo}#${d.number}`,{repo:d.repo,number:d.number,draft:d.id,revision:n,replaces:p.record,
+   why:`Proposed in the report of revision ${n} (task ${t.id}), which this publication carries`,by:{kind:'agent',login,task:t.id,revision:n}},false);
+  const room=itemRoom(d.repo,d.number);
+  createRoom(emit,store,room,false);
+  emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',mentions:[],text:
+   `Migration notes corrected by the first publication, as the writer of revision ${n} (task ${t.id}) proposed: ${p.record.map(r=>`revision ${r.revision}'s line ${r.index} (sha256 ${r.digest.slice(0,12)}) retired in favour of revision ${n}'s line ${r.superseded_by.index}`).join('; ')}. `+
+   'Every other line ships; the reports, credit and scope stay as they are.'},false);
+ }
 
  const sha40=(v:unknown)=>typeof v==='string'&&/^[0-9a-f]{40}$/.test(v)?v:null;
  // The pull request on the branch of task t, in any state, as GitHub lists it, or null. Of several, the one that is Kinetic's
@@ -670,7 +683,8 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    await onRef(head,'the pull request an earlier try opened');
    await asked(t,found,target);
   }
-  const preparing=ray?eventsOf(db,{subject:String(t.id),type:'task.proposal_prepared'}).at(-1):undefined,prepared=preparing?.data;
+  const preparations=ray?eventsOf(db,{subject:String(t.id),type:'task.proposal_prepared'}).filter(e=>e.data?.attempt===t.attempts):[];
+  const preparing=preparations[0],prepared=preparations.at(-1)?.data;
   // Rayforce dev's is compared with its message below; one whose message is lost, with the commit prepared for it.
   if(typeof found?.html_url==='string'&&(!ray||t.lost!==undefined&&prepared?.attempt===t.attempts&&sha40(prepared.sha)!==null&&record(found.head)?.sha===prepared.sha)){
    const head=sha40(record(found.head)?.sha);
@@ -698,14 +712,18 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    ...residual?['Its commit, made by an earlier attempt, still has a closing keyword for the issue: reword it when merging (squash), or the issue will close.','']:[],
    ...extra.length?[...extra,'']:[],
    marker(t.id)].join('\n');
-  let message:string|undefined,fixedAt=0;
+  let message:string|undefined,fixedAt=0,retires:Proposals|null=null;
   if(ray){
    const d=draftOf(t),rev=d&&db.get<{n:number}>('draft_revision',{draft:d.id,task:t.id},{order:[['n','desc']],cols:['n']});
    if(d&&!rev)throw new PatchError('Rayforce dev: cannot verify the publishing revision');
-   const fixes=d?breakingCorrections(db,d.id):[];
+   const fixes=d?breakingCorrections(db,d.id,rev?.n):[];
    fixedAt=fixes.at(-1)?.seq??0;
+   // The first preparation fixes the notes for this attempt, even if the ref write failed (#343).
+   retires=d&&rev&&!written&&!preparing?proposalsOf(db,d.id,rev.n):null;
+   const unsound=retires&&refusalOf(retires,false);
+   if(unsound)throw new PatchError(`Rayforce dev: ${unsound}`);
    // A commit already prepared has the notes as they were corrected before it, not since, for a newer revision (#264).
-   const notes=d&&rev?migrationNotes(d,rev.n,migrationFixes(written&&preparing?fixes.filter(c=>c.seq<preparing.seq):fixes)):breakingOf(t.output,true);
+   const notes=d&&rev?migrationNotes(d,rev.n,retires?.fixes??migrationFixes(preparing?fixes.filter(c=>c.seq<preparing.seq):fixes)):breakingOf(t.output,true);
    if(d&&rev&&!coord.draftContributors(d.id,0,rev.n).length)throw new PatchError('Rayforce dev: missing draft writer credit');
    message=commitMessage(t,title,people,notes,refs.body);
    if(written){
@@ -760,7 +778,9 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
      // A correction of the draft's migration notes recorded while this commit was written: its message is not the one
      // the draft now wants, and once prepared it could not change. Nothing is recorded; the next try writes it anew.
      const d=draftOf(t);
-     if(d&&(breakingCorrections(db,d.id).at(-1)?.seq??0)!==fixedAt)throw new PatchError('Rayforce dev: the draft\'s migration notes were corrected while its commit was written; publish it again');
+     if(d&&(breakingCorrections(db,d.id,retires?.revision).at(-1)?.seq??0)!==fixedAt)throw new PatchError('Rayforce dev: the draft\'s migration notes were corrected while its commit was written; publish it again');
+     // With the commit that carries them, never without: a retry finds them recorded, and records none again.
+     if(d&&retires?.record.length)recordRetired(emit,d,t,retires);
      emit('task.proposal_prepared',String(t.id),{attempt:t.attempts,sha:made,tree,credited:people.map(p=>({login:p.login,account:p.account}))},false);
     });
    }
@@ -1346,7 +1366,9 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
     if(replaces.some(r=>key(r)===key(s)))throw new Refused('invalid','The line that stays cannot be retired too. Nothing was recorded');
    }
    const base={repo:d.repo,number:d.number,draft:d.id,revision:last.n};
-   const already=replaces.every(r=>same(fixes.get(key(r)),want(r)));
+   // An older correction a proposal of this revision contradicts (#343) is confirmed by recording it again as of this revision.
+   const contested=new Set(proposalsOf(db,d.id,last.n).all.flatMap(p=>p.state==='invalid'&&p.pin?[key(p.pin)]:[]));
+   const already=replaces.every(r=>same(fixes.get(key(r)),want(r))&&!contested.has(key(r)));
    const after=new Map(fixes);
    for(const r of replaces)after.set(key(r),want(r));
    // Every retired line keeps a successor that stays: its own valid text, or a replacement.
@@ -2860,7 +2882,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   // on, also when it was tried before, once nothing but another pull request for the issue is in the way (those an earlier one
   // replaces close with it). Everything is then read again: this revision goes on the pull request found, or opens its own.
   const n=st.revision,latest=latestRevision(db,d.id)!.task;
-  if(d.state==='open'&&publishers([d])[0]!.tasks.some(x=>x!==latest)&&!overtaken(db,d.id,n)&&st.blockers.every(b=>b.kind==='publish-refused'||b.kind.startsWith('fixed-elsewhere'))){
+  if(d.state==='open'&&publishers([d])[0]!.tasks.some(x=>x!==latest)&&!overtaken(db,d.id,n)&&st.blockers.every(b=>b.kind==='publish-refused'||b.kind==='supersession-invalid'||b.kind.startsWith('fixed-elsewhere'))){
    await settle(d,o.own===true);
    st=await drafts.status(repo,number);d=liveDraft(db,repo,number);
    if(!st||!d)throw none();
@@ -2939,6 +2961,9 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
      throw new Refused('invalid',`The draft of ${d.repo}#${number} ${now?.state!=='open'?'changed':'is marked as a consolidation (again)'} while it was being published: nothing was written. Read draft_status and publish it again`);
     const late=overtaken(db,d.id,last.n);
     if(late)throw overtakenRefusal(d,last.n,late);
+    // A correction recorded meanwhile may have retired the line a proposal keeps (#343).
+    const unsound=supersessionRefusal(db,now,last);
+    if(unsound)throw new Refused('invalid',`The draft of ${d.repo}#${number} is not ready at revision ${last.n}: ${unsound}`);
     db.update('draft',{id:d.id},{pull_task:last.task,updated_at:store.now()});
     emit('draft.publishing',`${d.repo}#${d.number}`,{repo:d.repo,number:d.number,draft:d.id,revision:last.n,task:last.task,why,by,...replaced.length?{supersedes:replaced,sources:replaced.map(n=>({number:n,head:seen.get(n)}))}:{},tracked:true},false);
    });

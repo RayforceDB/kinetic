@@ -997,6 +997,74 @@ off](#projects-on-and-off)). With the App ID, key and webhook secret set:
     publication shows in `draft_status` as the blocker `publish-refused`
     (not ready, and not `ready-to-publish` in the backlog; a lead action)
     until `draft_publish` retries it, which that blocker does not stop.
+  - a writer proposes to retire lines of earlier revisions itself (#343), as
+    the hub may publish an approved draft before a lead can correct it. On
+    Rayforce `dev`, a writer that continues an unpublished draft is told the
+    lines in force, each with its pin `<revision>:<index>@<sha256>`. When its
+    revision makes one obsolete, its final message has the current migration
+    as a `BREAKING CHANGE:` line and, for each obsolete line, a line
+    `SUPERSEDES: <revision>:<index>@<sha256> BY: <n>`, where `<n>` is the
+    place of the replacement among the `BREAKING CHANGE:` lines of that same
+    message, from 1. Nothing is inferred from order or text: every other line
+    ships, and of identical lines each copy has to be named, or the text
+    still ships.
+
+    The reviews of that revision are shown the notes that would be
+    published, each text once and exactly as the commit will have it, with
+    the copies left behind marked, then each proposal and whether it holds.
+    This section takes at most 6000 bytes. The notes come first: a retired
+    text is quoted only when every note is there whole, and a replacement is
+    never repeated. A note there is no room for is given by its line and
+    length, or counted, and the section then says that notes are missing.
+
+    An agent whose task reviews or continues a draft revision reads all of
+    it with `migration_notes {from?}`, also when its assignment had no room
+    for the section at all: `entries` has every note whole (`text`, and
+    `lines`, the pins it comes from), then for a review each proposal with
+    `state`, `why`, `resolve` and the text it retires. A page, the JSON
+    the tool answers with, is at most 16 KiB of UTF-8 with everything in it;
+    `next` is the `from` of the next one, or null at the end. An entry of
+    more than 7.5 KiB, as one text that very many lines carry, comes in
+    parts, one after the other and across pages where needed. Each part has
+    `entry` (the number of its entry among all of them, from 1), `part` (from
+    1) and `parts`. The first has the text and all else that is said once;
+    the others have only more of the lists `lines`, `corrected` and
+    `same_text_as_retired`, and each list is whole once those of its parts
+    are joined in order. `from` counts parts, so go on only from a `next`;
+    `notes` and `proposals` count whole entries, and `digest` is of all of
+    them, whole, so it is the same on every page. The notes are read as they are at the call, so a correction recorded or
+    instructions changed while the agent works are no obstacle; when
+    `digest` differs between pages, start again. The hub serves the tool, so
+    it needs no newer node.
+
+    `draft_status` lists the proposals as `migration_proposals` (`line`,
+    `pin`, `by`, `state`, `why`), without text. A proposal takes effect only
+    with the commit that first publishes its revision: it is recorded with
+    that commit, once, as a `draft.breaking_corrected` whose `by` is `{kind:
+    "agent", login, task, revision}`, with a note in the issue's room. A
+    retry reuses both. A proposal of a revision that is not the one published
+    has no effect, also when a publication of it was tried and failed: the
+    next writer is told, and states it again if it is still right. Once the
+    pull request is open a proposal changes nothing, and published commits
+    are never rewritten.
+
+    A line that starts with `SUPERSEDES:` and does not hold refuses the first
+    publication before anything is written to GitHub, by the hub, by
+    `draft_publish` and on a retry, a restart or `task_republish` alike, and
+    none of the revision's proposals is applied: another form, a line or
+    digest that is not there, a line of its own revision, a replacement that
+    is missing, invalid or retired itself, two replacements of one line, or a
+    line a lead's or operator's correction already settled otherwise.
+    `draft_status` then has the blocker `supersession-invalid` (not ready)
+    with the pin, the reason and the way on, and the lead gets one message
+    once nothing else is in the way. A correction is never overwritten: one
+    recorded as of the proposing revision (`draft_breaking` with `replaces`,
+    or on the board) settles the line it names, and the proposal gives way.
+    An older one that says otherwise is confirmed by recording it again as of
+    this revision. Where the proposal names no line that exists, a new
+    revision is needed. The correction publishes nothing by itself:
+    `draft_publish` does. A commit an older hub prepared keeps its message.
+    `draft_breaking` stays the lead's and the operators'.
   - a draft is marked as a consolidation before it is reviewed, so the hub
     never publishes it first without its sources (#114: a hold alone
     cannot keep the hub's own publication from winning the race after its
@@ -2386,7 +2454,9 @@ Every `task.assign` also carries `mcp {url, token}`: a token for that
 attempt, which expires when the attempt ends. It sees only the agent's
 tools: `rooms_list`, `room_read`, `room_post`, `room_ask` (returns when the
 question is answered, or after its wait; with `who`, a person's answer, and
-the task waits meanwhile), `task_note`, `approval_request`,
+the task waits meanwhile), `task_note`, `migration_notes` (what the first
+commit of the draft it works on would tell users to migrate; see
+Publishing), `approval_request`,
 `task_spawn`, `task_await` and `task_handoff`. Waiting tools hold the request
 for at most 10 minutes; a proxy in front of the hub must allow that.
 
@@ -2784,7 +2854,8 @@ approved latest revision a merge into the default branch changed files of
 after the hold (`draft.behind`), or a newer revision that came after the
 hold. `draft-blocked` is a draft that is not held but that only people
 settle (`approval-before-reopen`, `consolidation-unreviewed`,
-`verdict-unclear`, `verdict-missing`, `timeline-unread`) and that a merge
+`verdict-unclear`, `verdict-missing`, `timeline-unread`,
+`publish-refused`, `supersession-invalid`) and that a merge
 overtook after its latest revision. Each such merge is an episode of its
 own. A hold or a blocker with nothing newer is a wait, never listed.
 `evidence` gives the draft, its revision, the merged pull requests and the
@@ -3577,8 +3648,14 @@ that do not, as few as possible and never the brief, go whole at the end of
 the role's prompt in that assignment (32 KiB with the prompt), under a
 heading that says they are part of the task's instructions and stand as they
 would there. The stored role does not change, and related work, which is
-quoted data, is never put there. Sizes are those of the text as sent, in
-UTF-8 bytes.
+quoted data, is never put there. One more section never keeps a task waiting:
+the migration notes of an unpublished draft's revisions (see Publishing, *What a
+change breaks for users*) come smaller where there is less room, then as a
+pointer to `migration_notes`, and are left out where not even that fits; the
+agent can read them there all the same. For a node that does not render related
+work itself, they never take the room of the reviews a round is about, and go
+to the end of the role's prompt before they take that of other related work.
+Sizes are those of the text as sent, in UTF-8 bytes.
 
 What fits in neither place is not sent. The task stays open with no attempt
 made and no failure counted, `capacity` does not count it as takeable, and

@@ -24,7 +24,7 @@ const steps={
  'update-stalled':'A compatible node has drained for an update for more than 3 hours: check it (node_get) or ask its owner. The task needs no change.',
  'brief-too-large':'Make it fit as said: nothing was cut and no attempt was used. The task stays open and is given as soon as it fits.',
  'hold-overtaken':'Check the held draft against the default branch as it is now, then release it, give a round that brings it up (draft_round), or keep the hold and say why.',
- 'draft-blocked':'Check the approved draft against the default branch as it is now and settle what keeps it from publication (a review, a waiver, a consolidation), or give a round that brings it up.',
+ 'draft-blocked':'Check the approved draft against the default branch as it is now and settle what keeps it from publication (a review, a waiver, a consolidation, a proposal to retire a migration line), or give a round that brings it up.',
  'deferred-overlap':'The deferral still stands and the hub gave nothing. Compare the published pull request\'s hunks in the shared paths with what this item needs: give it (item_give) if they are independent, defer it again with why (backlog_decide), or keep it as it is.',
  'pair-testable':'The hub gave nothing and the hold or blocker stands. To test the pair, give this item a read role not yet used at this revision (item_give) with the public head pinned in its instructions, or keep it as it is.',
 };
@@ -43,7 +43,7 @@ const updateOf=(detail:string|null|undefined):{state:string,to?:string}|null=>{
 // lead-decides after a part of the issue merged (evidence): what is left is a decision, not a writer by default.
 const residual='Read the merged part and the unclaimed ACCEPT lines; give a scoped writer (item_give scope), plan it (item_plan), skip or defer it with why (backlog_decide), or close the issue.';
 // What keeps an approved draft from publication that no agent settles by itself (drafts.ts blockers).
-const leadBlockers=new Set(['approval-before-reopen','consolidation-unreviewed','verdict-unclear','verdict-missing','timeline-unread','publish-refused']);
+const leadBlockers=new Set(['approval-before-reopen','consolidation-unreviewed','verdict-unclear','verdict-missing','timeline-unread','publish-refused','supersession-invalid']);
 // What may block the waiting side of a pair to test (pair-testable): the same, or another pull request recorded as
 // fixing the issue (a legacy scope record included), which the lead or an operator settles too.
 const pairBlockers=new Set([...leadBlockers,'fixed-elsewhere','fixed-elsewhere-github']);
