@@ -2635,6 +2635,7 @@ each `{repo, number, kind, title, url, author, reason, detail, ref?}`:
 | `draft` | A draft that waits on something else (its blockers in `detail`) |
 | `fixed-elsewhere` | An approved draft that waits only on another pull request recorded as fixing the issue: people decide (see [Nudges](#nudges)) |
 | `blocked` | An unsatisfied `blocks` edge of [the work graph](#the-work-graph) holds it back. See `outcomes` for the evidence |
+| `superseded` | A draft whose pull request conflicts with its base and that a `supersedes` edge names another pull request as replacing (`ref` its pull request; `detail` names each replacement and its state): no conflict round by itself (see *Superseded drafts* in [The pipeline](#the-pipeline)) |
 
 `excluded {in_flight, held, asked, out_of_rounds, decided}` keeps the counts
 of the first five, as before 1.8. Paused projects are not listed. Each pass
@@ -2982,7 +2983,8 @@ the MCP tool `link {from, to, kind, why, condition?, base?}`, and remove them wi
 | --- | --- |
 | `blocks` | The second waits for the first: until the condition is satisfied (by default, the item closes or the task ends) the backlog gives no work on the second and accounts for it as `blocked`. A `blocks` edge that would close a cycle is refused |
 | `part-of` | A piece of a larger piece of work |
-| `fixes`, `supersedes`, `duplicates`, `relates` | What they say; for people and the lead to read |
+| `supersedes` | The first replaces the second. From a pull request to a draft's pull request, it keeps the hub from bringing that draft up to its base by itself (see *Superseded drafts* in [The pipeline](#the-pipeline)); otherwise for people and the lead to read |
+| `fixes`, `duplicates`, `relates` | What they say; for people and the lead to read |
 
 `graph {ref, depth}` shows an item or a task with what is around it to
 `depth` links (default 2, at most 5): the edges drawn, and those the hub's
@@ -3880,11 +3882,30 @@ was already given from the current revision (also one a person withdrew).
 Auto-fill keeps triage and fix after triage; the pipeline does not repeat
 them. A conflict is recorded as a private `draft.conflict {repo, number,
 draft, revision, base, base_sha, source: pull | draft, head?, detail?}` and said in
-the item's room. An unpublished draft is checked against its base branch's
+the item's room. A conflict round also never opens on a superseded draft
+(below). An unpublished draft is checked against its base branch's
 head when a pull request merges in its project: its latest revision's patch
 is applied to that head's tree, reading only the files it touches. A
 published draft's pull request is in conflict when `pr.status` adds the
 `conflicts` blocker, or still has it at a new head.
+
+**Superseded drafts (#351).** A draft's pull request that a `supersedes`
+edge of [the work graph](#the-work-graph) names another pull request as
+replacing (`link {from: "owner/repo#NEW", to:
+"owner/repo#OLD", kind: "supersedes"}`) gets no `draft-conflict` round by
+itself: not on a base push, not from auto-fill's conflict step, not at the
+sweep at start. Only the drawn edge counts, never a hold's reason or any
+other text. Its conflicts are still recorded and said in the issue's room,
+the backlog accounts for it as `superseded` naming the replacement, and a fix
+the lead gives by hand (`item_give fix`) still starts on the newer base. A
+hold alone (`pr_hold`) keeps its rounds as before; rounds for reviews that
+asked for changes, and checks rounds, are not affected. The supersession
+stands whatever becomes of the replacement: when it is merged, or closed
+without merging, the lead is told once per closing in the draft's issue room,
+naming both pull requests and how to unlink the edge. The hub closes, holds
+and releases neither pull request. Once the edge is unlinked the hub looks at
+the draft again as it is then, and gives the ordinary conflict round if one
+is due and no other `supersedes` edge targets its pull request.
 
 What GitHub says of a pull request is about the head it read (`head`, with
 `source: pull`). It counts for the draft's current revision only at the

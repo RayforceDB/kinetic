@@ -13,6 +13,9 @@ import type {Store} from './store';
 export type Ref=string;
 export const KINDS=['blocks','part-of','fixes','supersedes','duplicates','relates','produces'] as const;
 export type Kind=typeof KINDS[number];
+/** An item a `supersedes` edge names as replacing another (#351), and its state as the hub knows it. */
+export type Replacement={repo:string,number:number,state:'open'|'closed'|'merged'};
+export const replacementText=(r:Replacement,repo:string)=>`${r.repo===repo.toLowerCase()?'':r.repo}#${r.number} (${r.state==='closed'?'closed unmerged':r.state})`;
 export type Edge={from:Ref,to:Ref,kind:Kind,why:string,by:string|null,at:number|null,derived?:string,condition?:Requirement,base?:string};
 
 const live=new Set(['open','assigned','waiting']);
@@ -143,6 +146,11 @@ export function graph(store:Store){
   }
   return rows;
  }
+ // A replacement as the hub knows it now: one it has not seen is open.
+ function replacement(repo:string,number:number):Replacement{
+  const r=db.get<{state:string,merged:number|null}>('item',{repo:ci(repo),number},{cols:['state','merged']});
+  return {repo,number,state:!r||r.state==='open'?'open':r.merged===1?'merged':'closed'};
+ }
  function holders(rows=outcomes()):Map<Ref,Ref[]>{
   const out=new Map<Ref,Ref[]>();
   for(const {status,path:[x,t]} of rows)if(status!=='satisfied'){
@@ -155,6 +163,14 @@ export function graph(store:Store){
   open,holders,outcomes,dependencies,
   /** The dependencies holding an item back, or none. */
   heldBy(repo:string,number:number):Ref[]{const ref=itemRef(repo,number);return holders(outcomes(ref)).get(ref)??[]},
+  /** The items a drawn `supersedes` edge names as replacing this one, oldest edge first. Only edges drawn (`link`), never inferred. */
+  supersededBy(repo:string,number:number):Replacement[]{
+   return stored({dst:itemRef(repo,number),kind:'supersedes'}).sort((a,b)=>(a.at??0)-(b.at??0)).map(e=>itemOf(e.from)).filter(Boolean).map(i=>replacement(i!.repo,i!.number));
+  },
+  /** The items this one supersedes by a drawn edge. */
+  supersedes(repo:string,number:number):{repo:string,number:number}[]{
+   return stored({src:itemRef(repo,number),kind:'supersedes'}).map(e=>itemOf(e.to)).filter((i):i is {repo:string,number:number}=>!!i);
+  },
   /** Draws an edge. A `blocks` edge that would close a cycle is refused. */
   link(o:{from:string,to:string,kind:string,why:string,by:string,condition?:Requirement,base?:string}):Edge{
    const from=parseRef(o.from),to=parseRef(o.to);

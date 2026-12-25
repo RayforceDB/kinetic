@@ -2,7 +2,7 @@ import {createHash} from 'node:crypto';
 import type {Outcome} from './outcomes';
 import {takes,type Coordinator} from './coordinator';
 import {plannedSteps} from './plans';
-import {graph,itemRef,planRef} from './graph';
+import {graph,itemRef,planRef,replacementText} from './graph';
 import {defaultRole} from './github-events';
 import {defaultRounds,draftOfPull,eventsOf,latestRevision,liveDraft,parseCi,roundsUsed,type Draft,type Drafts} from './drafts';
 import {keptEvents} from './kept-events';
@@ -80,7 +80,7 @@ export type Excluded={in_flight:number,held:number,asked:number,out_of_rounds:nu
 // Why an open item of an active project has no entry (HUB.md, Backlog, Accounted for): every open item is
 // either an entry or accounted for with one of these, never silently missing.
 export type AccountReason='in-flight'|'held'|'asked'|'out-of-rounds'|'decided'|'github-draft'|'draft-pull'|'chain-link'|'fixed-by'
- |'ready-to-merge'|'ready-to-publish'|'waits'|'reviewed'|'own'|'bot'|'status-pending'|'closed'|'rule-off'|'no-role'|'lead-decides'|'draft'|'fixed-elsewhere'|'blocked'|'planned'|'unclassified';
+ |'ready-to-merge'|'ready-to-publish'|'waits'|'reviewed'|'own'|'bot'|'status-pending'|'closed'|'rule-off'|'no-role'|'lead-decides'|'draft'|'fixed-elsewhere'|'blocked'|'planned'|'superseded'|'unclassified';
 // ref: the item it is accounted to (the pull request that fixes an issue, the tip of a chain, a draft's issue).
 // evidence: for lead-decides after a part of the issue merged (scope part), the merged part pull requests and
 // the triage's ACCEPT lines none of their reports quotes whole (unclaimed: not shown to be unfinished, only not claimed;
@@ -462,6 +462,10 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
      return [s.head.sha===d.pushed_sha?acc('ready-to-publish',`#${pull} conflicts with its base, and its draft's revision ${last.n}, approved, is not published there yet: auto-publish or the lead publishes it`,pull)
       // Kinetic publishes nothing over a commit someone else wrote (publish.ts, publishDraft).
       :acc('lead-decides',`#${pull} conflicts with its base, and its draft's revision ${last.n}, approved, is not published over ${sha12(s.head.sha)}, which someone else pushed: the lead decides: the conflict corrected on the branch by hand, or the branch moved back to ${sha12(d.pushed_sha??'')}`,pull,s)];
+    // Its pull request superseded by a drawn edge (#351): no conflict round by itself, whatever became of the replacement.
+    const by=step.from==='conflict'?kg.supersededBy(repo,pull):[];
+    if(by.length)return [acc('superseded',`#${pull} conflicts with its base, and ${by.map(r=>replacementText(r,repo)).join(', ')} supersede${by.length===1?'s':''} it (graph supersedes): `+
+     `the hub gives it no conflict round by itself; the lead may give one (item_give fix) or unlink the edge`,pull)];
     const w=db.find<{id:number,role:string}>('task',{draft:d.id,draft_rev:last.n,parent:null},{order:'id',cols:['id','role']}).find(t=>isWriter(t.role));
     if(w)return [acc('lead-decides',`a writer, ${w.role} (task ${w.id}), went from revision ${last.n} and #${pull} still: ${shortWhy(step.detail)}`,pull,s)];
     if(!hasRole('fix',repo))return [acc('no-role',`#${pull} wants a round (${step.from}), and the project has no fix role`,pull)];

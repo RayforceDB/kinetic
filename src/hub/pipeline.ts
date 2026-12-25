@@ -1,4 +1,4 @@
-import {graph} from './graph';
+import {graph,itemOf,replacementText,type Replacement} from './graph';
 import {workHeld} from './plans';
 import {draftBrief,draftEvidence,HeldRefused,outdatedAt,Refused,type Coordinator,type Task} from './coordinator';
 import {LEAD_WIRE,limits} from '../shared/bus';
@@ -137,6 +137,10 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
   });
  };
  const pullOf=(d:Draft)=>Number(/\/pull\/(\d+)$/.exec(d.pull_url??'')?.[1]);
+ // What a drawn supersedes edge says replaces the draft's pull request (#351): while one does, whatever became of the
+ // replacement, the hub brings the draft up to its base by no round of its own. Unlinking the edge ends it; a round
+ // someone gives (item_give) is theirs and opens as ever. Never read from a hold's reason or any other text.
+ const supersededBy=(d:Draft):Replacement[]=>{const pull=pullOf(d);return pull?kg.supersededBy(d.repo,pull):[]};
 
  // ---- Rounds on a draft: draft.changes and draft.conflict ----
 
@@ -180,7 +184,8 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
   // reviews was given. One that started on a newer base was to bring it up to date (tried: the latest).
   const writers=db.find<{id:number,role:string,ref:string,state:string}>('task',{draft:d.id,draft_rev:rev.n,parent:null},{order:'id',cols:['id','role','ref','state']}).filter(t=>isWriter(t.role));
   const tried=writers.filter(t=>t.ref!==d.base_ref).at(-1);
-  const changes=writers.length?null:await changesAt(d),conflict=conflictAt(d);
+  // A superseded draft's conflict gives no round; a round for its reviews' changes still opens, on its own base.
+  const changes=writers.length?null:await changesAt(d),conflict=supersededBy(d).length?null:conflictAt(d);
   if(!changes&&!conflict)return;
   let refresh:({base_sha:string}&Merged)|null=null;
   const still=()=>{
@@ -188,6 +193,8 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
    // Only GitHub says so, of a head that is not the revision's any more.
    if(!changes&&refresh&&!refresh.conflicts.length&&!seesRevision(now,rev.n,conflict!.head))return false;
    if(now.state==='closed'||latestRevision(db,d.id)!.n!==rev.n||coord.liveTasks(d.repo,d.number).length)return false;
+   // Superseded while GitHub was read.
+   if((refresh||!changes)&&supersededBy(now).length)return false;
    if(blocked?.()||isPaused(db,d.repo)||held(d.repo,d.number))return false;
    // Review completions and conflict retries can both advance outside auto-fill.
    const pull=pullOf(now);
@@ -270,10 +277,12 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
  function conflicted(d:Draft,base:string,base_sha:string,source:'pull'|'draft',o:{detail?:string,head?:string|null}={}){
   const rev=latestRevision(db,d.id),{detail,head}=o;
   if(!rev||conflictsAt(d,rev.n).some(c=>c.base_sha===base_sha))return;
+  const by=supersededBy(d);
   store.write(emit=>{
    emit('draft.conflict',`${d.repo}#${d.number}`,{repo:d.repo,number:d.number,draft:d.id,revision:rev.n,base,base_sha,source,...head?{head}:{},...detail?{detail}:{}},false);
    say(emit,d.repo,d.number,`The draft's revision ${rev.n} conflicts with ${base} at ${base_sha.slice(0,12)}${source==='pull'?` (${d.pull_url})`:''}${detail?`: ${detail}`:''}. `+
-    'The hub gives a round to bring it up to date as soon as nothing else runs on it; it is not one of the draft\'s writer rounds.');
+    (by.length?`The hub gives it no round by itself while ${by.map(r=>replacementText(r,d.repo)).join(', ')} supersede${by.length===1?'s':''} its pull request #${pullOf(d)} (graph supersedes); a fix given by hand (item_give) starts on the newer base.`
+     :'The hub gives a round to bring it up to date as soon as nothing else runs on it; it is not one of the draft\'s writer rounds.'));
   });
  }
  // A draft's base moved, or the draft has a new revision: does it merge into its base as that is now?
@@ -304,6 +313,27 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
  async function lastTold(id:number){
   const d=draftById(db,id),rev=d&&latestRevision(db,d.id),pull=d&&pullOf(d),told=pull?o.prs?.told(d.repo,pull):null;
   if(rev&&told?.head&&told.blockers.includes('conflicts')&&seesRevision(d!,rev.n,told.head))await pullConflict(id,told.head);
+ }
+ // A pull request that supersedes a draft's pull request (graph supersedes) closed: the lead is told once, in the draft's
+ // issue room, naming both. The supersession stands, merged or not, until the edge is unlinked: the hub closes and
+ // releases nothing. Once per closing: a closing told again (a webhook delivered twice) says nothing new.
+ function replacementClosed(repo:string,number:number,merged:boolean){
+  for(const o of kg.supersedes(repo,number)){
+   const d=draftOfPull(db,o.repo,o.number);
+   if(!d)continue;
+   const room=itemRoom(d.repo,d.number),about='superseded-closed',outcome=merged?'merged':'closed';
+   const reopened=db.find<{seq:number,data:string}>('event',{type:'item.opened',subject:ci(`${repo}#${number}`)},{order:[['seq','desc']],cols:['seq','data']}).find(e=>JSON.parse(e.data).action==='reopened')?.seq??0;
+   if(eventsOf('room.message',room).some(m=>m.seq>reopened&&m.data.about===about&&m.data.pull===o.number&&m.data.replacement===number&&m.data.outcome===outcome))continue;
+   const them=`${repo.toLowerCase()===d.repo.toLowerCase()?'':repo}#${number}`,ours=`#${o.number}`;
+   const unlink=`unlink {from: "${repo}#${number}", to: "${o.repo}#${o.number}", kind: "supersedes"}`;
+   const text=merged
+    ?`@lead ${them}, which supersedes this draft's pull request ${ours} (graph supersedes), was merged. ${ours} stays as it is: the hub gives it no conflict round by itself and closes or releases neither. Close ${ours} if ${them} carried its work; to have its ordinary rounds again, ${unlink}.`
+    :`@lead ${them}, which supersedes this draft's pull request ${ours} (graph supersedes), was closed without merging. The supersession stands: the hub gives ${ours} no conflict round by itself and closes or releases neither. To have its ordinary rounds again, ${unlink}: the hub then looks at ${ours} afresh. A fix you give yourself (item_give) opens meanwhile.`;
+   store.write(emit=>{
+    createRoom(emit,store,room,false);
+    emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',text,mentions:['lead'],about,draft:d.id,pull:o.number,replacement:number,outcome},false);
+   });
+  }
  }
  // Auto-fill's conflict step on a draft (backlog.ts): the same round, never one on the draft's old base. The task opened, or null.
  async function refresh(repo:string,number:number,blocked?:()=>boolean):Promise<Task|null>{
@@ -565,10 +595,16 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
    const id=Number(data.draft);
    if(Number.isSafeInteger(id))void serial(`draft:${id}`,()=>lastTold(id));
   }
-  else if(e.type==='item.closed'&&data.kind==='pr'&&data.merged===true&&typeof data.repo==='string'){
+  else if(e.type==='item.closed'&&data.kind==='pr'&&typeof data.repo==='string'&&Number.isSafeInteger(data.number)){
+   replacementClosed(data.repo,data.number,data.merged===true);
    // The base branch moved: the project's drafts are checked against it.
-   for(const d of db.find<{id:number}>('draft',{repo:ci(data.repo),state:ne('closed')},{order:'id',cols:['id']}))
+   if(data.merged===true)for(const d of db.find<{id:number}>('draft',{repo:ci(data.repo),state:ne('closed')},{order:'id',cols:['id']}))
     void serial(`draft:${d.id}`,()=>checkBase(d.id));
+  }
+  else if(e.type==='graph.unlinked'&&data.kind==='supersedes'&&typeof data.to==='string'){
+   // A supersession undone: the draft is looked at as it is now, as at start (another edge may still supersede it).
+   const i=itemOf(data.to),d=i&&draftOfPull(db,i.repo,i.number);
+   if(d&&d.state!=='closed')void serial(`draft:${d.id}`,async()=>{await checkBase(d.id);await lastTold(d.id);await advance(d.id)});
   }
  });
 
