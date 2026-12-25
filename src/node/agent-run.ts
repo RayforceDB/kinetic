@@ -7,6 +7,7 @@ import {renderContext} from '../shared/context';
 import {omittedPaths,omittedText,unquoted,withoutGitlinks} from '../shared/omitted';
 import {agentEnv,agentHome,appliedEffort,harness,stateDir,type AgentName,type Effort,type Signal} from './harness';
 import {inbox as makeInbox,INBOX_ENV,writeHook,type Inbox} from './harness/inbox';
+import {processGroup,type Kernel,type ProcessGroup} from './process-group';
 export {usageTracker} from './harness/claude';
 export {isQuota,quotaReset} from './harness/quota';
 
@@ -52,6 +53,7 @@ export type RunOptions={
  // anyway, so a process that never lets go (a git helper holding its output open, say) cannot hold
  // the node's slot forever.
  abandonMs?:number,
+ pidfd?:Kernel|null, // the system calls that signal a process group (process-group.ts); tests replace them
 };
 const KINETIC_DIR='.kinetic';
 // A command's output after it exited: a helper it started may still hold the pipe open (git's
@@ -140,8 +142,6 @@ export class Refused extends Error{
   super(`the workspace diff is not valid UTF-8${path?` in ${path}`:''}: the hub keeps patches as text, so its bytes would change on the way (a file in another encoding? convert it to UTF-8, or mark it binary in .gitattributes)`);
  }
 }
-// Commands run in their own process group, so a stop reaches everything they started.
-type Proc={pid:number,kill:(s?:number|NodeJS.Signals)=>void,exited:Promise<number>};
 /** A line of the CLI's stdout as a journal entry: its JSON object, else the text as kinetic.output. The kinetic.* types are
  * the node's own (kinetic.start, kinetic.launch, notes): one the CLI prints is journaled as its text, so it cannot pass for one. */
 export function fromCli(line:string):JournalEntry{
@@ -150,7 +150,6 @@ export function fromCli(line:string):JournalEntry{
  const type=(e as {type?:unknown}).type;
  return typeof type==='string'&&type.startsWith('kinetic.')?{type:'kinetic.output',text:line}:e as JournalEntry;
 }
-function kill(p:Proc,sig:NodeJS.Signals){try{process.kill(-p.pid,sig)}catch{try{p.kill(sig)}catch{}}}
 const FRAME=limits.frame-4096; // room for the JSON-RPC envelope
 const ENTRY=256*1024,CUT=16*1024;
 
@@ -489,24 +488,33 @@ export function runAgent(a:TaskAssign,o:RunOptions){
  };
  const usage=()=>{const m=models();return {...parser.usage(),...Object.keys(m).length?{models:m}:{},...ran}};
  const tell=()=>o.progress?.({...p});
- let stopping:Stop|null=null,handoffs=new Map<string,string>(),child:Proc|null=null,cli:Proc|null=null,finalizing=false,killer:ReturnType<typeof setTimeout>|undefined;
+ let stopping:Stop|null=null,handoffs=new Map<string,string>(),child:ProcessGroup|null=null,cli:ProcessGroup|null=null,finalizing=false;
  let jn=0,cn=0,lastPatch:string|null='',lastOmitted='',quota:number|null=null,final:{text:string,error:boolean}|null=null,stderr='';
  const id={task:a.task,attempt:a.attempt};
  // Room messages the hub pushed: kept until the workspace has its inbox.
  let box:Inbox|null=null;const early:RoomDelivery[]=[],subagents=new Set<string>();
  mkdirSync(o.work,{recursive:true});
  const dir=mkdtempSync(join(o.work,`${a.repo.replace('/','-')}-${a.number}-`));
+ // KINETIC_INBOX: where the inbox hook finds this run's messages. No other attempt has this value, so on an older
+ // kernel it also tells this one's processes, git's too, from others (process-group.ts).
+ const inboxDir=join(dir,KINETIC_DIR,'inbox');env[INBOX_ENV]=inboxDir;
+ // Commands run in their own process group, so a stop reaches everything they started. Called in the tick of the spawn.
+ const groupOf=(proc:Parameters<typeof processGroup>[0])=>processGroup(proc,`${INBOX_ENV}=${inboxDir}`,o.pidfd);
+ // Git ended. After a stop, what it left in its group ends before the run does.
+ async function release(g:ProcessGroup){
+  child=null;
+  try{if(stopping&&!finalizing){await g.settle();throw new Stopped()}}finally{g.close()}
+ }
  async function run(cmd:string[],input?:string|Uint8Array,extra:Record<string,string>={}){
   if(stopping&&!finalizing)throw new Stopped();
   const proc=Bun.spawn(cmd,{cwd:dir,env:{...env,...extra},stdin:input===undefined?'ignore':new Blob([input]),stdout:'pipe',stderr:'pipe',detached:true});
-  child=proc;
+  const g=child=groupOf(proc);
   const o1=collect(proc.stdout),o2=collect(proc.stderr);
   const code=await proc.exited;
   let t:ReturnType<typeof setTimeout>|undefined;
   await Promise.race([Promise.all([o1.done,o2.done]),new Promise(r=>t=setTimeout(r,GRACE))]);clearTimeout(t);
   o1.cancel();o2.cancel();
-  child=null;
-  if(stopping&&!finalizing)throw new Stopped();
+  await release(g);
   return {out:o1.text(),err:o2.text(),code};
  }
  const git=(args:string[],input?:string|Uint8Array,extra?:Record<string,string>)=>run(['git',...args],input,extra);
@@ -515,16 +523,15 @@ export function runAgent(a:TaskAssign,o:RunOptions){
  async function capture(args:string[],extra:Record<string,string>){
   if(stopping&&!finalizing)throw new Stopped();
   const proc=Bun.spawn(['git',...args],{cwd:dir,env:{...env,...extra},stdin:'ignore',stdout:'pipe',stderr:'pipe',detached:true});
-  child=proc;
+  const g=child=groupOf(proc);
   const o1=collectBytes(proc.stdout,FRAME),o2=collect(proc.stderr);
   const code=await proc.exited;
   let t:ReturnType<typeof setTimeout>|undefined;
   await Promise.race([Promise.all([o1.done,o2.done]),new Promise(r=>t=setTimeout(r,GRACE))]);clearTimeout(t);
   o1.cancel();o2.cancel();
   const state=o1.state();
-  if(state==='reading')kill(proc,'SIGKILL');
-  child=null;
-  if(stopping&&!finalizing)throw new Stopped();
+  if(state==='reading')g.signal('SIGKILL');
+  await release(g);
   return {out:o1.bytes(),err:o2.text(),code,state};
  }
  async function must(args:string[],what:string,input?:string){
@@ -784,18 +791,13 @@ export function runAgent(a:TaskAssign,o:RunOptions){
   for(const x of parser.see(e))signal(x);
   usageNow();tell();
  }
- let scratch:ManagedScratch|undefined,localTemp:string|undefined,group=0;
+ let scratch:ManagedScratch|undefined,localTemp:string|undefined,group:ProcessGroup|undefined;
  let submission:AbortController|undefined;
- function groupGone(){
-  if(group<=0)return false;
-  try{process.kill(-group,0);return false}catch(e){return (e as NodeJS.ErrnoException).code==='ESRCH'}
- }
  async function agent(){
   const home=agentHome(name,state);
   const launch=h.launch({bin:o.bin,dir,kinetic:join(dir,KINETIC_DIR),home,mcp:a.mcp,model:o.model,effort:applied,...h.delivery==='hook'?{hook:writeHook(join(state,'hooks'))}:{}});
   if(stopping)throw new Stopped();
   // PWD too: OpenCode takes its project directory from it, not from the process's working directory.
-  // KINETIC_INBOX: where the inbox hook finds this run's messages.
   // Say at once which agent runs this, so the hub and the board show it before the first event.
   // effort: the level on its command line; effort_unsupported: one was chosen but its CLI has no such option, so it ran on its own.
   journal([{type:'kinetic.start',agent:name,...o.model?{model:o.model}:{},...applied?{effort:applied}:o.effort?{effort_unsupported:o.effort}:{},...o.tier?{tier:o.tier}:{}}]);
@@ -805,8 +807,8 @@ export function runAgent(a:TaskAssign,o:RunOptions){
   const temp=scratch?scratch.temp:(localTemp=privateTemp(env));
   const tmp={TMPDIR:temp,TMP:temp,TEMP:temp};
   const input=launchInput(a,h.delivery,o.tools,ignored);
-  const proc=Bun.spawn(launch.argv,{cwd:dir,env:{...env,...launch.env,...tmp,PWD:dir,[INBOX_ENV]:join(dir,KINETIC_DIR,'inbox')},stdin:new Blob([input.prompt]),stdout:'pipe',stderr:'pipe',detached:true});
-  group=proc.pid;cli=proc;p.phase='running';tell();
+  const proc=Bun.spawn(launch.argv,{cwd:dir,env:{...env,...launch.env,...tmp,PWD:dir,[INBOX_ENV]:inboxDir},stdin:new Blob([input.prompt]),stdout:'pipe',stderr:'pipe',detached:true});
+  group=cli=groupOf(proc);p.phase='running';tell();
   // The launch receipt: the CLI was spawned with this prompt on its stdin, whose Continuation section stated this
   // recovery (null: none). Proof of construction and launch only, not that the CLI read stdin or a model used it.
   const receipt:LaunchReceipt={type:'kinetic.launch',agent:name,attempt:a.attempt,recovery:input.recovery};
@@ -833,7 +835,11 @@ export function runAgent(a:TaskAssign,o:RunOptions){
    if(entries.length)journal(entries);
   }
   if(rest.trim()){const e=fromCli(rest);seen(e);journal([e])}
-  const code=await proc.exited;await errs;clearTimeout(late);cli=null;clearTimeout(killer);
+  const code=await proc.exited;await errs;clearTimeout(late);cli=null;
+  // What the CLI left in its group ends before the workspace is read for the last time and the slot is free. A process
+  // in a session of its own is not in the group, and is left alone.
+  if(!await group.settle()&&stopping!=='cancel')journal([{type:'kinetic.note',text:"could not confirm that every process the agent's CLI left in its process group has ended: one may still run. The result is reported as usual."+
+   (scratch?' The private temp directory stays unsealed, so no cleanup removes it.':'')}]);
   for(const x of parser.end?.()??[])signal(x);
   shown();
   usageNow();
@@ -857,6 +863,7 @@ export function runAgent(a:TaskAssign,o:RunOptions){
    }
    let code:number;
    try{code=await agent()}catch(e){
+    await group?.settle();
     if(e instanceof Stopped)return await stopped();
     return await finish('failed',`could not start ${h.label}: ${(e as Error).message}`);
    }
@@ -880,14 +887,14 @@ export function runAgent(a:TaskAssign,o:RunOptions){
    if(bytes(JSON.stringify(done))>FRAME)return await finish('failed','the final changes are too large to send to the hub');
    // Local success still queues exactly one terminal report. Never infer ACK
    // from send returning, or let a surviving helper disappear during the wait.
-   if(scratch&&o.submitDone&&groupGone()){
+   if(scratch&&o.submitDone&&group?.gone()){
     submission=new AbortController();
     const accepted=await o.submitDone(done,submission.signal);
-    if(accepted===true&&!stopping&&groupGone())await scratch.complete(submission.signal);
+    if(accepted===true&&!stopping&&group.gone())await scratch.complete(submission.signal);
    }else o.send('task.done',done);
    return {outcome:'done',reason:''};
   }finally{
-   clearTimeout(killer);clearTimeout(abandonTimer);
+   group?.close();clearTimeout(abandonTimer);
    if(!o.keep){
     if(localTemp)try{rmSync(localTemp,{recursive:true,force:true})}catch{}
     try{rmSync(dir,{recursive:true,force:true})}catch{}
@@ -926,10 +933,8 @@ export function runAgent(a:TaskAssign,o:RunOptions){
     o.send('task.yield',{...id,reason:why});abandon({outcome:'yielded',reason:why});
    },o.abandonMs??60_000);
    // A clone can take long; a diff cannot.
-   const g=!base?child:null;
-   if(g){kill(g,'SIGTERM');setTimeout(()=>kill(g,'SIGKILL'),5000)}
-   const c=cli;if(!c)return;
-   kill(c,'SIGTERM');killer=setTimeout(()=>kill(c,'SIGKILL'),5000);
+   if(!base)child?.stop();
+   cli?.stop();
  }
 }
 class Stopped extends Error{}

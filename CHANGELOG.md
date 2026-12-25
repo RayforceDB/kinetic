@@ -5,6 +5,18 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+- **Background work left in an agent's process group ends with its attempt
+  (#355).** A process the agent's CLI left running in its own process group outlived
+  a successful, failed or quota-stopped run, and one that ignores SIGTERM also a
+  cancel or a stop, while the node gave the slot to the next task. Now the node ends
+  the rest of that group before it reads the workspace for the last time and
+  reports: SIGTERM, 2 seconds later SIGKILL, at most about 3 seconds in all. It no
+  longer signals by process number once the CLI or Git has ended, which could
+  reach a stranger's process. If it cannot show that the group is gone, the result
+  is sent as before, the private temp directory stays unsealed, and the journal says
+  so. **A process in a session of its own (`setsid`, probably also jobs of Claude
+  Code's Bash tool) is still left alone**: whoever starts one has to stop it. See
+  HUB.md, *Processes an attempt leaves behind*.
 - **A hub refused for its settings leaves nothing running (#347).** In a process
   that catches the error and goes on, `createHub` with an invalid operator
   verifier or a malformed GitHub client ID left the timers of a hub nobody could
