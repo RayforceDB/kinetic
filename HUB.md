@@ -2295,6 +2295,32 @@ temp directory. It never sweeps older tasks or consumes a manual preview.
 Failed, stopped, active, unknown, unsafe or changed trees are skipped. Removal
 is best effort: leftovers can remain and there is no automatic retry.
 
+**Processes an attempt leaves behind.** The node starts each agent CLI as the leader
+of a process group of its own. When the CLI has ended, however it ended (success,
+failure, quota, a cancel or another stop), the node ends what is left in that group
+before it reads the workspace for the last time, reports and frees the slot: SIGTERM,
+2 seconds later SIGKILL, then up to 1 second for that. This adds at most about
+3 seconds, after the up to 2 seconds in which it still reads output a leftover process
+holds open. After a stop, what Git left in its group ends the same way. A run given up
+a minute after a stop does not wait for any of this.
+
+- *What it covers.* That group only. A process that moved to a session or group of its
+  own (`setsid`, a daemon) is not signalled, does not change the result, and does not
+  keep temp from being sealed. Claude Code was seen to start the shell of its Bash tool
+  in a session of its own, so jobs started there are probably not covered. Whoever starts
+  such a process has to stop it: the agent, through a handle it kept, before it
+  finishes, or else the node's owner. A restart of the node's container ends them all.
+- *How it knows them.* Never by a process ID or name alone: once the CLI has ended, its
+  number may be given to others. On Linux 6.9 and later (x64, arm64) the kernel signals the
+  group through a pidfd opened when the CLI started. Older kernels with pidfds signal
+  only members whose environment has the attempt's own `KINETIC_INBOX`; one that cleared
+  it is left alone. Without pidfds the node still stops a running CLI with its group, but
+  signals nothing once the CLI has ended.
+- *When it cannot tell.* If the group is not shown to be gone (a member of another user,
+  such as one started with `sudo`, that ignores SIGTERM; one it may not signal as above),
+  the result is sent as usual, managed temp stays unsealed, so no cleanup removes it,
+  and the attempt's journal has a `kinetic.note` that says so (none after a cancel).
+
 Resources: `kinetic://events?since=SEQ`, `kinetic://tasks`,
 `kinetic://tasks/{id}`, `kinetic://roles`, `kinetic://contributors`,
 `kinetic://projects`, `kinetic://rooms`.
