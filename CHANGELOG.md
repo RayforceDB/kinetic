@@ -3,14 +3,22 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
-## Unreleased
+## 1.11.27
 
-- **Background work left in an agent's process group ends with its attempt
+**Upgrade the hub first, then nodes.** Before upgrading the hub, use `draft_hold`
+for any approved draft you want to keep back after recovery of a closed pull
+request (see #285 below). The assignment change (#346) takes effect on the hub;
+process cleanup (#355) requires updated nodes.
+
+- **The node attempts to stop leftover work in an agent’s process group
   (#355).** A process the agent's CLI left running in its own process group outlived
   a successful, failed or quota-stopped run, and one that ignores SIGTERM also a
-  cancel or a stop, while the node gave the slot to the next task. Now the node ends
+  cancel or a stop, while the node gave the slot to the next task. Now the node tries to end
   the rest of that group before it reads the workspace for the last time and
-  reports: SIGTERM, 2 seconds later SIGKILL, at most about 3 seconds in all. It no
+  reports: SIGTERM, 2 seconds later SIGKILL, about 3 seconds of cleanup after up to
+  2 seconds draining output. Without pidfds the node cannot signal remaining
+  processes after the CLI exits. On older kernels with pidfds it can signal
+  only verified members. It no
   longer signals by process number once the CLI or Git has ended, which could
   reach a stranger's process. If it cannot show that the group is gone, the result
   is sent as before, the private temp directory stays unsealed, and the journal says
@@ -28,9 +36,9 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   builds with stale instructions beside the replacement's writer. Now a
   `supersedes` edge drawn from the replacement to the draft's pull request
   stops those rounds, whether the replacement is open, merged or closed
-  without merging, until the edge is unlinked; the hub then looks at the
-  draft again. The lead is told once when the replacement closes, with both
-  pull requests and how to unlink, and the backlog accounts for the draft as
+  without merging, until the last such edge is unlinked; the hub then looks at the
+  draft again. The lead is told once per closing, merged or not, with both
+  pull requests and how to unlink, and the backlog counts a conflicting draft as
   `superseded`. A hold alone keeps its rounds, a fix the lead gives still
   opens, and nothing is closed, held or released. See HUB.md, *Superseded
   drafts*.
@@ -38,10 +46,10 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   node that stopped cleanly (a shutdown, a restart, an update) and came back with
   free slots did not get its tasks back while another eligible account was online,
   however full. Now a free account that did not try the task still goes first, and
-  with none free the returned account continues it at once, with its journal and
-  patch. Work that failed, was handed on, released by an operator, or yielded for
+  when none is free, an account whose only attempts ended in clean stops can
+  resume the task with its journal and patch, even on another node. Work that failed, was handed on, released by an operator, or yielded for
   quota, a pause or a limit waits for a busy account as before, and a review still
-  waits for a node other than its writer's. `capacity` decides by the same rule as
+  waits for another node if one is eligible online. `capacity` decides by the same rule as
   the hub hands out work: it counted such waiting tasks as takeable, which also kept
   `hub.idle`, `hub.underused` and auto-fill silent. They are now in a note and in
   `deficit.by_node` (`reasons.waits_for_other_account`), and the deficit counts a
@@ -94,10 +102,17 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   is. The merge guard of #310 agrees: a fix carried to a writer after a partial
   report no longer stops the merge of the "Part of #N" pull request. See
   HUB.md, *Publishing*.
+- **Clearer publication recovery (#335).** For older publications,
+  `publish-unsettled` distinguishes a request with no clear answer from one
+  the records do not show was sent. When every attempt provably stopped before
+  requesting a pull request, including a recorded Git write denied for lack of
+  permissions, the publication no longer waits as uncertain. A missing branch
+  alone proves nothing. See HUB.md, *Upgrading*.
 - **A later draft revision says on GitHub who reviewed it (#312).** The pull
   request's description names the review of the revision that opened it, and
-  nothing named those since. Now the commit each later revision adds, also on
-  Rayforce `dev`, says it before its trailers: `Reviewed inside Kinetic at
+  nothing named those since. For each later published revision with review
+  verdicts, the commit records them and task numbers in plain text before the
+  trailers, including the login when known: `Reviewed inside Kinetic at
   draft revision 3: review approve (LOGIN's agent, task 3016).` The
   description is not rewritten, no comment is posted, and reviewers are still
   no co-authors. Commits already pushed stay as they are, and a squash merge
@@ -121,11 +136,11 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   base's text. A heading renamed for another reason costs such a round too.
 - **What is published decides a merge (#332).** `pr_status` said a draft's
   pull request was ready, and auto-merge merged it, while the hub knew of a
-  conflict or had a corrected revision still to publish. Now the hub merges
+  conflict or had a corrected revision still to publish. For draft pull requests the hub now tests
   what is at the pull request's head into the base as it is then:
   `pr_status` has a `base-conflict` blocker, and `item_merge` (with `force`
-  too) and auto-merge refuse until a revision brought up to the base is
-  published. When GitHub does not give what the check needs, nothing is
+  too) and auto-merge refuse until the published head merges cleanly
+  with the current base. When GitHub does not give what the check needs, nothing is
   merged. See HUB.md, *Pull request status*.
 - **Subtask prompts and acceptance criteria are no longer cut before they are
   given (#337).** A subtask's role and prompt were cut at 32 KiB without a
