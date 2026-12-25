@@ -5,11 +5,12 @@ import {limits} from '../shared/bus';
 // they fit there (limits.instructions); those that do not are put, whole, at the end of the role's prompt of that one
 // assignment (limits.prompt), said to be instructions, so they stand as they would there. Never the brief, and never
 // related work: that is quoted data, and only ever takes the room instructions have left. The stored role is not touched.
+// The one exception is the migration notes (supersession.ts), which come at falling sizes: they never keep a task waiting.
 // What fits in neither place is not sent: the task waits (coordinator.ts, oversize) and the lead is told which bytes
 // are too many (lead-actions.ts, brief-too-large), in sizes only.
 
 // In the order an agent reads them.
-const names={incomplete:'incomplete-save note',credit_sources:'credit sources',brief:'brief',scope:'scope',reported:'scope reported',criteria:'acceptance criteria',consolidation:'consolidation pins'};
+const names={incomplete:'incomplete-save note',credit_sources:'credit sources',brief:'brief',scope:'scope',reported:'scope reported',criteria:'acceptance criteria',consolidation:'consolidation pins',migration:'migration notes'};
 export type SectionName=keyof typeof names;
 export type Section={name:SectionName,text:string};
 export type Packed={prompt:string,instructions:Section[],moved:Section[]};

@@ -36,6 +36,20 @@ export function migrationLines(output:string|null|undefined):MigrationLine[]{
  }
  return out;
 }
+// The SUPERSEDES: lines of a report (#343): each names a migration line of an earlier revision by its pins, and which of the
+// report's own, by its place among them, replaces it (supersession.ts). A line that starts so and is not of that form is
+// malformed (no pin): never ignored. Prose that begins with the word, not in capitals with a colon, and names no pin is none.
+export type SupersedesLine={index:number,pin?:{revision:number,index:number,digest:string},by?:number};
+export function supersedesLines(output:string|null|undefined):SupersedesLine[]{
+ const out:SupersedesLine[]=[];
+ for(const line of String(output??'').split('\n')){
+  const said=/^[\s>*+\-#_`\d.)]*SUPERSEDES(?![a-z\d])([^]*)$/i.exec(line);
+  if(!said||!/^[\s>*+\-#_`\d.)]*SUPERSEDES[*_`]*\s*:/.test(line)&&!/^[\s:*_`]*\d+\s*:\s*\d|@\s*[\da-fA-F]{12}|\bBY\s*:/.test(said[1]!))continue;
+  const m=/^\s*(?:[-*>]\s*)?(`?)(?:\*\*|__)?SUPERSEDES(?:\*\*|__)?\s*:(?:\*\*|__)?\s*([1-9]\d{0,5}):([1-9]\d{0,5})@([\da-f]{64})\s+BY:\s*([1-9]\d{0,5})\1\s*$/.exec(line);
+  out.push({index:out.length+1,...m?{pin:{revision:Number(m[2]),index:Number(m[3]),digest:m[4]!},by:Number(m[5])}:{}});
+ }
+ return out;
+}
 // What a correction recorded before a draft's first publication (draft.breaking_corrected) does to one report line:
 // text replaces it, superseded_by retires it in favour of another line that stays. digest pins the line it was made for.
 export type MigrationFix={digest:string,text?:string,superseded_by?:{revision:number,index:number,digest:string}};

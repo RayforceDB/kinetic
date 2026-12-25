@@ -14,7 +14,8 @@ import type {Emit,HubEvent,Store} from './store';
 import {fitContext,isContext,renderContext,type ContextEntry} from '../shared/context';
 import {omittedPaths,omittedText,withoutGitlinks} from '../shared/omitted';
 import {verdictOf,type Verdict} from '../shared/verdict';
-import {joined,oversizeOf,pack,type Oversize,type Section} from './assignment-sections';
+import {joined,oversizeOf,pack,type Oversize,type Packed,type Section} from './assignment-sections';
+import {migrationTexts} from './supersession';
 
 // The coordinator: tasks, attempts, roles and nodes as one state machine over
 // the event log. Every change is a store.write, so its events commit with it.
@@ -552,6 +553,17 @@ export function coordinator(store:Store,origin?:string){
   if(mark)out.push({name:'consolidation',text:consolidationText(marked!.repo,mark)});
   return out;
  }
+ // Those sections, packed, with the migration notes of the draft's revisions (supersession.ts) at the largest size there is room
+ // for, or without them: they never keep a task from its agent (oversize does not count them).
+ function packedFor(t:Task,missing:string[],context:boolean,r:RoleRow):Packed|null{
+  const sections=sectionsOf(t,missing,context),prompt=promptOf(t,r),writes=kindOf(t.role)==='writes';
+  const d=t.parent===null&&t.kind==='issue'&&t.draft!=null&&t.draft_rev&&(writes||reviewsDraft(t))?draftById(db,t.draft):null;
+  for(const text of d?migrationTexts(db,d,t.draft_rev!,writes):[]){
+   const p=pack([...sections,{name:'migration',text}],prompt);
+   if(p)return p;
+  }
+  return pack(sections,prompt);
+ }
  // Why the next attempt at an open task cannot be told all it must be on a node that renders the scope itself (context)
  // or one that does not; null: it can. The same sections as its assignment then has: assignTo saves what its patch lacks.
  function oversize(t:Task,context:boolean):Oversize|null{
@@ -1069,7 +1081,7 @@ export function coordinator(store:Store,origin?:string){
    const t=task(id)!,r=role(t.role,t.repo)!;
    let journal=api.context(id);
    const node=attempt(id,n)?.node,context=contextOf(node?db.get<{detail:string}>('node',{pin:node},{cols:['detail']})?.detail:null);
-   const missing=inherited(t,n),packed=pack(sectionsOf(t,missing,context),promptOf(t,r));
+   const missing=inherited(t,n),packed=packedFor(t,missing,context,r);
    // assignTo makes no attempt of such a task.
    if(!packed)throw Error(`What task ${id} must be told does not fit in an assignment`);
    // The model tier and effort it runs with at least, as they are now: a change reaches the next attempt.
@@ -1089,7 +1101,7 @@ export function coordinator(store:Store,origin?:string){
    const ctx=parseContext(t.context),scope=scopeOf(t);
    let related='';
    const rest=(...of:Section['name'][])=>packed.instructions.filter(s=>of.includes(s.name)).map(s=>s.text);
-   const text=()=>joined([...rest('incomplete','credit_sources','brief','scope','reported'),related,...rest('criteria','consolidation')]);
+   const text=()=>joined([...rest('incomplete','credit_sources','brief','scope','reported'),related,...rest('criteria','consolidation','migration')]);
    if(context){if(ctx.length)assign.context=ctx;if(scope)assign.scope=scope}
    else if(ctx.length){
     // The reviews that asked for changes and still stand, first in a round's context: no notice of what is left out displaces them.
