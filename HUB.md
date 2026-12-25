@@ -1021,9 +1021,18 @@ off](#projects-on-and-off)). With the App ID, key and webhook secret set:
     it with `migration_notes {from?}`, also when its assignment had no room
     for the section at all: `entries` has every note whole (`text`, and
     `lines`, the pins it comes from), then for a review each proposal with
-    `state`, `why`, `resolve` and the text it retires. A page is at most
-    16 KiB; `next` is the `from` of the next one, or null at the end. The
-    notes are read as they are at the call, so a correction recorded or
+    `state`, `why`, `resolve` and the text it retires. A page, the JSON
+    the tool answers with, is at most 16 KiB of UTF-8 with everything in it;
+    `next` is the `from` of the next one, or null at the end. An entry of
+    more than 7.5 KiB, as one text that very many lines carry, comes in
+    parts, one after the other and across pages where needed. Each part has
+    `entry` (the number of its entry among all of them, from 1), `part` (from
+    1) and `parts`. The first has the text and all else that is said once;
+    the others have only more of the lists `lines`, `corrected` and
+    `same_text_as_retired`, and each list is whole once those of its parts
+    are joined in order. `from` counts parts, so go on only from a `next`;
+    `notes` and `proposals` count whole entries, and `digest` is of all of
+    them, whole, so it is the same on every page. The notes are read as they are at the call, so a correction recorded or
     instructions changed while the agent works are no obstacle; when
     `digest` differs between pages, start again. The hub serves the tool, so
     it needs no newer node.

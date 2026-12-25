@@ -683,7 +683,8 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    await onRef(head,'the pull request an earlier try opened');
    await asked(t,found,target);
   }
-  const preparing=ray?eventsOf(db,{subject:String(t.id),type:'task.proposal_prepared'}).at(-1):undefined,prepared=preparing?.data;
+  const preparations=ray?eventsOf(db,{subject:String(t.id),type:'task.proposal_prepared'}).filter(e=>e.data?.attempt===t.attempts):[];
+  const preparing=preparations[0],prepared=preparations.at(-1)?.data;
   // Rayforce dev's is compared with its message below; one whose message is lost, with the commit prepared for it.
   if(typeof found?.html_url==='string'&&(!ray||t.lost!==undefined&&prepared?.attempt===t.attempts&&sha40(prepared.sha)!==null&&record(found.head)?.sha===prepared.sha)){
    const head=sha40(record(found.head)?.sha);
@@ -717,8 +718,8 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    if(d&&!rev)throw new PatchError('Rayforce dev: cannot verify the publishing revision');
    const fixes=d?breakingCorrections(db,d.id,rev?.n):[];
    fixedAt=fixes.at(-1)?.seq??0;
-   // A new commit applies what the revision proposed to retire (#343), whichever way this try started: all of it, or nothing is written.
-   retires=d&&rev&&!written?proposalsOf(db,d.id,rev.n):null;
+   // The first preparation fixes the notes for this attempt, even if the ref write failed (#343).
+   retires=d&&rev&&!written&&!preparing?proposalsOf(db,d.id,rev.n):null;
    const unsound=retires&&refusalOf(retires,false);
    if(unsound)throw new PatchError(`Rayforce dev: ${unsound}`);
    // A commit already prepared has the notes as they were corrected before it, not since, for a newer revision (#264).

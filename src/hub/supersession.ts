@@ -194,20 +194,43 @@ export function migrationTexts(db:Rdb,d:Draft,n:number,writes:boolean):string[]{
   `Migration notes: ${must}${bad?` Revision ${n} has a \`SUPERSEDES:\` proposal that does not hold: ask for changes.`:''}`];
 }
 
+type Entry=Record<string,unknown>;
+// One entry as the pages carry it: whole when it has at most max bytes, else in parts of at most that, each with its place
+// (entry, part, parts). The first has all but what there was no room for of its lists (pins and lines: short strings, any
+// number of them); the next ones only more of these. The rest of an entry is bounded: a text has at most 500 characters.
+function partsOf(e:Entry,entry:number,max:number):Entry[]{
+ if(bytes(JSON.stringify(e))<=max)return [e];
+ const lists=Object.entries(e).filter((x):x is [string,string[]]=>Array.isArray(x[1])),out:Entry[]=[];
+ // Room for the names of the lists and the place, whether or not a part has them all.
+ const size=(p:Entry)=>bytes(JSON.stringify({...p,...Object.fromEntries(lists.map(([k])=>[k,[]])),entry,part:99_999,parts:99_999}));
+ let part:Entry={...e,...Object.fromEntries(lists.map(([k])=>[k,undefined]))},used=size(part);
+ for(const [k,list] of lists)for(const x of list){
+  const b=bytes(JSON.stringify(x))+1;
+  if(used+b>max){out.push(part);part={kind:e.kind};used=size(part)}
+  ((part[k]??=[]) as string[]).push(x);
+  used+=b;
+ }
+ out.push(part);
+ return out.map((p,i)=>({...p,entry,part:i+1,parts:out.length}));
+}
 // The same, whole, for the agent of such a task, whatever its assignment had room for (migration_notes): the notes, then the proposals,
-// as they are now, from the from-th on, in pages. digest: of all of it; another one means that it changed since the page before.
+// as they are now, in pages of at most 16 KiB with all that is around the entries. from counts entries and parts of them, which do
+// not depend on where a page began. digest: of all the entries, before any is parted; another one means that they changed since
+// the page before.
 export function migrationPage(db:Rdb,d:Draft,n:number,writes:boolean,from:number){
  const {out,refused,all}=gathers(d)?told(db,d,n,writes):{out:[],refused:null,all:[]},linesAt=linesOf(db,d.id);
- const entries:Record<string,unknown>[]=[
+ const entries:Entry[]=[
   ...out.map(s=>({kind:'note',lines:s.lines.map(l=>pinText(l)),...s.text===null?{invalid:true,length:s.length}:{text:s.text},
    ...writes&&s.lines.some(l=>l.fixed)?{corrected:s.lines.filter(l=>l.fixed).map(key)}:{},...s.copies.length?{same_text_as_retired:s.copies}:{}})),
   ...all.map(({pin,by,...p})=>{const old=pin&&linesAt(pin.revision).find(l=>l.index===pin.index);
    return {kind:'proposal',...p,...pin?{retires:pinText(pin),by:`${n}:${by}`}:{},...old?.text!=null?{retired_text:old.text}:{}}})];
- const page:typeof entries=[];
- let size=0;
- for(const e of entries.slice(from)){size+=bytes(JSON.stringify(e))+1;if(page.length&&size>limits.instructions-1024)break;page.push(e)}
- const next=from+page.length;
- return {revision:n,...gathers(d)?{}:{none:rayforceDev(d.repo,d.base)?'The first publication is made: nothing here changes what it says':'Only a draft on Rayforce dev gathers the notes of its revisions'},
+ const page={revision:n,...gathers(d)?{}:{none:rayforceDev(d.repo,d.base)?'The first publication is made: nothing here changes what it says':'Only a draft on Rayforce dev gathers the notes of its revisions'},
   notes:out.length,proposals:all.length,...refused?{refused}:{},digest:createHash('sha256').update(JSON.stringify([entries,refused])).digest('hex'),
-  from,entries:page,next:next<entries.length?next:null};
+  from,entries:[] as Entry[],next:null as number|null};
+ // Two of the largest parts fit in a page beside the rest of it, which is well under 1 KiB: every page has one at least.
+ const parts=entries.flatMap((e,i)=>partsOf(e,i+1,(limits.instructions-1024)/2));
+ let size=bytes(JSON.stringify({...page,next:Number.MAX_SAFE_INTEGER}));
+ for(const p of parts.slice(from)){size+=bytes(JSON.stringify(p))+1;if(size>limits.instructions)break;page.entries.push(p)}
+ const next=from+page.entries.length;
+ return {...page,next:next<parts.length?next:null};
 }

@@ -67,18 +67,29 @@ async function world(o:{autopublish?:boolean,repo?:string}={}){
    return {fix:String(fix.instructions??''),review:String(review.instructions??''),task:Number(fix.task),token:review.mcp.token as string,read:buildPrompt(review)};
   },
   async restart(){await c?.close();c=null;await h.stop();h=await start(h.db);await h.hub.start();await settle(h)},
-  // Every entry migration_notes has for the agent with this token, read page by page as it says.
-  async pages(token:string){
+  // Every entry migration_notes has for the agent with this token, read page by page as it says, those in parts joined as it says.
+  // The digest is of the entries as they were before they were parted: nothing is lost, repeated or out of order.
+  async pages(token:string,seen:{pages?:number}={}){
    const out:any[]=[];
-   let digest:string|undefined;
-   for(let from:number|null=0;from!==null;){
+   let digest:string|undefined,parted=0;
+   seen.pages=0;
+   for(let from:number|null=0;from!==null;seen.pages++){
     const p:any=await h.tool(token,'migration_notes',from?{from}:{});
     expect(Buffer.byteLength(JSON.stringify(p))).toBeLessThanOrEqual(limits.instructions);
     expect(p.digest).toBe(digest??=p.digest);
-    out.push(...p.entries);
+    for(const {entry,part,parts,...e} of p.entries){
+     expect(parted?part:part??1).toBe(parted+1);
+     if(part>1){
+      expect(entry).toBe(out.length);
+      for(const [k,v] of Object.entries(e))if(k!=='kind')out.at(-1)[k]=[...out.at(-1)[k]??[],...v as string[]];
+     }else{out.push(e);if(part)expect(entry).toBe(out.length)}
+     parted=part===parts?0:part;
+    }
     expect(p.next===null||p.next>from).toBe(true);
     from=p.next;
-    if(from===null)expect(out).toHaveLength(p.notes+p.proposals);
+    if(from!==null)continue;
+    expect([out.length,parted]).toEqual([p.notes+p.proposals,0]);
+    expect(createHash('sha256').update(JSON.stringify([out,p.refused??null])).digest('hex')).toBe(p.digest);
    }
    return out;
   },
@@ -494,6 +505,43 @@ test('notes too large for the section: it stays bounded, says what is missing an
  }
 });
 
+test('one text on more lines than a page has room for: its pins, and the retired and corrected lines it refers to, come in parts, whole; what is published stays the same',async()=>{
+ const move='Move field to meta.',refs=(n:number,count:number)=>Array.from({length:count},(_,i)=>`${n}:${i+1}`),pinned=(keys:string[])=>keys.map(k=>`${k}@${digest(move)}`);
+ for(const count of [240,5_000]){
+  const w=await world(),seen:{pages?:number}={};
+  try{
+   const one=await w.revision(1,Array(count).fill(line(move)),changes),lines=pinned(refs(1,count));
+   // Nothing of it keeps the review or the next writer from its assignment, which points to the tool.
+   expect(Buffer.byteLength(one.review)).toBeLessThanOrEqual(limits.instructions);
+   if(count>240)expect(one.review).toContain('`migration_notes` before your verdict');
+   await give(w.h,ray,6,'fix');
+   const fix=await w.next(),told=fix.role.prompt+fix.instructions;
+   if(count>240)expect(told).toContain('there is no room to list them here');else for(const p of lines)expect(told).toContain(p);
+   expect(await w.pages(fix.mcp.token,seen)).toEqual([{kind:'note',lines,text:move}]);
+   expect(seen.pages).toBe(Math.ceil(JSON.stringify(lines).length/15_300));
+   // Another text of the largest size there is, in JSON too, and every copy but the last 200 retired (as many as a report has room for).
+   const big='\u0001'.repeat(499)+'界',gone=lines.slice(0,Math.min(count-200,2_000)),stay=lines.slice(gone.length);
+   await w.done(fix,['Done.',line(big),...gone.map(p=>`SUPERSEDES: ${p} BY: 1`)].join('\n'),patch(2));
+   const review=await w.next(),read=await w.pages(review.mcp.token,seen);
+   expect(read.slice(0,2)).toEqual([{kind:'note',lines:stay,text:move,same_text_as_retired:gone.map(p=>p.split('@')[0])},{kind:'note',lines:[pin(2,1,big)],text:big}]);
+   expect(read.slice(2)).toEqual(gone.map((retires,i)=>({kind:'proposal',line:i+1,state:'valid',retires,by:'2:1',retired_text:move})));
+   expect(w.corrections()).toEqual([]);
+   await w.done(review,approve);
+   expect(w.footer()).toEqual(['Fixes #6.',line(move),line(big),alice]);
+   expect(w.corrections().map(c=>c.replaces.length)).toEqual([gone.length]);
+  }finally{await w.stop()}
+ }
+ // Corrected ones: each line the lead replaced is still named to the writer.
+ const w=await world({autopublish:false});
+ try{
+  await w.revision(1,Array(300).fill(line(old)),changes);
+  const all=refs(1,300);
+  for(let i=0;i<300;i+=10)await w.h.tool(w.lead,'draft_breaking',{repo:ray,number:6,revision:1,why:'By hand.',text:move,replaces:all.slice(i,i+10).map(k=>({revision:1,index:Number(k.slice(2)),digest:digest(old)}))});
+  await give(w.h,ray,6,'fix');
+  expect(await w.pages((await w.next()).mcp.token)).toEqual([{kind:'note',lines:all.map(k=>`${k}@${digest(old)}`),text:move,corrected:all}]);
+ }finally{await w.stop()}
+},60_000);
+
 test('a section dropped for lack of room, a brief replaced or a correction recorded while the review runs, a later attempt: migration_notes has the notes as they are',async()=>{
  const w=await world({autopublish:false});
  try{
@@ -575,4 +623,20 @@ test('supersedesLines: the exact form, plain or in Markdown; anything else that 
   `Supersedes: 1:2@${d} BY: 3`,'supersedes 1:2 by 3','SUPERSEDES: <revision>:<index>@<sha256> BY: <index>','SUPERSEDES:'])expect([s,supersedesLines(s)]).toEqual([s,[{index:1}]]);
  for(const s of ['Supersedes #12.','It says SUPERSEDES: 1:2.','SUPERSEDES lines are gone','Supersedes the 10:30 build',''])expect([s,supersedesLines(s)]).toEqual([s,[]]);
  expect(supersedesLines(`SUPERSEDES: x\nBREAKING CHANGE: y\nSUPERSEDES: 1:2@${d} BY: 3`)).toEqual([{index:1},{...ok,index:2}]);
+});
+
+test('an older hub prepared the message but failed to write the branch: a retry does not interpret proposals retroactively',async()=>{
+ for(const proposal of [good,`SUPERSEDES: 1:1@${wrong} BY: 1`]){
+  const w=await world({autopublish:false});
+  try{
+   await w.revision(1,[line(old),line(sep)],changes);
+   const {task}=await w.revision(2,[line(now),proposal]);
+   started(w,task);
+   const attempt=w.h.hub.coord.task(task)!.attempts;
+   w.h.hub.store.write(emit=>emit('task.proposal_prepared',String(task),{attempt,sha:'a'.repeat(40),tree:'b'.repeat(40)},false));
+   await w.restart();
+   expect(w.footer()).toEqual(['Fixes #6.',line(old),line(sep),line(now),alice]);
+   expect(w.corrections()).toHaveLength(0);
+  }finally{await w.stop()}
+ }
 });

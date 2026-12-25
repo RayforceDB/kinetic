@@ -108,7 +108,8 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   it. The review sees the exact notes that would ship, ahead of each proposal, and
   the publication of that revision applies it, recorded as
   `draft.breaking_corrected`. What an assignment has no room for, the agent reads
-  whole, in pages, with the new tool `migration_notes`; no node update is needed.
+  whole, in pages of at most 16 KiB, with the new tool `migration_notes`; no node
+  update is needed.
   Lines not named, credits and reports stay as they are, a lead's correction is
   never overwritten, and nothing published is rewritten. A proposal that does not
   hold refuses the first publication with nothing written: `draft_status` has the
