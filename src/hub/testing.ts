@@ -233,6 +233,8 @@ export function fakeGitHub(){
  const checkRuns=new Map<string,{head_sha?:string,name:string,status:string,conclusion:string|null,id?:number,app?:{slug:string},check_suite?:{id:number},output?:{title?:string,summary?:string,text?:string}}[]>(),statuses=new Map<string,{context:string,state:string,description?:string}[]>();
  // The check suites per commit sha (a workflow that failed to start: a suite with conclusion startup_failure and no check run).
  const checkSuites=new Map<string,{id:number,status:string,conclusion:string|null,app?:{slug:string}}[]>();
+ // REST review comments in creation order, independent of the GraphQL thread fixture.
+ const inlineComments=new Map<string,Record<string,unknown>[]>();
  // A pull request's review threads ('owner/repo#N'), as GraphQL gives them; replies posted through REST land in them.
  // An Actions job's log by job id (served through a redirect, as GitHub does); actions.denied: the App lacks actions: read.
  // actions.onRerun: what GitHub does once it accepted a re-run (a new attempt: the job queued again, the jobs that need it gone).
@@ -452,6 +454,10 @@ export function fakeGitHub(){
    return json(page(pullCommits(repo,i).map(sha=>{const c=commits.get(sha)!;return {sha,parents:c.parents.map(sha=>({sha})),author:c.author??null,
     commit:{message:c.message,author:{name:c.author?.login??'someone',email:'x@example.com'},verification:{verified:c.verified===true,reason:c.verified?'valid':'unsigned'}}}}),url));
   }
+  if((m=/^\/pulls\/(\d+)\/comments$/.exec(rest))&&method==='GET'){
+   const all=inlineComments.get(`${name}#${m[1]}`)??[];
+   return json(page(url.searchParams.get('direction')==='desc'?[...all].reverse():all,url));
+  }
   if((m=/^\/pulls\/(\d+)\/(files|reviews)$/.exec(rest))){
    const all=(m[2]==='files'?files:reviews).get(`${name}#${m[1]}`)??[];
    return json(page(all,url));
@@ -563,7 +569,7 @@ export function fakeGitHub(){
    html_url:`https://github.com/${repo.full_name}/pull/${i.number}`,mergeable:i.pr!.mergeable===undefined?true:i.pr!.mergeable,mergeable_state:i.pr!.mergeableState??(i.pr!.mergeable===false?'dirty':'clean'),additions:3,deletions:1,changed_files:(files.get(`${repo.full_name}#${i.number}`)??[]).length,commits:i.pr!.commits??(commits.has(i.pr!.head)?pullCommits(repo,i).length:1),
    head:{sha:i.pr!.head,ref:i.pr!.headRef??'feature',repo:{id:repo.id,full_name:repo.full_name}},base:{sha:repo.head,ref:i.pr!.base??repo.default_branch??'main',repo:{id:repo.id,full_name:repo.full_name,private:!!repo.private,default_branch:repo.default_branch??'main'}}};
  }
- return {key,fetch:fetcher,calls,limits,hold,permissions,accounts,installations,items,labels,comments,pulls,refs,blobs,trees,commits,addRepo,files,reviews,checkRuns,checkSuites,statuses,timelines,graphql,threads,jobLogs,actions,annotations,jobs,actionRuns,reruns,runReruns,
+ return {key,fetch:fetcher,calls,limits,hold,permissions,accounts,installations,items,labels,comments,pulls,refs,blobs,trees,commits,addRepo,files,reviews,inlineComments,checkRuns,checkSuites,statuses,timelines,graphql,threads,jobLogs,actions,annotations,jobs,actionRuns,reruns,runReruns,
   // A push to a branch: a new commit on it with these files changed (null: deleted). Returns its sha.
   push(repoName:string,branch:string,changed:Record<string,string|Buffer|null>){
    const parent=refs.get(`${repoName} ${branch}`)!,base=new Map(trees.get(commits.get(parent)!.tree)!.map(e=>[e.path,e]));
