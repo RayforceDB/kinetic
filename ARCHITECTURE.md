@@ -267,7 +267,8 @@ socket that misses two pings is closed. A closed socket is the event
   its maintainers and the operators once per red commit; nothing opens.
 - **Independence and evidence** (`quality.ts`, HUB.md Independence and
   evidence). The hub reads `PATHS:` and `ACCEPT:` lines in a triage's final
-  message and `RAN:`/`CHECKED:` lines in a review's. Live work per project
+  message (the first 20 criteria, each whole, and how many more there are)
+  and `RAN:`/`CHECKED:` lines in a review's. Live work per project
   (`liveWork`: drafts by their latest revision's files, else the triage's
   paths; writers without a draft by the triage's paths) gives `overlaps`
   for `draft_status`, `capacity` and the lead's `item_give`; nothing is
@@ -526,7 +527,10 @@ idle capacity as a task in the queue.
   like any task and the first eligible free agent takes it. The parent
   carries on, and `task_await {task}` returns the subtask's result the moment
   it is done (an event, not a poll), or returns at once with its state if
-  the caller asks not to wait.
+  the caller asks not to wait. The role's prompt and the subtask's go to it
+  whole: over 32 KiB (UTF-8) together the spawn is refused with both sizes,
+  and a subtask that no longer fits, its role having grown, waits with no
+  attempt used until it does (HUB.md, Room for the instructions).
 - `task_handoff {to:'@agent:TASK'|'queue', note}` passes the caller's own
   task on, either to an agent that agreed in a room (the hub assigns it to
   that agent's node when it has a free slot; otherwise it falls back to the

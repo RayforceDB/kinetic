@@ -1365,7 +1365,12 @@ something out is told to the next attempt ([Nested repositories](#nested-reposit
 caller's task: same repository and item, its own thread, the role's prompt
 followed by the given prompt, and a note in the parent's thread; `model` and
 `effort` raise its role's for that subtask (never lower them: a cheaper run is
-a cheaper role). Subtasks nest
+a cheaper role). The role's prompt, a blank line and the given prompt go to
+the subtask whole, in the 32 KiB of one assignment: a `task_spawn` over
+32,768 UTF-8 bytes is refused with both sizes and the bytes to remove, and
+makes no subtask. One that no longer fits, its role having grown since, waits
+for the lead (see *Room for the instructions*); `task_await` says `open`
+meanwhile. Subtasks nest
 at most 3 deep, a task spawns at most 8, and a subtask's tokens count against
 every budget above it: a subtree over its `budget_tokens` refuses spawns and
 its live tasks are cancelled. `task_await {task, wait?}` returns the
@@ -2662,9 +2667,10 @@ branch: ...").
 
 Each entry: `repo`, `number`, `kind`, `title`, `url`, `author`, `next_role`,
 `step`, `why` (one line from the records: "triage (task 912) finished with
-PATHS src/parser.ts, 1 ACCEPT; no writer since"), `since` and `age_ms` (how
-long it has waited for this step), `people` (a person waits on it), `requires`
-(the role's requirements in the project, else what its last task of the
+PATHS src/parser.ts, 1 ACCEPT; no writer since"; of more than 20 `ACCEPT`
+lines, "20 ACCEPT (2 more left out: only the first 20 are used)"), `since`
+and `age_ms` (how long it has waited for this step), `people` (a person
+waits on it), `requires` (the role's requirements in the project, else what its last task of the
 role required), `overlaps` (live drafts and writers whose paths the triage's
 `PATHS` touch, each `{number, paths, live}`: `live` when a writer works on
 it now), `paths` and `accept` (a fix after triage), `draft`, `round` and
@@ -2741,11 +2747,13 @@ own. A hold or a blocker with nothing newer is a wait, never listed.
 files. When part of an issue merged (a writer's pull request with scope
 `part`) and the issue is still open, its `lead-decides` entry keeps its
 reason and id and adds `evidence {part_pulls, unclaimed_accept,
-accept_total}`: the merged parts, and the triage's ACCEPT lines that none
-of their reports quotes. An unclaimed line is not shown to be unfinished,
-only not claimed. The `backlog` accounted entry carries the same
-`evidence`. What is left is the lead's to decide: `backlog_decide` takes it
-as `next_role: lead`, and while a skip or defer of it stands it is
+accept_total, accept_left_out?}`: the merged parts, and the triage's ACCEPT
+lines that none of their reports quotes whole. An unclaimed line is not
+shown to be unfinished, only not claimed; one of more than 500 characters is
+shortened in this list and ends with ` […]`. `accept_total` counts the lines
+used, the first 20, and `accept_left_out` those past them, if any.
+The `backlog` accounted entry carries the same `evidence`.
+What is left is the lead's to decide: `backlog_decide` takes it as `next_role: lead`, and while a skip or defer of it stands it is
 accounted `decided` and leaves `lead_actions`. When the decision ends (its
 time, what it waited for, a person's word, a newer part), it is an
 episode of its own. Every other `lead-decides` takes a defer the same way,
@@ -2862,13 +2870,18 @@ in one assignment (see *Room for the instructions*), whatever nodes are
 online, or that fits only on nodes that render the scope themselves while
 those that would take it do not. `evidence {sections {incomplete?,
 credit_sources?, brief?, scope?, criteria?, consolidation?}, role_prompt,
-limits {instructions, role_prompt}, remove, by, alone?}` gives sizes in
-bytes: `remove` is the fewest to take from the brief (`by: brief`), or from
-the rest where no shorter brief is enough (`by: other`). `alone {criteria?,
-consolidation?, credit_sources?, role_prompt?}`, only then, gives for each
-of these the bytes that are enough from it alone; one that is not enough by
-itself is not there. Each distinct set of sizes is told
-once: a restart tells nothing again, and neither does a node that leaves
+subtask_prompt?, parent?, limits {instructions, role_prompt}, remove, by,
+alone?}` gives sizes in bytes: `remove` is the fewest to take from the brief
+(`by: brief`), or from the rest where no shorter brief is enough (`by: other`).
+`alone {criteria?, consolidation?, credit_sources?, role_prompt?, subtask_prompt?}`, only then,
+gives for each of these the bytes that are enough from it alone; one that is
+not enough by itself is not there. For a subtask, `role_prompt` is its role's
+alone, `subtask_prompt` what its parent's agent asked for (a blank line is
+between them), and `parent {task, can}` whether that agent can spawn it
+again: `spawn`, `no-more-subtasks` (it has spawned 8) or `ended`. A subtask
+is listed in a project that is off too, since it is still given there.
+Each distinct set of sizes is told once: a restart tells nothing again, and
+neither does a node that leaves
 and comes back, in the item's room or in the note at a drain (below), where
 the episode that comes back is listed with `new: false` (its `earlier` as
 for `deferred-overlap`). Other sizes are told anew. While no node online may
@@ -3543,6 +3556,18 @@ long (criteria over 16 KiB beside a long role prompt), the entry says so
 Without one of these, `item_give` returns the live task, still waiting. Do
 not cancel it either: a new task is told the same criteria and sources, and
 starts without the work the old one had saved.
+
+A subtask waits the same way when its role's prompt grew after the spawn
+(before its first attempt, or before the next one after a handoff or a lost
+node), or when an older hub took it too long: it is never given cut. The
+entry gives the size of the role's prompt and of the subtask's separately,
+and what works: a shorter role prompt, by which the subtask is given at once,
+where that alone is enough; or, since nothing changes a subtask's prompt once
+it is spawned, `task_cancel` and a shorter one spawned by its parent's agent,
+whose `task_await` returns `cancelled`. Where the parent has spawned its 8
+the entry says to have its agent do that part itself, and where it has ended,
+to give what is still wanted as a task of its own. What a cancelled subtask
+had saved stays on its record and does not go to the new one.
 
 **Instructions and context.** An agent reads its role's prompt, the task, its
 item's room and its instructions; it cannot see other tasks, other rooms or
@@ -5360,7 +5385,7 @@ few lines in final messages, one per line, plain or in Markdown
 | Line | Written by | Read as |
 | --- | --- | --- |
 | `PATHS: src/a.ts, src/b/` | triage | The paths the fix is expected to touch, comma or space separated; a trailing `/` is a directory. `PATHS: none`: no change |
-| `ACCEPT: ...` | triage | One acceptance criterion per line (at most 20) |
+| `ACCEPT: ...` | triage | One acceptance criterion per line, read whole whatever its length; the first 20 are used, and what gives them says how many more there are |
 | `RAN: ...`, `CHECKED: ...` | a read on a pull request or draft revision | What it ran and with what outcome; what it read or verified against what |
 | `FINDING: <low\|medium\|high> <path[:line]> — <title>` | any role (the node asks every task) | A problem seen outside the task; the lines right after it are its evidence (see [Findings](#findings)) |
 | `RECOMMEND: <role:NAME\|lead\|instructions\|docs> — <change>` | retro | One concrete change for next time (see [Retrospective](#retrospective)) |
@@ -5373,7 +5398,8 @@ few lines in final messages, one per line, plain or in Markdown
   triage: ...`. Operator tokens, people's gives on the board and rules are not held to
   it. The latest triage's `ACCEPT` lines go to every later top-level task on
   the issue (writers and reviews) in its instructions, under "Acceptance
-  criteria (from triage, task N)".
+  criteria (from triage, task N)", each whole; criteria that fit in no
+  assignment make the task wait (*Room for the instructions*).
 - **Overlaps.** Live work on a project's issues touches paths: a draft not
   closed, its latest revision's files (kept with the revision); before a
   revision, and for an issue a writer works on without a draft, its latest

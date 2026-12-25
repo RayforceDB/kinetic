@@ -1070,12 +1070,14 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     const reply=await rooms.answer(seq,room,wait(a.wait_seconds,maxWaitS),ended(c),'approval.reply');
     return reply?{request:seq,decision:reply.decision,text:reply.text,from:reply.from}:{request:seq,decision:null,pending:true};
    }},
-  'task_spawn':{description:'Split off a subtask with a role and a prompt. It is queued for the first free agent (on a node with what requires names, else what its role needs); collect its result with task_await. model and effort may ask more than its role does, never less: spawn a cheap search under an expensive review with a cheaper role.',
+  'task_spawn':{description:'Split off a subtask with a role and a prompt. It is queued for the first free agent (on a node with what requires names, else what its role needs); collect its result with task_await. The role\'s prompt and this one go to it whole, so they are refused when together they are over 32768 bytes (UTF-8). model and effort may ask more than its role does, never less: spawn a cheap search under an expensive review with a cheaper role.',
    inputSchema:obj({role:S,title:S,prompt:S,budget_tokens:{...I,minimum:1},requires:requiresSchema,model:modelSchema,effort:effortSchema},['role','title','prompt']),
    run:(a,c)=>{
-    const p=check['task.spawn'](a);
+    // A prompt past the limit by itself goes on to spawn, which refuses it with the sizes.
+    const long=typeof a.prompt==='string'&&a.prompt.length>limits.prompt?a.prompt:null;
+    const p=check['task.spawn'](long===null?a:{...a,prompt:'x'});
     if(!p)throw new ToolError('task.spawn takes role, title (up to 200), prompt and optionally budget_tokens, requires (python, cc, make, rust, go, node, java, ...), model (fast, standard, strong) and effort (low, medium, high, xhigh, max)');
-    return {task:String(coord.spawn(agent(c),p).id)};
+    return {task:String(coord.spawn(agent(c),long===null?p:{...p,prompt:long}).id)};
    }},
   'task_await':{description:'The result of a subtask you spawned: returns when it is done (or ends otherwise), or at once with its state when wait is false.',
    inputSchema:obj({task:taskId,wait:B,wait_seconds:waitS},['task']),

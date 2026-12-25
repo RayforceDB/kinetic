@@ -1,7 +1,7 @@
 import {test,expect} from 'bun:test';
 import {createToken} from './tokens';
 import {fakeGitHub,startHub,type BusClient,type StartedHub} from './testing';
-import {acceptanceSaid,evidenceSaid,overlap,pathsSaid,touches} from './quality';
+import {acceptanceLeftOut,acceptanceSaid,evidenceSaid,overlap,pathsSaid,shownCriterion,touches} from './quality';
 import {checkFromHub} from '../shared/bus';
 
 // Quality over quantity (HUB.md, Independence and evidence): triage first, overlaps between live work,
@@ -37,6 +37,20 @@ async function done(h:StartedHub,c:BusClient,a:any,output:string,patch='',agent?
  await h.hub.publish.idle();
  await Bun.sleep(20);
 }
+
+test('a criterion is read whole, the first 20 of them, the rest counted; shortened for display only, never within a character',()=>{
+ const long='a'.repeat(499)+'😀 and a final condition';
+ expect(acceptanceSaid(`ACCEPT: ${long}`)).toEqual([long]);
+ const n=(n:number)=>Array.from({length:n},(_,i)=>`ACCEPT: c${i}\nACCEPT:`).join('\n');
+ expect([acceptanceSaid(n(20)).length,acceptanceLeftOut(n(20)),acceptanceSaid(n(23)).length,acceptanceLeftOut(n(23)),acceptanceLeftOut(null)]).toEqual([20,0,20,3,0]);
+ expect(shownCriterion('😀'.repeat(250))).toBe('😀'.repeat(250));
+ for(let i=490;i<=500;i++){
+  const s=shownCriterion('a'.repeat(i)+'😀'.repeat(20));
+  expect(s.isWellFormed()).toBe(true);
+  expect(s.length).toBeLessThanOrEqual(500);
+  expect(s).toEndWith(' […]');
+ }
+});
 
 test('the lines the hub reads: PATHS, ACCEPT, RAN and CHECKED, plain or in Markdown',()=>{
  expect(pathsSaid('Plan.\n\nPATHS: src/a.ts, `src/b/`, ./docs/x.md\n**PATHS:** /lib/c.ts ../etc/passwd')).toEqual(['src/a.ts','src/b/','docs/x.md','lib/c.ts']);
