@@ -2,7 +2,7 @@ import {createHash} from 'node:crypto';
 import type {Outcome} from './outcomes';
 import {takes,type Coordinator} from './coordinator';
 import {plannedSteps} from './plans';
-import {graph,itemRef,planRef} from './graph';
+import {graph,itemRef,planRef,replacementText} from './graph';
 import {defaultRole} from './github-events';
 import {defaultRounds,draftOfPull,eventsOf,latestRevision,liveDraft,parseCi,roundsUsed,type Draft,type Drafts} from './drafts';
 import {keptEvents} from './kept-events';
@@ -80,7 +80,7 @@ export type Excluded={in_flight:number,held:number,asked:number,out_of_rounds:nu
 // Why an open item of an active project has no entry (HUB.md, Backlog, Accounted for): every open item is
 // either an entry or accounted for with one of these, never silently missing.
 export type AccountReason='in-flight'|'held'|'asked'|'out-of-rounds'|'decided'|'github-draft'|'draft-pull'|'chain-link'|'fixed-by'
- |'ready-to-merge'|'ready-to-publish'|'waits'|'reviewed'|'own'|'bot'|'status-pending'|'closed'|'rule-off'|'no-role'|'lead-decides'|'draft'|'fixed-elsewhere'|'blocked'|'planned'|'unclassified';
+ |'ready-to-merge'|'ready-to-publish'|'waits'|'reviewed'|'own'|'bot'|'status-pending'|'closed'|'rule-off'|'no-role'|'lead-decides'|'draft'|'fixed-elsewhere'|'blocked'|'planned'|'superseded'|'unclassified';
 // ref: the item it is accounted to (the pull request that fixes an issue, the tip of a chain, a draft's issue).
 // evidence: for lead-decides after a part of the issue merged (scope part), the merged part pull requests and
 // the triage's ACCEPT lines none of their reports quotes whole (unclaimed: not shown to be unfinished, only not claimed;
@@ -455,6 +455,10 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
     if(step.from==='checks')return [acc(ci?.state==='failing'?'lead-decides':'waits',ci?.state==='failing'
      ?`#${pull}: a checks round already ran for ${sha12(ci.head)} and its checks still fail: the lead decides`
      :`#${pull}: ${shortWhy(step.detail)}; a checks round follows once its pipeline reports them`,pull,s)];
+    // Its pull request superseded by a drawn edge (#351): no conflict round by itself, whatever became of the replacement.
+    const by=step.from==='conflict'?kg.supersededBy(repo,pull):[];
+    if(by.length)return [acc('superseded',`#${pull} conflicts with its base, and ${by.map(r=>replacementText(r,repo)).join(', ')} supersede${by.length===1?'s':''} it (graph supersedes): `+
+     `the hub gives it no conflict round by itself; the lead may give one (item_give fix) or unlink the edge`,pull)];
     // The conflict is of what is published: a newer revision, approved and not found in conflict itself, waits for its
     // publication, not for one more round (#332).
     if(step.from==='conflict'&&last.n!==d.published_rev&&(await o.drafts?.status(repo,i.number))?.ready

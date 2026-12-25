@@ -10,6 +10,18 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   verifier or a malformed GitHub client ID left the timers of a hub nobody could
   stop, four for each try. Both are now checked before any timer starts. The
   messages, and which of several bad settings is named, stay the same.
+- **A superseded draft is not brought up to its base by itself (#351).** A
+  held draft whose pull request another one replaced still got automatic
+  conflict rounds on every base push, from auto-fill and at start, starting
+  builds with stale instructions beside the replacement's writer. Now a
+  `supersedes` edge drawn from the replacement to the draft's pull request
+  stops those rounds, whether the replacement is open, merged or closed
+  without merging, until the edge is unlinked; the hub then looks at the
+  draft again. The lead is told once when the replacement closes, with both
+  pull requests and how to unlink, and the backlog accounts for the draft as
+  `superseded`. A hold alone keeps its rounds, a fix the lead gives still
+  opens, and nothing is closed, held or released. See HUB.md, *Superseded
+  drafts*.
 - **Work a stopped node handed back no longer waits for a full one (#346).** A
   node that stopped cleanly (a shutdown, a restart, an update) and came back with
   free slots did not get its tasks back while another eligible account was online,
