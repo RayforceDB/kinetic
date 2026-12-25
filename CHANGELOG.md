@@ -5,6 +5,11 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+- **A hub refused for its settings leaves nothing running (#347).** In a process
+  that catches the error and goes on, `createHub` with an invalid operator
+  verifier or a malformed GitHub client ID left the timers of a hub nobody could
+  stop, four for each try. Both are now checked before any timer starts. The
+  messages, and which of several bad settings is named, stay the same.
 - **Work a stopped node handed back no longer waits for a full one (#346).** A
   node that stopped cleanly (a shutdown, a restart, an update) and came back with
   free slots did not get its tasks back while another eligible account was online,
