@@ -5,6 +5,18 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+- **Work a stopped node handed back no longer waits for a full one (#346).** A
+  node that stopped cleanly (a shutdown, a restart, an update) and came back with
+  free slots did not get its tasks back while another eligible account was online,
+  however full. Now a free account that did not try the task still goes first, and
+  with none free the returned account continues it at once, with its journal and
+  patch. Work that failed, was handed on, released by an operator, or yielded for
+  quota, a pause or a limit waits for a busy account as before, and a review still
+  waits for a node other than its writer's. `capacity` decides by the same rule as
+  the hub hands out work: it counted such waiting tasks as takeable, which also kept
+  `hub.idle`, `hub.underused` and auto-fill silent. They are now in a note and in
+  `deficit.by_node` (`reasons.waits_for_other_account`), and the deficit counts a
+  task's model and effort too. See HUB.md, *Assignment*.
 - **A late or renewed yes from GitHub counts and alerts as one in time
   (#319).** A maintainer whose board opened before GitHub answered, after a
   failed lookup, or with a no that later turned to yes had every earlier

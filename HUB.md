@@ -1306,13 +1306,26 @@ and `n`; a repeated `task.done`, `task.yield` or `task.fail` is acknowledged
 without effect. The hub sends `task.assign` and `task.cancel`.
 
 **Assignment.** A task goes to the first eligible free agent, highest
-priority first, then oldest. Eligible: the node is connected and ready, has
-fewer running attempts than `agents`, chose the task's project (or `all`),
-its account is not the item's author, and it has what the task requires
-(see What a task requires). An account whose attempt failed,
-yielded or handed the task on waits while another eligible node exists. Among
-free nodes the least busy goes first, then the one waiting longest. A node
-should send `ready` with its new capacity before it yields.
+priority first, then oldest. Eligible: the node is connected and ready, chose
+the task's project (or `all`), its account is not the item's author, and it
+has what the task requires (see What a task requires). Free: it has fewer
+running attempts than `agents`. Among free nodes the least busy goes first,
+then the one waiting longest. A node should send `ready` with its new
+capacity before it yields.
+
+Who continues a task that came back depends on how each account's attempts at
+it ended (all of the account's nodes count as one):
+
+| The account | Its nodes |
+| --- | --- |
+| did not try it, or only lost its connection | go first |
+| handed it back only because its node stopped (`task.yield`, reason `stopped`: a shutdown, a restart, an update) | take it as soon as no account of the first row has a free eligible node; they do not wait for a busy one |
+| failed it, handed it on (`task_handoff`), yielded it for `quota`, `paused` or `limit`, or had it released by an operator, whatever else it did | wait while a node of the rows above is eligible, even a busy one; take it when there is none |
+
+There is no timer: the task waits for an event (a slot freed, a node gone).
+A review of a draft revision keeps to its own rule first
+([Reviews on another node](#independence-and-evidence)). `capacity` decides
+by the same rule.
 
 ### What a task requires
 
@@ -2493,14 +2506,18 @@ node that no operator holds, with fewer attempts running than the agents it
 offers. A task is takeable when a free node chose its project (or all), its
 owner did not ask for the work, it has what the task requires (the task's
 `requires`, else its role's), one of its ready agents runs the model tier and
-effort the task needs (see Roles, Model and effort), and its role exists.
+effort the task needs (see Roles, Model and effort), and its role exists. A
+task that waits for another account's busy node because the free ones'
+accounts failed it or handed it back is not takeable; after a clean stop it
+does not wait (**Assignment** in
+[Tasks, the bus and handoffs](#tasks-the-bus-and-handoffs)).
 
 | Field | |
 | --- | --- |
 | `nodes_online`, `nodes_held`, `nodes_free` | Nodes connected, held by an operator, with a free agent |
 | `agents_total`, `running`, `free` | Agents the online nodes offer now (past pauses, hours and caps), attempts running, agents free |
 | `waiting_for_person` | Tasks whose agent waits on an approval (they keep their agent) |
-| `queue {open, takeable, by_project, by_role, requirements, notes}` | Open tasks; those a free agent may take now (the hub hands them out at once, so this stays 0 unless it is between two steps); `requirements [{requires, open, takeable, nodes, free_nodes}]`, each requirement open tasks have with the unheld online and the free nodes that meet it; `notes`, one line for each that no free node meets: "2 open tasks need python; no free node has it" (or "no node online has it"); `run_needs [{needs, open, takeable, nodes, free_nodes}]` likewise for the model tier and effort open tasks need (`needs`: "model strong, effort high"), with a note when no free node runs it. A task whose instructions do not fit in an assignment (`brief-too-large` in `lead_actions`) is open, never takeable, with a note |
+| `queue {open, takeable, by_project, by_role, requirements, notes}` | Open tasks; those a free agent may take now (the hub hands them out at once, so this stays 0 unless it is between two steps); `requirements [{requires, open, takeable, nodes, free_nodes}]`, each requirement open tasks have with the unheld online and the free nodes that meet it; `notes`, one line for each that no free node meets: "2 open tasks need python; no free node has it" (or "no node online has it"); `run_needs [{needs, open, takeable, nodes, free_nodes}]` likewise for the model tier and effort open tasks need (`needs`: "model strong, effort high"), with a note when no free node runs it. A task whose instructions do not fit in an assignment (`brief-too-large` in `lead_actions`) is open, never takeable, with a note. So are tasks that wait for another account's busy node, one note for all: "3 open tasks wait for a busy node of another account: the accounts with free agents failed them or handed them back" |
 | `by_agent {NAME: {enabled_on, ready_on, quota_on, running, free, quota_until?}}` | Each coding-agent CLI as the nodes report it: nodes it is enabled and ready on, nodes out of its quota and the earliest end of one (epoch ms, 0: until resumed), tasks it runs, and the free agents of the nodes it is ready on (a node's free slots count for every CLI ready there) |
 | `projects [{repo, nodes, free, open, takeable}]` | Each project (registered, with open tasks, or chosen by a node): unheld online nodes that chose it, their free agents, its open and takeable tasks |
 | `nodes [{pin, name, login, version, outdated, updating, agents, running, free, hold, projects, agents_ready, tools, provides}]` | Each online node, briefly, with its kinetic version (outdated: older than `latest`; updating: draining for an update), its toolchains (`null`: it did not say) and the requirements they meet |
@@ -2554,7 +2571,7 @@ no sooner than a minute after the last. Both are private, subject `hub`:
 
 | Event | Data |
 | --- | --- |
-| `hub.idle` | `free`, `nodes` (with a free agent), `queue_open` (open tasks none of them may take), `takeable: 0`, `agents {NAME: free}` (CLIs ready on those nodes), `any_project` (a free node takes every project), `projects_with_free_agents [repo]`, `free_nodes [{pin, name, free, projects, agents, provides}]`, and when open tasks require what no free node has, `notes` and `requirements` as in `capacity`; `lead_actions {open, new}`: the follow-ups of [Lead actions](#lead-actions) open, and how many of them the last `hub.reconcile` did not list |
+| `hub.idle` | `free`, `nodes` (with a free agent), `queue_open` (open tasks none of them may take), `takeable: 0`, `agents {NAME: free}` (CLIs ready on those nodes), `any_project` (a free node takes every project), `projects_with_free_agents [repo]`, `free_nodes [{pin, name, free, projects, agents, provides}]`, and when open tasks require what no free node has, or wait for another node, `notes` and `requirements` as in `capacity`; `lead_actions {open, new}`: the follow-ups of [Lead actions](#lead-actions) open, and how many of them the last `hub.reconcile` did not list |
 | `hub.busy` | `free`, `running`, `queue_open`, `takeable` |
 | `hub.underused` | `free`, `takeable_backlog`, `fillable`, `backlog_total`, `top` (see [Backlog](#backlog)) |
 | `hub.used` | `free`, `running`, `takeable_backlog`, `reason` (`no-free`, `queue` or `no-backlog`) |
@@ -3305,7 +3322,7 @@ every free slot; what matters is why.
 | Field | |
 | --- | --- |
 | `deficit {total, free, filled}` | Free slots without work, free slots, slots the open tasks can fill |
-| `deficit.by_node [{pin, name, free, takeable, reasons}]` | Each node with a free slot: open tasks it may take, and why it may not take the rest. `reasons {no_tasks_for_projects [repo], missing_tools {REQUIREMENT: tasks}, project_not_chosen, author_excluded}`: projects it chose with no open task (`["all"]` for a node that takes every project when nothing is open), the requirements it lacks with the number of tasks of its projects that need each, tasks in projects it did not choose, and items its owner asked for |
+| `deficit.by_node [{pin, name, free, takeable, reasons}]` | Each node with a free slot: open tasks it may take, and why it may not take the rest. `reasons {no_tasks_for_projects [repo], missing_tools {REQUIREMENT: tasks}, project_not_chosen, author_excluded, waits_for_other_account}`: projects it chose with no open task (`["all"]` for a node that takes every project when nothing is open), the requirements it lacks with the number of tasks of its projects that need each, tasks in projects it did not choose, items its owner asked for, and tasks its account failed or handed back that another account goes first on (a clean stop does not count) |
 | `deficit.by_project [{repo, free_slots_choosing_it, open, takeable_tasks, missing, tools}]` | Each project a free node chose: its free slots (a node choosing all counts for each), open tasks, those a free node may take, `missing` (free slots it could fill with more tasks) and `tools`, what every free node choosing it has (tasks there may require those and still find a slot) |
 | `replenish [text]` | What keeps open work from free agents, one line each: "ihrfv: 3 open tasks in its projects need rust, which it lacks", "laptop: all 4 open tasks are in projects it did not choose" |
 

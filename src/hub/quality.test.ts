@@ -148,6 +148,31 @@ test('review independence: a draft revision is reviewed on another node while on
  }finally{await h.stop()}
 });
 
+for(const reason of ['stopped','quota'])
+test(`review independence: a review its reviewer's node handed back (${reason}) waits for that busy node, not for the writer's free one`,async()=>{
+ const {gh,h,lead}=await world();
+ try{
+  const writer=await node(h,'alice',7);
+  await give(h,gh,lead,6,'fix',{trivial:true});
+  const fix=await writer.next('task.assign');
+  // bob has two slots: #8's triage in one, the review in the other.
+  const other=await node(h,'bob',8,2);
+  await give(h,gh,lead,8,'triage');
+  const busy=await other.next('task.assign');
+  await done(h,writer,fix,'Fixed.',rev1);
+  const r=await other.next('task.assign');
+  expect(r).toMatchObject({role:{name:'review'},draft:{revision:1}});
+  await other.request('ready',{agents:1,projects:'all',drafts:true});
+  await other.request('task.yield',{task:r.task,attempt:r.attempt,reason});
+  await expect(writer.next('task.assign',200)).rejects.toThrow('No task.assign');
+  const cap=await h.tool(lead,'capacity',{});
+  expect(cap).toMatchObject({free:1,idle:true,queue:{open:1,takeable:0,notes:[`review of ${repo}#6 (task ${r.task}) waits for a node other than its writer's`]},deficit:{filled:0}});
+  await done(h,other,busy,'Plan.\nPATHS: README.md');
+  expect(await other.next('task.assign')).toMatchObject({task:r.task,attempt:2});
+  expect(writer.seen('task.assign')).toEqual([]);
+ }finally{await h.stop()}
+});
+
 test('review independence: with no other node online, the writer\'s node reviews; evidence makes the approval count',async()=>{
  const {gh,h,lead}=await world();
  try{

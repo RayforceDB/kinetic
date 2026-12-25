@@ -1,4 +1,4 @@
-import {contextOf,draftsOf,reviewers,takes,toolsOf,type Coordinator,type Task} from './coordinator';
+import {contextOf,draftsOf,eligibility,takes,toolsOf,type Coordinator,type Task} from './coordinator';
 import {reviewsDraft} from './drafts';
 import type {Nudges} from './nudges';
 import {provides,runsNeeds,unmet} from '../shared/bus';
@@ -21,7 +21,9 @@ import {reconciler} from './reconcile';
 // held by an operator, with fewer attempts running than the agents it offers; a task is takeable by
 // a free node that chose its project, whose owner did not ask for the work, and that has the toolchains
 // the task requires (its own requires, else its role's), and what the task must be told fits in an
-// assignment (coordinator.fits): one that does not is the lead's to shorten (lead_actions, brief-too-large).
+// assignment (coordinator.fits): one that does not is the lead's to shorten (lead_actions, brief-too-large). Nor does
+// it wait for another node (coordinator.eligibility, the pump's own decision): a review for one that is not its writer's,
+// work an account failed or handed back for a busy account that did not.
 
 type NodeRow={pin:string,account:number|null,login:string|null,agents:number,projects:string,hold:number,detail:string,running:number};
 type AgentDetail={name:string,state:string,until?:number,running?:number,model?:string};
@@ -41,14 +43,16 @@ const askMost=30;
 
 type Online={pin:string,name:string|null,account:number|null,free:number,hold:number,chosen:'all'|string[],tools:ReturnType<typeof toolsOf>,drafts?:boolean,context?:boolean};
 type Fits=ReturnType<Coordinator['fits']>;
+type Eligible={candidates:{pin:string}[],may:{pin:string}[]};
 // Free slots against open tasks (those with a role): the most slots the open tasks can fill, each task
 // one slot of a node that may take it (a matching, so ten free slots and ten tasks only one two-slot node
 // may take leave a deficit of eight), and for each free node why the rest is not its to take.
-// heldBack: a review of a draft revision and the writer's node it is not given to (coordinator.reviewers).
-// fits: whether what each task must be told fits in an assignment (coordinator.fits).
-export function deficitOf(online:Online[],open:Task[],needs:Map<number,string[]>,projects:string[],heldBack:Map<number,string>=new Map(),fits:Map<number,Fits>=new Map()){
+// who: which nodes may take each task (coordinator.eligibility); by default those that meet its needs.
+export function deficitOf(online:Online[],open:Task[],needs:Map<number,string[]>,projects:string[],
+ who:(t:Task)=>Eligible=t=>eligibility(online,{...t,needs:needs.get(t.id)},null,[])){
  const free=online.filter(n=>n.free>0);
- const eligible=free.map(n=>open.map((t,i)=>heldBack.get(t.id)!==n.pin&&takes(n,{...t,needs:needs.get(t.id),reviews:reviewsDraft(t),fits:fits.get(t.id)})?i:-1).filter(i=>i>=0));
+ const nodesOf=open.map(who).map(e=>({may:new Set(e.may.map(n=>n.pin)),candidates:new Set(e.candidates.map(n=>n.pin))}));
+ const eligible=free.map(n=>nodesOf.flatMap((e,i)=>e.may.has(n.pin)?[i]:[]));
  const slots:number[]=[];free.forEach((n,i)=>{for(let k=0;k<n.free;k++)slots.push(i)});
  const owner=new Array<number>(open.length).fill(-1);
  const assign=(slot:number,seen:Set<number>):boolean=>{
@@ -65,8 +69,9 @@ export function deficitOf(online:Online[],open:Task[],needs:Map<number,string[]>
  const lower=(r:string)=>r.toLowerCase();
  const chose=(n:Online,repo:string)=>n.chosen==='all'||n.chosen.includes(lower(repo));
  const by_node=free.map((n,i)=>{
-  const reasons={no_tasks_for_projects:[] as string[],missing_tools:{} as Record<string,number>,project_not_chosen:0,author_excluded:0};
-  for(const t of open){
+  const reasons={no_tasks_for_projects:[] as string[],missing_tools:{} as Record<string,number>,project_not_chosen:0,author_excluded:0,waits_for_other_account:0};
+  for(const [j,t] of open.entries()){
+   if(nodesOf[j]!.candidates.has(n.pin)&&!nodesOf[j]!.may.has(n.pin))reasons.waits_for_other_account++;
    if(!chose(n,t.repo))reasons.project_not_chosen++;
    else if(n.account!==null&&n.account===t.author_id)reasons.author_excluded++;
    else for(const r of unmet(n.tools,needs.get(t.id)))reasons.missing_tools[r]=(reasons.missing_tools[r]??0)+1;
@@ -118,10 +123,11 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
    .map(n=>{
     const detail=JSON.parse(n.detail||'{}') as Record<string,unknown>;
     const free=n.hold?0:Math.max(0,n.agents-n.running);
+    const ready_agents=(Array.isArray(detail.agents_detail)?detail.agents_detail:[]) as AgentDetail[];
     const version=typeof detail.version==='string'?detail.version:null,update=detail.update as {state?:unknown}|undefined;
     return {...n,chosen:JSON.parse(n.projects) as 'all'|string[],free,name:typeof detail.name==='string'?detail.name:null,tools:toolsOf(n.detail),drafts:draftsOf(n.detail),context:contextOf(n.detail),
      version,outdated:newer(latest(),version),updating:update?.state==='draining'||update?.state==='updating',
-     agents_detail:(Array.isArray(detail.agents_detail)?detail.agents_detail:[]) as AgentDetail[],last:lastModelsOf(db,n.pin)};
+     agents_detail:ready_agents,ready_agents,last:lastModelsOf(db,n.pin)};
    });
  }
  function report(){
@@ -136,17 +142,12 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
   // And the model tier and effort each runs with at least (its own or its role's): only a node with a ready agent that runs them takes it.
   const runs=new Map(open.map(t=>[t.id,coord.runNeeds(t)]));
   const fits=new Map(open.map(t=>[t.id,coord.fits(t)]));
-  const can=(n:typeof online[number],t:Task,fit:Fits|undefined=fits.get(t.id))=>takes({...n,ready_agents:n.agents_detail},{...t,needs:needs.get(t.id),run:runs.get(t.id),reviews:reviewsDraft(t),fits:fit});
-  // A review of a draft revision is not the writer's node's to take while another node online (not held)
-  // may take it, as the pump hands it out: it waits for that node.
-  const heldBack=new Map<number,string>();
-  for(const t of open){
-   const writer=coord.reviewWriter(t);
-   if(writer===null)continue;
-   const eligible=online.filter(n=>!n.hold&&n.agents>0&&can(n,t));
-   if(reviewers(eligible,writer).every(n=>n.pin!==writer))heldBack.set(t.id,writer);
-  }
-  const takeable=open.filter(t=>hasRole(t)&&free.some(n=>heldBack.get(t.id)!==n.pin&&can(n,t)));
+  const jobOf=(t:Task,fit:Fits|undefined=fits.get(t.id))=>({...t,needs:needs.get(t.id),run:runs.get(t.id),reviews:reviewsDraft(t),fits:fit});
+  const can=(n:typeof online[number],t:Task,fit:Fits|undefined=fits.get(t.id))=>takes(n,jobOf(t,fit));
+  // Who may take each task, busy nodes too, as the pump decides it.
+  const offering=online.filter(n=>!n.hold&&n.agents>0),prior=coord.prior(open);
+  const who=new Map(open.map(t=>[t.id,eligibility(offering,jobOf(t),coord.reviewWriter(t),prior.get(t.id)??[])]));
+  const takeable=open.filter(t=>hasRole(t)&&who.get(t.id)!.may.some(n=>n.free>0));
   // Each requirement open tasks have: how many need it, how many of those a free node could take now,
   // and how many nodes online (not held) and free have it. A note says when none free has it.
   const reqs=new Map<string,{requires:string,open:number,takeable:number,nodes:number,free_nodes:number}>();
@@ -172,13 +173,16 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
   for(const r of run_needs)if(r.free_nodes===0&&r.takeable<r.open)
    notes.push(`${r.open} open task${r.open===1?' needs':'s need'} ${r.needs}; ${r.nodes?'no free node runs it':'no node online runs it'}`);
   for(const t of open){
-   const writer=heldBack.get(t.id);
-   if(writer&&!takeableIds.has(t.id)&&free.some(n=>n.pin===writer&&can(n,t)))
+   const writer=coord.reviewWriter(t);
+   if(writer&&!takeableIds.has(t.id)&&!who.get(t.id)!.candidates.some(n=>n.pin===writer)&&free.some(n=>n.pin===writer&&can(n,t)))
     notes.push(`review of ${t.repo}#${t.number} (task ${t.id}) waits for a node other than its writer's`);
    // Compatible nodes, and none that what it must be told fits on.
-   const able=takeableIds.has(t.id)||!hasRole(t)?[]:online.filter(n=>!n.hold&&n.agents>0&&can(n,t,()=>true));
+   const able=takeableIds.has(t.id)||!hasRole(t)?[]:offering.filter(n=>can(n,t,()=>true));
    if(able.length&&!able.some(n=>can(n,t)))notes.push(`${t.role} of ${t.repo}#${t.number} (task ${t.id}) waits: what it must be told does not fit in an assignment (lead_actions, brief-too-large)`);
   }
+  // Work a free node could take, had its account not failed it or handed it back: it waits for a busy one that did not.
+  const waiting=open.filter(t=>hasRole(t)&&!takeableIds.has(t.id)&&who.get(t.id)!.candidates.some(n=>n.free>0)).length;
+  if(waiting)notes.push(`${waiting} open task${waiting===1?' waits':'s wait'} for a busy node of another account: the accounts with free agents failed ${waiting===1?'it or handed it':'them or handed them'} back`);
   const count=(list:Task[],key:(t:Task)=>string)=>{const o:Record<string,number>={};for(const t of list)o[key(t)]=(o[key(t)]??0)+1;return o};
 
   // Projects: those registered, those with open tasks, and those nodes chose; named as registered.
@@ -215,7 +219,7 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
   }
   const sum=(f:(n:typeof online[number])=>number)=>online.reduce((s,n)=>s+f(n),0);
   const withRole=open.filter(hasRole);
-  const short=deficitOf(online,withRole,needs,projects.map(p=>p.repo),heldBack,fits);
+  const short=deficitOf(online,withRole,needs,projects.map(p=>p.repo),t=>who.get(t.id)!);
   const r={
    nodes_online:online.length,
    nodes_held:online.filter(n=>n.hold).length,
