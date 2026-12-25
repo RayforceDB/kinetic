@@ -267,7 +267,8 @@ socket that misses two pings is closed. A closed socket is the event
   its maintainers and the operators once per red commit; nothing opens.
 - **Independence and evidence** (`quality.ts`, HUB.md Independence and
   evidence). The hub reads `PATHS:` and `ACCEPT:` lines in a triage's final
-  message and `RAN:`/`CHECKED:` lines in a review's. Live work per project
+  message (the first 20 criteria, each whole, and how many more there are)
+  and `RAN:`/`CHECKED:` lines in a review's. Live work per project
   (`liveWork`: drafts by their latest revision's files, else the triage's
   paths; writers without a draft by the triage's paths) gives `overlaps`
   for `draft_status`, `capacity` and the lead's `item_give`; nothing is
@@ -348,18 +349,21 @@ socket that misses two pings is closed. A closed socket is the event
   requests, lead times between stages, queue wait, rework, waste and cost per
   merged change.
 - **Deficit.** `capacity` matches free slots to the open tasks they may take
-  (`deficitOf` in `capacity.ts`, using `takes()`), and says for each free node
-  why the rest is not its own (no tasks in its projects, toolchains it lacks,
-  projects it did not choose, its owner's items). `hub.low` tells the lead
-  only while open work waits on what free agents lack; free agents with
-  nothing open are idle, never a reason to make work.
+  (`deficitOf` in `capacity.ts`, using `eligibility()`), and says for each
+  free node why the rest is not its own (no tasks in its projects, toolchains
+  it lacks, projects it did not choose, its owner's items, tasks that wait for
+  another account). `hub.low` tells the lead only while open work waits on
+  what free agents lack; free agents with nothing open are idle, never a
+  reason to make work.
 - **What a task requires.** A task may require toolchains on its node
   (`requires`: `python`, `cc`, `make`, `rust`, ... or `pkg:NAME`; the
   vocabulary is `REQUIREMENTS` in `src/shared/bus.ts`), its own (from
   `item_give`, `task_instruct`, `task_spawn`) or else its role's default. One
   helper, `takes()` in `coordinator.ts`, decides whether a node may take a
-  task (project, author, requirements); the pump and `capacity` both use it,
-  so what capacity calls takeable is what the pump hands out. A node that
+  task (project, author, requirements). `eligibility()` there adds what
+  depends on the other nodes (review independence, how earlier attempts
+  ended); the pump and `capacity` both decide by it, so what capacity calls
+  takeable is what the pump hands out. A node that
   reports no `tools` takes no task that requires any.
 - **What a task runs with.** A role (or a spawned subtask) may set a model
   tier and an effort its tasks need at least (`RunNeeds`, `TIERS`, `EFFORTS`
@@ -371,9 +375,12 @@ socket that misses two pings is closed. A closed socket is the event
   the harness maps the tier to its CLI's model and passes the effort to its
   option.
 - **Fairness.** Nobody gets a task on their own PR or issue. An account whose
-  attempt failed does not get the same task again while someone else is
-  eligible. Each task is open to the first eligible free agent; the lead may
-  reorder by priority.
+  attempt failed, was handed on, yielded for `quota`, `paused` or `limit`, or
+  was released by an operator does not get the same task again while someone
+  else is eligible, even if busy. An account whose node only stopped cleanly
+  (`stopped`) lets a free account that did not try the task go first, and
+  waits for no busy one. Each task is open to the first eligible free agent;
+  the lead may reorder by priority.
 - **Losing an agent.** On `yield`, `fail` or `lost` the task reopens at once,
   with its journal and latest checkpoint patch. The node applies the delivered
   patch to a fresh clone and writes the delivered events, one per line in order,
@@ -526,7 +533,10 @@ idle capacity as a task in the queue.
   like any task and the first eligible free agent takes it. The parent
   carries on, and `task_await {task}` returns the subtask's result the moment
   it is done (an event, not a poll), or returns at once with its state if
-  the caller asks not to wait.
+  the caller asks not to wait. The role's prompt and the subtask's go to it
+  whole: over 32 KiB (UTF-8) together the spawn is refused with both sizes,
+  and a subtask that no longer fits, its role having grown, waits with no
+  attempt used until it does (HUB.md, Room for the instructions).
 - `task_handoff {to:'@agent:TASK'|'queue', note}` passes the caller's own
   task on, either to an agent that agreed in a room (the hub assigns it to
   that agent's node when it has a free slot; otherwise it falls back to the
@@ -589,6 +599,9 @@ events), so they are ordered, replayable and remembered.
     approval; `request` keeps waiting on an earlier one.
   - `task_note {text}`: leaves a note in the task's room for whoever
     continues the work.
+  - `migration_notes {from?}`: the migration notes the first commit of the
+    draft it reviews or continues would carry, whole, in pages (HUB.md, What
+    a change breaks for users).
   - `approval_request {text}`: asks a person to approve, waits for the
     decision (see Approvals below).
   - `task_spawn`, `task_await`, `task_handoff`: divide and pass work (see

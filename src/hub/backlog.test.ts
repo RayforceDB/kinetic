@@ -28,16 +28,21 @@ async function finish(c:BusClient,output:string){
 test('backlog: each item with its next step and why; in flight and asked left out, a held merge listed; matched to free nodes, never their owners\' own',async()=>{
  const {gh,h}=await world();
  try{
-  issue(gh,1,'Untriaged crash',bob);
+  // #1, #4 and #7 opened after #2's triage, as GitHub's created_at says: the lead_actions scan forced below lists them
+  // before that triage ends, so without the date they would wait longer than #2 and #4 would take Bob's slot.
+  const created=new Date(Date.now()+60_000).toISOString();
+  issue(gh,1,'Untriaged crash',bob,{created});
   issue(gh,2,'Triaged parser bug');
   issue(gh,3,'Being fixed');
-  gh.items.get(repo)!.push({number:4,title:'Held change',labels:[],user:erin,pr:{head:B}});
+  gh.items.get(repo)!.push({number:4,title:'Held change',labels:[],user:erin,pr:{head:B},created});
   issue(gh,5,'Waits on a question');
   issue(gh,6,'Could not reproduce');
-  gh.items.get(repo)!.push({number:7,title:'A person\'s change',labels:[],user:{id:9,login:'frank'},pr:{head:A}});
+  gh.items.get(repo)!.push({number:7,title:'A person\'s change',labels:[],user:{id:9,login:'frank'},pr:{head:A},created});
   issue(gh,8,'Closed long ago',erin,{state:'closed'});
   gh.items.get(repo)!.push({number:10,title:'Work in progress',labels:[],user:erin,pr:{head:A,draft:true}});
   await h.hub.start();
+  // The hub's own scan, which otherwise runs by itself 1.5 s after the start, lists the items now.
+  await h.hub.actions.list();
   const n=h.pairNode({login:'alice',id:7}),c=await h.connect(n);
   await c.request('ready',{agents:1,projects:'all'});
   await give(h,repo,2,'triage');await finish(c,'Found it.\nPATHS: src/parser.ts\nACCEPT: an empty input parses to []');

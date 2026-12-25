@@ -32,12 +32,14 @@ export function pathsSaid(output:string|null|undefined):string[]|null{
  }
  return said;
 }
-// The acceptance criteria a final message gives on its ACCEPT lines, at most 20 of 500 characters.
-export function acceptanceSaid(output:string|null|undefined):string[]{
- const out:string[]=[];
- for(const m of (output??'').matchAll(acceptLine)){const c=m[1]!.replace(/[*_`\s]+$/,'').trim();if(c&&out.length<20)out.push(c.slice(0,500))}
- return out;
-}
+// The acceptance criteria a final message gives on its ACCEPT lines: the first 20, each whole (assignment-sections.ts
+// bounds what an assignment carries of them), and how many more there are.
+export const maxAccept=20;
+const criteria=(output:string|null|undefined)=>[...(output??'').matchAll(acceptLine)].map(m=>m[1]!.replace(/[*_`\s]+$/,'').trim()).filter(Boolean);
+export const acceptanceSaid=(output:string|null|undefined):string[]=>criteria(output).slice(0,maxAccept);
+export const acceptanceLeftOut=(output:string|null|undefined):number=>Math.max(0,criteria(output).length-maxAccept);
+// A criterion for a list the lead reads, never for an agent or a comparison: at most 500 characters, never half of one, marked when cut.
+export const shownCriterion=(c:string)=>c.length<=500?c:c.slice(0,496).replace(/[\uD800-\uDBFF]$/,'')+' […]';
 // Whether a review says what it ran or checked: a RAN or CHECKED line with something after it.
 export function evidenceSaid(output:string|null|undefined):boolean{
  for(const m of (output??'').matchAll(evidenceLine))if(/[A-Za-z0-9]/.test(m[1]!))return true;

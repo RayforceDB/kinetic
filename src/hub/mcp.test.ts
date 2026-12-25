@@ -27,7 +27,7 @@ test('MCP needs a bearer token; operators get the steering tools, agents only th
   open(h);
   const {assign}=await working(h,'alice',7);
   const agentTools=(await h.mcp(assign.mcp.token,'tools/list')).result.tools.map((t:any)=>t.name).sort();
-  expect(agentTools).toEqual(['approval_request','room_ask','room_post','room_read','rooms_list','task_await','task_handoff','task_note','task_spawn']);
+  expect(agentTools).toEqual(['approval_request','migration_notes','room_ask','room_post','room_read','rooms_list','task_await','task_handoff','task_note','task_spawn']);
   const denied=await h.mcp(assign.mcp.token,'tools/call',{name:'task_cancel',arguments:{id:assign.task}});
   expect(denied.error.code).toBe(-32602);
   expect((await h.mcp(assign.mcp.token,'resources/list')).result.resources).toEqual([]);

@@ -3,6 +3,8 @@
 // publication is refused before anything is written to GitHub, whichever way it started.
 import {createHash} from 'node:crypto';
 import {expect,test} from 'bun:test';
+import {buildPrompt} from '../node/agent-run';
+import {checkFromHub,limits} from '../shared/bus';
 import {supersedesLines} from './squash';
 import {createToken} from './tokens';
 import {fakeGitHub,give,startHub,type BusClient,type StartedHub} from './testing';
@@ -21,6 +23,9 @@ const old='outside reads now read the output.',now='outside reads are unchanged.
 const good=`SUPERSEDES: ${pin(1,1,old)} BY: 1`;
 const writes=(calls:string[])=>calls.filter(c=>/^(POST|PATCH|PUT|DELETE) \/repos\//.test(c));
 const alice='Co-authored-by: alice <7+alice@users.noreply.github.com>',bob='Co-authored-by: bob <8+bob@users.noreply.github.com>';
+
+// The notes a review reads as exact text in the prompt its node renders, as they would stand in the footer.
+const exact=(read:string)=>[...read.split('## Migration notes this revision would publish')[1]!.split('proposes to retire')[0]!.matchAll(/^- `\d+:\d+`.*?: "(.*)"$/gm)].map(m=>line(m[1]!));
 
 async function world(o:{autopublish?:boolean,repo?:string}={}){
  const gh=fakeGitHub(),repo=o.repo??ray,lost={next:false};
@@ -46,10 +51,10 @@ async function world(o:{autopublish?:boolean,repo?:string}={}){
    c=await h.connect(nodes[who]);
    await c.request('ready',{agents:1,projects:'all',drafts:true,context});
   },
+  async done(a:any,output:string,p=''){await c!.request('task.done',{task:a.task,attempt:a.attempt,output,patch:p});await settle(h)},
   async finish(output:string,p=''){
    const a=await c!.next('task.assign');
-   await c!.request('task.done',{task:a.task,attempt:a.attempt,output,patch:p});
-   await settle(h);
+   await w.done(a,output,p);
    return a;
   },
   next:()=>c!.next('task.assign'),
@@ -58,9 +63,25 @@ async function world(o:{autopublish?:boolean,repo?:string}={}){
    await give(h,repo,6,'fix');
    const fix=await w.finish(['Done.',...report].join('\n'),patch(n)),review=await w.finish(verdict);
    expect([fix.role.name,review.role.name]).toEqual(['fix','review']);
-   return {fix:String(fix.instructions??''),review:String(review.instructions??''),task:Number(fix.task)};
+   for(const a of [fix,review])expect(checkFromHub['task.assign'](a)).not.toBeNull();
+   return {fix:String(fix.instructions??''),review:String(review.instructions??''),task:Number(fix.task),token:review.mcp.token as string,read:buildPrompt(review)};
   },
   async restart(){await c?.close();c=null;await h.stop();h=await start(h.db);await h.hub.start();await settle(h)},
+  // Every entry migration_notes has for the agent with this token, read page by page as it says.
+  async pages(token:string){
+   const out:any[]=[];
+   let digest:string|undefined;
+   for(let from:number|null=0;from!==null;){
+    const p:any=await h.tool(token,'migration_notes',from?{from}:{});
+    expect(Buffer.byteLength(JSON.stringify(p))).toBeLessThanOrEqual(limits.instructions);
+    expect(p.digest).toBe(digest??=p.digest);
+    out.push(...p.entries);
+    expect(p.next===null||p.next>from).toBe(true);
+    from=p.next;
+    if(from===null)expect(out).toHaveLength(p.notes+p.proposals);
+   }
+   return out;
+  },
   status:()=>h.tool(lead,'draft_status',{repo,number:6}),
   publish:()=>h.tool(lead,'draft_publish',{repo,number:6,why:'Reviewed.'}),
   // The trailers of the commit the pull request is at.
@@ -86,9 +107,10 @@ test('autopublish: the obsolete line is retired, every independent line and cred
   expect(second.fix).toContain(`- \`${pin(1,2,sep)}\`: "${sep}"`);
   expect(second.fix).toContain('`SUPERSEDES: <revision>:<index>@<sha256> BY: <n>`');
   // The review: the proposal, that it holds, and what would ship.
-  expect(second.review).toContain(`- SUPERSEDES line 1: retire \`${pin(1,1,old)}\` ("${old}") in favour of \`2:1\` ("${now}"): valid.`);
-  expect(second.review.split('The notes that would ship')[1]!.split('\n').filter(l=>l.startsWith('- '))).toEqual([`- \`1:2\`: "${sep}"`,`- \`2:1\`: "${now}"`,`- \`2:2\`: "${nul}"`]);
-  expect(second.review).not.toContain('Copies left behind');
+  expect(second.review).toContain(`- SUPERSEDES line 1: retire \`${pin(1,1,old)}\` ("${old}") in favour of \`2:1\`: valid.`);
+  expect(second.review.split('The notes that would ship')[1]!.split('proposes to retire')[0]!.split('\n').filter(l=>l.startsWith('- '))).toEqual([`- \`1:2\`: "${sep}"`,`- \`2:1\`: "${now}"`,`- \`2:2\`: "${nul}"`]);
+  expect(second.review).not.toContain('is not retired');
+  expect(second.review).not.toContain('migration_notes');
   // Published by the hub itself, at once, with one commit.
   expect(w.gh.pulls).toHaveLength(1);
   expect(events(w.h,'action.autopublish')).toEqual([expect.objectContaining({revision:2,published:true})]);
@@ -126,7 +148,7 @@ test('without a proposal every line ships once; an identical line goes only when
    const three=await w.revision(3,[line(now),...named.map(n=>`SUPERSEDES: ${pin(n,1,old)} BY: 1`)]);
    // Two pins of the same digest, each to be named.
    expect(three.fix).toContain(`- \`${pin(1,1,old)}\`, \`${pin(2,1,old)}\`: "${old}"`);
-   expect(three.review.includes('- `2:1` has the text of the retired `1:1` and is not retired: it still ships.')).toBe(left);
+   expect(three.review.includes(`- \`2:1\` (has the text of the retired \`1:1\` and is not retired: it still ships): "${old}"`)).toBe(left);
    expect(w.footer()).toEqual(['Fixes #6.',...footer.map(line),alice]);
    expect(w.corrections()).toHaveLength(named.length?1:0);
   }finally{await w.stop()}
@@ -398,16 +420,151 @@ test('many long lines never keep a task from its agent: the texts shorten first,
   const four=await w.revision(4,[line(now),`SUPERSEDES: ${pins[0]} BY: 1`],changes);
   for(const p of pins)expect(four.fix).toContain(p);
   expect(four.fix).toContain('shortened here');
-  expect(four.review).toContain(`retire \`${pins[0]}\``);
+  expect(four.fix).toContain('Read the whole texts with the kinetic MCP tool `migration_notes`');
+  expect(four.review).toContain(`retire \`${pins[0]!.slice(0,16)}\` in favour of \`4:1\`: valid.`);
   // A brief and a role that leave no room for it: given all the same, and the task never waits.
   for(const [prompt,has] of [[31_000,'there is no room to list them here'],[32_700,null]] as const){
    w.h.hub.coord.defineRole('fix','p'.repeat(prompt),undefined,ray);
    await w.h.tool(w.lead,'item_give',{repo:ray,number:6,role:'fix',why:'Go.',instructions:'b'.repeat(16_300)});
    const a=await w.next(),told=a.role.prompt+a.instructions;
    if(has)expect(told).toContain(has);else expect(told).not.toContain('Migration notes');
+   // Nothing is out of reach: the writer reads every line there, by the pin it names.
+   expect((await w.pages(a.mcp.token)).flatMap(e=>e.lines)).toEqual([...pins,pin(4,1,now)]);
    w.h.hub.coord.cancel(Number(a.task),'Next.');
    await settle(w.h);
   }
+ }finally{await w.stop()}
+});
+
+test('four revisions of three long notes, the fifth retires eleven: the review reads both that ship, exactly as the commit has them, on every kind of node',async()=>{
+ const note=(n:number,i:number)=>`${'界'.repeat(81)} ${n}.${i}`,all=[1,2,3,4].flatMap(n=>[1,2,3].map(i=>[n,i] as const));
+ for(const context of [true,false]){
+  const w=await world();
+  try{
+   await w.as('alice',context);
+   for(const n of [1,2,3,4])await w.revision(n,[1,2,3].map(i=>line(note(n,i))),changes);
+   const five=await w.revision(5,[line(note(5,1)),...all.slice(0,11).map(([n,i])=>`SUPERSEDES: ${pin(n,i,note(n,i))} BY: 1`)]);
+   const shipped=w.footer().filter(l=>l.startsWith('BREAKING CHANGE:'));
+   expect(shipped).toEqual([line(note(4,3)),line(note(5,1))]);
+   expect(exact(five.read)).toEqual(shipped);
+   // Every proposal is there too, with whether it holds.
+   for(let i=1;i<=11;i++)expect(five.read).toMatch(new RegExp(`- SUPERSEDES line ${i}: retire .* in favour of \`5:1\`: valid\\.`));
+  }finally{await w.stop()}
+ }
+});
+
+// Three revisions of three notes of 490 CJK characters: 13 KB that all ship.
+const long=(n:number,i:number)=>`${n}.${i} ${'界'.repeat(486)}`,nine=[1,2,3].flatMap(n=>[1,2,3].map(i=>[n,i] as const));
+test('notes too large for the section: it stays bounded, says what is missing and has the proposals that do not hold first; the review reads every note in pages, exactly as published',async()=>{
+ for(const context of [true,false]){
+  const w=await world();
+  try{
+   await w.as('alice',context);
+   for(const n of [1,2,3])await w.revision(n,[1,2,3].map(i=>line(long(n,i))),changes);
+   // Eight that hold and one that does not.
+   await give(w.h,ray,6,'fix');
+   await w.finish(['Done.',line(now),...nine.slice(0,8).map(([n,i])=>`SUPERSEDES: ${pin(n,i,long(n,i))} BY: 1`),'SUPERSEDES: nonsense'].join('\n'),patch(4));
+   const bad=await w.next(),entries=await w.pages(bad.mcp.token),section=(a:any)=>String(a.instructions).split('## Migration notes this revision would publish')[1]!;
+   expect(section(bad).split('\n').find(l=>l.startsWith('- SUPERSEDES'))).toContain('line 9: **invalid**');
+   expect(section(bad)).toContain('refuses the first publication, and none of them is applied: ask for changes.');
+   expect(entries.map(e=>e.kind)).toEqual([...Array(10).fill('note'),...Array(9).fill('proposal')]);
+   expect(entries.at(-1)).toMatchObject({line:9,state:'invalid',why:expect.any(String),resolve:expect.any(String)});
+   expect(entries[10]).toMatchObject({line:1,state:'valid',retires:pin(1,1,long(1,1)),by:'4:1',retired_text:long(1,1)});
+   w.h.hub.coord.cancel(Number(bad.task),'Next.');
+   await settle(w.h);
+   w.nothing();
+   // One retired: eight long notes and the new one ship.
+   await give(w.h,ray,6,'fix');
+   await w.finish(['Done.',line(sep),`SUPERSEDES: ${pin(1,1,long(1,1))} BY: 1`].join('\n'),patch(5));
+   const a=await w.next(),said=section(a);
+   expect(Buffer.byteLength('## Migration notes this revision would publish'+said)).toBeLessThanOrEqual(6_000);
+   expect(said).toContain('There is no room here for all of these notes whole.');
+   expect(said).toContain('`migration_notes` before your verdict');
+   expect(said).toContain('490 characters, not shown here');
+   const read=await w.pages(a.mcp.token);
+   await w.done(a,approve);
+   expect(w.gh.pulls).toHaveLength(1);
+   const footer=w.footer().filter(l=>l.startsWith('BREAKING CHANGE:'));
+   expect(footer).toHaveLength(10);
+   expect(read.filter(e=>e.kind==='note').map(e=>line(e.text))).toEqual(footer);
+   // What the section has, it has exactly and in that order.
+   expect(footer.filter(l=>exact(buildPrompt(a)).includes(l))).toEqual(exact(buildPrompt(a)));
+   expect(exact(buildPrompt(a)).length).toBeGreaterThan(1);
+  }finally{await w.stop()}
+ }
+});
+
+test('a section dropped for lack of room, a brief replaced or a correction recorded while the review runs, a later attempt: migration_notes has the notes as they are',async()=>{
+ const w=await world({autopublish:false});
+ try{
+  await w.revision(1,[line(old),line(sep)],changes);
+  w.h.hub.coord.defineRole('review','p'.repeat(32_700),undefined,ray);
+  await give(w.h,ray,6,'fix');
+  const fix=await w.next();
+  await w.done(fix,['Done.',line(now),good].join('\n'),patch(2));
+  const seen=await w.next();
+  w.h.hub.coord.instruct(Number(seen.task),'b'.repeat(16_300));
+  // Notes and proposal are where they were; the brief that took their room changed neither.
+  const read=await w.pages(seen.mcp.token),notes=(e:any[])=>e.filter(x=>x.kind==='note').map(x=>x.text);
+  expect(notes(read)).toEqual([sep,now]);
+  const digestOf=async(t:string)=>(await w.h.tool(t,'migration_notes',{})).digest,before=await digestOf(seen.mcp.token);
+  await w.h.tool(seen.mcp.token,'task_handoff',{to:'queue',note:'Again.'});
+  const again=await w.next();
+  expect([again.task,again.attempt]).toEqual([seen.task,2]);
+  expect(again.instructions+again.role.prompt).not.toContain('igration notes');
+  expect(await w.pages(again.mcp.token)).toEqual(read);
+  await w.h.tool(w.lead,'draft_breaking',{repo:ray,number:6,revision:2,why:'By hand.',text:'reads take an option.',replaces:[{revision:1,index:1,digest:digest(old)}]});
+  expect(await digestOf(again.mcp.token)).not.toBe(before);
+  expect(notes(await w.pages(again.mcp.token))).toEqual(['reads take an option.',sep,now]);
+  await expect(w.h.tool(again.mcp.token,'migration_notes',{from:-1})).rejects.toThrow('from is next');
+  await w.done(again,approve);
+  expect(await w.publish()).toMatchObject({published:true});
+  expect(w.footer()).toEqual(['Fixes #6.',line('reads take an option.'),line(sep),line(now),alice]);
+ }finally{await w.stop()}
+});
+
+test('on a node that renders no related work, the notes never displace the review a round is about, nor any section that must be there',async()=>{
+ const w=await world({autopublish:false});
+ try{
+  w.h.db.insert('task',{repo:ray,number:6,role:'triage',state:'done',title:'Triage',created_at:1,ended_at:2,kind:'issue',ref:'dev',output:'Cause.\nACCEPT: every criterion stands'});
+  await w.as('alice',false);
+  const found=`${'It is wrong here. '.repeat(100)}\nThe last of the findings.`;
+  for(const n of [1,2,3])await w.revision(n,[1,2,3].map(i=>line(long(n,i))),`${found}\nVERDICT: changes`);
+  // The automatic round, then ones the lead gives, with less and less room.
+  const auto=await w.next(),has=buildPrompt(auto);
+  for(const said of ['> The last of the findings.','- every criterion stands',pin(3,3,long(3,3))])expect(has).toContain(said);
+  w.h.hub.coord.cancel(Number(auto.task),'Next.');
+  await settle(w.h);
+  const review=w.h.db.find<{id:number}>('task',{repo:ray,number:6,role:'review'},{order:[['id','desc']]})[0]!.id;
+  for(const [size,prompt] of [[9_500,2_000],[9_500,31_500],[13_500,31_500],[16_000,2_000]] as const){
+   w.h.hub.coord.defineRole('fix','p'.repeat(prompt),undefined,ray);
+   const brief='b'.repeat(size);
+   await w.h.tool(w.lead,'item_give',{repo:ray,number:6,role:'fix',why:'Go.',instructions:brief,context:[{task:review}]});
+   const a=await w.next(),told=buildPrompt(a);
+   expect(checkFromHub['task.assign'](a)).not.toBeNull();
+   expect(told).toContain(brief);
+   expect(told).toContain('- every criterion stands');
+   if(size<16_000)expect(told).toContain('> The last of the findings.');
+   expect(told).toContain('Migration notes');
+   if(prompt===2_000)expect(told).toContain(pin(3,3,long(3,3)));
+   w.h.hub.coord.cancel(Number(a.task),'Next.');
+   await settle(w.h);
+  }
+ }finally{await w.stop()}
+});
+
+test('migration_notes is for the tasks of a draft that gathers notes: nothing to read for others, or once the pull request is open',async()=>{
+ const w=await world();
+ try{
+  await give(w.h,ray,6,'fix');
+  const first=await w.next();
+  await expect(w.h.tool(first.mcp.token,'migration_notes',{})).rejects.toThrow('neither reviews nor continues a draft revision');
+  await expect(w.h.tool(w.lead,'migration_notes',{})).rejects.toThrow('Unknown tool');
+  await w.done(first,line(old),patch(1));
+  await w.finish(approve);
+  w.item();
+  await give(w.h,ray,6,'fix');
+  expect(await w.h.tool((await w.next()).mcp.token,'migration_notes',{})).toMatchObject({notes:0,entries:[],next:null,none:expect.stringContaining('first publication is made')});
  }finally{await w.stop()}
 });
 

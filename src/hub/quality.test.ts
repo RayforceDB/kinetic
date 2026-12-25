@@ -1,7 +1,7 @@
 import {test,expect} from 'bun:test';
 import {createToken} from './tokens';
 import {fakeGitHub,startHub,type BusClient,type StartedHub} from './testing';
-import {acceptanceSaid,evidenceSaid,overlap,pathsSaid,touches} from './quality';
+import {acceptanceLeftOut,acceptanceSaid,evidenceSaid,overlap,pathsSaid,shownCriterion,touches} from './quality';
 import {checkFromHub} from '../shared/bus';
 
 // Quality over quantity (HUB.md, Independence and evidence): triage first, overlaps between live work,
@@ -37,6 +37,20 @@ async function done(h:StartedHub,c:BusClient,a:any,output:string,patch='',agent?
  await h.hub.publish.idle();
  await Bun.sleep(20);
 }
+
+test('a criterion is read whole, the first 20 of them, the rest counted; shortened for display only, never within a character',()=>{
+ const long='a'.repeat(499)+'😀 and a final condition';
+ expect(acceptanceSaid(`ACCEPT: ${long}`)).toEqual([long]);
+ const n=(n:number)=>Array.from({length:n},(_,i)=>`ACCEPT: c${i}\nACCEPT:`).join('\n');
+ expect([acceptanceSaid(n(20)).length,acceptanceLeftOut(n(20)),acceptanceSaid(n(23)).length,acceptanceLeftOut(n(23)),acceptanceLeftOut(null)]).toEqual([20,0,20,3,0]);
+ expect(shownCriterion('😀'.repeat(250))).toBe('😀'.repeat(250));
+ for(let i=490;i<=500;i++){
+  const s=shownCriterion('a'.repeat(i)+'😀'.repeat(20));
+  expect(s.isWellFormed()).toBe(true);
+  expect(s.length).toBeLessThanOrEqual(500);
+  expect(s).toEndWith(' […]');
+ }
+});
 
 test('the lines the hub reads: PATHS, ACCEPT, RAN and CHECKED, plain or in Markdown',()=>{
  expect(pathsSaid('Plan.\n\nPATHS: src/a.ts, `src/b/`, ./docs/x.md\n**PATHS:** /lib/c.ts ../etc/passwd')).toEqual(['src/a.ts','src/b/','docs/x.md','lib/c.ts']);
@@ -145,6 +159,31 @@ test('review independence: a draft revision is reviewed on another node while on
   expect(events(h,'task.done').at(-1)).toMatchObject({subject:String(review.id),verdict:'comment',unproven:true});
   expect(events(h,'room.message').some(e=>e.subject===`#${repo}/6`&&e.task===review.id&&/RAN: or CHECKED:/.test(e.text))).toBe(true);
   expect((await h.tool(lead,'draft_status',{repo,number:6})).blockers.map((x:any)=>x.kind)).toEqual(['verdict-unclear']);
+ }finally{await h.stop()}
+});
+
+for(const reason of ['stopped','quota'])
+test(`review independence: a review its reviewer's node handed back (${reason}) waits for that busy node, not for the writer's free one`,async()=>{
+ const {gh,h,lead}=await world();
+ try{
+  const writer=await node(h,'alice',7);
+  await give(h,gh,lead,6,'fix',{trivial:true});
+  const fix=await writer.next('task.assign');
+  // bob has two slots: #8's triage in one, the review in the other.
+  const other=await node(h,'bob',8,2);
+  await give(h,gh,lead,8,'triage');
+  const busy=await other.next('task.assign');
+  await done(h,writer,fix,'Fixed.',rev1);
+  const r=await other.next('task.assign');
+  expect(r).toMatchObject({role:{name:'review'},draft:{revision:1}});
+  await other.request('ready',{agents:1,projects:'all',drafts:true});
+  await other.request('task.yield',{task:r.task,attempt:r.attempt,reason});
+  await expect(writer.next('task.assign',200)).rejects.toThrow('No task.assign');
+  const cap=await h.tool(lead,'capacity',{});
+  expect(cap).toMatchObject({free:1,idle:true,queue:{open:1,takeable:0,notes:[`review of ${repo}#6 (task ${r.task}) waits for a node other than its writer's`]},deficit:{filled:0}});
+  await done(h,other,busy,'Plan.\nPATHS: README.md');
+  expect(await other.next('task.assign')).toMatchObject({task:r.task,attempt:2});
+  expect(writer.seen('task.assign')).toEqual([]);
  }finally{await h.stop()}
 });
 

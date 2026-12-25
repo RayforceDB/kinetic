@@ -5,6 +5,18 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+- **Work a stopped node handed back no longer waits for a full one (#346).** A
+  node that stopped cleanly (a shutdown, a restart, an update) and came back with
+  free slots did not get its tasks back while another eligible account was online,
+  however full. Now a free account that did not try the task still goes first, and
+  with none free the returned account continues it at once, with its journal and
+  patch. Work that failed, was handed on, released by an operator, or yielded for
+  quota, a pause or a limit waits for a busy account as before, and a review still
+  waits for a node other than its writer's. `capacity` decides by the same rule as
+  the hub hands out work: it counted such waiting tasks as takeable, which also kept
+  `hub.idle`, `hub.underused` and auto-fill silent. They are now in a note and in
+  `deficit.by_node` (`reasons.waits_for_other_account`), and the deficit counts a
+  task's model and effort too. See HUB.md, *Assignment*.
 - **A late or renewed yes from GitHub counts and alerts as one in time
   (#319).** A maintainer whose board opened before GitHub answered, after a
   failed lookup, or with a no that later turned to yes had every earlier
@@ -93,13 +105,30 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   Now a writer that continues an unpublished draft is told the earlier lines with
   their pins, and may end its report with `SUPERSEDES: <revision>:<index>@<sha256>
   BY: <n>`, naming the line and which of its own `BREAKING CHANGE:` lines replaces
-  it. The review sees each proposal and the notes that would ship, and the
-  publication of that revision applies it, recorded as `draft.breaking_corrected`.
+  it. The review sees the exact notes that would ship, ahead of each proposal, and
+  the publication of that revision applies it, recorded as
+  `draft.breaking_corrected`. What an assignment has no room for, the agent reads
+  whole, in pages, with the new tool `migration_notes`; no node update is needed.
   Lines not named, credits and reports stay as they are, a lead's correction is
   never overwritten, and nothing published is rewritten. A proposal that does not
   hold refuses the first publication with nothing written: `draft_status` has the
   new blocker `supersession-invalid` with the pin, the reason and how to settle
   it. See HUB.md, *What a change breaks for users*.
+- **Subtask prompts and acceptance criteria are no longer cut before they are
+  given (#337).** A subtask's role and prompt were cut at 32 KiB without a
+  word, so its last instructions could be missing, and each `ACCEPT` line at
+  500 characters, even in the middle of an emoji. Now `task_spawn` refuses a
+  role and prompt over 32,768 UTF-8 bytes together, with both sizes and the
+  bytes to remove. **On upgrade, a subtask stored too long waits instead of
+  running cut**, as does one whose role grew since: no attempt is used, and a
+  `brief-too-large` lead action gives both sizes (`role_prompt`,
+  `subtask_prompt`) and the step that helps. Criteria reach writers and
+  reviews whole, or make the task wait. Of more than 20, the first 20 are used
+  as before, and the prompt, the backlog's `why` and the evidence of a merged
+  part (`accept_left_out`) say how many were left out. A report that quotes
+  only the beginning of a long criterion no longer claims it, and
+  `unclaimed_accept` marks a shortened one with ` […]`. No limit changed. See
+  HUB.md, *Room for the instructions*.
 
 ## 1.11.26
 

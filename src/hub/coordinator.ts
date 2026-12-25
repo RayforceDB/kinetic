@@ -3,7 +3,7 @@ import {ci,gt,ne,notNull,oneOf,type Rdb} from './rdb';
 import {effortRank,isAgent,isEffort,isRepo,isRequires,isRoleName,isTier,limits,mainModel,PROTOCOL,runsNeeds,tierRank,unmet,type AgentDetail,type Effort,type Offer,type RunNeeds,type Tier,type Tools,type JournalEntry,type Kind,type TaskAssign,type TaskCheckpoint,type TaskDone,type TaskFail,type TaskJournal,type TaskYield,type TaskUsage,type TaskSpawn,type TaskHandoff,check,spawnLimits} from '../shared/bus';
 import {createRoom,ensureRoom,itemOf,itemRoom,projectRoom,roomOfTask,taskRoom,textLimit} from './rooms';
 import {consolidationText,coverageFor,eventsOf,type CreditSources,creditSourcesText,type Draft,draftById,latestRevision,partialReported,pinned,publishedWriter,revise,reviewsDraft,revisionAt,startFrom,type Refresh} from './drafts';
-import {acceptanceSaid,evidenceSaid,triageOf} from './quality';
+import {acceptanceLeftOut,acceptanceSaid,evidenceSaid,maxAccept,triageOf} from './quality';
 import {kindOf} from './catalog';
 import {scopeSaid} from './scope';
 import {carriedTo,dispositionsOf,roleExists} from './carried';
@@ -14,7 +14,7 @@ import type {Emit,HubEvent,Store} from './store';
 import {fitContext,isContext,renderContext,type ContextEntry} from '../shared/context';
 import {omittedPaths,omittedText,withoutGitlinks} from '../shared/omitted';
 import {verdictOf,type Verdict} from '../shared/verdict';
-import {joined,oversizeOf,pack,type Oversize,type Packed,type Section} from './assignment-sections';
+import {joined,oversizeOf,pack,type Oversize,type Packed,type Section,type Subtask} from './assignment-sections';
 import {migrationTexts} from './supersession';
 
 // The coordinator: tasks, attempts, roles and nodes as one state machine over
@@ -307,9 +307,27 @@ export const takes=(n:{chosen:'all'|string[],account:number|null,tools?:Tools|nu
  (n.chosen==='all'||n.chosen.includes(t.repo.toLowerCase()))&&(n.account===null||n.account!==t.author_id)&&unmet(n.tools,t.needs).length===0&&runsNeeds(n.ready_agents,t.run)&&(!t.reviews||n.drafts===true)&&(!t.fits||t.fits(n.context===true));
 // Review independence (HUB.md, Independence and evidence): of the nodes online that may take a review
 // of a draft revision, the writer's node only when no other is among them. writer: the pin of the node
-// whose attempt wrote the revision, or null. The pump and capacity both use it, so they agree.
+// whose attempt wrote the revision, or null.
 export const reviewers=<N extends {pin:string}>(eligible:N[],writer:string|null):N[]=>
  writer!==null&&eligible.some(n=>n.pin!==writer)?eligible.filter(n=>n.pin!==writer):eligible;
+// How an account's earlier attempt at an open task ended, as far as it decides who continues it (coordinator.prior).
+export type Prior=Pick<Attempt,'task'|'account'|'node'|'outcome'|'reason'>;
+// A clean stop, and nothing else: the node handed the work back because it stopped (task.yield). The reason of any
+// other outcome is free text, and one without a reason tells nothing.
+const stoppedCleanly=(a:Prior)=>a.outcome==='yield'&&a.reason==='stopped';
+// Who may continue a task (HUB.md, Assignment), of the nodes online that offer agents, busy ones too. The pump and
+// capacity both decide by it, so what capacity calls takeable is what is handed out.
+// candidates: may take the task, review independence applied (reviewers).
+// may: those of them whose account did not fail it or hand it back, a clean stop aside; all when none is left. A task
+// waits while each of them is busy, whoever else is free.
+// untried: among the free ones of may these go first; an account that only stopped continues when none of them is free.
+export function eligibility<N extends Parameters<typeof takes>[0]&{pin:string}>(online:N[],job:Parameters<typeof takes>[1],writer:string|null,prior:readonly Prior[]){
+ const candidates=reviewers(online.filter(n=>takes(n,job)),writer);
+ const who=(account:number|null,pin:string)=>account!==null?'a'+account:'n'+pin,of=(l:readonly Prior[])=>new Set(l.map(a=>who(a.account,a.node)));
+ const tried=of(prior),heldBack=of(prior.filter(a=>!stoppedCleanly(a)));
+ const may=candidates.filter(n=>!heldBack.has(who(n.account,n.pin)));
+ return {candidates,may:may.length?may:candidates,untried:(n:N)=>!tried.has(who(n.account,n.pin))};
+}
 // Whether a node said in ready that it applies drafts (detail.drafts).
 export const draftsOf=(detail:string|null|undefined):boolean=>{try{return JSON.parse(detail||'{}')?.drafts===true}catch{return false}};
 // Whether a node said in ready that it renders context and scope itself (detail.context, 1.5.0).
@@ -520,8 +538,14 @@ export function coordinator(store:Store,origin?:string){
   hubNote(emit,roomOfTask(db,id),`Why this task: ${why}`,id);
  }
 
- // A subtask's prompt is its role's, then what the agent that spawned it asked for.
- const promptOf=(t:Task,r:RoleRow)=>t.prompt?clip(`${r.prompt}\n\n${t.prompt}`,limits.prompt):r.prompt;
+ // A subtask's prompt is its role's, then what the agent that spawned it asked for: whole, or the task waits (oversize).
+ const promptOf=(t:Task,r:RoleRow)=>t.prompt?`${r.prompt}\n\n${t.prompt}`:r.prompt;
+ // For the lead, of a subtask that waits so: its prompt, and whether its parent's agent can still spawn it again.
+ const subtaskOf=(t:Task):Subtask|undefined=>{
+  if(!t.prompt||t.parent===null)return;
+  const state=task(t.parent)?.state??'';
+  return {prompt:t.prompt,parent:{task:t.parent,can:!['open','assigned','waiting'].includes(state)?'ended':db.count('task',{parent:t.parent})>=spawnLimits.children?'no-more-subtasks':'spawn'}};
+ };
  // What an attempt at t must be told past its role's prompt and related work, in the order it reads it
  // (assignment-sections.ts). missing: what its saved work lacks. context: its node renders the scope itself.
  function sectionsOf(t:Task,missing:string[],context:boolean):Section[]{
@@ -543,9 +567,9 @@ export function coordinator(store:Store,origin?:string){
    :`Revision ${report.revision} of this draft (task ${report.task}) was reported as partial work (\`SCOPE: partial\`)`}, and that stands for your revision: one that says nothing of its scope ${draftById(db,t.draft!)?.pull_url?'is taken as part of the issue':'is published as part of the issue, and its pull request does not close it'}. If your revision resolves the whole issue, end your final message with a line \`SCOPE: fix\`; if it does not, write \`SCOPE: partial\` and say what remains.`});
   // Done is agreed before code: the issue's triage's acceptance criteria, for its writers and reviews.
   if(t.parent===null&&t.kind==='issue'&&t.role!=='triage'){
-   const tr=triageOf(db,t.repo,t.number),accept=acceptanceSaid(tr?.output);
+   const tr=triageOf(db,t.repo,t.number),accept=acceptanceSaid(tr?.output),over=acceptanceLeftOut(tr?.output);
    if(tr&&accept.length)
-    out.push({name:'criteria',text:`## Acceptance criteria (from triage, task ${tr.id})\n\n${accept.map(c=>`- ${c}`).join('\n')}\n\nA writer works to these; a review checks the change against each and says which hold.`});
+    out.push({name:'criteria',text:`## Acceptance criteria (from triage, task ${tr.id})\n\n${accept.map(c=>`- ${c}`).join('\n')}\n\n${over?`${over} more ACCEPT line${over===1?'':'s'} of that triage ${over===1?'is':'are'} left out here: only the first ${maxAccept} are used.\n\n`:''}A writer works to these; a review checks the change against each and says which hold.`});
   }
   // A draft marked as a consolidation (draft_consolidate): the pull requests it replaces and their pinned heads, which
   // its writers carry and its reviews check.
@@ -553,16 +577,22 @@ export function coordinator(store:Store,origin?:string){
   if(mark)out.push({name:'consolidation',text:consolidationText(marked!.repo,mark)});
   return out;
  }
+ // How many entries of a task's related work, which come first, are reviews that asked for changes and still stand.
+ const standing=(t:Task,ctx:ContextEntry[])=>{const other=ctx.findIndex(e=>!currentReview(t,e));return other<0?ctx.length:other};
  // Those sections, packed, with the migration notes of the draft's revisions (supersession.ts) at the largest size there is room
- // for, or without them: they never keep a task from its agent (oversize does not count them).
+ // for, or without them: they never keep a task from its agent (oversize does not count them), nor, on a node that does not
+ // render related work itself, the reviews a round is about; the rest of that work gives way only to notes that fit no other way.
  function packedFor(t:Task,missing:string[],context:boolean,r:RoleRow):Packed|null{
-  const sections=sectionsOf(t,missing,context),prompt=promptOf(t,r),writes=kindOf(t.role)==='writes';
+  const sections=sectionsOf(t,missing,context),prompt=promptOf(t,r),bare=pack(sections,prompt),writes=kindOf(t.role)==='writes';
   const d=t.parent===null&&t.kind==='issue'&&t.draft!=null&&t.draft_rev&&(writes||reviewsDraft(t))?draftById(db,t.draft):null;
-  for(const text of d?migrationTexts(db,d,t.draft_rev!,writes):[]){
-   const p=pack([...sections,{name:'migration',text}],prompt);
+  if(!bare||!d)return bare;
+  const ctx=context?[]:parseContext(t.context),free=limits.instructions-Buffer.byteLength(joined(bare.instructions.map(s=>s.text)));
+  const keeps=[ctx,ctx.slice(0,standing(t,ctx))].map(of=>of.length?Math.max(0,Math.min(free,Buffer.byteLength(renderContext(of,null))+2)):0);
+  for(const text of migrationTexts(db,d,t.draft_rev!,writes))for(const keep of keeps){
+   const p=pack([...sections,{name:'migration',text}],prompt,keep);
    if(p)return p;
   }
-  return pack(sections,prompt);
+  return bare;
  }
  // Why the next attempt at an open task cannot be told all it must be on a node that renders the scope itself (context)
  // or one that does not; null: it can. The same sections as its assignment then has: assignTo saves what its patch lacks.
@@ -571,7 +601,7 @@ export function coordinator(store:Store,origin?:string){
   if(!r)return null;
   const k=t.attempts+1,cut=withoutGitlinks(t.patch).paths,had=inherited(t,k);
   const sections=sectionsOf(t,cut.length?omittedPaths([...had,...cut]):had,context),prompt=promptOf(t,r);
-  return pack(sections,prompt)?null:oversizeOf(sections,prompt);
+  return pack(sections,prompt)?null:oversizeOf(sections,prompt,subtaskOf(t));
  }
  // Whether a context entry is a review that asked for changes on just what this task starts from: the draft's revision, on
  // the issue or on the pull request it is published as, or the pull request's head. Any other verdict is evidence.
@@ -589,6 +619,13 @@ export function coordinator(store:Store,origin?:string){
   task,attempt,role,roleIn,contributors,draftContributors,
   // The node whose attempt wrote the draft revision a review task reviews, or null (not a draft review).
   reviewWriter:(t:Task):string|null=>reviewsDraft(t)?writerOf(t.draft!,t.draft_rev!)?.node??null:null,
+  // The attempts at these tasks that failed or were handed back, by task (eligibility).
+  prior(tasks:readonly Task[]):Map<number,Prior[]>{
+   const out=new Map<number,Prior[]>();
+   if(tasks.length)for(const a of db.find<Prior>('attempt',{task:oneOf(tasks.map(t=>t.id)),outcome:oneOf(['failed','yield','handoff'])},{cols:['task','account','node','outcome','reason']}))
+    out.set(a.task,[...out.get(a.task)??[],a]);
+   return out;
+  },
   oversize,
   // oversize for takes, worked out once per kind of node, and only when asked.
   fits(t:Task):(context:boolean)=>boolean{
@@ -1024,23 +1061,18 @@ export function coordinator(store:Store,origin?:string){
    // A paused project's queued tasks wait until it is on again; subtasks serve live work, which finishes.
    const paused=pausedRepos(db);
    const open=db.find<Task>('task',{state:'open'},{order:[['priority','desc'],['id','asc']]}).filter(t=>t.parent!==null||!paused.has(t.repo.toLowerCase()));
+   const prior=api.prior(open);
    for(const t of open){
     const r=role(t.role,t.repo);
     if(!r)continue;
     const needs=parseRequires(t.requires)??parseRequires(r.requires)??[],run=api.runNeeds(t,r);
     // None also while what it must be told does not fit (oversize): it waits, and the others are given.
     const job={...t,needs,run,reviews:reviewsDraft(t),fits:api.fits(t)};
-    const eligible=nodes.filter(n=>takes(n,job));
-    if(!eligible.length)continue;
-    // An account whose attempt failed or was handed back waits while someone else is eligible.
-    const tried=new Set(db.find<{account:number|null,node:string}>('attempt',{task:t.id,outcome:oneOf(['failed','yield','handoff'])},{cols:['account','node']}).map(a=>a.account!==null?'a'+a.account:'n'+a.node));
-    const who=(n:typeof nodes[number])=>n.account!==null?'a'+n.account:'n'+n.pin;
-    // Review independence (HUB.md, Independence and evidence): a review of a draft revision is not run on
-    // the node that wrote the revision while any other eligible node is online, even a busy one (the
-    // review waits for it); only when no other node online may take it does the writer's node review.
-    const candidates=reviewers(eligible,api.reviewWriter(t));
-    const fresh=candidates.filter(n=>!tried.has(who(n)));
-    const pool=(fresh.length?fresh:candidates).filter(n=>n.running<n.agents);
+    // An account whose attempt failed or was handed back waits while someone else is eligible, even a busy one; one
+    // that only stopped waits for nobody busy. Review independence (HUB.md, Independence and evidence): a review of a
+    // draft revision is not run on the node that wrote it while any other eligible node is online, even a busy one.
+    const {may,untried}=eligibility(nodes,job,api.reviewWriter(t),prior.get(t.id)??[]);
+    const free=may.filter(n=>n.running<n.agents),fresh=free.filter(untried),pool=fresh.length?fresh:free;
     if(!pool.length)continue;
     // The least busy node first, then the one waiting longest; continuity first for a writer that
     // continues a draft: the node that wrote the latest revision, when it is free (its agent CLI is
@@ -1105,8 +1137,7 @@ export function coordinator(store:Store,origin?:string){
    if(context){if(ctx.length)assign.context=ctx;if(scope)assign.scope=scope}
    else if(ctx.length){
     // The reviews that asked for changes and still stand, first in a round's context: no notice of what is left out displaces them.
-    const other=ctx.findIndex(e=>!currentReview(t,e));
-    related=fitContext(ctx,null,Math.max(0,limits.instructions-Buffer.byteLength(text())-2),other<0?ctx.length:other);
+    related=fitContext(ctx,null,Math.max(0,limits.instructions-Buffer.byteLength(text())-2),standing(t,ctx));
    }
    if(text())assign.instructions=text();
    // One frame carries it: a review of a draft starts afresh without what an earlier attempt changed (a
@@ -1252,14 +1283,18 @@ export function coordinator(store:Store,origin?:string){
     const t=task(a.task)!;
     if(t.depth+1>spawnLimits.depth)throw new Refused('invalid',`Subtasks nest at most ${spawnLimits.depth} deep`);
     if(db.count('task',{parent:t.id})>=spawnLimits.children)throw new Refused('invalid',`A task spawns at most ${spawnLimits.children} subtasks`);
-    if(!role(p.role,t.repo))throw new Refused('invalid',`No role ${p.role} for ${t.repo}`);
+    const r=role(p.role,t.repo);
+    if(!r)throw new Refused('invalid',`No role ${p.role} for ${t.repo}`);
+    const own=Buffer.byteLength(p.prompt),its=Buffer.byteLength(r.prompt),over=its+2+own-limits.prompt;
+    if(over>0)throw new Refused('invalid',`The subtask does not fit in an assignment: role ${p.role}'s prompt is ${its} bytes and the subtask's prompt ${own}, with a blank line (2) between them, and together they may be ${limits.prompt} bytes (UTF-8). `+
+     (over<own?`Shorten the subtask's prompt by at least ${over} bytes`:`${over} bytes are too many, which no shorter prompt saves: use a role with a shorter prompt`)+'. No subtask was made.');
     if(overBudget(t.id).length||[...function*(){for(let x:Task|null=t;x;x=x.parent!==null?task(x.parent):null)if(x.budget_tokens!==null&&tokens(x.id)>=x.budget_tokens)yield x}()].length)
      throw new Refused('invalid','The token budget is spent');
     if(p.requires!==undefined)requiresArg(p.requires);
     if(p.model!==undefined&&!isTier(p.model))throw new Refused('invalid','model is a tier: fast, standard or strong');
     if(p.effort!==undefined&&!isEffort(p.effort))throw new Refused('invalid','effort is low, medium, high, xhigh or max');
     // More than the role asks for, not less: a cheap search under an expensive review uses a cheaper role.
-    const floor=runOf(role(p.role,t.repo));
+    const floor=runOf(r);
     if(p.model&&floor.model&&tierRank(p.model)<tierRank(floor.model))throw new Refused('invalid',`Role ${p.role} runs on model ${floor.model} at least: a subtask may ask for more, not less (spawn it with a cheaper role)`);
     if(p.effort&&floor.effort&&effortRank(p.effort)<effortRank(floor.effort))throw new Refused('invalid',`Role ${p.role} runs at effort ${floor.effort} at least: a subtask may ask for more, not less (spawn it with a cheaper role)`);
     const {id}=db.insert('task',{repo:t.repo,kind:t.kind,number:t.number,ref:t.ref,base:t.base,target:t.target,role:p.role,title:p.title,body:t.body,author_id:t.author_id,state:'open',

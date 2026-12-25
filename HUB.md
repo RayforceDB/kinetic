@@ -1009,8 +1009,25 @@ off](#projects-on-and-off)). With the App ID, key and webhook secret set:
     ships, and of identical lines each copy has to be named, or the text
     still ships.
 
-    The reviews of that revision are shown each proposal, whether it holds,
-    the copies left behind and the notes that would be published;
+    The reviews of that revision are shown the notes that would be
+    published, each text once and exactly as the commit will have it, with
+    the copies left behind marked, then each proposal and whether it holds.
+    This section takes at most 6000 bytes. The notes come first: a retired
+    text is quoted only when every note is there whole, and a replacement is
+    never repeated. A note there is no room for is given by its line and
+    length, or counted, and the section then says that notes are missing.
+
+    An agent whose task reviews or continues a draft revision reads all of
+    it with `migration_notes {from?}`, also when its assignment had no room
+    for the section at all: `entries` has every note whole (`text`, and
+    `lines`, the pins it comes from), then for a review each proposal with
+    `state`, `why`, `resolve` and the text it retires. A page is at most
+    16 KiB; `next` is the `from` of the next one, or null at the end. The
+    notes are read as they are at the call, so a correction recorded or
+    instructions changed while the agent works are no obstacle; when
+    `digest` differs between pages, start again. The hub serves the tool, so
+    it needs no newer node.
+
     `draft_status` lists the proposals as `migration_proposals` (`line`,
     `pin`, `by`, `state`, `why`), without text. A proposal takes effect only
     with the commit that first publishes its revision: it is recorded with
@@ -1348,13 +1365,26 @@ and `n`; a repeated `task.done`, `task.yield` or `task.fail` is acknowledged
 without effect. The hub sends `task.assign` and `task.cancel`.
 
 **Assignment.** A task goes to the first eligible free agent, highest
-priority first, then oldest. Eligible: the node is connected and ready, has
-fewer running attempts than `agents`, chose the task's project (or `all`),
-its account is not the item's author, and it has what the task requires
-(see What a task requires). An account whose attempt failed,
-yielded or handed the task on waits while another eligible node exists. Among
-free nodes the least busy goes first, then the one waiting longest. A node
-should send `ready` with its new capacity before it yields.
+priority first, then oldest. Eligible: the node is connected and ready, chose
+the task's project (or `all`), its account is not the item's author, and it
+has what the task requires (see What a task requires). Free: it has fewer
+running attempts than `agents`. Among free nodes the least busy goes first,
+then the one waiting longest. A node should send `ready` with its new
+capacity before it yields.
+
+Who continues a task that came back depends on how each account's attempts at
+it ended (all of the account's nodes count as one):
+
+| The account | Its nodes |
+| --- | --- |
+| did not try it, or only lost its connection | go first |
+| handed it back only because its node stopped (`task.yield`, reason `stopped`: a shutdown, a restart, an update) | take it as soon as no account of the first row has a free eligible node; they do not wait for a busy one |
+| failed it, handed it on (`task_handoff`), yielded it for `quota`, `paused` or `limit`, or had it released by an operator, whatever else it did | wait while a node of the rows above is eligible, even a busy one; take it when there is none |
+
+There is no timer: the task waits for an event (a slot freed, a node gone).
+A review of a draft revision keeps to its own rule first
+([Reviews on another node](#independence-and-evidence)). `capacity` decides
+by the same rule.
 
 ### What a task requires
 
@@ -1407,7 +1437,12 @@ something out is told to the next attempt ([Nested repositories](#nested-reposit
 caller's task: same repository and item, its own thread, the role's prompt
 followed by the given prompt, and a note in the parent's thread; `model` and
 `effort` raise its role's for that subtask (never lower them: a cheaper run is
-a cheaper role). Subtasks nest
+a cheaper role). The role's prompt, a blank line and the given prompt go to
+the subtask whole, in the 32 KiB of one assignment: a `task_spawn` over
+32,768 UTF-8 bytes is refused with both sizes and the bytes to remove, and
+makes no subtask. One that no longer fits, its role having grown since, waits
+for the lead (see *Room for the instructions*); `task_await` says `open`
+meanwhile. Subtasks nest
 at most 3 deep, a task spawns at most 8, and a subtask's tokens count against
 every budget above it: a subtree over its `budget_tokens` refuses spawns and
 its live tasks are cancelled. `task_await {task, wait?}` returns the
@@ -2384,7 +2419,9 @@ Every `task.assign` also carries `mcp {url, token}`: a token for that
 attempt, which expires when the attempt ends. It sees only the agent's
 tools: `rooms_list`, `room_read`, `room_post`, `room_ask` (returns when the
 question is answered, or after its wait; with `who`, a person's answer, and
-the task waits meanwhile), `task_note`, `approval_request`,
+the task waits meanwhile), `task_note`, `migration_notes` (what the first
+commit of the draft it works on would tell users to migrate; see
+Publishing), `approval_request`,
 `task_spawn`, `task_await` and `task_handoff`. Waiting tools hold the request
 for at most 10 minutes; a proxy in front of the hub must allow that.
 
@@ -2535,14 +2572,18 @@ node that no operator holds, with fewer attempts running than the agents it
 offers. A task is takeable when a free node chose its project (or all), its
 owner did not ask for the work, it has what the task requires (the task's
 `requires`, else its role's), one of its ready agents runs the model tier and
-effort the task needs (see Roles, Model and effort), and its role exists.
+effort the task needs (see Roles, Model and effort), and its role exists. A
+task that waits for another account's busy node because the free ones'
+accounts failed it or handed it back is not takeable; after a clean stop it
+does not wait (**Assignment** in
+[Tasks, the bus and handoffs](#tasks-the-bus-and-handoffs)).
 
 | Field | |
 | --- | --- |
 | `nodes_online`, `nodes_held`, `nodes_free` | Nodes connected, held by an operator, with a free agent |
 | `agents_total`, `running`, `free` | Agents the online nodes offer now (past pauses, hours and caps), attempts running, agents free |
 | `waiting_for_person` | Tasks whose agent waits on an approval (they keep their agent) |
-| `queue {open, takeable, by_project, by_role, requirements, notes}` | Open tasks; those a free agent may take now (the hub hands them out at once, so this stays 0 unless it is between two steps); `requirements [{requires, open, takeable, nodes, free_nodes}]`, each requirement open tasks have with the unheld online and the free nodes that meet it; `notes`, one line for each that no free node meets: "2 open tasks need python; no free node has it" (or "no node online has it"); `run_needs [{needs, open, takeable, nodes, free_nodes}]` likewise for the model tier and effort open tasks need (`needs`: "model strong, effort high"), with a note when no free node runs it. A task whose instructions do not fit in an assignment (`brief-too-large` in `lead_actions`) is open, never takeable, with a note |
+| `queue {open, takeable, by_project, by_role, requirements, notes}` | Open tasks; those a free agent may take now (the hub hands them out at once, so this stays 0 unless it is between two steps); `requirements [{requires, open, takeable, nodes, free_nodes}]`, each requirement open tasks have with the unheld online and the free nodes that meet it; `notes`, one line for each that no free node meets: "2 open tasks need python; no free node has it" (or "no node online has it"); `run_needs [{needs, open, takeable, nodes, free_nodes}]` likewise for the model tier and effort open tasks need (`needs`: "model strong, effort high"), with a note when no free node runs it. A task whose instructions do not fit in an assignment (`brief-too-large` in `lead_actions`) is open, never takeable, with a note. So are tasks that wait for another account's busy node, one note for all: "3 open tasks wait for a busy node of another account: the accounts with free agents failed them or handed them back" |
 | `by_agent {NAME: {enabled_on, ready_on, quota_on, running, free, quota_until?}}` | Each coding-agent CLI as the nodes report it: nodes it is enabled and ready on, nodes out of its quota and the earliest end of one (epoch ms, 0: until resumed), tasks it runs, and the free agents of the nodes it is ready on (a node's free slots count for every CLI ready there) |
 | `projects [{repo, nodes, free, open, takeable}]` | Each project (registered, with open tasks, or chosen by a node): unheld online nodes that chose it, their free agents, its open and takeable tasks |
 | `nodes [{pin, name, login, version, outdated, updating, agents, running, free, hold, projects, agents_ready, tools, provides}]` | Each online node, briefly, with its kinetic version (outdated: older than `latest`; updating: draining for an update), its toolchains (`null`: it did not say) and the requirements they meet |
@@ -2596,7 +2637,7 @@ no sooner than a minute after the last. Both are private, subject `hub`:
 
 | Event | Data |
 | --- | --- |
-| `hub.idle` | `free`, `nodes` (with a free agent), `queue_open` (open tasks none of them may take), `takeable: 0`, `agents {NAME: free}` (CLIs ready on those nodes), `any_project` (a free node takes every project), `projects_with_free_agents [repo]`, `free_nodes [{pin, name, free, projects, agents, provides}]`, and when open tasks require what no free node has, `notes` and `requirements` as in `capacity`; `lead_actions {open, new}`: the follow-ups of [Lead actions](#lead-actions) open, and how many of them the last `hub.reconcile` did not list |
+| `hub.idle` | `free`, `nodes` (with a free agent), `queue_open` (open tasks none of them may take), `takeable: 0`, `agents {NAME: free}` (CLIs ready on those nodes), `any_project` (a free node takes every project), `projects_with_free_agents [repo]`, `free_nodes [{pin, name, free, projects, agents, provides}]`, and when open tasks require what no free node has, or wait for another node, `notes` and `requirements` as in `capacity`; `lead_actions {open, new}`: the follow-ups of [Lead actions](#lead-actions) open, and how many of them the last `hub.reconcile` did not list |
 | `hub.busy` | `free`, `running`, `queue_open`, `takeable` |
 | `hub.underused` | `free`, `takeable_backlog`, `fillable`, `backlog_total`, `top` (see [Backlog](#backlog)) |
 | `hub.used` | `free`, `running`, `takeable_backlog`, `reason` (`no-free`, `queue` or `no-backlog`) |
@@ -2704,9 +2745,10 @@ branch: ...").
 
 Each entry: `repo`, `number`, `kind`, `title`, `url`, `author`, `next_role`,
 `step`, `why` (one line from the records: "triage (task 912) finished with
-PATHS src/parser.ts, 1 ACCEPT; no writer since"), `since` and `age_ms` (how
-long it has waited for this step), `people` (a person waits on it), `requires`
-(the role's requirements in the project, else what its last task of the
+PATHS src/parser.ts, 1 ACCEPT; no writer since"; of more than 20 `ACCEPT`
+lines, "20 ACCEPT (2 more left out: only the first 20 are used)"), `since`
+and `age_ms` (how long it has waited for this step), `people` (a person
+waits on it), `requires` (the role's requirements in the project, else what its last task of the
 role required), `overlaps` (live drafts and writers whose paths the triage's
 `PATHS` touch, each `{number, paths, live}`: `live` when a writer works on
 it now), `paths` and `accept` (a fix after triage), `draft`, `round` and
@@ -2784,11 +2826,13 @@ own. A hold or a blocker with nothing newer is a wait, never listed.
 files. When part of an issue merged (a writer's pull request with scope
 `part`) and the issue is still open, its `lead-decides` entry keeps its
 reason and id and adds `evidence {part_pulls, unclaimed_accept,
-accept_total}`: the merged parts, and the triage's ACCEPT lines that none
-of their reports quotes. An unclaimed line is not shown to be unfinished,
-only not claimed. The `backlog` accounted entry carries the same
-`evidence`. What is left is the lead's to decide: `backlog_decide` takes it
-as `next_role: lead`, and while a skip or defer of it stands it is
+accept_total, accept_left_out?}`: the merged parts, and the triage's ACCEPT
+lines that none of their reports quotes whole. An unclaimed line is not
+shown to be unfinished, only not claimed; one of more than 500 characters is
+shortened in this list and ends with ` […]`. `accept_total` counts the lines
+used, the first 20, and `accept_left_out` those past them, if any.
+The `backlog` accounted entry carries the same `evidence`.
+What is left is the lead's to decide: `backlog_decide` takes it as `next_role: lead`, and while a skip or defer of it stands it is
 accounted `decided` and leaves `lead_actions`. When the decision ends (its
 time, what it waited for, a person's word, a newer part), it is an
 episode of its own. Every other `lead-decides` takes a defer the same way,
@@ -2905,13 +2949,18 @@ in one assignment (see *Room for the instructions*), whatever nodes are
 online, or that fits only on nodes that render the scope themselves while
 those that would take it do not. `evidence {sections {incomplete?,
 credit_sources?, brief?, scope?, criteria?, consolidation?}, role_prompt,
-limits {instructions, role_prompt}, remove, by, alone?}` gives sizes in
-bytes: `remove` is the fewest to take from the brief (`by: brief`), or from
-the rest where no shorter brief is enough (`by: other`). `alone {criteria?,
-consolidation?, credit_sources?, role_prompt?}`, only then, gives for each
-of these the bytes that are enough from it alone; one that is not enough by
-itself is not there. Each distinct set of sizes is told
-once: a restart tells nothing again, and neither does a node that leaves
+subtask_prompt?, parent?, limits {instructions, role_prompt}, remove, by,
+alone?}` gives sizes in bytes: `remove` is the fewest to take from the brief
+(`by: brief`), or from the rest where no shorter brief is enough (`by: other`).
+`alone {criteria?, consolidation?, credit_sources?, role_prompt?, subtask_prompt?}`, only then,
+gives for each of these the bytes that are enough from it alone; one that is
+not enough by itself is not there. For a subtask, `role_prompt` is its role's
+alone, `subtask_prompt` what its parent's agent asked for (a blank line is
+between them), and `parent {task, can}` whether that agent can spawn it
+again: `spawn`, `no-more-subtasks` (it has spawned 8) or `ended`. A subtask
+is listed in a project that is off too, since it is still given there.
+Each distinct set of sizes is told once: a restart tells nothing again, and
+neither does a node that leaves
 and comes back, in the item's room or in the note at a drain (below), where
 the episode that comes back is listed with `new: false` (its `earlier` as
 for `deferred-overlap`). Other sizes are told anew. While no node online may
@@ -3348,7 +3397,7 @@ every free slot; what matters is why.
 | Field | |
 | --- | --- |
 | `deficit {total, free, filled}` | Free slots without work, free slots, slots the open tasks can fill |
-| `deficit.by_node [{pin, name, free, takeable, reasons}]` | Each node with a free slot: open tasks it may take, and why it may not take the rest. `reasons {no_tasks_for_projects [repo], missing_tools {REQUIREMENT: tasks}, project_not_chosen, author_excluded}`: projects it chose with no open task (`["all"]` for a node that takes every project when nothing is open), the requirements it lacks with the number of tasks of its projects that need each, tasks in projects it did not choose, and items its owner asked for |
+| `deficit.by_node [{pin, name, free, takeable, reasons}]` | Each node with a free slot: open tasks it may take, and why it may not take the rest. `reasons {no_tasks_for_projects [repo], missing_tools {REQUIREMENT: tasks}, project_not_chosen, author_excluded, waits_for_other_account}`: projects it chose with no open task (`["all"]` for a node that takes every project when nothing is open), the requirements it lacks with the number of tasks of its projects that need each, tasks in projects it did not choose, items its owner asked for, and tasks its account failed or handed back that another account goes first on (a clean stop does not count) |
 | `deficit.by_project [{repo, free_slots_choosing_it, open, takeable_tasks, missing, tools}]` | Each project a free node chose: its free slots (a node choosing all counts for each), open tasks, those a free node may take, `missing` (free slots it could fill with more tasks) and `tools`, what every free node choosing it has (tasks there may require those and still find a slot) |
 | `replenish [text]` | What keeps open work from free agents, one line each: "ihrfv: 3 open tasks in its projects need rust, which it lacks", "laptop: all 4 open tasks are in projects it did not choose" |
 
@@ -3564,9 +3613,12 @@ heading that says they are part of the task's instructions and stand as they
 would there. The stored role does not change, and related work, which is
 quoted data, is never put there. One more section never keeps a task waiting:
 the migration notes of an unpublished draft's revisions (see Publishing, *What a
-change breaks for users*) come with their texts shortened, then with the pins
-only, then as a pointer, and are left out where not even that fits. Sizes are
-those of the text as sent, in UTF-8 bytes.
+change breaks for users*) come smaller where there is less room, then as a
+pointer to `migration_notes`, and are left out where not even that fits; the
+agent can read them there all the same. For a node that does not render related
+work itself, they never take the room of the reviews a round is about, and go
+to the end of the role's prompt before they take that of other related work.
+Sizes are those of the text as sent, in UTF-8 bytes.
 
 What fits in neither place is not sent. The task stays open with no attempt
 made and no failure counted, `capacity` does not count it as takeable, and
@@ -3589,6 +3641,18 @@ long (criteria over 16 KiB beside a long role prompt), the entry says so
 Without one of these, `item_give` returns the live task, still waiting. Do
 not cancel it either: a new task is told the same criteria and sources, and
 starts without the work the old one had saved.
+
+A subtask waits the same way when its role's prompt grew after the spawn
+(before its first attempt, or before the next one after a handoff or a lost
+node), or when an older hub took it too long: it is never given cut. The
+entry gives the size of the role's prompt and of the subtask's separately,
+and what works: a shorter role prompt, by which the subtask is given at once,
+where that alone is enough; or, since nothing changes a subtask's prompt once
+it is spawned, `task_cancel` and a shorter one spawned by its parent's agent,
+whose `task_await` returns `cancelled`. Where the parent has spawned its 8
+the entry says to have its agent do that part itself, and where it has ended,
+to give what is still wanted as a task of its own. What a cancelled subtask
+had saved stays on its record and does not go to the new one.
 
 **Instructions and context.** An agent reads its role's prompt, the task, its
 item's room and its instructions; it cannot see other tasks, other rooms or
@@ -5406,7 +5470,7 @@ few lines in final messages, one per line, plain or in Markdown
 | Line | Written by | Read as |
 | --- | --- | --- |
 | `PATHS: src/a.ts, src/b/` | triage | The paths the fix is expected to touch, comma or space separated; a trailing `/` is a directory. `PATHS: none`: no change |
-| `ACCEPT: ...` | triage | One acceptance criterion per line (at most 20) |
+| `ACCEPT: ...` | triage | One acceptance criterion per line, read whole whatever its length; the first 20 are used, and what gives them says how many more there are |
 | `RAN: ...`, `CHECKED: ...` | a read on a pull request or draft revision | What it ran and with what outcome; what it read or verified against what |
 | `FINDING: <low\|medium\|high> <path[:line]> — <title>` | any role (the node asks every task) | A problem seen outside the task; the lines right after it are its evidence (see [Findings](#findings)) |
 | `RECOMMEND: <role:NAME\|lead\|instructions\|docs> — <change>` | retro | One concrete change for next time (see [Retrospective](#retrospective)) |
@@ -5419,7 +5483,8 @@ few lines in final messages, one per line, plain or in Markdown
   triage: ...`. Operator tokens, people's gives on the board and rules are not held to
   it. The latest triage's `ACCEPT` lines go to every later top-level task on
   the issue (writers and reviews) in its instructions, under "Acceptance
-  criteria (from triage, task N)".
+  criteria (from triage, task N)", each whole; criteria that fit in no
+  assignment make the task wait (*Room for the instructions*).
 - **Overlaps.** Live work on a project's issues touches paths: a draft not
   closed, its latest revision's files (kept with the revision); before a
   revision, and for an issue a writer works on without a draft, its latest

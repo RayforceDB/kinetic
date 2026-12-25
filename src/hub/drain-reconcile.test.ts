@@ -488,3 +488,26 @@ test('a quiet window holding hub.idle back: what was told while agents sat free 
   await a.close();
  }finally{await h.stop()}
 },15_000);
+
+test('part merged (#337): a report claims a long criterion only when it quotes it whole; shown shortened, marked and valid; the lines past 20 are counted, in the backlog before a writer too',async()=>{
+ const gh=fakeGitHub();
+ gh.addRepo(9,{id:100,full_name:repo});
+ const h=await startHub(opts(gh));
+ try{
+  await h.hub.start();
+  // Cut at 500 characters each would end within the emoji.
+  const quoted='q'.repeat(499)+'😀 with its last condition',cut='c'.repeat(495)+'😀'.repeat(5)+' and its last condition';
+  const output=['PATHS: src/a.c',quoted,cut,...Array.from({length:21},(_,i)=>`line ${i}.`)].map((l,i)=>i?`ACCEPT: ${l}`:l).join('\n');
+  const id=residual(h,gh,repo,1,2).id;
+  gh.items.get(repo)!.push({number:3,title:'Triaged',labels:[],user});
+  h.db.update('task',{repo,number:1,role:'triage'},{output});
+  h.db.insert('task',{repo,kind:'issue',number:3,ref:'main',role:'triage',title:'t',state:'done',created_at:Date.now()-9000,ended_at:Date.now()-8000,output});
+  h.db.update('task',{id},{output:`Holds: ${quoted}\nHolds: ${cut.slice(0,500)}\n${Array.from({length:18},(_,i)=>`line ${i}.`).join('\n')}`});
+  const r=await h.tool(h.token(),'backlog',{accounted:true}),a=r.accounted.find((a:any)=>a.number===1);
+  expect(a.evidence).toEqual({part_pulls:[2],unclaimed_accept:['c'.repeat(495)+' […]'],accept_total:20,accept_left_out:3});
+  expect(a.evidence.unclaimed_accept[0].isWellFormed()).toBe(true);
+  expect(a.detail).toContain('1 of its triage\'s');
+  expect(a.detail).toContain('(3 more ACCEPT lines past the first 20 left out of this count)');
+  expect(r.entries.find((e:any)=>e.number===3)).toMatchObject({accept:20,why:expect.stringContaining('20 ACCEPT (3 more left out: only the first 20 are used); no writer since')});
+ }finally{await h.stop()}
+});
