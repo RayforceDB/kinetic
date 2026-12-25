@@ -165,6 +165,9 @@ export function createHub(options:Options){
  const log=options.log??(line=>console.log(JSON.stringify(line)));
  const shutdown=new AbortController();
  const app:GitHubApp|null=!options.githubApp?null:'jwt' in options.githubApp?options.githubApp:makeApp({...options.githubApp,signal:shutdown.signal});
+ // Checked before anything below arms a timer: a caller this throws at gets no hub to stop.
+ const operator=operatorAccess(options.verifier);
+ const signIn=options.github?githubPairing(options.db,{...options.github,now}):null;
  const store=makeStore(options.db,now,log);
  // Room messages by column (messages.ts): copied once from the events of a hub from before the table.
  backfillMessages(options.db,log);
@@ -251,10 +254,8 @@ export function createHub(options:Options){
  };
  const idleWatch=capacity.watch(options.idle);
  const agentMcp=makeMcp(store,coord,rooms,{actions,origin,deliver,onLead:bus.leadActed,startOf:flow.startOf,settings:projectSettings,requestNode:bus.requestNode,items,capacity,backlog:work,rules:pipeline,publish,prs,updates,metrics:measure,drafts:draftsApi,proposals:roleProposals,projects:switcher,pullRounds:githubRounds,findings:found,retro:retros,...bus.views?{nodes:bus.views}:{}});
- const operator=operatorAccess(options.verifier);
  const pair=pairing(options.db);
  const rest=api(options.db);
- const signIn=options.github?githubPairing(options.db,{...options.github,now}):null;
  const limited=rateLimiter(now);
  const plain=(status:number,headers:Record<string,string>={})=>new Response(null,{status,headers:{'cache-control':'no-store',...headers}});
  // The board's script and style, compressed as the hub starts rather than on the first page asked for.
