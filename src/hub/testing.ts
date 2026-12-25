@@ -98,6 +98,53 @@ export async function startHub(opts:Partial<Omit<Options,'db'|'origin'|'verifier
  return started;
 }
 
+// The timers set through the globals from here to restore(), which are real ones: unref, clearing and firing are the runtime's own.
+// Trackers nest, and are restored in reverse order. A timer counts whoever sets it: also one that code running since before sets again.
+export type TrackedTimer={ms:number,fire:()=>void};
+export function trackTimers(){
+ const real={setTimeout:globalThis.setTimeout,setInterval:globalThis.setInterval,clearTimeout:globalThis.clearTimeout,clearInterval:globalThis.clearInterval};
+ const timers=new Map<unknown,TrackedTimer>();
+ const cancel=(t:unknown)=>{timers.delete(t);real.clearTimeout(t as Timer)};
+ Object.assign(globalThis,{
+  setTimeout(fn:(...a:unknown[])=>void,ms=0,...a:unknown[]){
+   const t=real.setTimeout(()=>{timers.delete(t);fn(...a)},ms);
+   // fire: what the runtime does when it is due, now.
+   timers.set(t,{ms,fire(){cancel(t);fn(...a)}});
+   return t;
+  },
+  setInterval(fn:(...a:unknown[])=>void,ms=0,...a:unknown[]){
+   const t=real.setInterval(fn,ms,...a);
+   timers.set(t,{ms,fire:()=>fn(...a)});
+   return t;
+  },
+  clearTimeout:cancel,clearInterval:cancel,
+ });
+ return {
+  live:()=>[...timers.values()],
+  clear(){for(const t of [...timers.keys()])cancel(t)},
+  restore(){Object.assign(globalThis,real)},
+ };
+}
+
+// The hubs of a test that starts them without startHub: begin() in beforeEach, end() in afterEach, which runs after a failed
+// test too. end() stops them all and answers the delays of the timers still live (none, once every hub is stopped);
+// whatever it finds, it leaves no timer and the globals as they were, so nothing reaches the next test or file.
+export function testHubs(){
+ let timers:ReturnType<typeof trackTimers>|undefined;
+ const hubs:Hub[]=[];
+ return {
+  begin(){timers=trackTimers()},
+  create(options:Options){const hub=createHub(options);hubs.push(hub);return hub},
+  async end(){
+   try{
+    const failed=(await Promise.allSettled(hubs.splice(0).map(h=>h.stop()))).find(r=>r.status==='rejected');
+    if(failed)throw failed.reason;
+    return timers!.live().map(t=>t.ms);
+   }finally{timers!.clear();timers!.restore()}
+  },
+ };
+}
+
 export function busClient(address:string,headers?:Record<string,string>):BusClient{
  const ws=headers?new WebSocket(address,{headers} as unknown as string[]):new WebSocket(address);
  const pending=new Map<number|string,{resolve:(v:any)=>void,reject:(e:any)=>void}>();
