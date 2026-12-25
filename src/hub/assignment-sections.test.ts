@@ -492,3 +492,182 @@ test('related work for an older node: only a review of just this revision that a
   }
  }finally{await w.h.stop()}
 });
+
+// #337: what is lost before the packing. A subtask's prompt goes after its role's, in the same 32 KiB.
+const sized=(h:StartedHub,n:number)=>h.hub.coord.defineRole('review','r'.repeat(n),undefined,repo);
+const waiting=async(w:Awaited<ReturnType<typeof world>>,id:number)=>(await w.h.tool(w.lead,'lead_actions')).actions.filter((a:any)=>a.task===id);
+// A parent at work on alice's node, whose agent spawns.
+async function parent(w:Awaited<ReturnType<typeof world>>){
+ const id=Number((await w.h.tool(w.lead,'item_give',{repo,number:6,role:'fix',why:'Go.'})).task),c=await w.join(w.alice,true),a=await c.next('task.assign');
+ return {id,c,a,spawn:async(prompt:string)=>Number((await w.h.tool(a.mcp.token,'task_spawn',{role:'review',title:'Part',prompt})).task)};
+}
+
+test('task_spawn takes a subtask that fits to the byte, given whole, and refuses one byte more, in bytes and not characters, with both sizes and no subtask',async()=>{
+ const w=await world();
+ try{
+  const {h}=w,p=await parent(w);
+  sized(h,1820);
+  const most=32_768-1820-2,refused=async(prompt:string)=>{
+   const tasks=h.db.count('task',{}),e=await p.spawn(prompt).then(()=>null,e=>e as Error);
+   expect(h.db.count('task',{})).toBe(tasks);
+   expect(events(h,'task.spawned')).toHaveLength(tasks-2);
+   return e!.message;
+  };
+  for(const text of ['s'.repeat(most+1),brief(most+1),'s'.repeat(32_768),'s'.repeat(40_000),'界'.repeat(32_768)]){
+   const said=await refused(text);
+   expect(said).toContain(`role review's prompt is 1820 bytes and the subtask's prompt ${bytes(text)},`);
+   expect(said).toContain(`Shorten the subtask's prompt by at least ${bytes(text)-most} bytes`);
+  }
+  for(const context of [true,false]){
+   const id=await p.spawn(brief(most)),b=await w.join(w.bob,context),a=await b.next('task.assign');
+   expect(a.task).toBe(String(id));
+   expect(a.role.prompt).toBe(`${'r'.repeat(1820)}\n\n${brief(most)}`);
+   expect(checkFromHub['task.assign'](a)).not.toBeNull();
+   expect(buildPrompt(a)).toContain(brief(most));
+   await b.request('task.done',{task:a.task,attempt:a.attempt,output:'Read.',patch:''});
+   await w.leave(b);await p.c.request('ready',{agents:1,projects:'all',drafts:true,context:true});
+  }
+  // No shorter prompt helps beside such a role.
+  sized(h,32_768);
+  expect(await refused('Look at it.')).toContain('use a role with a shorter prompt');
+ }finally{await w.h.stop()}
+});
+
+for(const context of [true,false])
+test(`a role that grew after the spawn: the subtask waits with no attempt used, before its first and after a handoff and a lost node, and goes whole once the role is shorter; on a node ${context?'with':'without'} context`,async()=>{
+ const w=await world();
+ try{
+  const {h}=w,p=await parent(w),text=brief(20_000);
+  sized(h,1000);
+  const id=await p.spawn(text);
+  sized(h,20_000);
+  let b=await w.join(w.bob,context);
+  const remove=20_000+2+20_000-32_768;
+  const waits=async(attempts:number)=>{
+   await Bun.sleep(30);
+   expect(b.seen('task.assign')).toEqual([]);
+   expect(h.hub.coord.task(id)).toMatchObject({state:'open',attempts,failures:0,prompt:text});
+   expect(h.db.count('attempt',{task:id})).toBe(attempts);
+   const rows=await waiting(w,id);
+   expect(rows).toMatchObject([{reason:'brief-too-large',evidence:{sections:{},role_prompt:20_000,subtask_prompt:20_000,parent:{task:p.id,can:'spawn'},remove,by:'other',alone:{role_prompt:remove,subtask_prompt:remove}}}]);
+   expect(rows[0].detail).toContain('role prompt 20000, subtask prompt 20000;');
+   expect(rows[0].detail).toEndWith(`At least ${remove} bytes have to go: a shorter role prompt (role_define, with project for a built-in role; ${remove} bytes alone are enough), or cancel it (task_cancel) and have the agent of its parent, task ${p.id}, spawn it again (task_spawn) with a shorter prompt (${remove} bytes alone are enough).`);
+   expect(rows[0].detail).not.toMatch(/Goal|世界|rrr/);
+  };
+  const whole=async(n:number,role:number)=>{
+   const a=await b.next('task.assign');
+   expect(a).toMatchObject({task:String(id),attempt:n});
+   expect(a.role.prompt).toBe(`${'r'.repeat(role)}\n\n${text}`);
+   expect(await waiting(w,id)).toEqual([]);
+   return a;
+  };
+  await waits(0);
+  // One byte short of enough, then enough: given by the role's change alone.
+  sized(h,20_000-remove+1);await Bun.sleep(30);
+  expect(b.seen('task.assign')).toEqual([]);
+  sized(h,20_000-remove);
+  const first=await whole(1,20_000-remove);
+  sized(h,20_000);
+  await h.tool(first.mcp.token,'task_handoff',{to:'queue',note:'Yours.'});
+  // For another account's node, as after any handoff.
+  await b.close();
+  const carol=h.pairNode({login:'carol',id:9});
+  b=await w.join(carol,context);
+  await waits(1);
+  sized(h,1000);
+  await whole(2,1000);
+  sized(h,20_000);
+  await b.close();
+  for(let i=0;i<200&&h.hub.coord.task(id)!.state!=='open';i++)await Bun.sleep(5);
+  b=await w.join(carol,context);
+  await waits(2);
+  sized(h,1000);
+  await whole(3,1000);
+ }finally{await w.h.stop()}
+},30_000);
+
+test('an oversized subtask on record: where no shorter role is enough the lead is told so and what works, also once its parent may spawn no more or has ended, and in a paused project',async()=>{
+ const w=await world();
+ try{
+  const {h}=w,p=await parent(w);
+  sized(h,1820);
+  const id=await p.spawn('x'),b=await w.join(w.bob,false),first=await b.next('task.assign');
+  // As an older hub took it: 32,768 characters, three bytes each.
+  const text='界'.repeat(32_768),remove=1820+2+bytes(text)-32_768;
+  h.db.update('task',{id},{prompt:text});
+  await h.tool(first.mcp.token,'task_handoff',{to:'queue',note:'Back.'});
+  await Bun.sleep(30);
+  expect(b.seen('task.assign')).toEqual([]);
+  expect(h.hub.coord.task(id)).toMatchObject({state:'open',attempts:1});
+  const said=async()=>{const rows=await waiting(w,id);expect(rows).toHaveLength(1);expect(rows[0].reason).toBe('brief-too-large');return rows[0]};
+  const row=await said();
+  expect(row.evidence).toMatchObject({role_prompt:1820,subtask_prompt:bytes(text),remove,alone:{subtask_prompt:remove}});
+  expect(row.evidence.alone.role_prompt).toBeUndefined();
+  expect(row.detail).toEndWith(`a shorter role prompt is not enough: cancel it (task_cancel) and have the agent of its parent, task ${p.id}, spawn it again (task_spawn) with a shorter prompt (${remove} bytes alone are enough).`);
+  // A paused project's subtasks are still given, so what one waits for is still told.
+  await h.tool(h.token(),'project_set',{repo,active:false});
+  expect((await said()).id).toBe(row.id);
+  await h.tool(h.token(),'project_set',{repo,active:true});
+  // The parent has spawned all it may.
+  for(let i=1;i<8;i++)h.db.insert('task',{repo,number:6,kind:'issue',ref:'main',role:'review',title:'Part',state:'done',created_at:1,parent:p.id,depth:1,prompt:'x'});
+  expect((await said()).detail).toEndWith(`have the agent of its parent, task ${p.id}, do that part itself: it has spawned as many subtasks as a task may.`);
+  h.db.delete('task',{parent:p.id,state:'done'});
+  // The step works: cancelled, its parent hears it and spawns it with those bytes less.
+  const heard=h.tool(p.a.mcp.token,'task_await',{task:String(id),wait_seconds:5});
+  await h.tool(w.lead,'task_cancel',{id:String(id),reason:'Too long: shorter by the bytes said.'});
+  expect(await heard).toMatchObject({state:'cancelled'});
+  const shorter='s'.repeat(bytes(text)-remove),again=await p.spawn(shorter),a=await b.next('task.assign');
+  expect(a).toMatchObject({task:String(again),attempt:1});
+  expect(a.role.prompt).toEndWith(`\n\n${shorter}`);
+  // One whose parent ended.
+  h.db.update('task',{id:again},{prompt:text});
+  await h.tool(a.mcp.token,'task_handoff',{to:'queue',note:'Back.'});
+  await p.c.request('task.done',{task:p.a.task,attempt:p.a.attempt,output:'Done.',patch:''});
+  expect((await waiting(w,again))[0]).toMatchObject({evidence:{parent:{task:p.id,can:'ended'}},detail:expect.stringContaining(`cancel it (task_cancel) and give what is still wanted of it as a task of its own (item_give): its parent, task ${p.id}, has ended.`)});
+ }finally{await w.h.stop()}
+},30_000);
+
+for(const role of ['fix','review'] as const)for(const context of [true,false])
+test(`a criterion of 499 letters, an emoji and a final condition reaches a ${role} whole on a node ${context?'with':'without'} context; what is past 20 is counted`,async()=>{
+ const long='a'.repeat(499)+'😀 and the final condition holds';
+ const w=await world({criteria:[long,...Array.from({length:21},(_,i)=>`short ${i}.`)]});
+ try{
+  if(role==='review'){await w.draft();w.h.db.delete('event',{type:'draft.consolidation'})}
+  await w.h.tool(w.lead,'item_give',{repo,number:6,role,why:'Go.',instructions:'Work.'});
+  const c=await w.join(w.alice,context),a=await c.next('task.assign'),p=whole(a,{brief:'Work.',criteria:[long,...Array.from({length:19},(_,i)=>`short ${i}.`)]});
+  expect(a.role.name).toBe(role);
+  expect(p.isWellFormed()).toBe(true);
+  expect(p).not.toContain('short 19.');
+  expect(p).toContain('2 more ACCEPT lines of that triage are left out here: only the first 20 are used.');
+ }finally{await w.h.stop()}
+});
+
+test('a criterion too large for any assignment makes the task wait for the lead, whole and uncut; a shorter one from a new triage lets it go',async()=>{
+ const w=await world({criteria:['界'.repeat(13_000)+' end']});
+ try{
+  const {h}=w,id=Number((await h.tool(w.lead,'item_give',{repo,number:6,role:'fix',why:'Go.',instructions:'Work.'})).task),c=await w.join(w.alice,true);
+  await Bun.sleep(30);
+  expect(c.seen('task.assign')).toEqual([]);
+  expect(h.hub.coord.task(id)).toMatchObject({state:'open',attempts:0});
+  const [row]=await waiting(w,id);
+  expect(row).toMatchObject({reason:'brief-too-large',evidence:{by:'other',alone:{criteria:expect.any(Number)}}});
+  expect(row.evidence.sections.criteria).toBeGreaterThan(39_000);
+  expect(row.detail).toContain('a new triage with shorter ACCEPT lines');
+  h.db.update('task',{repo,number:6,role:'triage'},{output:'ACCEPT: short'});
+  h.hub.bus.pump();
+  whole(await c.next('task.assign'),{brief:'Work.',criteria:['short']});
+ }finally{await w.h.stop()}
+});
+
+test('a subtask that fits nowhere: the bytes said for its role or its own prompt are enough, and no fewer are; neither is named where neither is',()=>{
+ const pad=(n:number)=>'x'.repeat(n);
+ for(const [role,own] of [[20_000,20_000],[1820,98_304],[32_768,37],[32_768,32_768],[32_765,32_767],[1,32_768]] as const){
+  const parent={task:1,can:'spawn' as const},at=(r:number,o:number)=>pack([],`${pad(r)}\n\n${pad(o)}`);
+  const o=oversizeOf([],`${pad(role)}\n\n${pad(own)}`,{prompt:pad(own),parent});
+  expect(o).toMatchObject({role_prompt:role,subtask_prompt:own,remove:role+2+own-32_768,by:'other'});
+  const {role_prompt:r,subtask_prompt:s}=o.alone!;
+  if(r!==undefined){expect(at(role-r,own)).not.toBeNull();expect(at(role-r+1,own)).toBeNull()}else expect(at(1,own)).toBeNull();
+  if(s!==undefined){expect(at(role,own-s)).not.toBeNull();expect(at(role,own-s+1)).toBeNull()}else expect(at(role,1)).toBeNull();
+  expect(oversizeText(o).includes('neither alone is enough')).toBe(r===undefined&&s===undefined);
+ }
+});

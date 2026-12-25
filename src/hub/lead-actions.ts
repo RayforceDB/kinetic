@@ -7,6 +7,7 @@ import {graph,itemOf,itemRef,planRef,type Ref} from './graph';
 import {unresolvedRefusal,type Plan} from './plans';
 import {overlap,pathsSaid,triageOf} from './quality';
 import {ci,gt,like,lt,oneOf} from './rdb';
+import {pausedRepos} from './registry';
 import {isWriter} from './rules';
 import {createRoom,itemRoom} from './rooms';
 import type {HubEvent,Store} from './store';
@@ -115,6 +116,7 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
   if(stopped||settled&&start!==generation)return null;
   const changed=touched;
   const projects=new Set(report.projects.map(p=>p.repo.toLowerCase()));
+  const paused=pausedRepos(db);
   const live=db.find<Task>('task',{state:oneOf(['open','assigned','waiting'])});
   const busy=new Set(live.map(t=>itemRef(t.repo,t.number)));
   const plans=db.find<Plan>('plan',{}, {order:'id'});
@@ -147,7 +149,9 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
   function add(a:Source){
    const {repo,number,reason}=a,ref=itemRef(repo,number);
    // A refused step is itself what the planned steps on its item may be waiting for: planning does not hide it.
-   if(!projects.has(repo.toLowerCase())||(!a.task&&(busy.has(ref)||planned.has(ref)&&reason!=='plan-refused')))return;
+   // A subtask is given in a paused project too (coordinator.pump), so one that waits for the lead is told there.
+   const served=projects.has(repo.toLowerCase())||reason==='brief-too-large'&&a.evidence?.subtask_prompt!==undefined&&paused.has(repo.toLowerCase());
+   if(!served||(!a.task&&(busy.has(ref)||planned.has(ref)&&reason!=='plan-refused')))return;
    const item=db.get<{head:string|null,state:string}>('item',{repo:ci(repo),number});
    if(!a.task&&item?.state==='closed')return;
    const d=liveDraft(db,repo,number);

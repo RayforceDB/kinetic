@@ -3,7 +3,7 @@ import {ci,gt,ne,notNull,oneOf,type Rdb} from './rdb';
 import {effortRank,isAgent,isEffort,isRepo,isRequires,isRoleName,isTier,limits,mainModel,PROTOCOL,runsNeeds,tierRank,unmet,type AgentDetail,type Effort,type Offer,type RunNeeds,type Tier,type Tools,type JournalEntry,type Kind,type TaskAssign,type TaskCheckpoint,type TaskDone,type TaskFail,type TaskJournal,type TaskYield,type TaskUsage,type TaskSpawn,type TaskHandoff,check,spawnLimits} from '../shared/bus';
 import {createRoom,ensureRoom,itemOf,itemRoom,projectRoom,roomOfTask,taskRoom,textLimit} from './rooms';
 import {consolidationText,coverageFor,eventsOf,type CreditSources,creditSourcesText,type Draft,draftById,latestRevision,partialReported,pinned,publishedWriter,revise,reviewsDraft,revisionAt,startFrom,type Refresh} from './drafts';
-import {acceptanceSaid,evidenceSaid,triageOf} from './quality';
+import {acceptanceLeftOut,acceptanceSaid,evidenceSaid,maxAccept,triageOf} from './quality';
 import {kindOf} from './catalog';
 import {scopeSaid} from './scope';
 import {carriedTo,dispositionsOf,roleExists} from './carried';
@@ -14,7 +14,7 @@ import type {Emit,HubEvent,Store} from './store';
 import {fitContext,isContext,renderContext,type ContextEntry} from '../shared/context';
 import {omittedPaths,omittedText,withoutGitlinks} from '../shared/omitted';
 import {verdictOf,type Verdict} from '../shared/verdict';
-import {joined,oversizeOf,pack,type Oversize,type Section} from './assignment-sections';
+import {joined,oversizeOf,pack,type Oversize,type Section,type Subtask} from './assignment-sections';
 
 // The coordinator: tasks, attempts, roles and nodes as one state machine over
 // the event log. Every change is a store.write, so its events commit with it.
@@ -537,8 +537,14 @@ export function coordinator(store:Store,origin?:string){
   hubNote(emit,roomOfTask(db,id),`Why this task: ${why}`,id);
  }
 
- // A subtask's prompt is its role's, then what the agent that spawned it asked for.
- const promptOf=(t:Task,r:RoleRow)=>t.prompt?clip(`${r.prompt}\n\n${t.prompt}`,limits.prompt):r.prompt;
+ // A subtask's prompt is its role's, then what the agent that spawned it asked for: whole, or the task waits (oversize).
+ const promptOf=(t:Task,r:RoleRow)=>t.prompt?`${r.prompt}\n\n${t.prompt}`:r.prompt;
+ // For the lead, of a subtask that waits so: its prompt, and whether its parent's agent can still spawn it again.
+ const subtaskOf=(t:Task):Subtask|undefined=>{
+  if(!t.prompt||t.parent===null)return;
+  const state=task(t.parent)?.state??'';
+  return {prompt:t.prompt,parent:{task:t.parent,can:!['open','assigned','waiting'].includes(state)?'ended':db.count('task',{parent:t.parent})>=spawnLimits.children?'no-more-subtasks':'spawn'}};
+ };
  // What an attempt at t must be told past its role's prompt and related work, in the order it reads it
  // (assignment-sections.ts). missing: what its saved work lacks. context: its node renders the scope itself.
  function sectionsOf(t:Task,missing:string[],context:boolean):Section[]{
@@ -560,9 +566,9 @@ export function coordinator(store:Store,origin?:string){
    :`Revision ${report.revision} of this draft (task ${report.task}) was reported as partial work (\`SCOPE: partial\`)`}, and that stands for your revision: one that says nothing of its scope ${draftById(db,t.draft!)?.pull_url?'is taken as part of the issue':'is published as part of the issue, and its pull request does not close it'}. If your revision resolves the whole issue, end your final message with a line \`SCOPE: fix\`; if it does not, write \`SCOPE: partial\` and say what remains.`});
   // Done is agreed before code: the issue's triage's acceptance criteria, for its writers and reviews.
   if(t.parent===null&&t.kind==='issue'&&t.role!=='triage'){
-   const tr=triageOf(db,t.repo,t.number),accept=acceptanceSaid(tr?.output);
+   const tr=triageOf(db,t.repo,t.number),accept=acceptanceSaid(tr?.output),over=acceptanceLeftOut(tr?.output);
    if(tr&&accept.length)
-    out.push({name:'criteria',text:`## Acceptance criteria (from triage, task ${tr.id})\n\n${accept.map(c=>`- ${c}`).join('\n')}\n\nA writer works to these; a review checks the change against each and says which hold.`});
+    out.push({name:'criteria',text:`## Acceptance criteria (from triage, task ${tr.id})\n\n${accept.map(c=>`- ${c}`).join('\n')}\n\n${over?`${over} more ACCEPT line${over===1?'':'s'} of that triage ${over===1?'is':'are'} left out here: only the first ${maxAccept} are used.\n\n`:''}A writer works to these; a review checks the change against each and says which hold.`});
   }
   // A draft marked as a consolidation (draft_consolidate): the pull requests it replaces and their pinned heads, which
   // its writers carry and its reviews check.
@@ -577,7 +583,7 @@ export function coordinator(store:Store,origin?:string){
   if(!r)return null;
   const k=t.attempts+1,cut=withoutGitlinks(t.patch).paths,had=inherited(t,k);
   const sections=sectionsOf(t,cut.length?omittedPaths([...had,...cut]):had,context),prompt=promptOf(t,r);
-  return pack(sections,prompt)?null:oversizeOf(sections,prompt);
+  return pack(sections,prompt)?null:oversizeOf(sections,prompt,subtaskOf(t));
  }
  // Whether a context entry is a review that asked for changes on just what this task starts from: the draft's revision, on
  // the issue or on the pull request it is published as, or the pull request's head. Any other verdict is evidence.
@@ -1260,14 +1266,18 @@ export function coordinator(store:Store,origin?:string){
     const t=task(a.task)!;
     if(t.depth+1>spawnLimits.depth)throw new Refused('invalid',`Subtasks nest at most ${spawnLimits.depth} deep`);
     if(db.count('task',{parent:t.id})>=spawnLimits.children)throw new Refused('invalid',`A task spawns at most ${spawnLimits.children} subtasks`);
-    if(!role(p.role,t.repo))throw new Refused('invalid',`No role ${p.role} for ${t.repo}`);
+    const r=role(p.role,t.repo);
+    if(!r)throw new Refused('invalid',`No role ${p.role} for ${t.repo}`);
+    const own=Buffer.byteLength(p.prompt),its=Buffer.byteLength(r.prompt),over=its+2+own-limits.prompt;
+    if(over>0)throw new Refused('invalid',`The subtask does not fit in an assignment: role ${p.role}'s prompt is ${its} bytes and the subtask's prompt ${own}, with a blank line (2) between them, and together they may be ${limits.prompt} bytes (UTF-8). `+
+     (over<own?`Shorten the subtask's prompt by at least ${over} bytes`:`${over} bytes are too many, which no shorter prompt saves: use a role with a shorter prompt`)+'. No subtask was made.');
     if(overBudget(t.id).length||[...function*(){for(let x:Task|null=t;x;x=x.parent!==null?task(x.parent):null)if(x.budget_tokens!==null&&tokens(x.id)>=x.budget_tokens)yield x}()].length)
      throw new Refused('invalid','The token budget is spent');
     if(p.requires!==undefined)requiresArg(p.requires);
     if(p.model!==undefined&&!isTier(p.model))throw new Refused('invalid','model is a tier: fast, standard or strong');
     if(p.effort!==undefined&&!isEffort(p.effort))throw new Refused('invalid','effort is low, medium, high, xhigh or max');
     // More than the role asks for, not less: a cheap search under an expensive review uses a cheaper role.
-    const floor=runOf(role(p.role,t.repo));
+    const floor=runOf(r);
     if(p.model&&floor.model&&tierRank(p.model)<tierRank(floor.model))throw new Refused('invalid',`Role ${p.role} runs on model ${floor.model} at least: a subtask may ask for more, not less (spawn it with a cheaper role)`);
     if(p.effort&&floor.effort&&effortRank(p.effort)<effortRank(floor.effort))throw new Refused('invalid',`Role ${p.role} runs at effort ${floor.effort} at least: a subtask may ask for more, not less (spawn it with a cheaper role)`);
     const {id}=db.insert('task',{repo:t.repo,kind:t.kind,number:t.number,ref:t.ref,base:t.base,target:t.target,role:p.role,title:p.title,body:t.body,author_id:t.author_id,state:'open',

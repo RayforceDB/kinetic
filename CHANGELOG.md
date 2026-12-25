@@ -98,6 +98,21 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   too) and auto-merge refuse until a revision brought up to the base is
   published. When GitHub does not give what the check needs, nothing is
   merged. See HUB.md, *Pull request status*.
+- **Subtask prompts and acceptance criteria are no longer cut before they are
+  given (#337).** A subtask's role and prompt were cut at 32 KiB without a
+  word, so its last instructions could be missing, and each `ACCEPT` line at
+  500 characters, even in the middle of an emoji. Now `task_spawn` refuses a
+  role and prompt over 32,768 UTF-8 bytes together, with both sizes and the
+  bytes to remove. **On upgrade, a subtask stored too long waits instead of
+  running cut**, as does one whose role grew since: no attempt is used, and a
+  `brief-too-large` lead action gives both sizes (`role_prompt`,
+  `subtask_prompt`) and the step that helps. Criteria reach writers and
+  reviews whole, or make the task wait. Of more than 20, the first 20 are used
+  as before, and the prompt, the backlog's `why` and the evidence of a merged
+  part (`accept_left_out`) say how many were left out. A report that quotes
+  only the beginning of a long criterion no longer claims it, and
+  `unclaimed_accept` marks a shortened one with ` […]`. No limit changed. See
+  HUB.md, *Room for the instructions*.
 
 ## 1.11.26
 

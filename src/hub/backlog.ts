@@ -8,7 +8,7 @@ import {defaultRounds,draftOfPull,eventsOf,latestRevision,liveDraft,parseCi,roun
 import {keptEvents} from './kept-events';
 import type {Item,ProjectItems} from './project-items';
 import type {PrStatus,PrStatusApi} from './prs';
-import {acceptanceSaid,overlap,overlapsWith,pathsSaid,triageOf} from './quality';
+import {acceptanceLeftOut,acceptanceSaid,maxAccept,overlap,overlapsWith,pathsSaid,shownCriterion,triageOf} from './quality';
 import {itemRoom} from './room-names';
 import {isWriter} from './rules';
 import {leadMergeRepo,ruleOff,settingsOf} from './settings';
@@ -83,9 +83,10 @@ export type AccountReason='in-flight'|'held'|'asked'|'out-of-rounds'|'decided'|'
  |'ready-to-merge'|'ready-to-publish'|'waits'|'reviewed'|'own'|'bot'|'status-pending'|'closed'|'rule-off'|'no-role'|'lead-decides'|'draft'|'fixed-elsewhere'|'blocked'|'planned'|'unclassified';
 // ref: the item it is accounted to (the pull request that fixes an issue, the tip of a chain, a draft's issue).
 // evidence: for lead-decides after a part of the issue merged (scope part), the merged part pull requests and
-// the triage's ACCEPT lines none of their reports quotes (unclaimed: not shown to be unfinished, only not claimed).
+// the triage's ACCEPT lines none of their reports quotes whole (unclaimed: not shown to be unfinished, only not claimed;
+// a long one is shortened here, with a marker). accept_total counts those used, accept_left_out those past the first 20, if any.
 // blockers: for draft, the kinds of what keeps its latest revision from publication (draft_status blockers).
-export type PartEvidence={part_pulls:number[],unclaimed_accept:string[],accept_total:number};
+export type PartEvidence={part_pulls:number[],unclaimed_accept:string[],accept_total:number,accept_left_out?:number};
 export type Accounted={repo:string,number:number,kind:'issue'|'pr',title:string,url:string,author:string|null,reason:AccountReason,detail:string,ref?:number,outcomes?:Outcome[],head?:string|null,evidence?:PartEvidence,blockers?:string[]};
 // The counts kept as excluded (before 1.8) for the reasons they named.
 const excludedKey:Partial<Record<AccountReason,keyof Excluded>>={'in-flight':'in_flight',held:'held',asked:'asked','out-of-rounds':'out_of_rounds',decided:'decided'};
@@ -501,11 +502,11 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   const writer=tr?tasks.filter(t=>isWriter(t.role)&&t.id>tr.id).at(-1):undefined;
   if(tr&&!writer){
    const output=db.get<{output:string|null,ended_at:number|null}>('task',{id:tr.id},{cols:['output','ended_at']})!;
-   const paths=pathsSaid(output.output)??[],accept=acceptanceSaid(output.output);
+   const paths=pathsSaid(output.output)??[],accept=acceptanceSaid(output.output),over=acceptanceLeftOut(output.output);
    if(paths.length||accept.length){
     if(!hasRole(defaultRole.issue,repo))return [acc('no-role',`triage (task ${tr.id}) planned a fix, and the project has no ${defaultRole.issue} role`)];
     return [{entry:{...base,next_role:defaultRole.issue,step:'fix',people,since:output.ended_at??store.now(),paths,accept:accept.length,overlaps:overlapsWith(db,repo,i.number,paths).map(w=>({number:w.number,paths:w.paths,live:w.live})),
-     why:`triage (task ${tr.id}) finished${paths.length?` with PATHS ${paths.slice(0,3).join(', ')}${paths.length>3?` and ${paths.length-3} more`:''}`:''}${accept.length?`${paths.length?',':' with'} ${accept.length} ACCEPT`:''}; no writer since`}}];
+     why:`triage (task ${tr.id}) finished${paths.length?` with PATHS ${paths.slice(0,3).join(', ')}${paths.length>3?` and ${paths.length-3} more`:''}`:''}${accept.length?`${paths.length?',':' with'} ${accept.length} ACCEPT${over?` (${over} more left out: only the first ${maxAccept} are used)`:''}`:''}; no writer since`}}];
    }
   }
   const rl=relook(base,tasks,people,role=>isWriter(role)||!hasRole(role,repo)?(hasRole('triage',repo)?'triage':role):role);
@@ -516,13 +517,13 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
    const parts=db.find<{id:number,pull_url:string,output:string|null,merged_at:number}>('task',{credit_selection:null,repo:ci(repo),number:i.number,kind:'issue',parent:null,
     id:gt(tr.id),scope:'part',pull_url:notNull,merged_at:notNull},{order:'id',cols:['id','pull_url','output','merged_at']});
    if(parts.length){
-    const accept=acceptanceSaid(db.get<{output:string|null}>('task',{id:tr.id},{cols:['output']})?.output);
+    const report=db.get<{output:string|null}>('task',{id:tr.id},{cols:['output']})?.output,accept=acceptanceSaid(report),over=acceptanceLeftOut(report);
     const flat=(t:string)=>t.toLowerCase().replace(/[\s*_`]+/g,' ').trim();
     const said=parts.map(p=>flat(p.output??''));
     const unclaimed=accept.filter(a=>!said.some(o=>o.includes(flat(a))));
     const pulls=[...new Set(parts.map(p=>Number(/\/pull\/(\d+)$/.exec(p.pull_url)?.[1]??0)).filter(n=>n>0))];
-    return [{account:{reason:'lead-decides',evidence:{part_pulls:pulls,unclaimed_accept:unclaimed,accept_total:accept.length},since:Math.max(...parts.map(p=>p.merged_at)),
-     detail:`${pulls.map(n=>`#${n}`).join(', ')} merged as part of it (scope part, ${parts.map(p=>`task ${p.id}`).join(', ')}) and the issue is open: ${unclaimed.length} of its triage's (task ${tr.id}) ${accept.length} ACCEPT lines are not claimed by ${parts.length===1?'that part\'s report':'those parts\' reports'}; the lead decides the rest`}}];
+    return [{account:{reason:'lead-decides',evidence:{part_pulls:pulls,unclaimed_accept:unclaimed.map(shownCriterion),accept_total:accept.length,...over?{accept_left_out:over}:{}},since:Math.max(...parts.map(p=>p.merged_at)),
+     detail:`${pulls.map(n=>`#${n}`).join(', ')} merged as part of it (scope part, ${parts.map(p=>`task ${p.id}`).join(', ')}) and the issue is open: ${unclaimed.length} of its triage's (task ${tr.id}) ${accept.length} ACCEPT lines are not claimed by ${parts.length===1?'that part\'s report':'those parts\' reports'}${over?` (${over} more ACCEPT line${over===1?'':'s'} past the first ${maxAccept} left out of this count)`:''}; the lead decides the rest`}}];
    }
    return [acc('lead-decides',`a writer, ${writer.role} (task ${writer.id}, ${writer.state}), went after its triage${writer.ended_at?` and ended on ${day(writer.ended_at)}`:''}, and no pull request of it is open: the lead decides what comes next`)];
   }
