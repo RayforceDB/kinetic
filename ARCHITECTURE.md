@@ -674,6 +674,8 @@ events), so they are ordered, replayable and remembered.
   An agent without such a hook (OpenCode) is told to read
   `.kinetic/inbox.md`; a message is `read` once the output of a tool that
   completed has its first line and whole text, or `room_read`'s answer has it.
+  Above 8,000 UTF-16 units, only a structured result matching the room,
+  sequence and full original text counts for OpenCode.
   What a tool call names marks nothing as read, for any agent, and for one
   with a hook neither does `room_read`: a message waiting in the inbox is
   still shown. So `read` says the message was handed to the CLI, within what
