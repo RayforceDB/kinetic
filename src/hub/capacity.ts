@@ -1,7 +1,7 @@
 import {contextOf,draftsOf,eligibility,takes,toolsOf,type Coordinator,type Task} from './coordinator';
 import {reviewsDraft} from './drafts';
 import type {Nudges} from './nudges';
-import {provides,runsNeeds,unmet} from '../shared/bus';
+import {provides,runsNeeds,runsNeedsNow,unmet} from '../shared/bus';
 import type {HubEvent,Store} from './store';
 import {lastModelsOf} from './nodes';
 import {newer} from '../shared/version';
@@ -147,7 +147,7 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
   // Who may take each task, busy nodes too, as the pump decides it.
   const offering=online.filter(n=>!n.hold&&n.agents>0),prior=coord.prior(open);
   const who=new Map(open.map(t=>[t.id,eligibility(offering,jobOf(t),coord.reviewWriter(t),prior.get(t.id)??[])]));
-  const takeable=open.filter(t=>hasRole(t)&&who.get(t.id)!.may.some(n=>n.free>0));
+  const takeable=open.filter(t=>hasRole(t)&&who.get(t.id)!.may.some(n=>n.free>0&&runsNeedsNow(n.agents_detail,runs.get(t.id))));
   // Each requirement open tasks have: how many need it, how many of those a free node could take now,
   // and how many nodes online (not held) and free have it. A note says when none free has it.
   const reqs=new Map<string,{requires:string,open:number,takeable:number,nodes:number,free_nodes:number}>();
@@ -166,7 +166,7 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
    const r=runs.get(t.id)!;
    if(!r.model&&!r.effort)continue;
    const k=[r.model&&`model ${r.model}`,r.effort&&`effort ${r.effort}`].filter(Boolean).join(', ');
-   const e=runReqs.get(k)??{needs:k,open:0,takeable:0,nodes:online.filter(n=>!n.hold&&runsNeeds(n.agents_detail,r)).length,free_nodes:free.filter(n=>runsNeeds(n.agents_detail,r)).length};
+   const e=runReqs.get(k)??{needs:k,open:0,takeable:0,nodes:online.filter(n=>!n.hold&&runsNeeds(n.agents_detail,r)).length,free_nodes:free.filter(n=>runsNeedsNow(n.agents_detail,r)).length};
    e.open++;if(takeableIds.has(t.id))e.takeable++;runReqs.set(k,e);
   }
   const run_needs=[...runReqs.values()].sort((a,b)=>b.open-a.open||a.needs.localeCompare(b.needs));

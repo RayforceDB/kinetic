@@ -75,6 +75,31 @@ test('a first run: GitHub, two agents (one installed, one signed in here), proje
  expect(readAgents(t.db).filter(a=>a.enabled).map(a=>a.name)).toEqual(['claude','codex']);
 });
 
+test('on an agent\'s card, + and - give it a limit of its own and A shares the node\'s again; Continue saves them',async()=>{
+ const t=harness({status:{claude:['ready'],codex:['ready']}});
+ const s=new Setup(t.db,t.io,{hub:'https://hub.example'});await s.settle();
+ await drive(s,['\r','\r']);expect(s.state.screen).toBe('agents');
+ await drive(s,[' ','\x1b[C',' ']);
+ const card=(n:AgentName)=>s.state.agents.cards.find(c=>c.name===n)!;
+ expect(screen(s,120,40)).toContain('at once shared');
+ // Codex: + twice from the node's 1: its own 3, and the node's rises with it; - twice: 1, the node's stays.
+ await drive(s,['+','+']);
+ expect([card('codex').atOnce,s.state.agents.atOnce]).toEqual([3,3]);
+ await drive(s,['-','-']);
+ expect([card('codex').atOnce,s.state.agents.atOnce]).toEqual([1,3]);
+ expect(screen(s,120,40)).toContain('at once 1');
+ // Claude: + gives it the node's and one more (4, the node's too); A shares the node's again.
+ await drive(s,['\x1b[D','+']);
+ expect([card('claude').atOnce,s.state.agents.atOnce]).toEqual([4,4]);
+ await drive(s,['a']);
+ expect(card('claude').atOnce).toBe(null);
+ // Tab to Continue.
+ await drive(s,['\t','\t','\t','\t','\t','\r']);
+ expect(s.state.screen).toBe('projects');
+ expect(readSettings(t.db).agents).toBe(4);
+ expect(readAgents(t.db).filter(a=>a.enabled).map(a=>[a.name,a.atOnce])).toEqual([['claude',null],['codex',1]]);
+});
+
 test('the device code is shown large while waiting, and a refused sign-in can be tried again',async()=>{
  const t=harness({pairOk:false});
  let release!:()=>void;const gate=new Promise<void>(r=>release=r);

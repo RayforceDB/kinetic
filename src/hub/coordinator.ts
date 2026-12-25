@@ -1,6 +1,6 @@
 import {createHash,randomBytes} from 'node:crypto';
 import {ci,gt,ne,notNull,oneOf,type Rdb} from './rdb';
-import {effortRank,isAgent,isEffort,isRepo,isRequires,isRoleName,isTier,limits,mainModel,PROTOCOL,runsNeeds,tierRank,unmet,type AgentDetail,type Effort,type Offer,type RunNeeds,type Tier,type Tools,type JournalEntry,type Kind,type TaskAssign,type TaskCheckpoint,type TaskDone,type TaskFail,type TaskJournal,type TaskYield,type TaskUsage,type TaskSpawn,type TaskHandoff,check,spawnLimits} from '../shared/bus';
+import {effortRank,isAgent,isEffort,isRepo,isRequires,isRoleName,isTier,limits,mainModel,PROTOCOL,runsNeeds,runsNeedsNow,tierRank,unmet,type AgentDetail,type Effort,type Offer,type RunNeeds,type Tier,type Tools,type JournalEntry,type Kind,type TaskAssign,type TaskCheckpoint,type TaskDone,type TaskFail,type TaskJournal,type TaskYield,type TaskUsage,type TaskSpawn,type TaskHandoff,check,spawnLimits} from '../shared/bus';
 import {createRoom,ensureRoom,itemOf,itemRoom,projectRoom,roomOfTask,taskRoom,textLimit} from './rooms';
 import {consolidationText,coverageFor,eventsOf,type CreditSources,creditSourcesText,type Draft,draftById,latestRevision,partialReported,pinned,publishedWriter,revise,reviewsDraft,revisionAt,startFrom,type Refresh} from './drafts';
 import {acceptanceLeftOut,acceptanceSaid,evidenceSaid,maxAccept,triageOf} from './quality';
@@ -1121,7 +1121,9 @@ export function coordinator(store:Store,origin?:string){
     // that only stopped waits for nobody busy. Review independence (HUB.md, Independence and evidence): a review of a
     // draft revision is not run on the node that wrote it while any other eligible node is online, even a busy one.
     const {may,untried}=eligibility(nodes,job,api.reviewWriter(t),prior.get(t.id)??[]);
-    const free=may.filter(n=>n.running<n.agents),fresh=free.filter(untried),pool=fresh.length?fresh:free;
+    // Free: a slot open, and for a task that needs a model tier or effort, an agent that runs it with room under
+    // a limit of its own (ready agents_detail max); otherwise the node would hand it straight back.
+    const free=may.filter(n=>n.running<n.agents&&runsNeedsNow(n.ready_agents,run)),fresh=free.filter(untried),pool=fresh.length?fresh:free;
     if(!pool.length)continue;
     // The least busy node first, then the one waiting longest; continuity first for a writer that
     // continues a draft: the node that wrote the latest revision, when it is free (its agent CLI is

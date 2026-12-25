@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test';
-import { parseMessage, check, checkFromHub, request, notify, authMessage, limits, mainModel, isRequires, provides, unmet, meets, runsNeeds, PROTOCOL } from './bus';
+import { parseMessage, check, checkFromHub, request, notify, authMessage, limits, mainModel, isRequires, provides, unmet, meets, runsNeeds, runsNeedsNow, PROTOCOL } from './bus';
 
 test('messages are JSON-RPC 2.0 and bounded', () => {
   expect(parseMessage(JSON.stringify(request(1, 'ready', { agents: 1, projects: 'all' })))).toMatchObject({ method: 'ready' });
@@ -242,4 +242,18 @@ test('an agent meets a role\'s tier and effort only when it says it runs them', 
   expect(runsNeeds([{ state: 'quota', ...all }, { state: 'ready', ...all }], { model: 'strong' })).toBe(true);
   expect(runsNeeds(null, { model: 'fast' })).toBe(false);
   expect(runsNeeds(null, {})).toBe(true);
+});
+
+test('an agent at a limit of its own (max) still runs a tier, but takes no such task until it has room', () => {
+  const all = { tiers: ['fast', 'standard', 'strong'], effort: 'max' };
+  const ready = (d: Record<string, unknown>) => check.ready({ agents: 2, projects: 'all', agents_detail: [{ name: 'claude', state: 'ready', ...d }] });
+  expect(ready({ running: 1, max: 1 })).not.toBeNull();
+  for (const bad of [{ max: 0 }, { max: -1 }, { max: 1.5 }, { max: '2' }]) expect(ready(bad)).toBeNull();
+  const full = [{ state: 'ready', running: 2, max: 2, ...all }];
+  expect(runsNeeds(full, { model: 'strong' })).toBe(true); // capable: the node is counted as one that runs it
+  expect(runsNeedsNow(full, { model: 'strong' })).toBe(false); // but not given it now
+  expect(runsNeedsNow([...full, { state: 'ready', running: 0, ...all }], { model: 'strong' })).toBe(true); // another agent there has room
+  expect(runsNeedsNow([{ state: 'ready', running: 1, max: 2, ...all }], { model: 'strong' })).toBe(true);
+  expect(runsNeedsNow([{ state: 'ready', ...all }], { model: 'strong' })).toBe(true); // an older node says no max
+  expect(runsNeedsNow(full, {})).toBe(true); // a role without tier or effort: any agent, by the node's own count
 });

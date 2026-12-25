@@ -1670,7 +1670,11 @@ Code `--effort`, Codex `model_reasoning_effort`). Both are **floors**:
   README.md), like `requires`. A node that
   does not report tiers (one from before this) gets no task whose role sets
   either, so nothing silently runs below the role's setting. A role without
-  them goes to any node, as before.
+  them goes to any node, as before. An agent its contributor gave a limit of
+  its own (`kinetic limits agents NAME N`) reports it as `agents_detail[].max`
+  beside `running`; while it is at that limit, the hub gives such a task to
+  that node only if another of its agents runs it, though the node may have
+  room for other work (capacity counts it among `nodes`, not `free_nodes`).
 - The node runs the contributor's own default model or effort for the agent
   when it is known to meet the floor (an Opus default stays Opus for every
   role), otherwise exactly the role's tier and effort, never above the

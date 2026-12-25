@@ -59,13 +59,21 @@ export function want(db:Rdb,running=0,now=new Date()):Want{
  // A quota that lifts brings its agent back, so it is a moment to look again.
  for(const a of enabled)if(blocked(a,now)&&a.quotaUntil)wakes.push(a.quotaUntil);
  const wake=wakes.length?Math.min(...wakes):undefined,w=(agents:number,reason?:Reason):Want=>({agents,projects,usable,...reason?{reason}:{},...wake?{wake}:{}});
+ // Agents with limits of their own run no more than those together: claude=2 codex=1 is 3 at once, whatever the node's limit above it.
+ const most=ceiling(s.agents,enabled.filter(a=>usable.includes(a.name)));
  if(!s.enabled)return w(0,'disabled');
  if(s.paused)return w(0,'paused');
  if(!enabled.length)return w(0,'none');
  if(!usable.length)return w(0,'quota');
  if(!insideHours(l.hours,now))return w(0,'hours');
- if(l.daily){const left=Math.max(0,l.daily-today);if(capped)return w(Math.min(s.agents,running),'daily');return w(Math.min(s.agents,running+left))}
- return w(s.agents);
+ if(l.daily){const left=Math.max(0,l.daily-today);if(capped)return w(Math.min(most,running),'daily');return w(Math.min(most,running+left))}
+ return w(most);
+}
+/** The most tasks these agents run at once: the node's limit, or less when each has a limit of its own. */
+export function ceiling(total:number,agents:readonly {atOnce:number|null}[]):number{
+ let sum=0;
+ for(const a of agents){if(a.atOnce===null)return total;sum+=a.atOnce}
+ return agents.length?Math.min(total,sum):total;
 }
 export const REASON:Record<Reason,string>={disabled:'not enabled',paused:'paused',none:'no agent enabled',quota:'every agent is out of quota',hours:'outside active hours',daily:'daily cap reached'};
 

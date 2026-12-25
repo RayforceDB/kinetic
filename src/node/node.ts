@@ -10,14 +10,14 @@ import {resources} from './resources';
 import {busClient,type BusState} from './bus-client';
 import {outbox} from './outbox';
 import {runAgent,type AgentRun,type Progress} from './agent-run';
-import {want,readSettings,writeSettings,recordStart,recordEnd,closeLeftOpen,contribution,usageTotals,REASON,type Usage,type UsageTotals,type Want,type Settings,type Contribution} from './settings';
+import {ceiling,want,readSettings,writeSettings,recordStart,recordEnd,closeLeftOpen,contribution,usageTotals,REASON,type Usage,type UsageTotals,type Want,type Settings,type Contribution} from './settings';
 import {record,recent,type Activity} from './activity';
 import {busUrl,login} from './pair';
 import {hostName,machineOf} from './machine';
 import {projectScope,type Scope} from './project-scope';
 import {formatHours,limitState} from './limits';
 import {serve} from './control';
-import {agentChoice,blocked,boundQuotas,QUOTA_MAX,quotaBlock,usableReset,readAgents,setAgent} from './agents';
+import {agentChoice,agentLimit,blocked,boundQuotas,hasRoom,QUOTA_MAX,quotaBlock,usableReset,readAgents,setAgent} from './agents';
 import {offers,plan,type Plan} from './run-plan';
 import {agentBin,harness,stateDir,type AgentName,type Effort} from './harness';
 import {detectTools} from './toolchain';
@@ -30,8 +30,9 @@ import {retryFile,updateMode,updates,type UpdateView} from './update';
 // changes by itself (an hour boundary, midnight, a quota reset) arrived.
 export type RunView={task:string,attempt:number,parent?:string,repo:string,kind:string,number:number,role:string,title:string,started:number,continued:boolean,agent:AgentName}&Progress;
 // Each agent CLI: whether it is enabled, out of quota (until), how many tasks it runs and what it used.
-// effort: optional, as a dashboard may follow an older node that sends none.
-export type AgentView={name:AgentName,label:string,enabled:boolean,quotaUntil:number|null,model:string|null,effort?:Effort|null,running:number,usage:UsageTotals};
+// effort: optional, as a dashboard may follow an older node that sends none. atOnce: its own limit of tasks
+// at once (null: none); limit: what it may run now, within the node's limit; both optional likewise.
+export type AgentView={name:AgentName,label:string,enabled:boolean,quotaUntil:number|null,model:string|null,effort?:Effort|null,atOnce?:number|null,limit?:number,running:number,usage:UsageTotals};
 // offer: what the node offers the hub now (its ready's agents: 0 while it stops, drains for an update or has
 // no enabled agent installed; fewer while stopping or finishing runs linger) and held, the slots
 // runs hold (a run replaced by a newer attempt of its task holds none). Older nodes send neither.
@@ -112,12 +113,14 @@ export function startNode(o:NodeOptions){
  const ready=():Ready=>{
   const w=want(db,held().length,now()),st=readSettings(db),t=now(),machine=machineOf(login(db),host);
   return {agents:offer(w),projects:w.projects,
-   name:hostname().slice(0,64),version,limit:Math.min(st.agents,32),paused:st.paused||stopped,
+   name:hostname().slice(0,64),version,limit:Math.min(ceiling(st.agents,readAgents(db).filter(x=>x.enabled)),32),paused:st.paused||stopped,
    ...w.reason?{reason:REASON[w.reason]}:stopped?{reason:'stopping'}:upd.reason()?{reason:upd.reason()!}:{},
    update:upd.ready(),
    ...tools?{tools}:{},...machine?{machine}:{},drafts:true,context:true,
    agents_detail:readAgents(db).slice(0,8).map(x=>({name:x.name,state:!x.enabled?'disabled' as const:!bin(x.name)?'missing' as const:blocked(x,t)?'quota' as const:'ready' as const,
     ...blocked(x,t)?{until:x.quotaUntil??0}:{},running:running(x.name),
+    // Its own limit of tasks at once, when below the node's: a hub sends a task only it can run only while it has room.
+    ...x.atOnce!==null&&x.atOnce<st.agents?{max:x.atOnce}:{},
     // The model chosen for it ('default': the CLI decides). Hubs before 1.1 take at most 64 characters: a longer name is left out, not cut.
     ...!x.model?{model:'default'}:x.model.length<=64?{model:x.model}:{},
     // The model tiers and highest effort it runs a role's task with, within the contributor's caps (run-plan.ts).
@@ -169,12 +172,15 @@ export function startNode(o:NodeOptions){
   // they are now (#81): a change reaches the runs that start after it.
   const choices=readAgents(db);
   const plans=new Map<AgentName,Plan>(w.usable.map(n=>[n,plan(choices.find(c=>c.name===n)!,a.role)]));
-  const fits=w.usable.filter(n=>plans.get(n)!.ok);
-  if(!fits.length&&w.usable.some(n=>bin(n))){
+  const able=w.usable.filter(n=>plans.get(n)!.ok);
+  if(!able.length&&w.usable.some(n=>bin(n))){
    const why=[...plans.values()].find(p=>!p.ok) as {why:string}|undefined;
    record(db,'handed-off',`${label(a)} · not taken: ${why?.why??'no agent runs its model and effort'}`);
    return refuse(`no agent runs ${a.role.name}'s model and effort: ${why?.why??''}`);
   }
+  // An agent with a limit of its own (kinetic limits agents NAME N) takes no task beyond it; the others may.
+  const fits=able.filter(n=>hasRoom(choices.find(c=>c.name===n)!,running(n)));
+  if(able.length&&!fits.length)return refuse(`every agent that runs ${a.role.name} is at its own limit`);
   // Continuity: the agent that wrote the draft revision this task continues, when it fits here.
   const agent=a.prefer_agent&&fits.includes(a.prefer_agent as AgentName)&&bin(a.prefer_agent as AgentName)?a.prefer_agent as AgentName:choose(fits);
   if(!agent)return refuse('no enabled agent is installed');
@@ -237,6 +243,12 @@ export function startNode(o:NodeOptions){
   bus.refresh();
   // An agent that was disabled or ran out of quota hands its tasks back; the others carry on.
   if(w.agents>0)for(const r of active())if(!w.usable.includes(r.agent))r.run.stop(readAgents(db).some(x=>x.name===r.agent&&blocked(x,now()))?'quota':'paused');
+  // An agent above a limit of its own that was lowered hands back its newest tasks, like the node above its own.
+  for(const x of readAgents(db)){
+   if(x.atOnce===null)continue;
+   const mine=active().filter(r=>r.agent===x.name);
+   if(mine.length>x.atOnce)for(const r of mine.sort((p,q)=>q.started-p.started).slice(0,mine.length-x.atOnce))r.run.stop('limit');
+  }
   const running=active();
   if(running.length>w.agents){
    const why:YieldReason=w.reason==='paused'||w.reason==='disabled'?'paused':w.reason==='quota'?'quota':'limit';
@@ -252,12 +264,12 @@ export function startNode(o:NodeOptions){
   return {today:add(t.today),total:add(t.total)};
  }
  function snapshot():Snapshot{
-  const w=want(db,held().length,now()),lim=limitState(db,now());
-  return {hub:o.origin,login:login(db),connection:bus.state(),want:w,offer:{agents:offer(w),held:held().length},...w.reason?{reason:REASON[w.reason]}:{},settings:readSettings(db),
+  const w=want(db,held().length,now()),lim=limitState(db,now()),settings=readSettings(db);
+  return {hub:o.origin,login:login(db),connection:bus.state(),want:w,offer:{agents:offer(w),held:held().length},...w.reason?{reason:REASON[w.reason]}:{},settings,
    running:[...runs.values()].map(r=>({task:r.a.task,attempt:r.a.attempt,...r.a.parent?{parent:r.a.parent}:{},repo:r.a.repo,kind:r.a.kind,number:r.a.number,role:r.a.role.name,title:r.a.title,started:r.started,continued:r.continued,agent:r.agent,...r.run.progress()})),
    outbox:box.size(),activity:recent(db,40),scope:projectScope(db),
    limits:{hours:lim.hours?formatHours(lim.hours):null,inside:lim.inside,today:lim.today,cap:lim.daily},contribution:contribution(db,now()),usage:withRunning(usageTotals(db,now())),
-   agents:readAgents(db).map(x=>({name:x.name,label:harness(x.name).label,enabled:x.enabled,quotaUntil:blocked(x,now())?x.quotaUntil:null,model:x.model,effort:x.effort,running:running(x.name),usage:withRunning(usageTotals(db,now(),x.name),x.name)})),
+   agents:readAgents(db).map(x=>({name:x.name,label:harness(x.name).label,enabled:x.enabled,quotaUntil:blocked(x,now())?x.quotaUntil:null,model:x.model,effort:x.effort,atOnce:x.atOnce,limit:agentLimit(x,settings.agents),running:running(x.name),usage:withRunning(usageTotals(db,now(),x.name),x.name)})),
    network:network(state,{...process.env,...o.env}),tools,update:upd.view()};
  }
  const control=o.socket?serve(o.socket,{changed:note=>{record(db,'settings',note||'Settings changed');upd.refresh();refresh()},state:snapshot,

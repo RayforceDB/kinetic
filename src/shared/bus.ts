@@ -70,13 +70,17 @@ export type Auth = { device: string; signature: string } | { token: string } | {
 // that do not know of tiers do not say, and get no task whose role sets model or effort. effort: the highest effort it
 // runs with (its contributor's cap, else its CLI's highest); absent beside tiers, its CLI has no effort
 // option, so a role's effort is not applied there (and the run reports it unsupported).
+// max: the most tasks it runs at once, when its contributor gave it a limit of its own below the node's;
+// a hub sends a task only such an agent can run only while running is below it. Older nodes do not say.
 export type AgentState = 'ready' | 'quota' | 'disabled' | 'missing' | 'signed-out';
-export type AgentDetail = { name: string; state: AgentState; until?: number; running?: number; model?: string; tiers?: Tier[]; effort?: Effort };
+export type AgentDetail = { name: string; state: AgentState; until?: number; running?: number; max?: number; model?: string; tiers?: Tier[]; effort?: Effort };
 // Whether an agent a node reported runs a task that needs this: a role without model or effort needs
 // nothing; otherwise the agent must say its tiers (a node that knows of them), offer the tier, and run
 // the effort unless its CLI has no effort option.
 // (Takes what a hub kept of an older ready too: anything else in tiers or effort meets nothing.)
-export type Offer = { state?: unknown; tiers?: unknown; effort?: unknown };
+export type Offer = { state?: unknown; tiers?: unknown; effort?: unknown; running?: unknown; max?: unknown };
+// Whether an agent a node reported has room for one more task under a limit of its own (max), if it gave one.
+const hasRoom = (a: Offer): boolean => typeof a.max !== 'number' || (typeof a.running === 'number' ? a.running : 0) < a.max;
 // A value this hub does not know (a newer node's tier or effort) is kept out of the match, never trusted.
 export const meets = (a: Offer, need: RunNeeds | null | undefined): boolean =>
   !need || (!need.model && !need.effort) || (Array.isArray(a.tiers)
@@ -85,6 +89,9 @@ export const meets = (a: Offer, need: RunNeeds | null | undefined): boolean =>
 // Whether a node's ready agents_detail has a ready agent that meets it.
 export const runsNeeds = (agents: readonly Offer[] | null | undefined, need: RunNeeds | null | undefined): boolean =>
   !need || (!need.model && !need.effort) || (agents ?? []).some(a => a.state === 'ready' && meets(a, need));
+// Whether it has such an agent with room now: one at a limit of its own (max) takes no task only it can run.
+export const runsNeedsNow = (agents: readonly Offer[] | null | undefined, need: RunNeeds | null | undefined): boolean =>
+  !need || (!need.model && !need.effort) || (agents ?? []).some(a => a.state === 'ready' && hasRoom(a) && meets(a, need));
 // tools: the build toolchains its agents can run, by command, with the version each reports
 // (python3, gcc, make, cargo, go, node, ...; see TOOLS), and the Debian packages its agents added
 // (kinetic-install), as pkg:NAME. A task that requires one goes only to a node that has it
@@ -345,7 +352,7 @@ const isUpdate = (v: unknown): v is UpdateState => isObj(v) && (v.mode === 'auto
   && UPDATE_STATES.includes(v.state as string) && (v.to === undefined || isVersion(v.to));
 const AGENT_STATES: readonly string[] = ['ready', 'quota', 'disabled', 'missing', 'signed-out'];
 const isAgentDetail = (v: unknown): v is AgentDetail => isObj(v) && isAgent(v.name) && AGENT_STATES.includes(v.state as string)
-  && (v.until === undefined || nat(v.until)) && (v.running === undefined || nat(v.running)) && (v.model === undefined || (typeof v.model === 'string' && v.model.length <= 120))
+  && (v.until === undefined || nat(v.until)) && (v.running === undefined || nat(v.running)) && (v.max === undefined || (nat(v.max) && (v.max as number) >= 1)) && (v.model === undefined || (typeof v.model === 'string' && v.model.length <= 120))
   // tiers, effort: names this hub may not know yet (a newer node's) pass, so its ready is not refused; meets ignores them.
   && (v.tiers === undefined || (Array.isArray(v.tiers) && v.tiers.length <= 8 && v.tiers.every(t => str(t, 32))))
   && (v.effort === undefined || str(v.effort, 32));
