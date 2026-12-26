@@ -2681,7 +2681,8 @@ share a filesystem. `memory` gives `available_bytes` and `total_bytes` from
 Linux MemAvailable and MemTotal (`scope:proc_meminfo`) or OS free and total
 memory (`scope:os_free`). `cpu.loadavg` gives system load over 1, 5 and 15
 minutes, not percentages. These are system readings as visible to the node,
-not container quotas. No paths or samples go to events or the board.
+not container quotas; `cgroup_memory` reports the quota apart. No paths or
+samples go to events or the board.
 
 With `KINETIC_ALLOW_CLEANUP=1`, managed agent temp lives under node state,
 not the usual system temp directory (`/tmp`). Each attempt's directory has a
@@ -2699,6 +2700,53 @@ active runs**. `truncated: true` means only the first 256 entries were sampled.
 An absent field means unknown (including older nodes), not zero. This live
 count reports no paths or sizes and never inspects contents. It does not
 establish cleanup eligibility: `node_cleanup` still requires a matching seal.
+
+On Linux, `cgroup_memory` gives the cgroup v2 memory controls the node can see,
+apart from the host `memory` above, which stays as it was (#349):
+
+- `own`: the node's own cgroup. `current_bytes` (memory.current), `max_bytes`
+  (memory.max), `file_bytes` (the `file` line of memory.stat: page cache,
+  including tmpfs and shared memory, so not all of it can be reclaimed), and
+  `oom` and `oom_kill` from memory.events.
+- `nearest`: the visible level, the node's own included, with the smallest
+  `margin_bytes` = max(0, `max_bytes` − `current_bytes`), with its
+  `levels_up` (0 is the node's own cgroup) and its `file_bytes`. It is not
+  always the level with the lowest limit: an ancestor's usage includes its
+  other children. `null` when no visible level has both a hard limit and a
+  readable usage.
+- `complete`: `true` only if every level up to the real root of a hierarchy
+  with the memory controller was read. A container normally sees only its own
+  namespace root, so it says `false`: **a tighter limit may be unseen**.
+  Each level and each control file is read through the mount that actually
+  shows it: a mount over a directory or a single file on the way is another
+  cgroup's or none, so another view of the same cgroup is used instead, or
+  that value is unknown and `complete` is `false`. All levels are read,
+  however deep.
+
+`margin_bytes` is the distance to a hard limit, **not available or free
+memory**: the kernel reclaims cache before it reaches the limit, cache is
+reported beside it and never added to it, and `memory.high` (not reported)
+may throttle sooner. `max_bytes: 'max'` means the kernel reports no hard
+limit. `null` means unknown (missing, unreadable or malformed, never 0), and
+an absent `cgroup_memory` means not reported (older nodes, other systems, no
+cgroup v2, or a failed read, which leaves the rest of the sample intact). A
+node in the real root cgroup has no limit, usage or OOM counters of its own:
+those are `null` in `own` (`file_bytes` may be known), `nearest` is `null` and
+`complete` is `true`.
+
+`oom` and `oom_kill` are independent cumulative counters, by default also
+counting descendants (only the cgroup's own events when cgroup2 is mounted with
+`memory_localevents`); `oom_kill` greater than `oom` is normal, and they restart
+when the cgroup is recreated. They do not establish why any one worker exited. The
+files are read one after another, so values may be slightly out of step.
+`nearest` may show an ancestor's total usage, never its name or path. None of
+this changes scheduling, capacity or parallelism.
+
+Each optional field has its own opt-in flag on the request envelope
+(`managed_temp: true`, `cgroup_memory: true`), never in `params`, which stay
+`{}` for older nodes. A node returns a field only when its own flag is
+`true`, so a request without flags gets exactly the original four fields, and
+an older hub, which rejects unknown fields, never sees one.
 
 `nodes_list {}` and `node_get {pin}` give the nodes as the board's Nodes view
 shows them to operators: owner, name, version, online, hold, agents and

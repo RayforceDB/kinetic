@@ -19,6 +19,7 @@ export function nodeRequests<S extends object>(connected:Map<string,S>,send:(soc
    pending.set(socket,{id,finish});
    const message=request(id,method,params);
    if(method==='node.resources'&&options?.managed_temp)message.managed_temp=true;
+   if(method==='node.resources'&&options?.cgroup_memory)message.cgroup_memory=true;
    try{if(send(socket,message))return}catch{}
    finish({ok:false,reason:'disconnected'});
   });

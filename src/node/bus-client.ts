@@ -120,11 +120,11 @@ export function busClient(o:BusOptions){
    void (async()=>{
     try{
      let result=await handler.run(m.params);
-     // Legacy hubs reject even one extra key. Never infer support from a prior request.
-     if(m.method==='node.resources'&&(!('managed_temp' in m)||m.managed_temp!==true)
-      &&result&&typeof result==='object'&&'managed_temp' in result){
-      const {managed_temp,...legacy}=result;
-      result=legacy;
+     // Legacy hubs reject even one extra key. Never infer support from a prior request,
+     // nor one optional field from another: each has its own flag on the envelope.
+     if(m.method==='node.resources'&&result&&typeof result==='object'){
+      for(const k of ['managed_temp','cgroup_memory'] as const)
+       if(k in (result as object)&&(m as Record<string,unknown>)[k]!==true){const {[k]:_,...rest}=result as Record<string,unknown>;result=rest}
      }
      if(ws===socket)answer(reply(id,result));
     }catch{if(ws===socket)answer(fail(id,codes.internal,'request failed'))}

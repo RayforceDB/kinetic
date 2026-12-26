@@ -12,8 +12,8 @@ export const authMessage = (nonce: string) => `${PROTOCOL}\n${nonce}`;
 export const limits = Object.freeze({ frame: 4 * 1024 * 1024, entries: 200, patch: 2 * 1024 * 1024, output: 256 * 1024, prompt: 32 * 1024, agents: 32, instructions: 16 * 1024 });
 
 // Legacy nodes require empty node.resources params but ignore extra envelope fields.
-// A hub opts into the extended reply per request; absence means exactly four fields.
-export type ResourceOptions = { managed_temp?: true };
+// A hub opts into each extended field per request; absence means exactly four fields.
+export type ResourceOptions = { managed_temp?: true; cgroup_memory?: true };
 export type Request = ResourceOptions & { jsonrpc: '2.0'; id: number | string; method: string; params?: unknown };
 export type Notification = { jsonrpc: '2.0'; method: string; params?: unknown };
 export type Response = { jsonrpc: '2.0'; id: number | string; result?: unknown; error?: { code: number; message: string; data?: unknown } };

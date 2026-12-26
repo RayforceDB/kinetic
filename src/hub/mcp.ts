@@ -976,13 +976,13 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     coord.hold(r.pin,r.hold,{tokenHash:c.tokenHash});
     return {pin:r.pin,hold:r.hold};
    }},
-  'node_resources':{description:'Live resources by node pin: workspace and temporary disk free/total bytes, memory available/total bytes, system load averages (1/5/15 minutes), timestamp (epoch ms). System readings may exceed container limits. Returns available:false with a reason if not sampled.',
+  'node_resources':{description:'Live resources by node pin: workspace and temporary disk free/total bytes, memory available/total bytes, system load averages (1/5/15 minutes), timestamp (epoch ms). System readings may exceed container limits. cgroup_memory, when present, gives the visible Linux cgroup v2 memory controls apart from those: own current/max/file bytes and cumulative oom and oom_kill counters (independent, they do not say why a worker exited), and nearest, the visible level with the smallest margin_bytes = max(0, max - current). margin_bytes is distance to a hard limit, not available memory; file_bytes is cache that may not be reclaimable and is never added to it. max_bytes \'max\' means no hard limit; null or an absent field means unknown, never 0. complete:false means a tighter limit may be unseen. Returns available:false with a reason if not sampled.',
    inputSchema:obj({pin:S},['pin']),run:async a=>{
     const ref=check['node.get'](a);
     if(!ref||Object.keys(a).length!==1)throw new ToolError('Give only a node pin');
     const {pin}=ref;
     if(!options.requestNode)return {pin,available:false,reason:'disconnected'};
-    const r=await options.requestNode(pin,'node.resources',{},{managed_temp:true});
+    const r=await options.requestNode(pin,'node.resources',{},{managed_temp:true,cgroup_memory:true});
     if(!r.ok)return {pin,available:false,reason:r.reason};
     if(!isResources(r.result))return {pin,available:false,reason:'invalid reply'};
     return {pin,available:true,...r.result};
