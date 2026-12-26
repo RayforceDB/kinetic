@@ -2731,7 +2731,7 @@ each `{repo, number, kind, title, url, author, reason, detail, ref?}`:
 | `draft` | A draft that waits on something else (its blockers in `detail`) |
 | `fixed-elsewhere` | An approved draft that waits only on another pull request recorded as fixing the issue: people decide (see [Nudges](#nudges)) |
 | `blocked` | An unsatisfied `blocks` edge of [the work graph](#the-work-graph) holds it back. See `outcomes` for the evidence |
-| `superseded` | A draft whose pull request conflicts with its base and that a `supersedes` edge names another pull request as replacing (`ref` its pull request; `detail` names each replacement and its state): no conflict round by itself (see *Superseded drafts* in [The pipeline](#the-pipeline)) |
+| `superseded` | A draft whose pull request conflicts with its base and that a `supersedes` edge names another pull request as replacing (`ref` its pull request; `detail` names each replacement and its state): no conflict round by itself. Also a pull request from before drafts whose missing review is skipped because its explicit replacement merged (see *Superseded drafts* in [The pipeline](#the-pipeline)) |
 
 `excluded {in_flight, held, asked, out_of_rounds, decided}` keeps the counts
 of the first five, as before 1.8. Paused projects are not listed. Each pass
@@ -3080,7 +3080,7 @@ the MCP tool `link {from, to, kind, why, condition?, base?}`, and remove them wi
 | --- | --- |
 | `blocks` | The second waits for the first: until the condition is satisfied (by default, the item closes or the task ends) the backlog gives no work on the second and accounts for it as `blocked`. A `blocks` edge that would close a cycle is refused |
 | `part-of` | A piece of a larger piece of work |
-| `supersedes` | The first replaces the second. From a pull request to a draft's pull request, it keeps the hub from bringing that draft up to its base by itself (see *Superseded drafts* in [The pipeline](#the-pipeline)); otherwise for people and the lead to read |
+| `supersedes` | The first replaces the second. From a pull request to a draft's pull request, it keeps the hub from bringing that draft up to its base by itself (see *Superseded drafts* in [The pipeline](#the-pipeline)). From a merged pull request to a Kinetic pull request from before drafts, it stops auto-fill from assigning a missing review. Otherwise for people and the lead to read |
 | `fixes`, `duplicates`, `relates` | What they say; for people and the lead to read |
 
 `graph {ref, depth}` shows an item or a task with what is around it to
@@ -4009,6 +4009,16 @@ naming both pull requests and how to unlink the edge. The hub closes, holds
 and releases neither pull request. Once the edge is unlinked the hub looks at
 the draft again as it is then, and gives the ordinary conflict round if one
 is due and no other `supersedes` edge targets its pull request.
+
+**Superseded pull requests from before drafts (#385).** Once a replacement
+named by the same kind of edge merges, the backlog accounts for a missing
+review as `superseded`, naming both pull requests. This includes a missing
+required role. Auto-fill checks again before opening the task, even after
+a cancellation. An open or closed-unmerged replacement and a merge hold
+alone leave reviews eligible. Use `item_give` on the old pull request for
+an explicit review, or `unlink` the edge to restore automatic review once
+no merged replacement remains. Live tasks, rule triggers, approvals, reviews
+of carried findings and rounds for conflicts, checks or findings are unchanged.
 
 What GitHub says of a pull request is about the head it read (`head`, with
 `source: pull`). It counts for the draft's current revision only at the
