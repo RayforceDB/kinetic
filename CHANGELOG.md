@@ -5,6 +5,9 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+- A same-second pull request metadata webhook no longer redirects reviews to a previous
+  commit or clears the current commit’s checks (#365).
+
 - Migration note pages no longer scan all proposals for every retirement.
   Repeated proposals still appear in the review and retire each pin only once.
 

@@ -155,16 +155,22 @@ export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:
  // A pull request's head only moves forward: a head is taken when GitHub's updated_at for it (at) is no
  // older than the one the known head came with. A webhook delivered late, or a read of GitHub that
  // raced a push, never puts back an older head. Equal times keep the order things arrived in, unless
- // strict (a read of the API, which must not undo a webhook of the same second).
+ // strict (a read of the API) or when a metadata snapshot would undo a push of the same second.
  // Its title, labels and draft move forward the same way, against the latest time the hub has of it
  // (stamp): an older webhook or an equal or older read leaves them, and so does one without updated_at
  // once the pull request has a time. at alone (no pr: a comment's) times the metadata, not the head.
  // meta_state is the state said with them: a comment never changes the state kept, but one that says
  // closed keeps an older webhook from opening the pull request again, and rules from trusting it (current).
- // Returns the head kept, and the item as the hub now has it (what its event carries). push: a synchronize said it.
- function keep(s:ItemSummary,head?:string|null,at?:number|null,strict=false,pr?:Record<string,any>,push=false):{head:string|null,s:ItemSummary}{
+ // Returns the head kept, and the item as the hub now has it (what its event carries). action: the webhook that said it.
+ function keep(s:ItemSummary,head?:string|null,at?:number|null,strict=false,pr?:Record<string,any>,action?:string):{head:string|null,s:ItemSummary}{
   const before=known(s.repo,s.number);
-  const t=typeof at==='number'&&Number.isFinite(at)?at:null,ht=pr?t:null;
+  const t=typeof at==='number'&&Number.isFinite(at)?at:null;
+  // A metadata webhook may carry a pre-push snapshot. Only a strictly newer snapshot can
+  // reveal a missed push. Apply this to the head alone: same-second labels, edits and base
+  // changes still count, and a real synchronize (even a force-push back) still wins a tie.
+  const snapshot=action&&action!=='synchronize';
+  if(snapshot&&before?.head&&(t===null||t<=(before.head_at??0)))head=null;
+  const ht=pr&&head?t:null;
   const older=!!head&&!!before?.head&&before.head!==head&&ht!==null&&before.head_at!==null&&(strict?ht<=before.head_at:ht<before.head_at);
   const next=older?before!.head:head??before?.head??null;
   const nextAt=older?before!.head_at:head&&head!==before?.head?ht:Math.max(ht??0,before?.head_at??0)||null;
@@ -180,7 +186,7 @@ export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:
   const state=late||shut?before!.state:s.state,merged=late||shut?before!.merged===1:s.merged===true;
   db.upsert('item',{repo:before?.repo??s.repo,number:s.number,kind:s.kind,title:meta.title,author:s.author,labels:JSON.stringify(meta.labels),pr_observation:observation,state,merged:merged?1:0,draft:meta.draft?1:0,
    url:s.url,head:next,head_at:nextAt,checks,meta_at:s.kind==='pr'&&!stale?Math.max(t??0,stamp??0)||null:before?.meta_at??null,meta_state:s.kind==='pr'&&!stale?s.state:before?.meta_state??null,updated_at:store.now()});
-  if(s.kind==='pr'&&next&&!before?.head)pinSkips(s.repo,s.number,next,nextAt,push);
+  if(s.kind==='pr'&&next&&!before?.head)pinSkips(s.repo,s.number,next,nextAt,action==='synchronize');
   if(s.kind==='pr'&&head&&!older)endSkips(s.repo,s.number,head,ht,head!==before?.head);
   return {head:next,s:stale?{...s,...meta,state:state==='closed'?'closed':'open',merged}:s};
  }
@@ -258,9 +264,10 @@ export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:
   }
   const given=kind==='pr'&&typeof i.head?.sha==='string'?i.head.sha:null;
   // An older webhook's event carries what the hub knows (title, labels, draft, state, merged), not its own.
-  const kept=kind==='pr'?keep(said,given,updatedAt(i),false,i,action==='synchronize'):keep(said);
+  const changes=record(p.changes)?Object.keys(p.changes).slice(0,10):undefined;
+  const kept=kind==='pr'?keep(said,given,updatedAt(i),false,i,action):keep(said);
   const s=kept.s,head=kind==='pr'?kept.head:null;
-  // A webhook about a head the pull request has moved past says so: what it asks for is at the newer head.
+  // older_head names a rejected snapshot, not proof of ordering when timestamps tie or are absent.
   const older=!!given&&!!head&&given!==head;
   const by=login(p.sender);
   const pr=kind==='pr'?{head,base:typeof i.base?.ref==='string'?i.base.ref:null,...older?{older_head:given}:{}}:{};
@@ -272,7 +279,6 @@ export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:
   if(action==='closed')return closed(emit,s,p,i);
   const label=typeof record(p.label)?.name==='string'?String(p.label.name):undefined;
   const reviewer=login(p.requested_reviewer)??(typeof record(p.requested_team)?.slug==='string'?`team:${p.requested_team.slug}`:null);
-  const changes=record(p.changes)?Object.keys(p.changes).slice(0,10):undefined;
   emit('item.updated',subject(s),{...s,action,by,...pr,...label!==undefined?{label}:{},...reviewer?{reviewer}:{},
    ...changes?{changes}:{},...action==='edited'&&changes?.includes('body')?{body:excerpt(i.body)}:{}});
   return 'updated';
@@ -381,7 +387,7 @@ export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:
     if(name==='pull_request_review'){
      const i=record(p.pull_request),r=record(p.review);
      if(action!=='submitted'||!i||!r||!posInt(i.number))return 'ignored';
-     const s=keep(summary(repo,'pr',i),typeof i.head?.sha==='string'?i.head.sha:null,updatedAt(i),false,i).s;
+     const s=keep(summary(repo,'pr',i),typeof i.head?.sha==='string'?i.head.sha:null,updatedAt(i),false,i,action).s;
      const review={id:r.id,author:login(r.user),state:String(r.state??'').toLowerCase().slice(0,40),...excerpt(r.body),url:typeof r.html_url==='string'?r.html_url:s.url,
       ...typeof r.commit_id==='string'?{commit:r.commit_id}:{},...record(r.user)?.type==='Bot'||String(login(r.user)??'').endsWith('[bot]')?{bot:true}:{}};
      emit('item.reviewed',subject(s),{...s,action,by:login(p.sender),review});
