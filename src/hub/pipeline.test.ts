@@ -6,7 +6,9 @@ import {ruleCatalog} from './rule-catalog';
 import {admin} from './admin';
 import {Rdb} from './rdb';
 import {seed} from './seed';
-import {buildPrompt} from '../node/agent-run';
+import {buildPrompt,clip} from '../node/agent-run';
+import {codex} from '../node/harness/codex';
+import {limits} from '../shared/bus';
 import {itemRoom} from './rooms';
 import {draftBrief,draftEvidence} from './coordinator';
 import {fitContext,renderContext,type ContextEntry} from '../shared/context';
@@ -277,6 +279,76 @@ test('a person\'s pull request is reviewed, and the review is posted on it as Ki
   await h.webhook('pull_request',gh.payload('opened',repo,34));
   await settle(h);
   expect(h.hub.coord.liveTasks(repo,34)).toEqual([]);
+ }finally{await h.stop()}
+});
+
+// #381: what the Codex parser makes of a turn's final answers is the task's output, its stored verdict and the review
+// GitHub gets, cut by the node (256 KiB) and by the review (50,000) alike: the last answer's verdict, never an earlier approval.
+test('a Codex review with several final answers is stored and posted with the deciding verdict, cut visibly',async()=>{
+ const {gh,h,c}=await world();
+ // An answer is its text (a final_answer with its own id), or its phase, text and id (a replay gives an earlier id).
+ type Answer=string|{phase:string,text:string,id?:string};
+ const output=(...answers:Answer[])=>{
+  const p=codex.parser(()=>new Date()),out:any[]=[];
+  p.see({type:'item.completed',item:{id:'item_0',type:'agent_message',phase:'commentary',text:'Reading the diff.'}});
+  answers.forEach((x,i)=>{
+   const {phase,text,id=`item_${i+1}`}=typeof x==='string'?{phase:'final_answer',text:x}:x;
+   p.see({type:'item.completed',item:{id,type:'agent_message',phase,text}});
+   p.see({type:'item.completed',item:{id,type:'agent_message',phase,text}}); // replayed
+   p.see({type:'item.completed',item:{id:`c_${i}`,type:'agent_message',phase:'commentary',text:'Checking once more.'}});
+  });
+  out.push(...p.see({type:'turn.completed',usage:{}}));
+  return clip(out.find(x=>x.kind==='final').text,limits.output);
+ };
+ const big='Long evidence. '.repeat(20_000); // past both limits
+ try{
+  const cases=[
+   {n:40,answers:[`${big}\nVERDICT: approve`,'A crash on empty input.\nRAN: bun test\nVERDICT: changes'],verdict:'changes' as const,shown:'changes requested'},
+   {n:41,answers:['Five blockers: A, B, C, D, E.\nVERDICT: changes','All five were misreadings.\nRAN: bun test (all pass)\nVERDICT: approve'],verdict:'approve' as const,shown:'approve'},
+   {n:42,answers:[`${big}\nRAN: bun test\nVERDICT: approve`,'One more note.'],verdict:null,shown:'none given'},
+   // Revision 2's review: three distinct answers, changes → approve → changes, and back.
+   {n:43,answers:['VERDICT: changes','RAN: bun test\nVERDICT: approve','VERDICT: changes'],verdict:'changes' as const,shown:'changes requested'},
+   {n:44,answers:['RAN: bun test\nVERDICT: approve','VERDICT: changes','RAN: bun test\nVERDICT: approve'],verdict:'approve' as const,shown:'approve'},
+   // 262,144 x and an approval, then a correction signed after its verdict; and one with a verdict line over 512 bytes.
+   {n:45,answers:[`${'x'.repeat(limits.output)}\nVERDICT: approve`,'Correction\nVERDICT: changes\nsigned'],verdict:'changes' as const,shown:'changes requested'},
+   {n:46,answers:[`${'x'.repeat(limits.output)}\nVERDICT: approve`,`Correction\nVERDICT: changes (${'y'.repeat(600)})`],verdict:'changes' as const,shown:'changes requested'},
+   // Emphasis: a conflicting deciding answer, and an emphasized approval before a request for changes.
+   {n:47,answers:['first','VERDICT: changes\n__VERDICT: approve__'],verdict:'changes' as const,shown:'changes requested'},
+   {n:48,answers:['Looks fine.\n__VERDICT: approve__','A crash.\nVERDICT: changes'],verdict:'changes' as const,shown:'changes requested'},
+   // Multibyte text across both cuts, the GitHub one inside the first answer.
+   {n:49,answers:[`${'é😀'.repeat(60_000)}\nRAN: x\nVERDICT: changes`,'Fixed.\nRAN: y\nVERDICT: approve'],verdict:'approve' as const,shown:'approve'},
+   // Revision 3's review: partial_answer is answer text. Partial only; five blockers as a partial answer, then an
+   // acknowledgment; and a request for changes as a partial answer after an approval.
+   {n:50,answers:[{phase:'partial_answer',text:'Five blockers: A, B, C, D, E.\nVERDICT: changes'}],verdict:'changes' as const,shown:'changes requested'},
+   {n:51,answers:[{phase:'partial_answer',text:'Five blockers: A, B, C, D, E.\nRAN: bun test'},'Confirmed: the empty case is a sixth.\nVERDICT: changes'],verdict:'changes' as const,shown:'changes requested',has:['Five blockers','sixth']},
+   {n:52,answers:['Fine.\nVERDICT: approve',{phase:'partial_answer',text:'A crash.\nVERDICT: changes'}],verdict:'changes' as const,shown:'changes requested'},
+   // An approval, a request for changes, then the approval's item replayed (changes) or its text under a new id (approve).
+   {n:53,answers:[{phase:'final_answer',id:'a',text:'Not a crash.\nVERDICT: approve'},{phase:'partial_answer',id:'b',text:'A crash.\nVERDICT: changes'},{phase:'final_answer',id:'a',text:'Not a crash.\nVERDICT: approve'}],verdict:'changes' as const,shown:'changes requested'},
+   {n:54,answers:[{phase:'final_answer',id:'a',text:'Not a crash.\nVERDICT: approve'},{phase:'partial_answer',id:'b',text:'A crash.\nVERDICT: changes'},{phase:'final_answer',id:'c',text:'Not a crash.\nVERDICT: approve'}],verdict:'approve' as const,shown:'approve'},
+  ] as {n:number,answers:Answer[],verdict:'approve'|'changes'|null,shown:string,has?:string[]}[];
+  for(const x of cases){
+   const head=String(x.n%10).repeat(40);
+   gh.items.get(repo)!.push({number:x.n,title:`PR ${x.n}`,labels:[],user:{id:5,login:'erin'},pr:{head,headRef:`b${x.n}`}});
+   await h.webhook('pull_request',gh.payload('opened',repo,x.n));
+   await settle(h);
+   const out=output(...x.answers);
+   const a=await finish(h,c,out,'','review');
+   const t=h.hub.coord.task(Number(a.task))!;
+   expect(t.output).toBe(out);
+   expect(t.verdict??null).toBe(x.verdict);
+   const body=gh.reviews.get(`${repo}#${x.n}`)![0]!.body as string;
+   expect(body).toContain(`**Verdict:** ${x.shown}`);
+   expect(body).not.toContain('Reading the diff.');expect(body).not.toContain('Checking once more.');
+   if(x.verdict!=='approve')expect(body).not.toMatch(/VERDICT: approve|approve__/);
+   if(x.verdict==='approve')expect(body).not.toMatch(/VERDICT: changes/);
+   expect(Buffer.byteLength(out)).toBeLessThanOrEqual(limits.output);
+   if(out.length>50_000)expect(body).toContain('[…cut: the whole report is on the hub, task_get]');
+   const texts=x.answers.map(a=>typeof a==='string'?a:a.text);
+   if(Buffer.byteLength(texts.join(''))>limits.output)expect(out).toContain('…[cut to fit]');
+   expect(body).toContain(texts[0]!.split('\n')[0]!.slice(0,12));
+   for(const t of x.has??[])expect(body).toContain(t);
+  }
+  expect(gh.reviews.get(`${repo}#41`)![0]!.body).toContain('All five were misreadings.');
  }finally{await h.stop()}
 });
 
