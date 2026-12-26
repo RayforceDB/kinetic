@@ -439,6 +439,93 @@ KINETIC_SOURCE=$PWD sh packaging/node/kinetic   # run the node from this checkou
 Releases are cut by pushing a `vX.Y.Z` tag that matches `package.json`. CI
 builds, attests and publishes them. See [CHANGELOG.md](CHANGELOG.md).
 
+### Release notes
+
+A user-visible change carries its note in `changes/<issue>.md`, or
+`changes/<issue>-<part>.md` for a separately delivered part of one issue, in
+the pull request that makes it. Include migration steps and compatibility
+warnings in that one list item ([changes/README.md](changes/README.md)).
+Separate files avoid conflicts in `CHANGELOG.md`. Notes already under
+`## Unreleased` stay there and are released first.
+Only the release pull request collects the notes, using
+`bun packaging/relnotes.ts`.
+
+1. **Preview.** If the last release removed `## Unreleased`, first insert
+   that heading and a blank line immediately above the latest version heading.
+   Review and commit just that insertion, keeping the released text byte for
+   byte. Cut the release branch and immediately commit the new version in
+   `package.json` before merging main. Keep that commit through tagging.
+   Run `bun packaging/relnotes.ts preview`. An early `preview X.Y.Z` before
+   the version bump shows all files for planning. Preview changes
+   nothing. It prints the `## X.Y.Z` section the release would get, every file
+   in `changes/` with its sha256 in issue then part order (`319.md` before
+   `319-push.md`), what is wrong, and a digest of all of it. It reports empty
+   notes, malformed names, the same text twice, `#` or `##` headings in a note,
+   duplicate Unreleased headings, a reused version heading, and a fragment whose issue an inline
+   note carries in its title as `(#N)`. For list items and bold paragraphs,
+   the reference can be inside or immediately after the bold title. Lists can
+   start with `-`, `*`, `+`, or a number followed by `.` or `)`. An issue
+   mentioned only in later prose does not count. For plain titles the opening
+   sentence can wrap. Preview also checks that the release checker can read
+   each fragment back as one complete note.
+   The first merge or prepare after the version bump freezes the list of
+   paths at the preceding release-branch commit. Files added directly to
+   the branch before then are included. Preview lists later files with
+   their hashes as pending for the next release and omits them from the
+   section. Refresh by merging main, never by rebasing onto newer main.
+2. **Edit.** Correct the inputs in
+   `changes/*.md` or under `## Unreleased`. Review and commit the edits, then
+   preview again. Leave the generated section untouched. For an overlap,
+   fold the two notes into one, or
+   keep both, such as a second part of a fix, with `--keep-overlap N`.
+3. **Prepare.** On a clean checkout, run `bun packaging/relnotes.ts prepare X.Y.Z
+   --digest D` with the digest preview printed (and the same
+   `--keep-overlap`). It refuses, changing nothing, when the checkout is not
+   clean, anything changed since the preview, the version heading exists or
+   an overlap is not reconciled. Otherwise it leaves `## Unreleased` empty,
+   writes `## X.Y.Z` below it with the inline notes and then the fragments,
+   each once, and stages the deletion of exactly the fragments it used.
+   If the inline notes use `###` subsections, the fragments follow under
+   `### Other changes`.
+   `changes/README.md` stays. Review `git diff --cached` and commit it as one
+   commit. Record its ID with `git rev-parse HEAD`. Merge the release PR with
+   a merge commit or fast-forward. **Do not squash it.** The checker rebuilds
+   the section from the prepare commit's parent. Squashing a reviewed edit
+   into prepare loses that input and fails verification.
+   A fragment merged to main later stays in `changes/` for the next
+   release, also after main is merged into the release pull request.
+4. **Retry.** After an interrupted prepare the checkout is not clean and
+   prepare refuses. Inspect `git status` and both staged and unstaged diffs.
+   If only prepare's changes are present, run `git restore --source=HEAD
+   --staged --worktree -- CHANGELOG.md changes/`, preview and prepare again. Once
+   committed, prepare refuses because `## X.Y.Z` exists, so no note is added
+   twice. To correct a note after that, `git revert` the prepare commit, edit
+   the restored fragment in a reviewed commit, and preview and prepare again.
+   Keep the same version bump. Reverting restores the selected files while
+   later additions stay pending. Record the new prepare commit ID.
+5. **Check before tagging.** On the commit to tag, after the release pull
+   request is merged, run `git merge-base --is-ancestor PREPARE_ID HEAD` with
+   the recorded ID. Stop if it fails. Then run
+   `bun packaging/relnotes.ts check vPREVIOUS` with the
+   previous release's tag (not the pull request's parent, which merging main
+   into it changes). It fails when an earlier release's text changed, the new
+   section is empty, holds a `## ` line or differs from what prepare made, a fragment in
+   the section was not deleted, or a deleted fragment is not in the section
+   (including one lost while merging main). Every selected fragment still
+   present before preparation must be collected. If main edited one after
+   the cut, deleting it during the merge or in a later cleanup can lose
+   reviewed text. Reconcile the edit in the inputs and prepare again as in
+   step 4. If a merge lost a late fragment, restore its exact contents from
+   the parent that had it. Reusing the filename with different text still
+   leaves the original note missing. Use `--dropped changes/N.md`
+   only to acknowledge a deliberate removal before preparation, a discarded
+   late addition or a concurrent edit deliberately left out of the release.
+   A consumed path must stay deleted through tagging, even if its text changes.
+   Use a new suffix for follow-up work. Only after both checks pass, read the notes
+   as the release will publish them,
+   `awk -v v=X.Y.Z '/^## /{p=($2==v)} p' CHANGELOG.md | tail -n +2`, and push
+   the tag by hand.
+
 ## Security
 
 Report vulnerabilities privately. See [SECURITY.md](SECURITY.md).
