@@ -3,6 +3,13 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
+## Unreleased
+
+- `item_get` now shows the latest 30 inline pull request comments, including
+  reply links and review IDs, separately from submitted reviews (#367). An
+  unavailable read is distinct from an empty discussion. This adds no new
+  webhook subscription or automatic review.
+
 ## 1.11.28
 
 - **The board opens on three things: the lead, what needs you, and the nodes.**

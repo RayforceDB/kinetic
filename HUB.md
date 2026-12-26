@@ -2597,7 +2597,7 @@ closes the pull request.
 | Tool | |
 | --- | --- |
 | `project_items {repo, state?, kind?, live?}` | The project's items from GitHub (open by default, or `closed`, `all`), newest activity first, with labels, the Kinetic tasks for each and, for Kinetic's own pull requests, `result_of`. `live` keeps those with (true) or without (false) a live Kinetic task. Open items are kept for a minute, as on the board. A paused project answers `paused: true` with no items and a `note`: it is no backlog until an operator turns it on |
-| `item_get {repo, number}` | One item whole: title, body, labels, author, the newest 30 comments (oldest first; `kinetic` marks the App's); for a pull request `draft`, `merged`, `mergeable`, `head`, `base`, `diff {additions, deletions, changed_files, commits}`, `files` (up to 300), `reviews`, `checks {sha, state, failing, runs}`; Kinetic's `tasks` for it, `result_of`, and any `pending_priority` and `pending_instructions` |
+| `item_get {repo, number}` | One item whole: title, body, labels, author, the newest 30 comments (oldest first; `kinetic` marks the App's); for a pull request `draft`, `merged`, `mergeable`, `head`, `base`, `diff {additions, deletions, changed_files, commits}`, `files` (up to 300), `reviews`, `inline_comments` (see Reading an inline reply below), `checks {sha, state, failing, runs}`; Kinetic's `tasks` for it, `result_of`, and any `pending_priority` and `pending_instructions` |
 | `item_give {repo, number, role, why?, priority?, requires?, instructions?, context?, scope?, note?, trivial?}` | Opens the task on the hub; nothing is written on GitHub unless `note` is given. The answer is `{repo, number, kind, role, task, opened, ...}`: `opened` false when a live task of that role at the same head was there (it gets what was given at once). The task's origin is `lead` from a lead token, `operator` from an operator token. A lead token says `why` (up to 500 characters: the request, event or draft revision the work answers); it is kept on the task (`task.why`) and said in its room. On an item with a draft, see Drafts: one writer at a time, its rounds, and a read role whose result at the current revision (on a pull request, its head) stands answers `already {task, verdict}` to the lead and opens nothing. A give is one task: a new head does not repeat it. `priority`, `requires` (see What a task requires), `instructions` (private), `context` and `scope` go to the task as it opens, or at once to a live one (see [Instructions and context](#instructions-and-context)); the answer carries `notes` when the instructions will be hard for an agent to use. `note` is public: posted on the item as a short comment, signed as Kinetic's coordinator |
 | `item_withdraw {repo, number, role?}` | Cancels the item's live tasks (or those of `role`; a retrospective only when `role` names it) on the hub, and drops what was given for a task not yet open. A writer withdrawn on a draft's pull request is cancelled on the draft's issue. Nothing is written on GitHub. Returns `{repo, number, cancelled}` |
 | `item_comment {repo, number, text}` | Comments as the App, signed as Kinetic's coordinator, to answer people there. Team mentions, and every mention when there are more than three, are neutralised. Never to hold a merge: that is `pr_hold`, on the hub |
@@ -2708,6 +2708,25 @@ App it uses the items webhooks told it about.
 | `review` | A draft revision lacks a role the project's rules require, and none runs (rules normally open it: the backlog lists only what is missing); a Kinetic pull request whose head lacks a role the rules want (`missing-role`), or, from before drafts, any Kinetic review at its head; a person's pull request Kinetic worked on before (opened before `people-pr-review`, or pushed to since) with no Kinetic review at its current head (`courtesy`), where `people-pr-review` is on | that role; `review` |
 | `round` | A draft's pull request whose checks fail at Kinetic's head with no round for that head, or a person asked for changes since the last round, with no writer: give it with `draft_round {from: checks \| review}`. A Kinetic pull request (below) that conflicts with its base (`from: conflict`), whose checks fail (`checks`) or whose Kinetic reviews asked for changes (`verdict-changes`, `findings-unresolved`: `findings`, with those reviews in `round.tasks`) | `fix` |
 | `relook` | A person commented, edited, reviewed or reopened the item (on GitHub or in its room) after its last result | the last result's role (`triage` after a writer) |
+
+**Reading an inline reply.** On a pull request only, `item_get` reads
+`inline_comments` separately from discussion `comments` and `reviews`:
+one page, newest 30 in creation order, oldest first. `[]` means none;
+`inline_comments_truncated: true` means older comments were left out.
+Both fields are `null` if the read failed. Each comment has `id`,
+`review_id`, `in_reply_to_id` (root comment ID for a reply, otherwise
+`null`), `author`, `author_id`, GitHub's `url`, `commit`, `path`, `line`,
+`created_at` and `{excerpt, length, truncated}` (first 2,000 characters).
+The root or review may be outside the returned windows.
+
+An empty `commented` review can signal a human `relook`, but the wrapper
+alone proves neither a reply nor a fix. Match `review_id` to the review's
+`id`, check the author and follow the root and link; don't infer a match
+from timing. If the head is unchanged and the last review still stands,
+settle a relook needing no more work with `backlog_decide` (`skip` with
+`why`). Repeating `item_give` returns `already`, not a new review, and
+doesn't settle the entry. A moved head can instead need a fresh courtesy
+`review` under `people-pr-review`; check the current backlog before giving it.
 
 **Accounted for.** Every other open item of the active projects has no
 entry for a named reason, so nothing is silently missing. `backlog` gives

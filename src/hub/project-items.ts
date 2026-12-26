@@ -390,6 +390,18 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
       ...excerpt(r.body,2000)}));
      if(head)out.checks=(await checksAt(inst,full,head)).checks;
     }
+    // Inline discussions are separate from issue comments and submitted reviews.
+    // Ask for one extra to detect older comments; a failed read is not an empty discussion.
+    const inline=await json(`/pulls/${number}/comments?sort=created&direction=desc&per_page=31`).catch(()=>null);
+    if(Array.isArray(inline)&&inline.every(c=>Number.isSafeInteger(c?.id))){
+     out.inline_comments=inline.slice(0,30).reverse().map(c=>({id:c.id,review_id:c.pull_request_review_id??null,
+      in_reply_to_id:c.in_reply_to_id??null,author:c.user?.login??null,author_id:c.user?.id??null,url:c.html_url??null,
+      commit:c.commit_id??null,path:c.path??null,line:c.line??null,created_at:c.created_at??null,...excerpt(c.body,2000)}));
+     out.inline_comments_truncated=inline.length>30;
+    }else{
+     out.inline_comments=null;
+     out.inline_comments_truncated=null;
+    }
    }
    // Kinetic's tasks for this item, and the task a pull request of Kinetic's came from.
    out.tasks=db.find<Record<string,unknown>>('task',{repo:ci(full),number},
