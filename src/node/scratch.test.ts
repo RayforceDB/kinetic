@@ -1,7 +1,7 @@
 import {afterEach,beforeEach,expect,test,spyOn} from 'bun:test';
 import {Rdb} from './rdb';
 import {createHash,randomUUID} from 'node:crypto';
-import {existsSync,linkSync,lstatSync,mkdirSync,readFileSync,renameSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
+import {existsSync,linkSync,lstatSync,mkdirSync,readdirSync,readFileSync,renameSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
 import {basename,join} from 'node:path';
 import {taskScratch} from './scratch';
 import {assignment,fixtureDir,fixtureRepo} from './fixtures';
@@ -139,21 +139,60 @@ exit "$STATUS"
  }
  expect((await scratch.cleanup.preview()).count).toBe(0);
 });
+// Batch size and restart, not speed: a frozen clock keeps the 3.5 s request budget from cutting a
+// slow apply short. Partial progress under an expiring budget is covered separately below.
 linux('257 sealed records drain in one-use batches across a database restart',async()=>{
+ const file=join(state,'node.rdb'),clock=spyOn(performance,'now').mockReturnValue(performance.now());
+ try{
+  // Fixture, not behaviour: each tree is sealed for real, but into the in-memory database, and the
+  // 257 records then reach the on-disk one in a single transaction rather than 257 durable commits.
+  const dirs:string[]=[];
+  for(let i=0;i<257;i++)dirs.push(await done());
+  const records=db.find<{id:string}>('completed_scratch');expect(records.map(r=>r.id)).toEqual(dirs.map(dir=>basename(dir)));
+  db.close();db=new Rdb({dir:file});db.tx(()=>{for(const record of records)db.insert('completed_scratch',record)});
+  scratch=taskScratch(db,state);const {preview,apply}=scratch.cleanup;
+  const p=await preview();expect(p).toMatchObject({count:256,estimatedBytes:1280,more:true});
+  expect(dirs.every(dir=>existsSync(dir))).toBe(true);
+  expect(await apply(p.token)).toEqual({status:'applied',removed:256,estimatedBytes:1280});
+  expect((await apply(p.token)).status).toBe('stale');
+  expect(dirs.filter(dir=>existsSync(dir))).toEqual(dirs.slice(256));
+  const pending=await preview();expect(pending.count).toBe(1);
+  db.close();db=new Rdb({dir:file});const restarted=taskScratch(db,state).cleanup;
+  expect((await restarted.apply(pending.token)).status).toBe('stale');expect(existsSync(dirs[256])).toBe(true);
+  const q=await restarted.preview();expect(q).toMatchObject({count:1,more:false,estimatedBytes:5});
+  expect(await restarted.apply(q.token)).toEqual({status:'applied',removed:1,estimatedBytes:5});
+  expect(existsSync(dirs[256])).toBe(false);expect((await restarted.preview()).count).toBe(0);
+ }finally{clock.mockRestore()}
+});
+linux('a budget expiring after the second of three claims stops partway; a fresh preview after restart drains the rest',async()=>{
  db.close();const file=join(state,'node.rdb');db=new Rdb({dir:file});scratch=taskScratch(db,state);
- const dirs:string[]=[],{preview,apply}=scratch.cleanup;
- for(let i=0;i<257;i++)dirs.push(await done());
- const p=await preview();expect(p).toMatchObject({count:256,estimatedBytes:1280,more:true});
- expect(dirs.every(dir=>existsSync(dir))).toBe(true);
- expect(await apply(p.token)).toEqual({status:'applied',removed:256,estimatedBytes:1280});
- expect((await apply(p.token)).status).toBe('stale');
- expect(dirs.filter(dir=>existsSync(dir))).toEqual(dirs.slice(256));
- const pending=await preview();expect(pending.count).toBe(1);
- db.close();db=new Rdb({dir:file});const restarted=taskScratch(db,state).cleanup;
- expect((await restarted.apply(pending.token)).status).toBe('stale');
- const q=await restarted.preview();expect(q).toMatchObject({count:1,more:false,estimatedBytes:5});
- expect(await restarted.apply(q.token)).toEqual({status:'applied',removed:1,estimatedBytes:5});
- expect(existsSync(dirs[256])).toBe(false);expect((await restarted.preview()).count).toBe(0);
+ const start=performance.now(),clock=spyOn(performance,'now').mockReturnValue(start);
+ try{
+  const [first,second,third]=[await done(),await done(),await done()],{preview,apply}=scratch.cleanup;
+  const p=await preview();expect(p).toMatchObject({count:3,more:false,estimatedBytes:15});
+  const del=db.delete.bind(db);let claims=0;
+  const claim=spyOn(db,'delete').mockImplementation((table,...args)=>{
+   const result=del(table,...args);
+   if(table==='completed_scratch'&&++claims===2)clock.mockReturnValue(start+5000);
+   return result;
+  });
+  try{expect(await apply(p.token)).toEqual({status:'partial',removed:1,estimatedBytes:5})}finally{claim.mockRestore()}
+  expect(claims).toBe(2);
+  // The second record is consumed but its tree is untouched; the third was never claimed.
+  expect(existsSync(first)).toBe(false);
+  for(const dir of [second,third])expect(readFileSync(join(dir,'sub','x'),'utf8')).toBe('hello');
+  expect(readdirSync(join(state,'task-temp-v1')).sort()).toEqual([second,third].map(dir=>basename(dir)).sort()); // no staging left
+  expect((await apply(p.token)).status).toBe('stale');
+  const pending=await preview();expect(pending).toMatchObject({count:1,more:false,estimatedBytes:5});
+  db.close();db=new Rdb({dir:file});const restarted=taskScratch(db,state).cleanup;
+  expect((await restarted.apply(pending.token)).status).toBe('stale');
+  expect((await restarted.apply(p.token)).status).toBe('stale');
+  for(const dir of [second,third])expect(existsSync(dir)).toBe(true);
+  const q=await restarted.preview();expect(q).toMatchObject({count:1,more:false,estimatedBytes:5});
+  expect(await restarted.apply(q.token)).toEqual({status:'applied',removed:1,estimatedBytes:5});
+  expect(existsSync(third)).toBe(false);expect(readFileSync(join(second,'sub','x'),'utf8')).toBe('hello');
+  expect((await restarted.preview()).count).toBe(0);
+ }finally{clock.mockRestore()}
 });
 linux('a full invalid page cannot starve a sealed record or authorize a later addition',async()=>{
  db.tx(()=>{for(let i=0;i<256;i++)db.insert('completed_scratch',{id:String(i),seal:'unknown',finished:1})});
@@ -163,17 +202,21 @@ linux('a full invalid page cannot starve a sealed record or authorize a later ad
  expect((await apply(q.token)).removed).toBe(1);expect(existsSync(dir)).toBe(false);
  const x=await done(),r=await preview();await done();expect((await apply(r.token)).status).toBe('stale');expect(existsSync(x)).toBe(true);
 });
+// The entry cap, not speed: frozen time keeps the request budget from ending the apply first.
 linux('aggregate entry cap defers the entire overflowing tree',async()=>{
- for(let i=0;i<65;i++){
-  const a=scratch.begin()!;
-  for(let j=0;j<64;j++)writeFileSync(join(a.temp,String(j)),'x');
-  await a.complete();
- }
- const {preview,apply}=scratch.cleanup,p=await preview();
- expect(p).toMatchObject({count:63,more:true,estimatedBytes:4032});
- expect(await apply(p.token)).toEqual({status:'applied',removed:63,estimatedBytes:4032});
- const q=await preview();expect(q).toMatchObject({count:2,more:false});
- expect(await apply(q.token)).toEqual({status:'applied',removed:2,estimatedBytes:128});
+ const clock=spyOn(performance,'now').mockReturnValue(performance.now());
+ try{
+  for(let i=0;i<65;i++){
+   const a=scratch.begin()!;
+   for(let j=0;j<64;j++)writeFileSync(join(a.temp,String(j)),'x');
+   await a.complete();
+  }
+  const {preview,apply}=scratch.cleanup,p=await preview();
+  expect(p).toMatchObject({count:63,more:true,estimatedBytes:4032});
+  expect(await apply(p.token)).toEqual({status:'applied',removed:63,estimatedBytes:4032});
+  const q=await preview();expect(q).toMatchObject({count:2,more:false});
+  expect(await apply(q.token)).toEqual({status:'applied',removed:2,estimatedBytes:128});
+ }finally{clock.mockRestore()}
 });
 linux('rejected and individually oversized trees consume budget but cannot block later records',async()=>{
  const a=await done(),b=await done(),dir=await done(),{preview,apply}=scratch.cleanup,p=await preview();
