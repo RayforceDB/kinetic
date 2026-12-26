@@ -78,6 +78,7 @@ export function consolidationOf(db:Rdb,draft:number):Consolidation|null{
 }
 // The mark that gates a draft's first publication: none once the draft is published or closed.
 export const pinned=(db:Rdb,d:{id:number,state:string})=>d.state==='open'?consolidationOf(db,d.id):null;
+export const countsForReview=(mark:Consolidation|null,task:number)=>!mark||task>mark.after_task;
 // The other pull requests recorded as fixing the issue that block an open draft's first publication (draft_status
 // fixed-elsewhere): not the waived one (draft_waive, while the waiver holds), nor a pinned consolidation source that
 // is still open (what the consolidation replaces, draft_publish names it). Also lead_actions' pair-testable check.
@@ -658,7 +659,7 @@ export function drafts(store:Store,o:{rounds?:number,leadFirst?:()=>number,acces
    'task',{credit_selection:null,draft:d.id,kind:'issue',parent:null},{order:'id',cols:['id','role','state','verdict','draft_rev','stale_at']});
   const required=o.required?await o.required(d,last):[];
   // A consolidation: reviews given before it was marked (or marked again) do not count for its first publication.
-  const mark=pinned(db,d),counts=(t:{id:number,role:string})=>!mark||isWriter(t.role)||t.id>mark.after_task;
+  const mark=pinned(db,d),counts=(t:{id:number,role:string})=>isWriter(t.role)||countsForReview(mark,t.id);
   // A published consolidation's credit sources (draft_credit_sources), shown; they block nothing.
   const cs=d.state==='published'?creditSourcesOf(db,d.id):null;
   const verdicts:DraftStatus['verdicts']=[];

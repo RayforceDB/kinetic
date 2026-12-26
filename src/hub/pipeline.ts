@@ -1,3 +1,4 @@
+import {reportFor} from './carried';
 import {graph,itemOf,replacementText,type Replacement} from './graph';
 import {workHeld} from './plans';
 import {draftBrief,draftEvidence,HeldRefused,outdatedAt,Refused,type Coordinator,type Task} from './coordinator';
@@ -5,7 +6,7 @@ import {LEAD_WIRE,limits} from '../shared/bus';
 import {contextLimits,contextNames,type ContextEntry} from '../shared/context';
 import {resolveContext} from './context';
 import {nonBlocking} from './nudges';
-import {baseAbout,baseRefusal,baseRefused,deniedAt,deniedPrefix,draftById,draftOfPull,forbiddenAbout,forbiddenNotice,latestRevision,liveDraft,maxTries,oursLabel,stuckAbout,stuckNotice,tellOnce,triedOut,type Draft,type Drafts,type Refresh} from './drafts';
+import {countsForReview,pinned,baseAbout,baseRefusal,baseRefused,deniedAt,deniedPrefix,draftById,draftOfPull,forbiddenAbout,forbiddenNotice,latestRevision,liveDraft,maxTries,oursLabel,stuckAbout,stuckNotice,tellOnce,triedOut,type Draft,type Drafts,type Refresh} from './drafts';
 import {ItemsError,type ProjectItems} from './project-items';
 import type {PrStatusApi} from './prs';
 import {isPaused} from './registry';
@@ -144,13 +145,21 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
 
  // ---- Rounds on a draft: draft.changes and draft.conflict ----
 
+ // Scope changes to the hub or the affected project. The status read itself resolves overrides,
+ // switches and filters; retry it if the rules changed while it was awaiting those requirements.
+ const ruleUpdates=new Map<string,number>();
+ const ruleVersion=(d:Draft)=>Math.max(ruleUpdates.get('')??0,ruleUpdates.get(d.repo.toLowerCase())??0);
  // The required reviews at the current revision that asked for changes, once none of them runs there.
  async function changesAt(d:Draft){
-  const s=await drafts.status(d.repo,d.number);
-  if(!s||!s.required_roles.length)return null;
+  let at=ruleVersion(d),s=await drafts.status(d.repo,d.number);
+  while(at!==ruleVersion(d)){
+   at=ruleVersion(d);
+   s=await drafts.status(d.repo,d.number);
+  }
+  if(!s||s.draft!==d.id||!s.required_roles.length)return null;
   if(s.running.some(r=>!isWriter(r.role)&&r.revision===s.revision&&s.required_roles.includes(r.role)))return null;
   const against=s.verdicts.filter(v=>v.current&&v.verdict==='changes'&&s.required_roles.includes(v.role));
-  return against.length?{revision:s.revision,tasks:against.map(v=>({role:v.role,task:Number(v.task)}))}:null;
+  return against.length?{at,revision:s.revision,tasks:against.map(v=>({role:v.role,task:Number(v.task),attempt:db.get<{attempts:number}>('task',{id:Number(v.task)},{cols:['attempts']})?.attempts}))}:null;
  }
  // Whether what GitHub said of the draft's pull request at head is about revision n: n is what Kinetic last wrote
  // there, and head is that commit (a credit or breaking-change commit on top is a head of its own). An older head, or
@@ -185,7 +194,15 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
   const writers=db.find<{id:number,role:string,ref:string,state:string}>('task',{draft:d.id,draft_rev:rev.n,parent:null},{order:'id',cols:['id','role','ref','state']}).filter(t=>isWriter(t.role));
   const tried=writers.filter(t=>t.ref!==d.base_ref).at(-1);
   // A superseded draft's conflict gives no round; a round for its reviews' changes still opens, on its own base.
-  const changes=writers.length?null:await changesAt(d),conflict=supersededBy(d).length?null:conflictAt(d);
+  const requested=writers.length?null:await changesAt(d),conflict=supersededBy(d).length?null:conflictAt(d);
+  // A consolidation can disqualify individual reviews without changing their task rows.
+  const eligible=(selection:typeof requested,now:Draft)=>{
+   if(!selection||selection.revision!==rev.n||selection.at!==ruleVersion(d))return null;
+   const mark=pinned(db,now);
+   const tasks=selection.tasks.filter(({task,attempt})=>countsForReview(mark,task)&&db.exists('task',{id:task,draft:d.id,draft_rev:rev.n,state:'done',verdict:'changes',attempts:attempt??-1,stale_at:null}));
+   return tasks.length?{...selection,tasks}:null;
+  };
+  let changes=eligible(requested,draftById(db,d.id)!);
   if(!changes&&!conflict)return;
   let refresh:({base_sha:string}&Merged)|null=null;
   const still=()=>{
@@ -193,6 +210,7 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
    // Only GitHub says so, of a head that is not the revision's any more.
    if(!changes&&refresh&&!refresh.conflicts.length&&!seesRevision(now,rev.n,conflict!.head))return false;
    if(now.state==='closed'||latestRevision(db,d.id)!.n!==rev.n||coord.liveTasks(d.repo,d.number).length)return false;
+   if(changes&&eligible(changes,now)?.tasks.length!==changes.tasks.length)return false;
    // Superseded while GitHub was read.
    if((refresh||!changes)&&supersededBy(now).length)return false;
    if(blocked?.()||isPaused(db,d.repo)||held(d.repo,d.number))return false;
@@ -207,6 +225,11 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
   // against that commit and the draft moves there. No conflict there any more (or none but the older,
   // stricter check's): nothing to do, unless GitHub says the pull request has one.
   const merged=conflict?await o.publish.refreshed(d):null;
+  // Required roles may change while reading GitHub. Drop stale reviews, not the independent conflict.
+  if(conflict&&!writers.length){
+   const current=await changesAt(d);
+   changes=eligible(current,draftById(db,d.id)!);
+  }
   refresh=merged&&merged.base_sha!==d.base_ref&&(merged.conflicts.length||merged.patch.trim()&&conflict!.source==='pull')?merged:null;
   if(!changes&&!refresh||!still())return;
   if(refresh&&tried){
@@ -230,8 +253,6 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
   const parts:string[]=[];
   let reviews:ContextEntry[]=[];
   if(changes){
-   parts.push(`## Changes the reviews asked for\n\nThe required review${changes.tasks.length===1?'':'s'} of draft revision ${changes.revision} asked for changes: ${changes.tasks.map(x=>`${x.role} (task ${x.task})`).join(', ')}. `+
-    'Their reports are in this task\'s related work. Address each finding in this revision, or say in your report why it does not apply; keep the draft\'s earlier fixes.');
    try{reviews=await resolveContext(db,null,changes.tasks.map(x=>({kind:'task' as const,task:x.task,note:`the ${x.role} of revision ${changes.revision} that asked for changes`})) as any)}
    catch(e){
     // Never a round without the reviews it is about.
@@ -239,6 +260,18 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
     tell(d,rev.n,`The hub could not attach the reports of the reviews of revision ${rev.n} that asked for changes (${String((e as Error)?.message??e).slice(0,200)}), so it opened no round for them. @lead: give the round yourself (item_give fix with those reviews as context).`);
     return;
    }
+   const names=changes.tasks.map(x=>x.role+' (task '+x.task+')').join(', ');
+   const title='## Changes the reviews asked for\n\nReviews of draft revision '+changes.revision+' asked for changes: '+names+'. ';
+   // Never use more room than the previous guidance (162 bytes), even on legacy nodes.
+   let advice='Read full findings; fix or explain each. Keep fixes. If cut, ask @lead.';
+   for(const [i,entry] of reviews.entries()){
+    if(!entry.text.includes('The end of its final report:\n[…] '))continue;
+    const task=changes.tasks[i]!.task,at=reportFor(db,task,task);
+    if(!at)continue;
+    const next=advice+'\nroom_read '+JSON.stringify({room:at.room,since:at.seq-1,limit:1});
+    if(Buffer.byteLength(next)<=162)advice=next;
+   }
+   parts.push(title+advice);
   }
   if(refresh)parts.push(refreshText(rev.n,conflict!.base,refresh,changes!==null));
   const evidence=draftEvidence(db,d.id);
@@ -546,7 +579,9 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
 
  store.listen(e=>{
   const data=e.data??{};
-  if(e.type==='draft.ready'&&typeof data.repo==='string')void serial(`publish:${k(data.repo,data.number)}`,()=>autopublish(data.repo,data.number));
+  if(e.type==='rule.defined'||e.type==='rule.removed')ruleUpdates.set((data.project??'').toLowerCase(),e.seq);
+  else if(e.type==='project.setting'&&data.key?.startsWith('rule:'))ruleUpdates.set(e.subject==='hub'?'':e.subject.toLowerCase(),e.seq);
+  else if(e.type==='draft.ready'&&typeof data.repo==='string')void serial(`publish:${k(data.repo,data.number)}`,()=>autopublish(data.repo,data.number));
   // What an earlier revision's first publication had sent is known now (publish.ts, #264): the latest one, if ready, waited for it.
   else if(e.type==='draft.settled'&&typeof data.repo==='string')void serial(`publish:${k(data.repo,data.number)}`,()=>autopublish(data.repo,data.number));
   else if(e.type==='draft.released'&&typeof data.repo==='string'){

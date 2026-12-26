@@ -11,6 +11,10 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   instructions have no room even for an omission notice, the lead can still see
   how many entries fit in each attempt in `task_get` and `task.assigned`.
 
+- When a review excerpt omits earlier findings, the next correction brief now
+  points the writer to the report in the issue room when space permits. Writers
+  are told to ask the lead if findings are missing.
+
 ## 1.11.28
 
 - **The board opens on three things: the lead, what needs you, and the nodes.**

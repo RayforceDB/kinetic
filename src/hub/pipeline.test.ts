@@ -1998,3 +1998,124 @@ test('related work for an older node: at every size the most leading entries who
   else expect(rest).toBe('');
  }
 });
+
+test('a correction can recover a blocker outside the review excerpt from its own room',async()=>{
+ const {h,c}=await world();
+ try{
+  await give(h,repo,6,'fix');
+  await finish(h,c,'Bounded the input.',rev1,'fix');
+  const example='For negative one expected zero, got 42.';
+  const review=await finish(h,c,example+'\n'+'界'.repeat(900)+'\nRAN: bun test (1 failing)\nVERDICT: changes','','review');
+  const receipt=events(h,'room.message').find(e=>e.report===Number(review.task)&&e.attempt===review.attempt);
+  expect(receipt?.text).toContain(example);
+  const a=await c.next('task.assign');
+  const prompt=buildPrompt(a);
+  expect(prompt).not.toContain(example);
+  expect(prompt).toContain(`room_read ${JSON.stringify({room:receipt.subject,since:receipt.seq-1,limit:1})}`);
+  expect(prompt).toContain('ask @lead');
+ }finally{await h.stop()}
+});
+
+test('two clipped reviews keep the first complete recovery pointer and the lead fallback',async()=>{
+ const {h,c,op}=await world();
+ try{
+  await h.tool(op,'rule_define',{name:'draft-review',on:'draft.revised',roles:[{role:'review'},{role:'verify'}]});
+  await give(h,repo,6,'fix');
+  await finish(h,c,'Bounded the input.',rev1,'fix');
+  const reads:string[]=[];
+  for(const role of ['review','verify']){
+   const example=`Missing case from ${role}.`;
+   const review=await finish(h,c,example+'\n'+'界'.repeat(900)+'\nRAN: bun test (1 failing)\nVERDICT: changes','',role);
+   const receipt=events(h,'room.message').find(e=>e.report===Number(review.task)&&e.attempt===review.attempt);
+   expect(receipt?.text).toContain(example);
+   reads.push(`room_read ${JSON.stringify({room:receipt.subject,since:receipt.seq-1,limit:1})}`);
+  }
+  const prompt=buildPrompt(await c.next('task.assign'));
+  expect(prompt).not.toContain('Missing case from');
+  expect(prompt).toContain(`If cut, ask @lead.\n${reads[0]}`);
+  expect(prompt).not.toContain(reads[1]!);
+ }finally{await h.stop()}
+});
+
+for(const race of ['switch','consolidation','mixed','early consolidation','switch after snapshot'] as const)
+test(`a conflict survives a review eligibility recheck during refresh: ${race}`,async()=>{
+ const {gh,h,op,c}=await world({autopublish:false});
+ try{
+  await give(h,repo,6,'fix');
+  await finish(h,c,'Bounded.',rev1,'fix');
+  await moveBase(gh,h);
+  const d=h.hub.drafts.live(repo,6)!;
+  const refresh=h.hub.publish.refreshed,status=h.hub.drafts.status;
+  let refreshed=false,markedBeforeRefresh=false;
+  const afterSnapshot=()=>{
+   h.hub.drafts.status=async(repo,number)=>{
+    const s=await status(repo,number);
+    h.hub.drafts.status=status;
+    if(race==='switch after snapshot')await h.tool(op,'rule_switch',{name:'draft-review',on:false});
+    else{
+     const after_task=Number(s!.verdicts[0]!.task);
+     markedBeforeRefresh=!refreshed;
+     h.hub.store.write(emit=>{emit('draft.consolidation',`${repo}#${number}`,{repo,number,draft:d.id,revision:1,after_task,sources:[{number:900,head:'a'.repeat(40)}],why:'Carries #900.'},false)});
+    }
+    return s;
+   };
+  };
+  if(race==='early consolidation')afterSnapshot();
+  h.hub.publish.refreshed=async d=>{
+   refreshed=true;
+   const result=await refresh(d);
+   if(race==='switch')await h.tool(op,'rule_switch',{name:'draft-review',on:false});
+   // Invalidate the second status snapshot before returning it to the pipeline.
+   if(race==='consolidation'||race==='switch after snapshot')afterSnapshot();
+   return result;
+  };
+  const review=await finish(h,c,changes(1),'','review');
+  if(race==='switch'||race==='switch after snapshot')expect((await status(repo,6))!.required_roles).toEqual([]);
+  if(race==='consolidation'||race==='early consolidation'){
+   expect((await status(repo,6))!.consolidation?.after_task).toBe(Number(review.task));
+   expect(markedBeforeRefresh).toBe(race==='early consolidation');
+  }
+  const fix=fixOn(h),mixed=race==='mixed';
+  expect(fix).toBeDefined();
+  expect(fix.ref).toBe(gh.refs.get(`${repo} main`)!);
+  expect(refsOf(h,fix.id)).toEqual(mixed?[`task ${review.task}`]:[]);
+  if(!mixed){
+   expect(fix.why).toBe('rule draft-conflict on draft.conflict (revision 1)');
+   expect(h.hub.drafts.live(repo,6)!.refresh_task).toBe(fix.id);
+  }
+  const prompt=buildPrompt(await c.next('task.assign'));
+  expect(prompt).toContain('## Bring the draft up to its base');
+  expect(prompt.includes('Change nothing else:')).toBe(!mixed);
+  expect(prompt.includes('## Changes the reviews asked for')).toBe(mixed);
+  expect(prompt.includes('Finding of review 1.')).toBe(mixed);
+ }finally{await h.stop()}
+});
+
+test('restoring built-in draft-review during refresh keeps only the still-required finding in the mixed round',async()=>{
+ const {gh,h,op,c}=await world({autopublish:false});
+ try{
+  await h.tool(op,'rule_define',{name:'draft-review',on:'draft.revised',roles:[{role:'review'},{role:'verify'}]});
+  await give(h,repo,6,'fix');
+  await finish(h,c,'Bounded.',rev1,'fix');
+  await moveBase(gh,h);
+  const review=await finish(h,c,changes(1),'','review');
+  const refresh=h.hub.publish.refreshed;
+  h.hub.publish.refreshed=async d=>{
+   const result=await refresh(d);
+   await h.tool(op,'rule_remove',{name:'draft-review'});
+   return result;
+  };
+  const verify=await finish(h,c,changes(2),'','verify');
+  expect((await h.hub.drafts.status(repo,6))!.required_roles).toEqual(['review']);
+  const fix=fixOn(h);
+  expect(fix.ref).toBe(gh.refs.get(`${repo} main`)!);
+  expect(refsOf(h,fix.id)).toEqual([`task ${review.task}`]);
+  const prompt=buildPrompt(await c.next('task.assign'));
+  expect(prompt).toContain('## Bring the draft up to its base');
+  expect(prompt).not.toContain('Change nothing else:');
+  expect(prompt).toContain('## Changes the reviews asked for');
+  expect(prompt).toContain('Finding of review 1.');
+  expect(prompt).not.toContain('Finding of review 2.');
+  expect(prompt).not.toContain(`verify (task ${verify.task})`);
+ }finally{await h.stop()}
+});
