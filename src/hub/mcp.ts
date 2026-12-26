@@ -212,6 +212,14 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
   const t=coord.task(n);
   if(!t)throw new ToolError('No such task');
   const attempts=db.find<Record<string,unknown>>('attempt',{task:n},{order:'n',cols:['n','node','login','assigned_at','ended_at','outcome','reason','entries','checkpoint','input_tokens','output_tokens','cost_usd']});
+  // Context can change between attempts. Never infer a historical fit from today's brief or node.
+  if(attempts.length){
+   const byAttempt=new Map(attempts.map(a=>[a.n,a]));
+   for(const e of db.find<{data:string}>('event',{subject:String(n),type:'task.assigned'},{cols:['data']})){
+    const {attempt,context_fit}=JSON.parse(e.data),a=byAttempt.get(attempt);
+    if(a&&context_fit)a.context_fit=context_fit;
+   }
+  }
   const children=db.find<{id:number,role:string,title:string,state:string}>('task',{parent:n},{order:'id',cols:['id','role','title','state']});
   return {...t,omitted:leftOut(t),requires:parseRequires(t.requires),needs:coord.needs(t),run:coord.runNeeds(t),patch:t.patch.length>200_000?t.patch.slice(0,200_000)+'\n… (truncated)':t.patch,attempts,children,contributors:coord.contributors(n).map(c=>c.login),
    ...withJournal?{journal:coord.context(n)}:{}};

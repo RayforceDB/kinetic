@@ -3885,12 +3885,23 @@ else, and the work they refer to travels with them.
   instructions, as a "Related work" section whose excerpts are quoted as data. For
   older nodes the hub appends the same text to `instructions`, in the room that
   the rest of them, the triage's acceptance criteria included, leaves of 16 KiB:
-  the last entries that do not fit are left out whole and named there. The names
+  the last entries that do not fit are left out whole and named there **if space permits**. The names
   are cut short, to a count if need be, before another entry is dropped, and a
   round's current reviews (those of just the revision the task starts from
   that asked for changes, no other task's verdict) stay even where that count
   does not fit; when they do not all fit, as many as do stay, so a long one
-  does not take a shorter one with it. A running
+  does not take a shorter one with it. When even the count would not fit,
+  omissions can be silent, including when no entry fits at all.
+
+  Check the private `task.assigned` event or `task_get` attempt's `context_fit`:
+  `selected` counts related entries, `included` those packed whole, `omitted`
+  the difference, and `notice` says whether an omission notice was packed.
+  For example, a 16,300-byte brief and fix scope can leave only 19 bytes,
+  including the two-byte separator (17 bytes for related work):
+  one selected entry can yield 1 selected, 0 included, 1 omitted and no notice.
+  Shorten the brief or put essential controls directly in it. These counts
+  describe the initial assignment per attempt, not later edits or proof that
+  an agent read it. Missing counts mean unknown, not zero. A running
   agent gets a change at once, as a note in its thread. The prompt's
   headings and these notes are neutral ("Instructions for this task",
   "Related work"): the note's `from` says who gave them, with the token's

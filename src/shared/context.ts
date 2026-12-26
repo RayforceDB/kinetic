@@ -56,22 +56,29 @@ export const contextNames = (left: readonly ContextEntry[]): string[] =>
 // (the reviews a round is about) stay even where that count does not fit beside them; when they do not all fit, as many
 // of them as do, the earlier ones first, so that a long one does not take a shorter one with it.
 export function fitContext(context: readonly ContextEntry[], scope: 'partial' | 'fix' | null, max: number, must = 0): string {
+  return fitContextDetails(context, scope, max, must).text;
+}
+
+// Count entries and the omission notice where we choose the text: excerpts can themselves quote either.
+type Fitted = { text: string; included: number; notice: boolean };
+export function fitContextDetails(context: readonly ContextEntry[], scope: 'partial' | 'fix' | null, max: number, must = 0): Fitted {
   const fits = (t: string) => Buffer.byteLength(t) <= max;
-  const said = (shown: readonly ContextEntry[], s = scope): string | null => {
+  const said = (shown: readonly ContextEntry[], s = scope): Fitted | null => {
+    const included = shown.length;
     const bare = renderContext(shown, s), names = contextNames(context.filter(c => !shown.includes(c)));
     if (!fits(bare)) return null;
-    if (!names.length) return bare;
+    if (!names.length) return { text: bare, included, notice: false };
     for (let k = names.length; k >= 0; k--) {
       const more = names.length - k;
       const t = [bare, `Related work left out for lack of room: ${[...names.slice(0, k), ...more ? [`${more} more`] : []].join(', ')}.`].filter(Boolean).join('\n\n');
-      if (fits(t)) return t;
+      if (fits(t)) return { text: t, included, notice: true };
     }
-    return shown.length && shown.length <= must ? bare : null;
+    return included && included <= must ? { text: bare, included, notice: false } : null;
   };
   for (let n = context.length; n > 0 && n >= must; n--) { const t = said(context.slice(0, n)); if (t !== null) return t; }
   for (let n = Math.min(must, context.length) - 1; n > 0; n--)
     for (const shown of some(context.slice(0, must), n)) { const t = said(shown); if (t !== null) return t; }
-  return said([]) ?? said([], null) ?? '';
+  return said([]) ?? said([], null) ?? { text: '', included: 0, notice: false };
 }
 // Every n of the entries, in their order, those with the earlier ones first.
 function* some(of: readonly ContextEntry[], n: number): Generator<ContextEntry[]> {
