@@ -3,7 +3,7 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
-## Unreleased
+## 1.11.28
 
 - **The board opens on three things: the lead, what needs you, and the nodes.**
   Everything else (tasks, projects, rooms, people, roles and the old front page,
