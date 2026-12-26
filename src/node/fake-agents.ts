@@ -7,6 +7,8 @@
 // · inbox (OpenCode: calls that name the inbox, a part of inbox.md, then all of it, each step once the file FAKE_GO/N is there)
 // · subagent (Gemini: its AfterTool hook run as for a subagent's call, for invoke_agent and for a call after it, what each
 //   printed in FAKE_LOG/hook.json; it waits for a message first)
+// · finals (Codex: two final answers, the first replayed, commentary between; then finals-failed: the turn fails,
+//   finals-exit: exits 1, finals-quota: a usage limit) · legacy (Codex: messages without a phase) · commentary (Codex: only commentary)
 // FAKE_RETRY_AFTER: the retry-after header OpenCode's quota sends (default 3600).
 import {appendFileSync,existsSync,mkdirSync,readFileSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
@@ -45,9 +47,26 @@ if(agent==='codex'){
  if(mode==='approval'){mcp('item_2','approval_request',{text:'May I delete the CI config?'});appendFileSync('README.md','waiting\n');await forever()}
  if(mode==='handoff'){const it=mcp('item_3','task_handoff',{to:'agent:t9',note:'needs Rust'});out({type:'item.completed',item:{...it,result:{content:[{type:'text',text:'handed off to agent:t9'}],structured_content:null},status:'completed'}});await forever()}
  if(mode==='slow'){const it=mcp('item_4','room_post',{room:'#lobby',text:'working on it'});out({type:'item.completed',item:{...it,result:{content:[{type:'text',text:'posted'}],structured_content:null},status:'completed'}});await forever()}
- out({type:'item.completed',item:{id:'item_5',type:'agent_message',text:'Done: README updated and a note added.',phase:'final_answer'}});
+ if(mode.startsWith('finals')){
+  // As one turn of codex-cli 0.177 gave them in a review (#381): a report, commentary, a correction; an item is replayed.
+  const say=(id:string,phase:string,text:string)=>out({type:'item.completed',item:{id,type:'agent_message',text,phase}});
+  // FAKE_PHASE_A: the first answer's phase (partial_answer, say).
+  const phaseA=process.env.FAKE_PHASE_A??'final_answer';
+  say('item_6',phaseA,process.env.FAKE_FINAL_A??'A first answer.\nVERDICT: changes');
+  say('item_7','commentary','Checking the empty filter again.');
+  say('item_6',phaseA,process.env.FAKE_FINAL_A??'A first answer.\nVERDICT: changes');
+  say('item_8','final_answer',process.env.FAKE_FINAL_B??'A second answer.\nVERDICT: changes');
+  if(mode==='finals-failed'){out({type:'turn.failed',error:{message:'stream disconnected before completion'}});process.exit(1)}
+  if(mode==='finals-quota'){
+   const msg="You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/codex/settings/usage to purchase more credits or try again at 3:45 PM.";
+   out({type:'error',message:msg});out({type:'turn.failed',error:{message:msg}});process.exit(1);
+  }
+ }else if(mode==='legacy'){
+  out({type:'item.completed',item:{id:'item_6',type:'agent_message',text:'An older answer.'}});
+  out({type:'item.completed',item:{id:'item_7',type:'agent_message',text:'Done, as an older CLI says it.'}});
+ }else if(mode!=='commentary')out({type:'item.completed',item:{id:'item_5',type:'agent_message',text:'Done: README updated and a note added.',phase:'final_answer'}});
  out({type:'turn.completed',usage:{input_tokens:36972,cached_input_tokens:33981,cache_write_input_tokens:0,output_tokens:149,reasoning_output_tokens:0}});
- process.exit(0);
+ process.exit(mode==='finals-exit'?1:0);
 }
 
 if(agent==='gemini'){

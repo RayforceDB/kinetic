@@ -80,7 +80,7 @@ export function modelTracker(){
 }
 // The lines the hub reads in a final message (agent-run.ts LINES, a role's own PATHS, ACCEPT and RECOMMEND),
 // at the start of a line, Markdown emphasis or a list marker around the key allowed as verdictOf allows it.
-const hubLine=/^[\s>*_`-]*(?:VERDICT|SCOPE|RAN|CHECKED|PATHS|ACCEPT|FINDING|RECOMMEND)[*_`]*[ \t]*:/i;
+export const hubLine=/^[\s>*_`-]*(?:VERDICT|SCOPE|RAN|CHECKED|PATHS|ACCEPT|FINDING|RECOMMEND)[*_`]*[ \t]*:/i;
 const findingLine=/^[\s>*_`-]*FINDING[*_`]*[ \t]*:/i;
 /** Whether a final message says anything the hub reads: a structured report, as against a plain reply. */
 export const hasHubLines=(text:string)=>text.split('\n').some(l=>hubLine.test(l));
