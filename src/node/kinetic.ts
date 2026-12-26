@@ -21,8 +21,8 @@ import {describeUpdate,updateMode} from './update';
 import {listen} from './activity';
 import {changeScope,describeScope,projectScope} from './project-scope';
 import {describeLimits,formatHours,limitState,parseDaily,parseHours,setDaily,setHours} from './limits';
-import {contribution,readSettings,writeSettings,want,parseAgents,pause,resume,usageTotals,describeUsage,REASON,MAX_AGENTS} from './settings';
-import {blocked,checkEffort,parseAgentNames,readAgents,setAgent,signedIn} from './agents';
+import {ceiling,contribution,readSettings,writeSettings,want,parseAgents,pause,resume,usageTotals,describeUsage,REASON,MAX_AGENTS} from './settings';
+import {agentLimit,blocked,checkEffort,parseAgentNames,parseAtOnce,readAgents,setAgent,signedIn} from './agents';
 import {EFFORTS,isEffort,isTier,TIERS} from '../shared/bus';
 import {AGENT_NAMES,HARNESSES,agentBin,agentEnv,agentHome,authStatus,install,isAgentName,listModels,version,type AgentName,type Effort} from './harness';
 import {geminiApiKey} from './harness/gemini';
@@ -41,7 +41,7 @@ const COMMANDS:[string,string][]=[
  ['resume','Take work again (also after an agent\'s usage limit)'],
  ['agents','Show the agents: agents enable|disable NAME... | login NAME | model NAME MODEL|default | effort NAME LEVEL|default | cap NAME TIER|any [EFFORT|any] | update'],
  ['projects','Show or choose projects: projects all | add OWNER/NAME... | remove OWNER/NAME...'],
- ['limits',`Show or set limits: limits agents 1-${MAX_AGENTS} | hours HH:MM-HH:MM|off | daily N|off`],
+ ['limits',`Show or set limits: limits agents 1-${MAX_AGENTS} | agents NAME 1-${MAX_AGENTS}|any | hours HH:MM-HH:MM|off | daily N|off`],
  ['refresh','Tell the running node to read its settings again'],
  ['reset','Forget this computer\'s key and pairing; keeps history and choices (requires --yes)'],
  ['await-update','For the host\'s updater: wait until the running node is ready to be replaced; --now asks it to update now; --none VERSION says nothing newer than VERSION could be installed'],
@@ -75,7 +75,7 @@ const usage=()=>['Usage: kinetic [command]','',...COMMANDS.map(([c,d])=>`  ${c.p
 const [first='start',...rest]=Bun.argv.slice(2);
 const cmd=({'--help':'help','-h':'help','--version':'version'} as Record<string,string>)[first]??first;
 const argsOk=cmd==='projects'?rest.length===0||(rest[0]==='all'&&rest.length===1)||(['add','remove'].includes(rest[0]!)&&rest.length>1)
- :cmd==='limits'?rest.length===0||(rest.length===2&&['hours','daily','agents'].includes(rest[0]!))
+ :cmd==='limits'?rest.length===0||(rest.length===2&&['hours','daily','agents'].includes(rest[0]!))||(rest.length===3&&rest[0]==='agents')
  :cmd==='reset'?rest.length<=1&&(!rest.length||rest[0]==='--yes')
  :cmd==='first-run'?rest.length<=1&&(!rest.length||rest[0]==='--all')
  :cmd==='status'?new Set(rest).size===rest.length&&rest.every(a=>a==='--check'||a==='--json')
@@ -114,6 +114,11 @@ if(cmd==='limits'&&rest.length){
  try{
   if(what==='hours'){const h=value==='off'?null:parseHours(value);limitChange=db=>setHours(db,h)}
   else if(what==='daily'){const d=value==='off'?0:parseDaily(value);limitChange=db=>setDaily(db,d)}
+  else if(rest.length===3){
+   // An agent's own limit: kinetic limits agents codex 1 (any: none, it shares the node's).
+   const [name]=parseAgentNames([value]),n=parseAtOnce(rest[2]!);
+   limitChange=db=>{setAgent(db,name!,{atOnce:n});if(n!==null&&n>readSettings(db).agents)writeSettings(db,{agents:n})};
+  }
   else{const n=parseAgents(value);limitChange=db=>writeSettings(db,{agents:n})}
  }catch(e){console.error((e as Error).message);process.exit(2)}
 }
@@ -170,7 +175,7 @@ try{
  else if(cmd==='agents')await agents(db);
  else if(cmd==='limits'){
   limitChange?.(db);
-  say(`Agents at once: ${readSettings(db).agents}`);for(const l of describeLimits(limitState(db)))say(l);
+  say(`Agents at once: ${readSettings(db).agents}${ownLimits(db)}`);for(const l of describeLimits(limitState(db)))say(l);
   if(limitChange)await changed();
  }
  else if(cmd==='projects'){
@@ -324,6 +329,8 @@ function statusJson(db:Rdb,origin:string,problem:ReturnType<typeof ready>,runnin
    list:agents.map(a=>({name:a.name,label:HARNESSES[a.name].label,model:a.model??null,
     // effort: the level chosen (null: the CLI's default); efforts: the levels its CLI takes ([]: it has no effort option).
     effort:a.effort,efforts:[...HARNESSES[a.name].efforts??[]],max_tier:a.maxTier,max_effort:a.maxEffort,
+    // at_once: its own limit of tasks at once (null: none, it shares the node's); limit: what it may run, within the node's.
+    at_once:a.atOnce,limit:agentLimit(a,s.agents),
     quota:blocked(a,now)?{until:a.quotaUntil?iso(a.quotaUntil):null}:null}))},
   capacity:{limit:s.agents,offered,running:runningNow,free:Math.max(0,Math.min(offered,c.agents-runningNow)),wake:c.wake?iso(c.wake):null},
   contribution:snap?.contribution??contribution(db,now),
@@ -350,8 +357,8 @@ async function status(db:Rdb,origin:string){
  const d=device(db),s=readSettings(db),w=want(db),u=usageTotals(db);
  say(d?.approved?`Paired as ${d.login?'@'+d.login:'(unknown login)'} · hub ${origin}`:`Not paired · hub ${origin}`);
  if(problem==='key')say('The key of this pairing is missing: kinetic reset --yes, then kinetic.');
- say(`Kinetic: ${s.enabled?'enabled':'not enabled'} · up to ${s.agents} at once${w.reason?` · not taking work: ${REASON[w.reason]}`:''}`);
- for(const a of readAgents(db).filter(a=>a.enabled))say(`  ${a.name.padEnd(9)} ${HARNESSES[a.name].label}${a.model?` · ${a.model}`:''}${a.effort?` · effort ${a.effort}`:''}${capText(a)}${blocked(a,new Date())?` · ${quotaText(a.quotaUntil!)}`:''}`);
+ say(`Kinetic: ${s.enabled?'enabled':'not enabled'} · up to ${ceiling(s.agents,readAgents(db).filter(a=>a.enabled))} at once${w.reason?` · not taking work: ${REASON[w.reason]}`:''}`);
+ for(const a of readAgents(db).filter(a=>a.enabled))say(`  ${a.name.padEnd(9)} ${HARNESSES[a.name].label}${a.model?` · ${a.model}`:''}${a.effort?` · effort ${a.effort}`:''}${capText(a)}${a.atOnce!==null?` · up to ${agentLimit(a,s.agents)} at once`:''}${blocked(a,new Date())?` · ${quotaText(a.quotaUntil!)}`:''}`);
  say(describeScope(projectScope(db)));
  say(describeNetwork(network(dir)));
  say(`Updates: ${updateMode(dir)==='auto'?'automatic · it updates itself when idle (kinetic update off turns this off)':'off · kinetic update installs the latest; kinetic update auto turns them on'}`);
@@ -432,6 +439,8 @@ async function start(db:Rdb,origin:string){
 }
 
 // A declaration, not a const: kinetic status runs before this line is reached.
+// The agents' own limits of tasks at once, after the node's: " · claude 6, codex 1".
+function ownLimits(db:Rdb){const s=readSettings(db).agents,l=readAgents(db).filter(a=>a.atOnce!==null);return l.length?` · ${l.map(a=>`${a.name} ${agentLimit(a,s)}`).join(', ')}`:''}
 function capText(a:{maxTier:string|null,maxEffort:string|null}){return a.maxTier||a.maxEffort?` · capped at ${[a.maxTier,a.maxEffort&&`effort ${a.maxEffort}`].filter(Boolean).join(', ')}`:''}
 function quotaText(until:number){return until?`out of quota until ${new Date(until).toLocaleString()}`:'out of quota until kinetic resume'}
 // kinetic agents: which agent CLIs run tasks, their sign-in, model, quota and usage.
@@ -439,11 +448,11 @@ async function agents(db:Rdb){
  const [what,...args]=rest;
  if(!what){
   const s=readSettings(db),now=new Date();
-  say(`Up to ${s.agents} task${s.agents===1?'':'s'} at once, across the enabled agents.`);
+  say(`Up to ${s.agents} task${s.agents===1?'':'s'} at once, across the enabled agents${ownLimits(db)}.`);
   for(const a of readAgents(db)){
    const h=HARNESSES[a.name],st=await agentStatus(a.name),v=st==='missing'?null:await version(a.name,dir),u=usageTotals(db,now,a.name);
    say(`${a.enabled?'●':'○'} ${a.name.padEnd(9)} ${h.label}${v?` ${v}`:''} · ${a.enabled?'enabled':'off'} · ${st==='ready'?'signed in':st==='missing'?'not installed':st==='signed-out'?'not signed in':'sign-in unknown'}`
-    +` · model ${a.model??'default'}${!h.efforts?.length?'':` · effort ${a.effort??'default'}`}${capText(a)}${a.enabled&&blocked(a,now)?` · ${quotaText(a.quotaUntil!)}`:''} · today ${describeUsage(u.today)} · all time ${describeUsage(u.total)}`);
+    +`${a.atOnce!==null?` · up to ${agentLimit(a,s.agents)} at once`:''} · model ${a.model??'default'}${!h.efforts?.length?'':` · effort ${a.effort??'default'}`}${capText(a)}${a.enabled&&blocked(a,now)?` · ${quotaText(a.quotaUntil!)}`:''} · today ${describeUsage(u.today)} · all time ${describeUsage(u.total)}`);
   }
   say('kinetic agents enable NAME... · disable NAME... · login NAME · model NAME MODEL|default · effort NAME LEVEL|default · cap NAME TIER|any [EFFORT|any] · update');
   say('default: the CLI\'s own choice, which may be a smaller model than your own computer uses (its settings do not reach the node).');

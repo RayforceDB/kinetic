@@ -30,7 +30,7 @@ exports[`snapshots: the dashboard idle, with running tasks, help, and the projec
 
 
 
- ↑↓ move  Space on/off  S sign in  M model  +/- agents  P pause  J proj  H hours  D cap  ? help  Q quit"
+ ↑↓ move  Space on/off  S sign in  M model  +/- agents  </> node  P pause  J proj  H hours  D cap  ? help  Q quit"
 `;
 
 exports[`snapshots: the dashboard idle, with running tasks, help, and the projects picker: running 1`] = `
@@ -63,7 +63,7 @@ exports[`snapshots: the dashboard idle, with running tasks, help, and the projec
   11:59 ◆ connection Online
 
  ✓ Up to 3 at once
- ↑↓ move  Space on/off  S sign in  M model  +/- agents  P pause  J proj  H hours  D cap  ? help  Q quit"
+ ↑↓ move  Space on/off  S sign in  M model  +/- agents  </> node  P pause  J proj  H hours  D cap  ? help  Q quit"
 `;
 
 exports[`snapshots: the dashboard idle, with running tasks, help, and the projects picker: running 80x24 1`] = `
@@ -90,7 +90,7 @@ exports[`snapshots: the dashboard idle, with running tasks, help, and the projec
 
 
 
- ↑↓ move Space S M +/- agents P pause J proj H hours D cap ? help Q quit"
+ ↑↓ move Space S M +/- agents </> P pause J proj H hours D cap ? help Q quit"
 `;
 
 exports[`snapshots: the dashboard idle, with running tasks, help, and the projects picker: help 1`] = `
@@ -106,7 +106,8 @@ exports[`snapshots: the dashboard idle, with running tasks, help, and the projec
   S      sign the selected agent in (again): its own sign-in runs here, then the dashboard comes back
   M      choose the selected agent's model and effort: Default (the CLI decides), one its CLI lists, or any name it
          accepts; ←→ its effort, when its CLI has one; from its next task, running tasks keep theirs
-  + -    let more or fewer agents run at once; work beyond the limit is handed back
+  + -    more or fewer at once: the selected agent's own limit, or on a task the node's
+  < >    more or fewer agents at once on the node; work beyond a limit is handed back
   P      pause or resume; running tasks are handed back with their journal and changes
   J      choose projects: every project on the hub, or the ones you tick
   H      active hours, like 22:00-07:00 (empty: any time)
@@ -120,7 +121,6 @@ exports[`snapshots: the dashboard idle, with running tasks, help, and the projec
   Every change reaches the running node at once. Roles and tasks come from the hub; a task another agent started
   continues from its journal and changes. The same settings work from a shell: kinetic limits hours 22:00-07:00 ·
   kinetic limits daily 20 · kinetic agents enable codex.
-
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
  ? close   Esc close   Q quit"

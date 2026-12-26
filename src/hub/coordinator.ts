@@ -1,6 +1,6 @@
 import {createHash,randomBytes} from 'node:crypto';
 import {ci,gt,ne,notNull,oneOf,type Rdb} from './rdb';
-import {effortRank,isAgent,isEffort,isRepo,isRequires,isRoleName,isTier,limits,mainModel,PROTOCOL,runsNeeds,tierRank,unmet,type AgentDetail,type Effort,type Offer,type RunNeeds,type Tier,type Tools,type JournalEntry,type Kind,type TaskAssign,type TaskCheckpoint,type TaskDone,type TaskFail,type TaskJournal,type TaskYield,type TaskUsage,type TaskSpawn,type TaskHandoff,check,spawnLimits} from '../shared/bus';
+import {effortRank,isAgent,isEffort,isRepo,isRequires,isRoleName,isTier,limits,mainModel,PROTOCOL,runsNeeds,runsNeedsNow,claim,tierRank,unmet,type AgentDetail,type Effort,type Offer,type RunNeeds,type Tier,type Tools,type JournalEntry,type Kind,type TaskAssign,type TaskCheckpoint,type TaskDone,type TaskFail,type TaskJournal,type TaskYield,type TaskUsage,type TaskSpawn,type TaskHandoff,check,spawnLimits} from '../shared/bus';
 import {createRoom,ensureRoom,itemOf,itemRoom,projectRoom,roomOfTask,taskRoom,textLimit} from './rooms';
 import {consolidationText,coverageFor,eventsOf,type CreditSources,creditSourcesText,type Draft,draftById,latestRevision,partialReported,pinned,publishedWriter,revise,reviewsDraft,revisionAt,startFrom,type Refresh} from './drafts';
 import {acceptanceLeftOut,acceptanceSaid,evidenceSaid,maxAccept,triageOf} from './quality';
@@ -1099,6 +1099,17 @@ export function coordinator(store:Store,origin?:string){
    return pins.length;
   },
 
+  // Work sent since a node's last ready (seen_at) is not yet in its agents' running: a task that needs a tier or
+  // effort counts against the agent that will run it (on these copies of what the nodes said), so one at a limit of
+  // its own is not sent a second, and capacity does not count it free.
+  claimSent(nodes:readonly {pin:string,seen_at:number,ready_agents:Offer[]|null}[]){
+   const byPin=new Map(nodes.map(n=>[n.pin,n]));
+   for(const a of db.find<{task:number,node:string,assigned_at:number}>('attempt',{outcome:null},{cols:['task','node','assigned_at']})){
+    const n=byPin.get(a.node),t=n&&a.assigned_at>=n.seen_at?task(a.task):null,r=t?role(t.role,t.repo):null;
+    if(n&&t&&r)claim(n.ready_agents,api.runNeeds(t,r));
+   }
+  },
+
   // Assigns open tasks to free, eligible agents. Returns what to send.
   pump():{pin:string,assign:TaskAssign}[]{
    const out:{pin:string,assign:TaskAssign}[]=[];
@@ -1107,6 +1118,7 @@ export function coordinator(store:Store,origin?:string){
    const nodes=db.find<{pin:string,account:number|null,login:string|null,agents:number,projects:string,seen_at:number,detail:string}>('node',{online:1,agents:gt(0),hold:0})
     .map(n=>({...n,running:busy.get(n.pin)??0,chosen:JSON.parse(n.projects) as 'all'|string[],tools:toolsOf(n.detail),ready_agents:agentsOf(n.detail),drafts:draftsOf(n.detail),context:contextOf(n.detail)}));
    if(!nodes.some(n=>n.running<n.agents))return out;
+   api.claimSent(nodes);
    // A paused project's queued tasks wait until it is on again; subtasks serve live work, which finishes.
    const paused=pausedRepos(db);
    const open=db.find<Task>('task',{state:'open'},{order:[['priority','desc'],['id','asc']]}).filter(t=>t.parent!==null||!paused.has(t.repo.toLowerCase()));
@@ -1121,7 +1133,9 @@ export function coordinator(store:Store,origin?:string){
     // that only stopped waits for nobody busy. Review independence (HUB.md, Independence and evidence): a review of a
     // draft revision is not run on the node that wrote it while any other eligible node is online, even a busy one.
     const {may,untried}=eligibility(nodes,job,api.reviewWriter(t),prior.get(t.id)??[]);
-    const free=may.filter(n=>n.running<n.agents),fresh=free.filter(untried),pool=fresh.length?fresh:free;
+    // Free: a slot open, and for a task that needs a model tier or effort, an agent that runs it with room under
+    // a limit of its own (ready agents_detail max); otherwise the node would hand it straight back.
+    const free=may.filter(n=>n.running<n.agents&&runsNeedsNow(n.ready_agents,run)),fresh=free.filter(untried),pool=fresh.length?fresh:free;
     if(!pool.length)continue;
     // The least busy node first, then the one waiting longest; continuity first for a writer that
     // continues a draft: the node that wrote the latest revision, when it is free (its agent CLI is
@@ -1131,7 +1145,7 @@ export function coordinator(store:Store,origin?:string){
     const n=(last&&pool.find(n=>n.pin===last.node))??pool[0]!;
     const assign=assignTo(t.id,n);
     if(!assign)continue;
-    n.running++;n.seen_at=store.now();
+    n.running++;n.seen_at=store.now();claim(n.ready_agents,run);
     out.push({pin:n.pin,assign});
     if(!nodes.some(n=>n.running<n.agents))break;
    }

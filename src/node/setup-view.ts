@@ -95,7 +95,7 @@ function stateLine(c:Card,S:Styles,tick:number):L{
  else state=[[S.faint,'? '],[S.muted,'sign-in unknown']];
  return state;
 }
-function cardLines(c:Card,focus:boolean,cw:number,S:Styles,tick:number):L[]{
+function cardLines(c:Card,focus:boolean,cw:number,S:Styles,tick:number,total:number):L[]{
  const h=HARNESSES[c.name],[maker,signs]=ABOUT_SHORT[c.name];
  const inner=cw-4;
  const check:L=c.on?[[S.accent,'■ ']]:[[S.faint,'□ ']];
@@ -109,6 +109,7 @@ function cardLines(c:Card,focus:boolean,cw:number,S:Styles,tick:number):L[]{
  lines.push(state);
  lines.push([...c.model?[[S.muted,'model '],[S.strong,clean(c.model)]] as L:[[S.muted,'model '],[S.faint,'default']] as L,
   ...c.effort?[[S.muted,' · '],[S.strong,c.effort]] as L:[]]);
+ lines.push(c.atOnce!=null?[[S.muted,'at once '],[S.strong,String(Math.min(c.atOnce,total))]]:[[S.muted,'at once '],[S.faint,'shared']]);
  const note=c.note?[[S.bad,c.note]] as L:c.version?[[S.faint,`v${clean(c.version).replace(/^v/,'')}`]] as L
   :c.auth==='missing'&&h.package?[[S.faint,'Space installs it']] as L:[];
  lines.push(note);
@@ -124,15 +125,15 @@ function agentsPanel(s:SetupState,w:number,h:number,S:Styles):L[]{
  const perRow=w>=4*24+6?4:w>=2*24+2?2:1;
  const cw=perRow===1?w:Math.floor((w-2*(perRow-1))/perRow);
  // Cards when they fit; otherwise a row per agent.
- if(out.length+Math.ceil(n/perRow)*10+5<=h)for(let r=0;r<n;r+=perRow){
-  const cols=a.cards.slice(r,r+perRow).map((c,i)=>cardLines(c,a.focus===r+i,cw,S,s.tick));
+ if(out.length+Math.ceil(n/perRow)*11+5<=h)for(let r=0;r<n;r+=perRow){
+  const cols=a.cards.slice(r,r+perRow).map((c,i)=>cardLines(c,a.focus===r+i,cw,S,s.tick,a.atOnce));
   out.push(...beside(cols,cols.map(()=>cw),2));
  }
  else a.cards.forEach((c,i)=>{
   const f=a.focus===i,[maker,signs]=ABOUT_SHORT[c.name];
   const st=stateLine(c,S,s.tick);
   out.push([[f?S.accent:'',f?'▌ ':'  '],...(c.on?[[S.accent,'■ ']] as L:[[S.faint,'□ ']] as L),...fit([[S.agent(c.name),HARNESSES[c.name].label]],13),['','  '],
-   ...fit(st,18),...fit([[c.model||c.effort?S.text:S.faint,clean(describeChoice(c.model,c.effort))]],18),['','  '],...fit([[S.faint,c.note?'':`${maker} · ${signs}`],...(c.note?[[S.bad,c.note]] as L:[])],Math.max(0,w-57))]);
+   ...fit(st,18),...fit([[c.model||c.effort?S.text:S.faint,clean(describeChoice(c.model,c.effort))]],18),['','  '],...fit([...c.atOnce!=null?[[S.strong,`${Math.min(c.atOnce,a.atOnce)} at once`],[S.faint,' · ']] as L:[],[S.faint,c.note?'':`${maker} · ${signs}`],...(c.note?[[S.bad,c.note]] as L:[])],Math.max(0,w-57))]);
  });
  out.push(blank());
  const fAt=a.focus===n;
@@ -234,7 +235,7 @@ function modalLines(s:SetupState,w:number,S:Styles):L[]{
 const FOOT:Record<string,[string,string][]>={
  welcome:[['Enter','begin'],['Q','quit']],
  github:[['Enter','continue'],['C','copy code'],['O','open page'],['Esc','back'],['Q','quit']],
- agents:[['←→','choose'],['Space','on/off'],['S','sign in again'],['M','model'],['↓','at once'],['Enter','continue'],['Esc','back'],['Q','quit']],
+ agents:[['←→','choose'],['Space','on/off'],['S','sign in again'],['M','model'],['+/-','limit'],['↓','at once'],['Enter','continue'],['Esc','back'],['Q','quit']],
  models:[['↑↓','choose'],['←→','effort'],['Enter','use it'],['Esc','cancel']],
  'models-typing':[['type','a model name'],['Enter','use it'],['Esc','back']],
  projects:[['type','filter'],['↑↓','move'],['Space','tick'],['Enter','continue'],['Esc','back'],['Ctrl-C','quit']],

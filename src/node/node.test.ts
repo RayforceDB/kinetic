@@ -35,11 +35,11 @@ function paired(home=false){
  writeSettings(db,{enabled:true,agents:2});
  return {dir,db,key:privateKey,publicKey:pub};
 }
-function node(mode='edit',over:{ack?:(g:Got)=>boolean|{code:number,message:string},agents?:('claude'|'codex'|'gemini'|'opencode')[],env?:Record<string,string>,tools?:()=>Promise<Record<string,string>>,home?:boolean,now?:()=>Date}={}){
+function node(mode='edit',over:{ack?:(g:Got)=>boolean|{code:number,message:string},agents?:('claude'|'codex'|'gemini'|'opencode')[],env?:Record<string,string>,tools?:()=>Promise<Record<string,string>>,home?:boolean,now?:()=>Date,bins?:Partial<typeof bins>}={}){
  const s=paired(over.home),bus=fakeBus({devices:[s.publicKey],ack:over.ack});
  if(over.agents)for(const a of ['claude','codex','gemini','opencode'] as const)setAgent(s.db,a,{enabled:over.agents.includes(a)});
  const log=mkdtempSync(join(root,'calls-')),socket=join(s.dir,'node.sock');
- const n=startNode({db:s.db,origin:bus.origin,publicKey:s.publicKey,key:s.key,bins,state:s.dir,work:join(s.dir,'work'),gitBase,socket,env:{FAKE_MODE:mode,FAKE_LOG:log,...over.env},
+ const n=startNode({db:s.db,origin:bus.origin,publicKey:s.publicKey,key:s.key,bins:{...bins,...over.bins},state:s.dir,work:join(s.dir,'work'),gitBase,socket,env:{FAKE_MODE:mode,FAKE_LOG:log,...over.env},
   tools:over.tools??(async()=>({python3:'3.13.5',make:'4.4.1'})),...over.now?{now:over.now}:{}});
  const calls=()=>readdirSync(log).sort().map(f=>JSON.parse(readFileSync(join(log,f),'utf8')));
  return {...s,bus,n,socket,calls,async close(){await n.stop(3000);bus.stop()}};
@@ -343,6 +343,55 @@ test('with several agents, tasks go to the least busy one, and the dashboard sho
  await t.close();
 });
 
+test('an agent with a limit of its own runs no more than that: the others take the rest, the hub hears both, and a lower one hands back its newest',async()=>{
+ const t=node('slow',{agents:['codex','gemini']});
+ try{
+  writeSettings(t.db,{agents:3});setAgent(t.db,'gemini',{atOnce:1});t.n.refresh();
+  // The node may run 3; gemini 1 of them. The hub hears gemini's own limit, and none for codex.
+  const g=await t.bus.waitFor(g=>g.method==='ready'&&g.params.agents===3&&detail(g,'gemini')?.max===1);
+  expect(detail(g,'codex').max).toBeUndefined();expect(g.params.limit).toBe(3);
+  for(const [i,task] of ['a','b','c'].entries()){
+   expect((await t.bus.call('task.assign',assignment({task,number:10+i}))).result).toEqual({accepted:true});
+   await t.bus.waitFor(()=>t.calls().length===i+1);
+  }
+  // Least busy first, but gemini never above its own: codex takes the third.
+  expect(t.calls().map(c=>c.agent).sort()).toEqual(['codex','codex','gemini']);
+  expect(t.n.snapshot().agents.filter(a=>a.enabled).map(a=>[a.name,a.running,a.limit,a.atOnce])).toEqual([['codex',2,3,null],['gemini',1,1,1]]);
+  // codex down to 1: it hands back its newest task, and the node offers what both may run together, 1 + 1.
+  const newest=t.n.snapshot().running.filter(r=>r.agent==='codex').sort((x,y)=>y.started-x.started)[0]!.task;
+  setAgent(t.db,'codex',{atOnce:1});t.n.refresh();
+  expect((await t.bus.waitFor(g=>g.method==='task.yield')).params).toEqual({task:newest,attempt:1,reason:'limit'});
+  await t.bus.waitFor(g=>g.method==='ready'&&g.params.agents===2&&g.params.limit===2&&detail(g,'codex')?.max===1,10_000);
+  expect(t.n.snapshot().want.agents).toBe(2);
+  // Each agent at its own limit: one more goes straight back.
+  await t.bus.waitFor(()=>t.n.snapshot().running.length===2,10_000);
+  const refused=await t.bus.call('task.assign',assignment({task:'d',number:20}));
+  expect(refused.error.code).toBe(codes.busy);
+  expect((await t.bus.waitFor(g=>g.method==='task.yield'&&g.params.task==='d')).params).toEqual({task:'d',attempt:1,reason:'limit'});
+  // any: codex shares the node's limit again, and the node offers all 3.
+  setAgent(t.db,'codex',{atOnce:null});t.n.refresh();
+  await t.bus.waitFor(g=>g.method==='ready'&&g.params.agents===3&&detail(g,'codex')?.max===undefined);
+ }finally{await t.close()}
+},20_000);
+
+test('an enabled agent that is not installed adds nothing to what the node offers beside one at a limit of its own',async()=>{
+ // 2 at once; codex 1 of them; gemini on but not installed, so only codex's 1 is offered.
+ const t=node('slow',{agents:['codex','gemini'],bins:{gemini:''}});
+ try{
+  writeSettings(t.db,{agents:2});setAgent(t.db,'codex',{atOnce:1});t.n.refresh();
+  await t.bus.waitFor(g=>g.method==='ready'&&g.params.agents===1&&detail(g,'codex')?.max===1&&detail(g,'gemini')?.state==='missing');
+  expect(t.n.snapshot().offer).toEqual({agents:1,held:0});
+  expect((await t.bus.call('task.assign',assignment())).result).toEqual({accepted:true});
+  await t.bus.waitFor(()=>t.calls().length===1);
+  expect(t.calls()[0].agent).toBe('codex');
+  // Codex busy: the node offers no more, and a second task is refused as beyond codex's limit, not for gemini.
+  await t.bus.waitFor(g=>g.method==='ready'&&g.params.agents===1&&detail(g,'codex')?.running===1);
+  const refused=await t.bus.call('task.assign',assignment({task:'t2',number:4}));
+  expect(refused.error.code).toBe(codes.busy);
+  expect(refused.error.message).not.toContain('installed');
+ }finally{await t.close()}
+},20_000);
+
 test('one agent out of quota hands back its task; the others keep the capacity and take the next',async()=>{
  const t=node('edit',{agents:['claude','codex'],env:{FAKE_MODE_CLAUDE:'quota'},now:beforeReset});
  await t.bus.waitFor(g=>g.method==='ready');
@@ -488,10 +537,29 @@ test('the dashboard of a background node: its keys reach the node through the co
  const press=async(s:string)=>{for(const k of decode(s))d.key(k);await d.settle()};
  const until=async(f:()=>boolean)=>{for(let i=0;i<100&&!f();i++)await Bun.sleep(20);expect(f()).toBe(true)};
  await until(()=>last!==null);await d.settle();
- // + : one more at once; the hub hears it, the screen says it.
- await press('+');
+ // > : one more at once on the node, wherever the cursor is; the hub hears it, the screen says it.
+ await press('>');
  await t.bus.waitFor(g=>g.method==='ready'&&g.params.agents===3);
  expect(d.message).toBe('Up to 3 at once');expect(d.tone).toBe('ok');
+ // - on the selected agent (Claude Code, the first row): a limit of its own, one below the node's. Claude Code is
+ // the only agent on, so the node offers what it may run; the hub hears that and the agent's own limit.
+ await press('-');
+ await t.bus.waitFor(g=>g.method==='ready'&&g.params.agents===2&&detail(g,'claude')?.max===2);
+ expect(d.message).toBe('Claude Code: up to 2 at once');expect(agentChoice(db,'claude').atOnce).toBe(2);
+ await until(()=>last.agents.find((a:any)=>a.name==='claude').limit===2);
+ // + above the node's raises the node's with it.
+ await press('++');
+ await until(()=>agentChoice(db,'claude').atOnce===4);
+ expect(readSettings(db).agents).toBe(4);expect(d.message).toBe('Claude Code: up to 4 at once · the node up to 4');
+ await t.bus.waitFor(g=>g.method==='ready'&&g.params.agents===4&&detail(g,'claude')?.max===undefined);
+ // The node's down to 2 below Claude Code's own 4: - counts from the 2 it may run, and the node's stays.
+ await press('<<');
+ await until(()=>readSettings(db).agents===2);
+ await press('-');
+ await until(()=>agentChoice(db,'claude').atOnce===1);
+ expect(readSettings(db).agents).toBe(2);expect(d.message).toBe('Claude Code: up to 1 at once');
+ setAgent(db,'claude',{atOnce:null});writeSettings(db,{agents:3});await notify(t.socket,'reset');
+ await t.bus.waitFor(g=>g.method==='ready'&&g.params.agents===3);
  // J: the picker lists the hub's projects; typing filters, Space ticks, Enter saves.
  await press('j');
  expect(d.picker?.items.map(i=>i.repo)).toEqual(['octo/demo','octo/other']);

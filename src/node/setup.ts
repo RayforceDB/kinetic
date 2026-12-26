@@ -36,7 +36,8 @@ export type SetupIO={
  models?:(agent:AgentName)=>Promise<string[]>,
 };
 // model, effort: the ones chosen for it, null when the CLI decides.
-export type Card={name:AgentName,auth:AuthState|'checking',on:boolean,userOff?:boolean,busy:''|'installing'|'signing in'|'checking',version?:string|null,note?:string,model:string|null,effort?:Effort|null};
+// atOnce: its own limit of tasks at once (+ and - on its card), within the node's; null, none: it shares the node's.
+export type Card={name:AgentName,auth:AuthState|'checking',on:boolean,userOff?:boolean,busy:''|'installing'|'signing in'|'checking',version?:string|null,note?:string,model:string|null,effort?:Effort|null,atOnce?:number|null};
 export type Toast={text:string,tone:'ok'|'bad'|'info'};
 export type SetupState={
  screen:'welcome'|StepId|'finished',
@@ -87,7 +88,7 @@ export class Setup{
   this.state={
    screen:'welcome',done,hub:o.hub,
    github:paired(db)?{phase:'ok',login:pairedLogin(db)}:{phase:'idle'},
-   agents:{cards:AGENT_NAMES.map(name=>({name,auth:'checking',on:agents.find(a=>a.name===name)!.enabled&&done.includes('agents'),busy:'checking',model:agents.find(a=>a.name===name)!.model,effort:agents.find(a=>a.name===name)!.effort})),focus:0,atOnce:s.agents},
+   agents:{cards:AGENT_NAMES.map(name=>({name,auth:'checking',on:agents.find(a=>a.name===name)!.enabled&&done.includes('agents'),busy:'checking',model:agents.find(a=>a.name===name)!.model,effort:agents.find(a=>a.name===name)!.effort,atOnce:agents.find(a=>a.name===name)!.atOnce})),focus:0,atOnce:s.agents},
    projects:picker(projectScope(db)),
    limits:{hours:lim.hours?formatHours(lim.hours):'',daily:lim.daily?String(lim.daily):'',focus:0},
    start:{background:s.background,...o.network?{network:o.network.mode}:{}},
@@ -206,6 +207,15 @@ export class Setup{
    if(k.name==='space'||k.name==='enter'){this.track(this.toggle(a.cards[a.focus]!.name));return}
    if(letter(k)==='s'){this.track(this.signIn(a.cards[a.focus]!.name,true));return}
    if(letter(k)==='m'){this.openModels(a.cards[a.focus]!.name);return}
+   // Its own limit, from what it may run now (its own or none, within the node's): - gives it one less; + one
+   // more, and only + raises the node's with it.
+   const own=(d:number)=>this.set(s=>{
+    const c=s.agents.cards[s.agents.focus]!,next=Math.max(1,Math.min(MAX_AGENTS,Math.min(c.atOnce??s.agents.atOnce,s.agents.atOnce)+d));
+    c.atOnce=next;if(next>s.agents.atOnce)s.agents.atOnce=next;
+   });
+   if(letter(k)==='-')return own(-1);
+   if(letter(k)==='+'||letter(k)==='=')return own(1);
+   if(letter(k)==='a'){this.set(s=>s.agents.cards[s.agents.focus]!.atOnce=null);return}
    return;
   }
   if(a.focus===n){
@@ -302,7 +312,7 @@ export class Setup{
   const a=this.state.agents,on=a.cards.filter(c=>c.on);
   if(!on.length){this.toast('Turn on at least one agent: Space on its card','bad');return}
   if(a.cards.some(c=>c.busy&&c.busy!=='checking')){this.toast('Wait for the agent to finish installing or signing in','info');return}
-  for(const c of a.cards)setAgent(this.db,c.name,c.on?{enabled:true}:{enabled:false,...c.userOff?{off:true}:{}});
+  for(const c of a.cards)setAgent(this.db,c.name,{...c.on?{enabled:true}:{enabled:false,...c.userOff?{off:true}:{}},atOnce:c.atOnce??null});
   writeSettings(this.db,{enabled:true,agents:a.atOnce});
   answer(this.db,'agent');
   this.next('agents');

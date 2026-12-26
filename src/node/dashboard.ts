@@ -1,6 +1,6 @@
 import type {Rdb} from './rdb';
 import {render,type View,type Job,type Agent} from './terminal-view';
-import {describeUsage,readSettings,writeSettings,pause as pauseNode,resume as resumeNode,MAX_AGENTS} from './settings';
+import {ceiling,describeUsage,readSettings,writeSettings,pause as pauseNode,resume as resumeNode,MAX_AGENTS} from './settings';
 import {formatHours,parseDaily,parseHours,readLimits,setDaily,setHours} from './limits';
 import {agentChoice,readAgents,setAgent,signedIn} from './agents';
 import {describeScope} from './project-scope';
@@ -24,6 +24,8 @@ export type Result={text:string,tone:'ok'|'bad'|'info'};
 export type Control={
  pause():Promise<Result>,
  atOnce(delta:number):Promise<Result>,
+ /** + and - on an agent's row: its own limit of tasks at once, within the node's (raised with it when it goes above). */
+ agentAtOnce(name:AgentName,delta:number):Promise<Result>,
  setAgent(name:AgentName,on:boolean):Promise<Result>,
  /** The model and effort for an agent's next tasks; null: the CLI decides. Effort left out stays as it is. */
  model(name:AgentName,model:string|null,effort?:Effort|null):Promise<Result>,
@@ -65,6 +67,16 @@ export function dbControl(db:Rdb,apply:(note:string)=>Promise<boolean>|boolean,m
    if(agents===s.agents)return {text:`Already ${agents===1?'at the lowest: 1':`at the highest: ${MAX_AGENTS}`} at once`,tone:'info'};
    writeSettings(db,{agents});return done(`Up to ${agents} at once`);
   },
+  async agentAtOnce(name,d){
+   // From what it may run now: its own limit or none, within the node's. - gives it one less; + one more, and only
+   // + raises the node's with it.
+   const total=readSettings(db).agents,a=agentChoice(db,name),cur=Math.min(a.atOnce??total,total);
+   const next=Math.max(1,Math.min(MAX_AGENTS,cur+d));
+   if(next===a.atOnce)return {text:`${label(name)} already ${next===1?'at the lowest: 1':`at the highest: ${MAX_AGENTS}`} at once`,tone:'info'};
+   setAgent(db,name,{atOnce:next});
+   if(next>total)writeSettings(db,{agents:next});
+   return done(`${label(name)}: up to ${next} at once${next>total?` · the node up to ${next}`:''}`);
+  },
   async setAgent(name,on){
    setAgent(db,name,on?{enabled:true}:{enabled:false,off:true});
    if(on&&!readSettings(db).enabled)writeSettings(db,{enabled:true});
@@ -102,7 +114,7 @@ const dayOf=(d:Date)=>`${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
 const stamp=(at:number,now:Date)=>{const d=new Date(at);return (dayOf(d)===dayOf(now)?'':`${pad(d.getMonth()+1)}-${pad(d.getDate())} `)+`${pad(d.getHours())}:${pad(d.getMinutes())}`};
 const KIND:Record<string,string>={online:'online',connecting:'connecting',offline:'offline',unpaired:'not-paired',denied:'denied'};
 const tokens=(n:number)=>n>=1e6?`${(n/1e6).toFixed(1)}M`:n>=1e3?`${(n/1e3).toFixed(1)}k`:String(n);
-export const KEYS_ON=['+/-','P','J','Space','S','M','H','D'];
+export const KEYS_ON=['+/-','</>','P','J','Space','S','M','H','D'];
 
 export type ViewOptions={node:string,now:Date,selected:number,message:string,help:boolean,prompt:View['prompt']|string|null,readOnly:boolean,
  auth?:Partial<Record<AgentName,string>>,busy?:Partial<Record<AgentName,string>>,picker?:Picker|null,models?:ModelPicker|null,tone?:View['tone'],version?:string};
@@ -129,10 +141,10 @@ export function toView(s:Snapshot|null,o:ViewOptions):View{
  // One row per agent CLI, on or off: whether it is on and signed in, its state, the tasks it holds of the shared limit, and what it used today.
  const day=(u:{input_tokens:number,output_tokens:number,cost_usd?:number})=>u.input_tokens||u.output_tokens?`today ${tokens(u.input_tokens)} in · ${tokens(u.output_tokens)} out${u.cost_usd?` · $${u.cost_usd.toFixed(2)}`:''}`:'';
  const agents:Agent[]=(s.agents??[]).map(a=>({name:a.name,label:a.label,on:a.enabled,auth:o.auth?.[a.name]??'checking',...o.busy?.[a.name]?{busy:o.busy[a.name]}:{},
-  model:describeChoice(a.model,a.effort),state:a.quotaUntil!==null?'Out of quota':!a.enabled?'Off':state,limit:s.settings.agents,held:a.running,...day(a.usage.today)?{usage:day(a.usage.today)}:{}}));
+  model:describeChoice(a.model,a.effort),state:a.quotaUntil!==null?'Out of quota':!a.enabled?'Off':state,limit:a.limit??s.settings.agents,held:a.running,...day(a.usage.today)?{usage:day(a.usage.today)}:{}}));
  const host=s.hub.replace(/^https?:\/\//,'');
  const status=s.settings.paused?'Paused · P resumes':s.reason?`Not taking work: ${s.reason}`
-  :s.connection.kind!=='online'?`Not connected yet · takes work once the hub answers`:`Taking work · up to ${s.settings.agents} at once`;
+  :s.connection.kind!=='online'?`Not connected yet · takes work once the hub answers`:`Taking work · up to ${ceiling(s.settings.agents,(s.agents??[]).filter(a=>a.enabled&&a.quotaUntil===null).map(a=>({atOnce:a.atOnce??null})))} at once`;
  return {...base,connection:s.connection.text,connectionKind:KIND[s.connection.kind]??'error',login:s.login,hub:host,status,
   ...s.network?{network:s.network.mode+(s.network.pending?` · ${s.network.chosen} next start`:'')}:{},
   agents:s.agents?agents:[{name:'claude',state,limit:s.settings.agents,held:running}],jobs,limits:s.limits,scope:s.scope,
@@ -203,8 +215,12 @@ export class Dash{
   const c=this.o.control;
   if(!c){if(l||k.name==='space')this.say(this.o.readOnly??'Read-only','info');return}
   const agent=this.agents()[this.selected]?.name as AgentName|undefined;
-  if(l==='+'||l==='=')this.run(c.atOnce(1));
-  else if(l==='-')this.run(c.atOnce(-1));
+  // On an agent's row, + and - change its own limit; elsewhere (a task, or no agents listed), the node's.
+  // > and < change the node's wherever the cursor is.
+  if(l==='+'||l==='=')this.run(agent?c.agentAtOnce(agent,1):c.atOnce(1));
+  else if(l==='-')this.run(agent?c.agentAtOnce(agent,-1):c.atOnce(-1));
+  else if(l==='>'||l==='.')this.run(c.atOnce(1));
+  else if(l==='<'||l===',')this.run(c.atOnce(-1));
   else if(l==='p')this.run(c.pause());
   else if(l==='r')this.run(c.refresh());
   else if(l==='u'){if(c.update)this.run(c.update());else this.say('Run kinetic update on this computer','info')}

@@ -1,7 +1,7 @@
 import {contextOf,draftsOf,eligibility,takes,toolsOf,type Coordinator,type Task} from './coordinator';
 import {reviewsDraft} from './drafts';
 import type {Nudges} from './nudges';
-import {provides,runsNeeds,unmet} from '../shared/bus';
+import {provides,runsNeeds,runsNeedsNow,unmet} from '../shared/bus';
 import type {HubEvent,Store} from './store';
 import {lastModelsOf} from './nodes';
 import {newer} from '../shared/version';
@@ -25,8 +25,8 @@ import {reconciler} from './reconcile';
 // it wait for another node (coordinator.eligibility, the pump's own decision): a review for one that is not its writer's,
 // work an account failed or handed back for a busy account that did not.
 
-type NodeRow={pin:string,account:number|null,login:string|null,agents:number,projects:string,hold:number,detail:string,running:number};
-type AgentDetail={name:string,state:string,until?:number,running?:number,model?:string};
+type NodeRow={pin:string,account:number|null,login:string|null,agents:number,projects:string,hold:number,detail:string,seen_at:number,running:number};
+type AgentDetail={name:string,state:string,until?:number,running?:number,max?:number,model?:string};
 // models: on the nodes it is enabled on, the models their owners chose for it (configured, 'default':
 // the CLI decides) and the ones its latest attempt there actually ran on (actual), each with how many nodes.
 type AgentKind={enabled_on:number,ready_on:number,quota_on:number,running:number,free:number,quota_until?:number,models:{configured:Record<string,number>,actual:Record<string,number>}};
@@ -118,7 +118,7 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
   // Attempts running on each node.
   const running=new Map<string,number>();
   for(const a of db.find<{node:string}>('attempt',{outcome:null},{cols:['node']}))running.set(a.node,(running.get(a.node)??0)+1);
-  return db.find<Omit<NodeRow,'running'>>('node',{online:1},{order:'pin',cols:['pin','account','login','agents','projects','hold','detail']})
+  const list=db.find<Omit<NodeRow,'running'>>('node',{online:1},{order:'pin',cols:['pin','account','login','agents','projects','hold','detail','seen_at']})
    .map((x):NodeRow=>({...x,running:running.get(x.pin)??0}))
    .map(n=>{
     const detail=JSON.parse(n.detail||'{}') as Record<string,unknown>;
@@ -129,6 +129,9 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
      version,outdated:newer(latest(),version),updating:update?.state==='draining'||update?.state==='updating',
      agents_detail:ready_agents,ready_agents,last:lastModelsOf(db,n.pin)};
    });
+  // What the pump sent since a node's last ready counts as its agent's, as the pump counts it.
+  coord.claimSent(list);
+  return list;
  }
  function report(){
   const online=nodes(),free=online.filter(n=>n.free>0);
@@ -147,7 +150,7 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
   // Who may take each task, busy nodes too, as the pump decides it.
   const offering=online.filter(n=>!n.hold&&n.agents>0),prior=coord.prior(open);
   const who=new Map(open.map(t=>[t.id,eligibility(offering,jobOf(t),coord.reviewWriter(t),prior.get(t.id)??[])]));
-  const takeable=open.filter(t=>hasRole(t)&&who.get(t.id)!.may.some(n=>n.free>0));
+  const takeable=open.filter(t=>hasRole(t)&&who.get(t.id)!.may.some(n=>n.free>0&&runsNeedsNow(n.agents_detail,runs.get(t.id))));
   // Each requirement open tasks have: how many need it, how many of those a free node could take now,
   // and how many nodes online (not held) and free have it. A note says when none free has it.
   const reqs=new Map<string,{requires:string,open:number,takeable:number,nodes:number,free_nodes:number}>();
@@ -166,7 +169,7 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
    const r=runs.get(t.id)!;
    if(!r.model&&!r.effort)continue;
    const k=[r.model&&`model ${r.model}`,r.effort&&`effort ${r.effort}`].filter(Boolean).join(', ');
-   const e=runReqs.get(k)??{needs:k,open:0,takeable:0,nodes:online.filter(n=>!n.hold&&runsNeeds(n.agents_detail,r)).length,free_nodes:free.filter(n=>runsNeeds(n.agents_detail,r)).length};
+   const e=runReqs.get(k)??{needs:k,open:0,takeable:0,nodes:online.filter(n=>!n.hold&&runsNeeds(n.agents_detail,r)).length,free_nodes:free.filter(n=>runsNeedsNow(n.agents_detail,r)).length};
    e.open++;if(takeableIds.has(t.id))e.takeable++;runReqs.set(k,e);
   }
   const run_needs=[...runReqs.values()].sort((a,b)=>b.open-a.open||a.needs.localeCompare(b.needs));
@@ -208,7 +211,8 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
     k.models.configured[chosen]=(k.models.configured[chosen]??0)+1;
     if(ran)k.models.actual[ran]=(k.models.actual[ran]??0)+1;
    }
-   if(d.state==='ready'){k.ready_on++;k.free+=n.free}
+   // An agent with a limit of its own (max) has no more free than its room under it.
+   if(d.state==='ready'){k.ready_on++;k.free+=typeof d.max==='number'?Math.min(n.free,Math.max(0,d.max-(typeof d.running==='number'?d.running:0))):n.free}
    if(d.state==='quota'){
     k.quota_on++;
     // The earliest a quota ends; 0 means until the person resumes it.
