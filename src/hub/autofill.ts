@@ -103,7 +103,8 @@ export function autofill(store:Store,coord:Pick<Coordinator,'pendWhy'|'dropPendi
     const numbers=[e.number,e.draft?.issue,e.round?.pull,e.kinetic?.pull,draft?.number,Number(draft?.pull_url?.split('/').pop()),...actual];
     return workHeld(db,kg,e.repo,...new Set(numbers.filter((n):n is number=>!!n)));
    };
-   if(held()||isPaused(db,e.repo)||coord.liveTasks(e.repo,e.number).length||(e.draft&&coord.liveTasks(e.repo,e.draft.issue).length)||!open(e)||(e.kind==='pr'&&drafted(e.repo,e.number)))continue;
+   const replaced=()=>e.step==='review'&&e.kinetic?.legacy&&e.kinetic.blocker==='missing-role'&&!e.kinetic.tasks?.length&&kg.supersededBy(e.repo,e.number).some(r=>r.state==='merged');
+   if(replaced()||held()||isPaused(db,e.repo)||coord.liveTasks(e.repo,e.number).length||(e.draft&&coord.liveTasks(e.repo,e.draft.issue).length)||!open(e)||(e.kind==='pr'&&drafted(e.repo,e.number)))continue;
    let refused=false;
    const why=`Auto-fill from the backlog: ${e.why}`.slice(0,500);
    try{
@@ -126,6 +127,7 @@ export function autofill(store:Store,coord:Pick<Coordinator,'pendWhy'|'dropPendi
      given=await o.items!.give(e.repo,at,e.next_role,undefined,{origin:'hub',pull:pr=>{
       if(e.kind==='pr'&&drafted(e.repo,e.number,pr)){refused=true;throw new Error('A draft on GitHub')}
      },handoff:open=>{
+      if(replaced()){refused=true;throw new Error('A replacement merged')}
       if(held())throw new Error('Backlog item now held by dependencies or a plan');
       return open();
      },...context?.length?{context}:{}});

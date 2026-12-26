@@ -5,17 +5,7 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
-- **`node_resources` reports the visible cgroup v2 memory limit beside the host
-  figures (#349).** A shared build showed 7.3 GiB MemAvailable while only
-  1.7 GiB stood between its usage and a 12 GiB cgroup limit, and only the
-  first was reported. Now a Linux node also returns `cgroup_memory`: its own
-  cgroup's usage, limit, cache and cumulative OOM counters, the visible level
-  with the smallest margin to a hard limit, and whether every level up to the
-  real root could be read. The margin is not available memory, unknown values
-  are `null` or absent, never 0, and no names or paths leave the node. The hub
-  asks for it with its own envelope flag, so older hubs and nodes keep working
-  in every pairing. Reporting only: scheduling is unchanged. See HUB.md,
-  `node_resources`.
+- **Inbox write failures no longer interrupt the whole attempt (#361).** The node retries failed messages locally without showing a hook message twice. A failed delivery is recorded without the message text.
 
 ## 1.11.28
 
@@ -33,7 +23,10 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   place one left; on a phone the end of the page is the end of the conversation.
 - A same-second pull request metadata webhook no longer redirects reviews to a previous
   commit or clears the current commit’s checks (#365).
-
+- `item_get` now shows the latest 30 inline pull request comments, including
+  reply links and review IDs, separately from submitted reviews (#367). An
+  unavailable read is distinct from an empty discussion. This adds no new
+  webhook subscription or automatic review.
 - Migration note pages no longer scan all proposals for every retirement.
   Repeated proposals still appear in the review and retire each pin only once.
 

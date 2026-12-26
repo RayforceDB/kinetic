@@ -492,7 +492,7 @@ export function runAgent(a:TaskAssign,o:RunOptions){
  let jn=0,cn=0,lastPatch:string|null='',lastOmitted='',quota:number|null=null,final:{text:string,error:boolean}|null=null,stderr='';
  const id={task:a.task,attempt:a.attempt};
  // Room messages the hub pushed: kept until the workspace has its inbox.
- let box:Inbox|null=null;const early:RoomDelivery[]=[],subagents=new Set<string>();
+ let box:Inbox|null=null;const early=new Map<number,RoomDelivery>(),subagents=new Set<string>();
  mkdirSync(o.work,{recursive:true});
  const dir=mkdtempSync(join(o.work,`${a.repo.replace('/','-')}-${a.number}-`));
  // KINETIC_INBOX: where the inbox hook finds this run's messages. No other attempt has this value, so on an older
@@ -646,17 +646,90 @@ export function runAgent(a:TaskAssign,o:RunOptions){
   }
   writeFileSync(join(dir,KINETIC_DIR,'journal.jsonl'),a.journal.map(e=>JSON.stringify(e)).join('\n')+(a.journal.length?'\n':''));
   box=makeInbox(join(dir,KINETIC_DIR));
-  for(const d of early.splice(0))deliver(d);
+  for(const d of early.values())deliver(d);
+  early.clear();
   prepared=true;
  }
- /** A room message for this agent: into its inbox, and the hub hears it got there. */
+ // A push need not come again. Retry only here, with a bound on both work and retained
+ // messages. Repeated notifications neither restart the budget nor change the text.
+ const retries=new Map<number,{message:RoomDelivery,timer:ReturnType<typeof setTimeout>}>();
+ const readRetries=new Map<number,ReturnType<typeof setTimeout>>();
+ const readExhausted=new Set<number>();
+ const delivered=new Set<number>(); // Enqueued, not just written to the workspace.
+ const failed=new Set<number>(); // Only sequence numbers survive exhaustion, for deduplication.
+ let closed=false;
+ function giveUp(seq:number,reason:string){
+  box?.forget(seq);
+  failed.add(seq);
+  // The outbox can share the failing disk. Even a final note is best effort.
+  try{journal([{type:'kinetic.note',text:`inbox delivery of room message #${seq} incomplete: ${reason}.${box?" The agent may already have seen the text.":""}`}])}
+  catch{console.error('Inbox retry could not report delivery status.')}
+ }
  function deliver(d:RoomDelivery){
-  if(d.task!==a.task||d.attempt!==a.attempt)return;
-  if(!box){if(early.length<200)early.push(d);return}
-  if(box.put(d))o.send('room.delivered',{...id,seq:d.seq,state:'delivered'});
+  if(closed||d.task!==a.task||d.attempt!==a.attempt||delivered.has(d.seq)||retries.has(d.seq)||failed.has(d.seq))return;
+  if(!box){
+   if(early.has(d.seq))return;
+   if(early.size<200)early.set(d.seq,d);else giveUp(d.seq,'early queue full');
+   return;
+  }
+  attempt(d,0);
+ }
+ function attempt(d:RoomDelivery,n:number){
+  if(!box)return;
+  const seq=d.seq;
+  try{
+   // put is idempotent: a retry after an outbox failure only repeats the send.
+   box.put(d);
+   o.send('room.delivered',{...id,seq,state:'delivered'});
+   delivered.add(seq);
+  }catch{
+   if(closed)return giveUp(seq,'run ended');
+   if(n===3)return giveUp(seq,'4 attempts exhausted');
+   if(retries.size>=200)return giveUp(seq,'retry queue full');
+   const timer=setTimeout(()=>{
+    retries.delete(seq);
+    if(closed)return;
+    attempt(d,n+1);
+   },100*2**n);
+   retries.set(seq,{message:d,timer});
+   return;
+  }
+  if(n&&!closed)shown();
+ }
+ // On normal CLI exit, take the next scheduled try now, before the final read scan.
+ // On stop the attempt may no longer be ours; just cancel the timers.
+ function closeInbox(flush=false){
+  if(closed)return;
+  closed=true;
+  early.clear();
+  for(const [seq,{message,timer}] of retries){
+   clearTimeout(timer);
+   if(flush)attempt(message,1);else box?.forget(seq);
+  }
+  retries.clear();
+  for(const timer of readRetries.values())clearTimeout(timer);
+  readRetries.clear();readExhausted.clear();
+  if(flush)shown();
  }
  // What the agent was shown since the last look (its hook moved it to seen/), as read.
- function shown(){if(box)for(const seq of box.read())o.send('room.delivered',{...id,seq,state:'read'})}
+ // Once rejected, only that sequence's timer (or the final scan) may retry it.
+ function shown(retry?:number,n=0){
+  if(stopping)return;
+  box?.read(seq=>{
+   if(retry!==undefined&&seq!==retry)return false;
+   if(!delivered.has(seq)||readRetries.has(seq)||readExhausted.has(seq))return false;
+   try{o.send('room.delivered',{...id,seq,state:'read'});return true}
+   catch{
+    if(closed)return false;
+    if(n===3||readRetries.size>=200)readExhausted.add(seq);
+    else readRetries.set(seq,setTimeout(()=>{
+     readRetries.delete(seq);
+     if(!closed)shown(seq,n+1);
+    },100*2**n));
+    return false;
+   }
+  });
+ }
  /** The workspace against the base commit: tracked changes, commits the agent made and new files. */
  async function diff():Promise<{patch:string,omitted:string[],total:number}>{
   const index=join(dir,'.git','kinetic-index');
@@ -841,7 +914,7 @@ export function runAgent(a:TaskAssign,o:RunOptions){
   if(!await group.settle()&&stopping!=='cancel')journal([{type:'kinetic.note',text:"could not confirm that every process the agent's CLI left in its process group has ended: one may still run. The result is reported as usual."+
    (scratch?' The private temp directory can only be sealed if the process group is confirmed gone and the hub accepts the result.':'')}]);
   for(const x of parser.end?.()??[])signal(x);
-  shown();
+  closeInbox(true);
   usageNow();
   if(usageDirty){usageDirty=false;o.send('task.usage',{...id,...usage(),agent:name})}
   return code;
@@ -894,6 +967,7 @@ export function runAgent(a:TaskAssign,o:RunOptions){
    }else o.send('task.done',done);
    return {outcome:'done',reason:''};
   }finally{
+   closeInbox();
    group?.close();clearTimeout(abandonTimer);
    if(!o.keep){
     if(localTemp)try{rmSync(localTemp,{recursive:true,force:true})}catch{}
@@ -922,6 +996,7 @@ export function runAgent(a:TaskAssign,o:RunOptions){
  function stop(why:Stop,to?:string){
    if(why==='handoff'&&to&&!p.handoff)p.handoff=to;
    if(stopping)return;
+   closeInbox();
    stopping=why;p.phase='stopping';tell();
    // Already committed to task.done: revoke sealing, never send a competing yield.
    if(submission){submission.abort();return}

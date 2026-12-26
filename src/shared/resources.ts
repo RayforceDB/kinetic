@@ -1,8 +1,6 @@
 // A point-in-time node.resources reply. No names, paths, or free-form strings.
 type Disk={free_bytes:number,total_bytes:number};
 export const managedTempLimit=256;
-// Levels above the node's own cgroup that are read at most.
-export const cgroupLevels=64;
 // Visible cgroup v2 memory controls (#349). null: unknown (missing, unreadable or malformed);
 // 'max': the kernel reports no hard limit. nearest: the visible level with the smallest margin,
 // max(0, max_bytes - current_bytes), which is not available memory. complete: every level up to
@@ -31,8 +29,8 @@ const managed=(v:unknown)=>fields(v,3)&&count(v.directories)&&count(v.unrecorded
  &&v.unrecorded<=v.directories&&typeof v.truncated==='boolean';
 const uint=(n:unknown):n is number=>typeof n==='number'&&Number.isSafeInteger(n)&&n>=0;
 const known=(n:unknown)=>n===null||uint(n);
-const nearest=(v:unknown)=>v===null||fields(v,5)&&typeof v.levels_up==='number'&&Number.isInteger(v.levels_up)
- &&v.levels_up>=0&&v.levels_up<=cgroupLevels&&uint(v.current_bytes)&&uint(v.max_bytes)&&known(v.file_bytes)
+const nearest=(v:unknown)=>v===null||fields(v,5)&&uint(v.levels_up)
+ &&uint(v.current_bytes)&&uint(v.max_bytes)&&known(v.file_bytes)
  &&v.margin_bytes===Math.max(0,v.max_bytes-v.current_bytes);
 const cgroup=(v:unknown)=>fields(v,3)&&typeof v.complete==='boolean'&&nearest(v.nearest)
  &&fields(v.own,5)&&known(v.own.current_bytes)&&(v.own.max_bytes==='max'||known(v.own.max_bytes))

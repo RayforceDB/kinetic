@@ -1,9 +1,12 @@
-import {afterEach,expect,spyOn,test} from 'bun:test';
+import {afterEach,expect,mock,spyOn,test} from 'bun:test';
 import {nodesByNeed,nodesLine,nodeState} from '../../web/src/board/node-groups';
 import {SHOWN,windowStart} from '../../web/src/board/window';
 
 // What the board draws, and when: the newest messages of a long room, the nodes in a line each, and the
 // page a few times a second however many events come (web/src/board: window.ts, node-groups.ts, hub.ts).
+
+// The page's own packages are not installed where the hub's tests run: what of React its modules name is stood in for.
+const noReact=()=>mock.module('react',()=>({useSyncExternalStore:(_:unknown,get:()=>unknown)=>get(),useEffect(){},useState:(v:unknown)=>[v,()=>{}]}));
 
 const said=(n:number,from=1)=>Array.from({length:n},(_,i)=>({seq:from+i}));
 
@@ -33,6 +36,7 @@ test('the nodes in one line, and those to see to first',()=>{
 });
 
 test('the board opens on the home page; everything has a page of its own',async()=>{
+ noReact();
  // By a name in a variable: the page's code needs the browser's types.
  const {parse}=await import('../../web/src/board/route' as string);
  expect(parse('/')).toEqual({view:'home'});
@@ -48,6 +52,7 @@ test('a burst of changes is drawn a few times, the first at once and the last al
  const g=globalThis as any,had={WebSocket:g.WebSocket,location:g.location,fetch:g.fetch};undo.push(()=>Object.assign(g,had));
  let socket:any;
  Object.assign(g,{location:{protocol:'http:',host:'board.test',pathname:'/',hash:''},fetch:async()=>Response.json({signIn:false,user:null}),WebSocket:class{static OPEN=1;readyState=1;constructor(){socket=this}send(){}close(){}}});
+ noReact();
  const hub=await import('../../web/src/board/hub?tab=view' as string);
  hub.start();
  while(!socket)await Bun.sleep(1);

@@ -1788,10 +1788,15 @@ part of every handoff. Operators and the lead may create more rooms
   agent was shown it), and the board shows them under the message. Several
   long messages are shown over several tool calls, oldest first, as a CLI
   shows only so much at once; those still waiting stay `delivered`. A subagent
-  is not shown them: they wait for the main agent. `read` means handed to the
-  agent's CLI (for OpenCode: a tool returned the whole message), or, for a
-  text over 8,000 characters, its start and the call that returns the rest;
-  it does not mean that the agent understood it. A person
+  is not shown them: they wait for the main agent. For hook-based agents,
+  `read` means handed to the CLI, including a preview and a call to get the
+  rest for texts over 8,000 UTF-16 units. For OpenCode, one successful tool
+  result must identify the message and contain its entire original text,
+  regardless of length. Above 8,000 UTF-16 units only a structured result
+  matching the room, sequence and full text counts. If enqueueing a read
+  receipt fails, the node retries up to three times (100, 200 and 400 ms;
+  at most 200 pending timers), with a final scan on normal exit. Neither
+  receipt means the agent understood it. A person
   talks into an agent only if they may read that task's thread.
 - **Someone always answers.** A message a person writes that reaches no
   working agent and names no other person is for the lead: its event has
@@ -2597,7 +2602,7 @@ closes the pull request.
 | Tool | |
 | --- | --- |
 | `project_items {repo, state?, kind?, live?}` | The project's items from GitHub (open by default, or `closed`, `all`), newest activity first, with labels, the Kinetic tasks for each and, for Kinetic's own pull requests, `result_of`. `live` keeps those with (true) or without (false) a live Kinetic task. Open items are kept for a minute, as on the board. A paused project answers `paused: true` with no items and a `note`: it is no backlog until an operator turns it on |
-| `item_get {repo, number}` | One item whole: title, body, labels, author, the newest 30 comments (oldest first; `kinetic` marks the App's); for a pull request `draft`, `merged`, `mergeable`, `head`, `base`, `diff {additions, deletions, changed_files, commits}`, `files` (up to 300), `reviews`, `checks {sha, state, failing, runs}`; Kinetic's `tasks` for it, `result_of`, and any `pending_priority` and `pending_instructions` |
+| `item_get {repo, number}` | One item whole: title, body, labels, author, the newest 30 comments (oldest first; `kinetic` marks the App's); for a pull request `draft`, `merged`, `mergeable`, `head`, `base`, `diff {additions, deletions, changed_files, commits}`, `files` (up to 300), `reviews`, `inline_comments` (see Reading an inline reply below), `checks {sha, state, failing, runs}`; Kinetic's `tasks` for it, `result_of`, and any `pending_priority` and `pending_instructions` |
 | `item_give {repo, number, role, why?, priority?, requires?, instructions?, context?, scope?, note?, trivial?}` | Opens the task on the hub; nothing is written on GitHub unless `note` is given. The answer is `{repo, number, kind, role, task, opened, ...}`: `opened` false when a live task of that role at the same head was there (it gets what was given at once). The task's origin is `lead` from a lead token, `operator` from an operator token. A lead token says `why` (up to 500 characters: the request, event or draft revision the work answers); it is kept on the task (`task.why`) and said in its room. On an item with a draft, see Drafts: one writer at a time, its rounds, and a read role whose result at the current revision (on a pull request, its head) stands answers `already {task, verdict}` to the lead and opens nothing. A give is one task: a new head does not repeat it. `priority`, `requires` (see What a task requires), `instructions` (private), `context` and `scope` go to the task as it opens, or at once to a live one (see [Instructions and context](#instructions-and-context)); the answer carries `notes` when the instructions will be hard for an agent to use. `note` is public: posted on the item as a short comment, signed as Kinetic's coordinator |
 | `item_withdraw {repo, number, role?}` | Cancels the item's live tasks (or those of `role`; a retrospective only when `role` names it) on the hub, and drops what was given for a task not yet open. A writer withdrawn on a draft's pull request is cancelled on the draft's issue. Nothing is written on GitHub. Returns `{repo, number, cancelled}` |
 | `item_comment {repo, number, text}` | Comments as the App, signed as Kinetic's coordinator, to answer people there. Team mentions, and every mention when there are more than three, are neutralised. Never to hold a merge: that is `pr_hold`, on the hub |
@@ -2680,6 +2685,11 @@ apart from the host `memory` above, which stays as it was (#349):
 - `complete`: `true` only if every level up to the real root of a hierarchy
   with the memory controller was read. A container normally sees only its own
   namespace root, so it says `false`: **a tighter limit may be unseen**.
+  Each level and each control file is read through the mount that actually
+  shows it: a mount over a directory or a single file on the way is another
+  cgroup's or none, so another view of the same cgroup is used instead, or
+  that value is unknown and `complete` is `false`. All levels are read,
+  however deep.
 
 `margin_bytes` is the distance to a hard limit, **not available or free
 memory**: the kernel reclaims cache before it reaches the limit, cache is
@@ -2692,9 +2702,10 @@ node in the real root cgroup has no limit, usage or OOM counters of its own:
 those are `null` in `own` (`file_bytes` may be known), `nearest` is `null` and
 `complete` is `true`.
 
-`oom` and `oom_kill` are independent cumulative counters, also counting
-descendants; `oom_kill` greater than `oom` is normal, and they restart when the
-cgroup is recreated. They do not establish why any one worker exited. The
+`oom` and `oom_kill` are independent cumulative counters, by default also
+counting descendants (only the cgroup's own events when cgroup2 is mounted with
+`memory_localevents`); `oom_kill` greater than `oom` is normal, and they restart
+when the cgroup is recreated. They do not establish why any one worker exited. The
 files are read one after another, so values may be slightly out of step.
 `nearest` may show an ancestor's total usage, never its name or path. None of
 this changes scheduling, capacity or parallelism.
@@ -2751,6 +2762,25 @@ App it uses the items webhooks told it about.
 | `round` | A draft's pull request whose checks fail at Kinetic's head with no round for that head, or a person asked for changes since the last round, with no writer: give it with `draft_round {from: checks \| review}`. A Kinetic pull request (below) that conflicts with its base (`from: conflict`), whose checks fail (`checks`) or whose Kinetic reviews asked for changes (`verdict-changes`, `findings-unresolved`: `findings`, with those reviews in `round.tasks`) | `fix` |
 | `relook` | A person commented, edited, reviewed or reopened the item (on GitHub or in its room) after its last result | the last result's role (`triage` after a writer) |
 
+**Reading an inline reply.** On a pull request only, `item_get` reads
+`inline_comments` separately from discussion `comments` and `reviews`:
+one page, newest 30 in creation order, oldest first. `[]` means none;
+`inline_comments_truncated: true` means older comments were left out.
+Both fields are `null` if the read failed. Each comment has `id`,
+`review_id`, `in_reply_to_id` (root comment ID for a reply, otherwise
+`null`), `author`, `author_id`, GitHub's `url`, `commit`, `path`, `line`,
+`created_at` and `{excerpt, length, truncated}` (first 2,000 characters).
+The root or review may be outside the returned windows.
+
+An empty `commented` review can signal a human `relook`, but the wrapper
+alone proves neither a reply nor a fix. Match `review_id` to the review's
+`id`, check the author and follow the root and link; don't infer a match
+from timing. If the head is unchanged and the last review still stands,
+settle a relook needing no more work with `backlog_decide` (`skip` with
+`why`). Repeating `item_give` returns `already`, not a new review, and
+doesn't settle the entry. A moved head can instead need a fresh courtesy
+`review` under `people-pr-review`; check the current backlog before giving it.
+
 **Accounted for.** Every other open item of the active projects has no
 entry for a named reason, so nothing is silently missing. `backlog` gives
 `accounted_total` and `accounted_counts` (by reason; also in `capacity`'s
@@ -2782,7 +2812,7 @@ each `{repo, number, kind, title, url, author, reason, detail, ref?}`:
 | `draft` | A draft that waits on something else (its blockers in `detail`) |
 | `fixed-elsewhere` | An approved draft that waits only on another pull request recorded as fixing the issue: people decide (see [Nudges](#nudges)) |
 | `blocked` | An unsatisfied `blocks` edge of [the work graph](#the-work-graph) holds it back. See `outcomes` for the evidence |
-| `superseded` | A draft whose pull request conflicts with its base and that a `supersedes` edge names another pull request as replacing (`ref` its pull request; `detail` names each replacement and its state): no conflict round by itself (see *Superseded drafts* in [The pipeline](#the-pipeline)) |
+| `superseded` | A draft whose pull request conflicts with its base and that a `supersedes` edge names another pull request as replacing (`ref` its pull request; `detail` names each replacement and its state): no conflict round by itself. Also a pull request from before drafts whose missing review is skipped because its explicit replacement merged (see *Superseded drafts* in [The pipeline](#the-pipeline)) |
 
 `excluded {in_flight, held, asked, out_of_rounds, decided}` keeps the counts
 of the first five, as before 1.8. Paused projects are not listed. Each pass
@@ -3131,7 +3161,7 @@ the MCP tool `link {from, to, kind, why, condition?, base?}`, and remove them wi
 | --- | --- |
 | `blocks` | The second waits for the first: until the condition is satisfied (by default, the item closes or the task ends) the backlog gives no work on the second and accounts for it as `blocked`. A `blocks` edge that would close a cycle is refused |
 | `part-of` | A piece of a larger piece of work |
-| `supersedes` | The first replaces the second. From a pull request to a draft's pull request, it keeps the hub from bringing that draft up to its base by itself (see *Superseded drafts* in [The pipeline](#the-pipeline)); otherwise for people and the lead to read |
+| `supersedes` | The first replaces the second. From a pull request to a draft's pull request, it keeps the hub from bringing that draft up to its base by itself (see *Superseded drafts* in [The pipeline](#the-pipeline)). From a merged pull request to a Kinetic pull request from before drafts, it stops auto-fill from assigning a missing review. Otherwise for people and the lead to read |
 | `fixes`, `duplicates`, `relates` | What they say; for people and the lead to read |
 
 `graph {ref, depth}` shows an item or a task with what is around it to
@@ -4060,6 +4090,16 @@ naming both pull requests and how to unlink the edge. The hub closes, holds
 and releases neither pull request. Once the edge is unlinked the hub looks at
 the draft again as it is then, and gives the ordinary conflict round if one
 is due and no other `supersedes` edge targets its pull request.
+
+**Superseded pull requests from before drafts (#385).** Once a replacement
+named by the same kind of edge merges, the backlog accounts for a missing
+review as `superseded`, naming both pull requests. This includes a missing
+required role. Auto-fill checks again before opening the task, even after
+a cancellation. An open or closed-unmerged replacement and a merge hold
+alone leave reviews eligible. Use `item_give` on the old pull request for
+an explicit review, or `unlink` the edge to restore automatic review once
+no merged replacement remains. Live tasks, rule triggers, approvals, reviews
+of carried findings and rounds for conflicts, checks or findings are unchanged.
 
 What GitHub says of a pull request is about the head it read (`head`, with
 `source: pull`). It counts for the draft's current revision only at the

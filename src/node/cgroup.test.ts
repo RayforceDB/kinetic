@@ -17,12 +17,20 @@ let base:string,proc:string,root:string;
 beforeEach(()=>{base=fixtureDir('kinetic-cgroup-');proc=join(base,'proc');root=join(base,'root')});
 afterEach(()=>rmSync(base,{recursive:true,force:true}));
 const put=(path:string,text:string)=>{mkdirSync(dirname(path),{recursive:true});writeFileSync(path,text)};
-// self: the 0:: path; mounts: [mount root, mount point] of each cgroup2 mount.
-function host(self:string,mounts:[string,string][]=[['/','/sys/fs/cgroup']]){
+// self: the 0:: path; mounts: [mount root, mount point, fstype?] in the order they were mounted. Each one's
+// parent is the latest earlier mount at or above its point, as when nothing on the way was hidden.
+// listed: the order of mountinfo lines, which need not be the mount order.
+function host(self:string,mounts:[string,string,string?][]=[['/','/sys/fs/cgroup']],listed=(l:string[])=>l){
  put(join(proc,'self','cgroup'),`1:name=systemd:/legacy\n0::${self}\n`);
- put(join(proc,'self','mountinfo'),['22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw',
-  ...mounts.map(([r,m],i)=>`${30+i} 22 0:2${i} ${r} ${m} rw,nosuid shared:9 - cgroup2 cgroup2 rw,nsdelegate`),
-  '40 22 0:30 / /sys/fs/cgroup/unrelated rw - tmpfs tmpfs rw',''].join('\n'));
+ const all:[string,string,string][]=[...mounts.map(([r,m,t])=>[r,m,t??'cgroup2'] as [string,string,string]),['/','/sys/fs/cgroup/unrelated','tmpfs']];
+ const points=['/'],lines=all.map(([r,m,t],i)=>{
+  const point=m.replace(/\\040/g,' ');
+  let parent=0;
+  points.forEach((p,j)=>{if(p==='/'||point===p||point.startsWith(`${p}/`))if(p.length>=points[parent].length)parent=j});
+  points.push(point);
+  return `${30+i} ${parent?29+parent:22} 0:2${i} ${r} ${m} rw,nosuid shared:9 - ${t} ${t} rw,nsdelegate`;
+ });
+ put(join(proc,'self','mountinfo'),['22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw',...listed(lines),''].join('\n'));
  put(join(proc,'meminfo'),'MemTotal:       65536000 kB\nMemFree:  1000 kB\nMemAvailable:    7654321 kB\n');
 }
 type Level={current?:string,max?:string,file?:number,events?:string,type?:string,controllers?:string};
@@ -110,8 +118,7 @@ linux('of several cgroup2 mounts, the one showing the most ancestors is read, un
  // A subtree mounted over the full hierarchy hides it: /sys/fs/cgroup is now /a, and its child a is /a/a.
  rmSync(root,{recursive:true,force:true});
  host('/a/b',[wide,['/a','/sys/fs/cgroup']]);
- const info=join(proc,'self','mountinfo');
- writeFileSync(info,readFileSync(info,'utf8').replace('31 22 ','31 30 '));
+ expect(readFileSync(join(proc,'self','mountinfo'),'utf8')).toContain('31 30 '); // stacked on the full view
  level('sys/fs/cgroup',{current:'90',max:'100',type:'domain',controllers:'memory'});
  level('sys/fs/cgroup/b',{current:'10',max:'50'});
  level('sys/fs/cgroup/a/b',{current:'1',max:'2'});
@@ -126,7 +133,7 @@ linux('a mount over a directory on the way down hides the full hierarchy: its nu
  // the node's own cgroup stays reachable at /actual.
  for(const order of [0,1]){
   const mounts:[string,string][]=[['/','/cg'],['/other','/cg/tenant/worker'],['/tenant/worker','/actual']];
-  host('/tenant/worker',order?mounts.reverse():mounts);
+  host('/tenant/worker',mounts,order?l=>l.reverse():undefined);
   realRoot('cg');
   level('cg/tenant',{current:String(99*MiB),max:'max'});
   level('cg/tenant/worker',{current:String(MiB),max:String(100*MiB)}); // what /other shows there
@@ -134,15 +141,37 @@ linux('a mount over a directory on the way down hides the full hierarchy: its nu
   const c=valid(await read());
   expect(c.own).toMatchObject({current_bytes:99*MiB,max_bytes:100*MiB});
   expect(c.nearest).toMatchObject({levels_up:0,margin_bytes:MiB});
-  expect(c.complete).toBe(false);
+  // The worker was read through /actual, its parent and the real root through /cg: nothing is hidden.
+  expect(c.complete).toBe(true);
   rmSync(root,{recursive:true,force:true});
  }
+ // The covered child does not hide its readable parent: a 1-byte margin there beats 40 at the worker.
+ host('/tenant/worker',[['/','/cg'],['/other','/cg/tenant/worker'],['/tenant/worker','/actual']]);
+ realRoot('cg');
+ level('cg/tenant',{current:'99',max:'100'});
+ level('cg/tenant/worker',{current:'0',max:'1000000'});
+ level('actual',{current:'60',max:'100'});
+ let c=valid(await read());
+ expect(c.own).toMatchObject({current_bytes:60,max_bytes:100});
+ expect(c.nearest).toEqual({levels_up:1,current_bytes:99,max_bytes:100,file_bytes:null,margin_bytes:1});
+ // Every level was read, the worker through /actual: nothing is hidden.
+ expect(c.complete).toBe(true);
+ rmSync(root,{recursive:true,force:true});
+ // A mount over a directory first mounted and then covered by another mount is unreachable, too:
+ // /cg/tenant is shadowed by tmpfs, so /cg/tenant/worker below it is the tmpfs's, not a cgroup.
+ host('/tenant/worker',[['/','/cg'],['/tenant/worker','/cg/tenant/worker'],['/','/cg/tenant','tmpfs'],['/tenant/worker','/actual']]);
+ realRoot('cg');
+ level('cg/tenant',{current:'1',max:'2'});
+ level('actual',{current:'60',max:'100'});
+ c=valid(await read());
+ expect(c.nearest).toMatchObject({levels_up:0,margin_bytes:40});expect(c.complete).toBe(false);
+ rmSync(root,{recursive:true,force:true});
  // Shadowed at an intermediate directory: /cg/tenant is /other, so its worker is not ours either.
  host('/tenant/worker',[['/','/cg'],['/other','/cg/tenant'],['/tenant/worker','/actual']]);
  realRoot('cg');
  level('cg/tenant/worker',{current:String(MiB),max:String(100*MiB)});
  level('actual',{current:String(99*MiB),max:String(100*MiB)});
- let c=valid(await read());
+ c=valid(await read());
  expect(c.nearest).toMatchObject({levels_up:0,margin_bytes:MiB});expect(c.complete).toBe(false);
  rmSync(root,{recursive:true,force:true});
  // Mounts on siblings that merely share a name prefix (worker2, ten) shadow nothing on the way down.
@@ -157,6 +186,9 @@ linux('a mount over a directory on the way down hides the full hierarchy: its nu
  host('/tenant/worker',[['/','/cg'],['/other','/cg/tenant']]);
  realRoot('cg');
  level('cg/tenant/worker',{current:String(MiB),max:String(100*MiB)});
+ expect(await read()).toBeUndefined();
+ // Nor through a mount of a cgroup outside the namespace, whose root merely reads like ours.
+ host('/tenant/worker',[['/','/cg'],['/../tenant/worker','/cg/tenant/worker']]);
  expect(await read()).toBeUndefined();
 });
 
@@ -202,15 +234,48 @@ linux('complete needs a real root that has the memory controller',async()=>{
  expect(valid(await read())).toEqual({own:{current_bytes:null,max_bytes:null,file_bytes:null,oom:null,oom_kill:null},nearest:null,complete:true});
 });
 
-linux('at most 64 levels above the node are read',async()=>{
+linux('a control file with a mount of its own is read where it is this cgroup\'s, or unknown',async()=>{
+ // Another cgroup's memory.max is bind-mounted over the worker's; a tmpfs file covers its memory.current.
+ const covered:[string,string,string?][]=[['/','/cg'],['/other/memory.max','/cg/w/memory.max'],['/','/cg/w/memory.current','tmpfs']];
+ for(const alternate of [false,true]){
+  host('/w',alternate?[...covered,['/w','/actual']]:covered);
+  realRoot('cg');
+  level('cg/w',{current:'5',max:'7',file:3,events:'oom 1\noom_kill 2\n'}); // what the covering mounts show
+  level('actual',{current:'60',max:'100',file:3,events:'oom 1\noom_kill 2\n'});
+  const c=valid(await read());
+  if(alternate){
+   expect(c).toEqual({own:{current_bytes:60,max_bytes:100,file_bytes:3,oom:1,oom_kill:2},
+    nearest:{levels_up:0,current_bytes:60,max_bytes:100,file_bytes:3,margin_bytes:40},complete:true});
+  }else{
+   // Unknown, never the other cgroup's 7; the files nothing covers are still read.
+   expect(c).toEqual({own:{current_bytes:null,max_bytes:null,file_bytes:3,oom:1,oom_kill:2},nearest:null,complete:false});
+  }
+  rmSync(root,{recursive:true,force:true});
+ }
+ // A bind mount of the cgroup's own file over itself shows the same file and hides nothing.
+ host('/w',[['/','/cg'],['/w/memory.max','/cg/w/memory.max']]);
+ realRoot('cg');
+ level('cg/w',{current:'60',max:'100'});
+ expect(valid(await read())).toMatchObject({nearest:{levels_up:0,margin_bytes:40},complete:true});
+ // A mount over the real root's memory.max makes it look like no real root: the sample is incomplete.
+ host('/w',[['/','/cg'],['/','/cg/memory.max','tmpfs']]);
+ level('cg/w',{current:'60',max:'100'});
+ expect(valid(await read())).toMatchObject({nearest:{levels_up:0,margin_bytes:40},complete:false});
+});
+
+linux('every visible level is read, however deep',async()=>{
  const parts=Array.from({length:70},(_,i)=>`l${i}`);
  host(`/${parts.join('/')}`);
  realRoot();
- // A tight limit 66 levels up is beyond the bound; the sample says it may have missed something.
+ for(let i=1;i<=70;i++)level(join('sys/fs/cgroup',...parts.slice(0,i)),{current:'65',max:'1000'});
+ // The tightest limit is 66 levels up, at l3; the node's own level has a looser one.
  level(join('sys/fs/cgroup',...parts.slice(0,4)),{current:'99',max:'100'});
- level(join('sys/fs/cgroup',...parts),{current:'1',max:'1000'});
  const c=valid(await read());
- expect(c.nearest).toMatchObject({levels_up:0,margin_bytes:999});expect(c.complete).toBe(false);
+ expect(c.nearest).toEqual({levels_up:66,current_bytes:99,max_bytes:100,file_bytes:null,margin_bytes:1});
+ expect(c.complete).toBe(true);
+ // That depth survives the hub's decoder, as part of a whole reply.
+ expect(isResources(JSON.parse(JSON.stringify({timestamp:1,disk:{workspace:{free_bytes:1,total_bytes:2},tmp:{free_bytes:1,total_bytes:2}},
+  memory:{scope:'os_free',available_bytes:1,total_bytes:2},cpu:{scope:'system',loadavg:[0,0,0]},cgroup_memory:c})))).toBe(true);
 });
 
 linux('no cgroup v2, an escaping path or a failed read omit cgroup_memory and keep the host sample',async()=>{

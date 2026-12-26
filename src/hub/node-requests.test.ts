@@ -104,7 +104,7 @@ test('cgroup memory stays closed: no extra keys, paths, negative or unsafe numbe
   {...cgroup,own:{current_bytes:1,max_bytes:2,file_bytes:3,oom:0}},
   {...cgroup,nearest:{...cgroup.nearest,name:'build.slice'}},{...cgroup,nearest:{...cgroup.nearest,max_bytes:'max'}},
   {...cgroup,nearest:{...cgroup.nearest,max_bytes:null}},{...cgroup,nearest:{...cgroup.nearest,current_bytes:Number.MAX_SAFE_INTEGER+2}},
-  {...cgroup,nearest:{...cgroup.nearest,levels_up:-1}},{...cgroup,nearest:{...cgroup.nearest,levels_up:65}},{...cgroup,nearest:{...cgroup.nearest,levels_up:0.5}},
+  {...cgroup,nearest:{...cgroup.nearest,levels_up:-1}},{...cgroup,nearest:{...cgroup.nearest,levels_up:2**53}},{...cgroup,nearest:{...cgroup.nearest,levels_up:0.5}},
   // A margin other than max(0, max - current): cache added, negative, or off by one.
   {...cgroup,nearest:{...cgroup.nearest,margin_bytes:7*2**30}},{...cgroup,nearest:{...cgroup.nearest,margin_bytes:2*2**30+1}},
   {...cgroup,nearest:{...cgroup.nearest,current_bytes:13*2**30,margin_bytes:-(2**30)}},

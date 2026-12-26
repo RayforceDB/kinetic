@@ -696,6 +696,12 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
    const base={repo,number:i.number,kind:'pr' as const,title:s.title||i.title,url:s.url,author:s.author,people:false,since:headSince(repo,i.number,s.head_at)??i.created??seen(repo,i.number)};
    if(step.step==='lead'){put(acc('lead-decides',shortWhy(step.detail)));continue}
    if(step.step==='review'){
+    // A merged replacement makes a missing review redundant, but carried findings still need a disposition.
+    const by=step.tasks?.length?[]:kg.supersededBy(repo,i.number).filter(r=>r.state==='merged');
+    if(by.length){
+     put(acc('superseded',`#${i.number} is superseded by ${by.map(r=>replacementText(r,repo)).join(', ')} (graph supersedes). The lead may give the missing review (item_give ${step.role}) or unlink ${by.length===1?'the edge':'these edges'}`));
+     continue;
+    }
     if(!hasRole(step.role,repo)){put(acc('no-role',`${shortWhy(step.detail)}, and the project has no ${step.role} role`));continue}
     put({entry:{...base,next_role:step.role,step:'review',kinetic:{pull:i.number,blocker:step.tasks?.length?'findings-unresolved':'missing-role',legacy:true,...step.tasks?.length?{tasks:step.tasks}:{},...chain.length?{chain}:{}},
      why:`Kinetic's pull request from before drafts: ${shortWhy(step.detail)}${stacks}`}});

@@ -1,6 +1,6 @@
 import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
-import {cgroupLevels,type CgroupMemory} from '../shared/resources';
+import {type CgroupMemory} from '../shared/resources';
 
 // The cgroup v2 memory controls visible to this process, for node.resources (#349). Reporting only:
 // nothing here may steer scheduling. Names and paths stay local; only numbers leave. Unknown is
@@ -23,48 +23,79 @@ function key(r:Read,name:string){
 // mountinfo escapes space, tab, newline and backslash as \ooo.
 const unescape=(s:string)=>s.replace(/\\([0-7]{3})/g,(_,o)=>String.fromCharCode(parseInt(o,8)));
 
-// Which directory holds this process's cgroup, and how many levels above it are visible.
-function locate(self:string,mountinfo:string,root:string){
- const line=self.split('\n').find(l=>l.startsWith('0::'));
- if(!line)return;
- const path=line.slice(3);
- if(!path.startsWith('/')||path.split('/').includes('..'))return;
- // Of several cgroup2 mounts, take the one that shows the most ancestors. A mount with a child on the
- // same mount point is covered by it, and any mount on a directory between it and this process's
- // cgroup shadows that part of the way: another cgroup's files would be read there.
- let best:{mount:string,prefix:string,below:string[]}|undefined;
- const mounts=mountinfo.split('\n').map(l=>l.split(' ')),covered=new Set(mounts.map(f=>`${f[1]} ${f[4]}`));
- const points=new Set(mounts.filter(f=>f.length>4).map(f=>unescape(f[4])));
- for(const f of mounts){
+// The mounts as this process sees them. Each level and each control file is resolved through this
+// tree on its own, as the kernel would: any mount over a directory or a single file on the way shows
+// something else there, so a path counts only if the mount that ends up holding it is cgroup2 and
+// shows exactly that cgroup's file. Another view of the same cgroup (a bind mount) may stand in.
+type Mount={id:string,parent:string,root:string,point:string,cgroup:boolean};
+function mountTree(mountinfo:string){
+ const mounts:Mount[]=[];
+ for(const f of mountinfo.split('\n').map(l=>l.split(' '))){
   const sep=f.indexOf('-',6);
-  if(sep<0||f[sep+1]!=='cgroup2'||covered.has(`${f[0]} ${f[4]}`))continue;
-  const prefix=unescape(f[3]),mount=unescape(f[4]);
-  if(prefix.split('/').includes('..'))continue;
-  const inside=prefix==='/'||path===prefix||path.startsWith(`${prefix}/`);
-  if(!inside||best&&prefix.length>=best.prefix.length)continue;
-  const below=(prefix==='/'?path:path.slice(prefix.length)).split('/').filter(Boolean);
-  if(below.some((_,i)=>points.has(join(mount,...below.slice(0,i+1)))))continue;
-  best={mount,prefix,below};
+  if(sep<0||f.length<sep+2)continue;
+  // A root outside this cgroup namespace (..) or of a deleted directory shows no cgroup of ours.
+  const root=unescape(f[3]);
+  const cgroup=f[sep+1]==='cgroup2'&&root.startsWith('/')&&!root.split('/').includes('..')&&!root.endsWith('//deleted');
+  mounts.push({id:f[0],parent:f[1],root,point:unescape(f[4]),cgroup});
  }
- if(!best)return;
- return {top:join(root,best.mount),below:best.below,real:best.prefix==='/'};
+ const ids=new Set(mounts.map(m=>m.id)),children=new Map<string,Mount>();
+ // Of mounts on one point under one parent, a later line is mounted later.
+ for(const m of mounts)children.set(`${m.parent}\0${m.point}`,m);
+ const roots=mounts.filter(m=>m.point==='/'&&!ids.has(m.parent));
+ if(roots.length!==1)return;
+ // Follow mounts stacked on the same point to the one on top; the bound stops a looping table.
+ const top=(m:Mount)=>{
+  for(let i=0;i<mounts.length;i++){const next=children.get(`${m.id}\0${m.point}`);if(!next)break;m=next}
+  return m;
+ };
+ // The cgroup path shown at a path, or undefined where a mount of another kind holds it.
+ const view=(path:string)=>{
+  let m=top(roots[0]),at='',rel:string[]=[];
+  for(const part of path.split('/').filter(Boolean)){
+   at+=`/${part}`;rel.push(part);
+   const next=children.get(`${m.id}\0${at}`);
+   if(next){m=top(next);rel=[]}
+  }
+  return m.cgroup?join(m.root,...rel):undefined;
+ };
+ // Where the cgroup at path should show, through each cgroup2 mount whose root holds it.
+ const places=(path:string)=>mounts.flatMap(m=>{
+  if(!m.cgroup||m.root!=='/'&&path!==m.root&&!path.startsWith(`${m.root}/`))return [];
+  return [join(m.point,m.root==='/'?path:path.slice(m.root.length))];
+ });
+ return {view,places};
 }
 
 export async function cgroupMemory(proc='/proc',root='/'):Promise<CgroupMemory|undefined>{
  try{
   const [self,mountinfo]=await Promise.all([text(join(proc,'self','cgroup')),text(join(proc,'self','mountinfo'))]);
   if(typeof self!=='string'||typeof mountinfo!=='string')return;
-  const at=locate(self,mountinfo,root);
-  if(!at)return;
+  const line=self.split('\n').find(l=>l.startsWith('0::'));
+  const path=line?.slice(3);
+  if(!path?.startsWith('/')||path.split('/').includes('..'))return;
+  const tree=mountTree(mountinfo);
+  if(!tree)return;
+  const below=path.split('/').filter(Boolean);
   let own:CgroupMemory['own']|undefined,nearest:CgroupMemory['nearest']=null,complete=true;
-  const depth=at.below.length;
-  for(let up=0;up<=Math.min(depth,cgroupLevels);up++){
-   const dir=join(at.top,...at.below.slice(0,depth-up)),top=up===depth;
-   const [current,max,stat,events]=await Promise.all(['memory.current','memory.max','memory.stat','memory.events'].map(f=>text(join(dir,f))));
+  // Every level up to the top of the namespace, however deep: a limit is never skipped for depth.
+  for(let up=0;up<=below.length;up++){
+   const cgroup=`/${below.slice(0,below.length-up).join('/')}`,top=up===below.length;
+   const dirs=tree.places(cgroup).filter(d=>tree.view(d)===cgroup);
+   if(!dirs.length){
+    // Not visible here (above a subtree's mount, or shadowed): a tighter limit may be unseen.
+    if(!up)return;
+    complete=false;continue;
+   }
+   // A control file with a mount of its own may be another cgroup's: read it where it is this one's.
+   const control=async(name:string):Promise<Read>=>{
+    const at=dirs.map(d=>join(d,name)).find(f=>tree.view(f)===join(cgroup,name));
+    return at===undefined?null:await text(join(root,at));
+   };
+   const [current,max,stat,events]=await Promise.all(['memory.current','memory.max','memory.stat','memory.events'].map(control));
    // The real root has no memory.max and no cgroup.type, and lists memory among its controllers.
    // Without the last check, a hybrid v1/v2 host whose v2 tree has no memory would look unlimited.
-   if(top&&at.real&&max===undefined){
-    const [type,controllers]=await Promise.all([text(join(dir,'cgroup.type')),text(join(dir,'cgroup.controllers'))]);
+   if(top&&max===undefined){
+    const [type,controllers]=await Promise.all([control('cgroup.type'),control('cgroup.controllers')]);
     if(type===undefined&&typeof controllers==='string'&&controllers.trim().split(/\s+/).includes('memory')){
      own??={current_bytes:single(current),max_bytes:null,file_bytes:key(stat,'file'),oom:null,oom_kill:null};
      break;
@@ -78,10 +109,9 @@ export async function cgroupMemory(proc='/proc',root='/'):Promise<CgroupMemory|u
     if(!nearest||margin_bytes<nearest.margin_bytes)
      nearest={levels_up:up,current_bytes:level.current_bytes,max_bytes:level.max_bytes,file_bytes:level.file_bytes,margin_bytes};
    }
-   // The top of this mount is not the real root (a namespace or bind mount): a tighter limit may be hidden.
-   if(top)complete&&=false;
+   // The top of this namespace is not the real root: a tighter limit may be hidden above it.
+   if(top)complete=false;
   }
-  if(depth>cgroupLevels)complete=false;
   return own&&{own,nearest,complete};
  }catch{return undefined}
 }
