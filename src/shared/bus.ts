@@ -144,7 +144,10 @@ export type TaskYield = { task: string; attempt: number; reason: YieldReason };
 // incomplete (optional, #225): the attempt finished, and its result was refused because the work it started from
 // lacks what an earlier capture left out (TaskAssign.omitted). Another attempt would end the same way, so the hub
 // gives the task to nobody else by itself. An older hub ignores the field.
-export type TaskFail = { task: string; attempt: number; reason: string; incomplete?: true };
+// stage (optional, #380): 'checkout' when the node could not clone the repository, get or resolve the ref, or check it
+// out, so the agent never ran. The hub waits before it gives the task to that node again. An older hub ignores the field,
+// and a failure without it is any other.
+export type TaskFail = { task: string; attempt: number; reason: string; incomplete?: true; stage?: 'checkout' };
 export type TaskAssign = {
   task: string; attempt: number; role: Role;
   repo: string; kind: Kind; number: number; ref: string; base?: string; title: string; body?: string;
