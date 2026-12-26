@@ -326,6 +326,33 @@ starts the updater, which:
    lines. Automatic updates then skip that release; `kinetic-hub update`
    tries it again.
 
+**Optional wait for running work.** By default the timer proceeds straight
+to backup. To give short jobs time to finish, put
+`KINETIC_HUB_DRAIN_SECONDS=60` in the host installation's `.env` beside
+`docker-compose.yml`. The timer reads it on each update. Use 1–600 whole
+seconds without leading zeros. Zero, an absent setting or an invalid value
+disables the wait. Command-line, board and lead requests bypass it.
+
+After pulling the image and checking space, the updater asks a healthy hub
+to pause new assignments before backup. Direct handoffs go to the queue.
+Eligible subtasks of running parents can start until the deadline. The
+updater proceeds when no attempts remain or the time runs out, even with
+subtasks or approvals pending. For example, with two slots and a backlog,
+if one job finishes after three seconds and the other runs through a
+ten-second wait, the pause saves one restart at a cost of seven idle
+slot-seconds. Remaining attempts recover normally on disconnect, with saved
+journals and checkpoints. Running processes do not survive replacement.
+
+Both the host command and running hub must support the wait. An old command
+or a hub without a readiness file proceeds immediately. With a stale file
+the updater allows up to three seconds within the budget for a matching
+reply. The wait limit excludes backup, replacement and health checks.
+Admission stays paused through backup until the updater exits or the hub
+restarts, with a safety limit of 30 seconds past the original deadline.
+If preparation stalls beyond that, assignments can resume before replacement.
+Cancellation or a failed backup releases the pause on the next half-second
+poll. Node holds are unchanged.
+
 The updater writes its progress to `data/update/status.json`, which the board
 and `hub_update_status` show. `journalctl -u kinetic-hub-update` has its log.
 
