@@ -3,6 +3,11 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
+## Unreleased
+
+- Migration note pages no longer scan all proposals for every retirement.
+  Repeated proposals still appear in the review and retire each pin only once.
+
 ## 1.11.27
 
 **Upgrade the hub first, then nodes.** Before upgrading the hub, use `draft_hold`

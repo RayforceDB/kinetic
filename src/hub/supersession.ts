@@ -36,6 +36,14 @@ export function proposalsOf(db:Rdb,draft:number,n:number):Proposals{
  const anew='a new revision has to state it right, or leave it out';
  const lead=(p:Pin)=>`the lead or an operator settles line ${key(p)} with draft_breaking replaces as of revision ${n}, or a new revision states it right or leaves it out`;
  const after=new Map(fixes),record:Proposals['record']=[];
+ // Each migration_notes page validates the report anew. Index conflicts
+ // once per read, but keep proposal order and the original error precedence.
+ const recorded=new Set<string>(),first=new Map<string,(typeof said)[number]>(),ambiguous=new Set<string>();
+ for(const o of said)if(o.pin){
+  const k=key(o.pin),prev=first.get(k);
+  if(!prev)first.set(k,o);
+  else if(prev.by!==o.by||prev.pin!.digest!==o.pin.digest)ambiguous.add(k);
+ }
  const all=said.map((s):Proposal=>{
   if(!s.pin||!s.by)return {line:s.index,state:'invalid',why:'it is not SUPERSEDES: <revision>:<index>@<sha256> BY: <index>',resolve:anew};
   const p=s.pin,at={line:s.index,pin:p,by:s.by},invalid=(why:string,resolve=lead(p)):Proposal=>({...at,state:'invalid',why,resolve});
@@ -48,11 +56,11 @@ export function proposalsOf(db:Rdb,draft:number,n:number):Proposals{
   const by=own.find(l=>l.index===s.by);
   if(!by)return invalid(`its replacement is missing: revision ${n}'s report has no BREAKING CHANGE: line ${s.by}`);
   if(by.text===null)return invalid(`its replacement, revision ${n}'s line ${s.by}, is not valid migration text`);
-  if(said.some(o=>o.pin&&key(o.pin)===key(p)&&(o.by!==s.by||o.pin.digest!==p.digest)))return invalid('the report names that line twice, with different replacements or digests');
+  if(ambiguous.has(key(p)))return invalid('the report names that line twice, with different replacements or digests');
   if(was&&!writers)return invalid(`a correction recorded as of revision ${was.revision} (draft_breaking) says otherwise of it, and stands`,
    `the lead or an operator confirms that correction, recording it again as of revision ${n} (draft_breaking replaces), or records another; or a new revision leaves the proposal out`);
   const to={revision:n,index:s.by,digest:by.digest};
-  if(!writers&&!record.some(r=>key(r)===key(p)))record.push({...p,superseded_by:to});
+  if(!writers&&!recorded.has(key(p))){recorded.add(key(p));record.push({...p,superseded_by:to})}
   after.set(key(p),{digest:p.digest,superseded_by:to});
   return {...at,state:writers?'recorded':'valid'};
  });

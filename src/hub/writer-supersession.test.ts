@@ -181,6 +181,16 @@ test('a proposal of a revision whose review asked for changes lapses; the next w
  }
 });
 
+test('repeated identical proposals stay visible but retire a pin only once, in first mention order',async()=>{
+ const w=await world();
+ try{
+  await w.revision(1,[line(old),line(sep)],changes);
+  const other=`SUPERSEDES: ${pin(1,2,sep)} BY: 1`;
+  const two=await w.revision(2,[line(now),other,good,other]);
+  expect(two.review).toContain('SUPERSEDES line 3');
+  expect(w.corrections().map(c=>c.replaces.map((p:{index:number})=>p.index))).toEqual([[2,1]]);
+ }finally{await w.stop()}
+});
 const wrong='0'.repeat(64);
 const invalid:[string,string[],string,string][]=[
  ['a malformed pin',[line(now),'SUPERSEDES: 1:1 BY: 1'],'it is not SUPERSEDES: <revision>:<index>@<sha256> BY: <index>','a new revision has to state it right'],
@@ -190,6 +200,7 @@ const invalid:[string,string[],string,string][]=[
  ['no replacement',[`SUPERSEDES: ${pin(1,1,old)} BY: 1`],'its replacement is missing','draft_breaking'],
  ['an invalid replacement',[line('TBD'),good],'is not valid migration text','draft_breaking'],
  ['two replacements of one line',[line(now),line(nul),good,`SUPERSEDES: ${pin(1,1,old)} BY: 2`],'names that line twice','draft_breaking'],
+ ["two digests of one line",[line(now),good,`SUPERSEDES: 1:1@${wrong} BY: 1`],"names that line twice","draft_breaking"],
  ['one that holds beside one that does not',[line(now),good,`SUPERSEDES: 1:2@${wrong} BY: 1`],'SUPERSEDES line 2 (1:2@','draft_breaking'],
 ];
 for(const [name,report,why,how] of invalid)test(`${name} refuses the first publication, automatic, asked for and at a restart, with nothing written, recorded or retired; the status, the review and the lead are told`,async()=>{
