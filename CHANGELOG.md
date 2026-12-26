@@ -3,13 +3,6 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
-## Unreleased
-
-- `item_get` now shows the latest 30 inline pull request comments, including
-  reply links and review IDs, separately from submitted reviews (#367). An
-  unavailable read is distinct from an empty discussion. This adds no new
-  webhook subscription or automatic review.
-
 ## 1.11.28
 
 - **The board opens on three things: the lead, what needs you, and the nodes.**
@@ -26,7 +19,10 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   place one left; on a phone the end of the page is the end of the conversation.
 - A same-second pull request metadata webhook no longer redirects reviews to a previous
   commit or clears the current commit’s checks (#365).
-
+- `item_get` now shows the latest 30 inline pull request comments, including
+  reply links and review IDs, separately from submitted reviews (#367). An
+  unavailable read is distinct from an empty discussion. This adds no new
+  webhook subscription or automatic review.
 - Migration note pages no longer scan all proposals for every retirement.
   Repeated proposals still appear in the review and retire each pin only once.
 
