@@ -7,6 +7,7 @@ import {Rdb} from './rdb';
 import {writeSettings,pause,resume} from './settings';
 import {QUOTA_FALLBACK} from './agents';
 import {fixtureRepo,fakeClaude} from './fixtures';
+import {isResources} from '../shared/resources';
 
 // The node against the real hub (src/hub/testing.ts). Skipped where that helper is not there yet.
 const helper=join(import.meta.dir,'..','hub','testing.ts');
@@ -334,6 +335,12 @@ maybe('node_resources samples the authenticated node before its workspace exists
   const legacy=await t.h.hub.bus.requestNode(pin,'node.resources',{});
   expect(legacy.ok).toBe(true);
   expect(Object.keys(legacy.result).sort()).toEqual(['cpu','disk','memory','timestamp']);
+  // Each optional field comes back only under its own flag: managed_temp alone never brings cgroup_memory.
+  const temp=await t.h.hub.bus.requestNode(pin,'node.resources',{},{managed_temp:true});
+  expect(temp.ok&&temp.result).not.toHaveProperty('cgroup_memory');
+  const cg=await t.h.hub.bus.requestNode(pin,'node.resources',{},{cgroup_memory:true});
+  expect(cg.ok&&cg.result).not.toHaveProperty('managed_temp');
+  expect(isResources(cg.ok&&cg.result)&&isResources(temp.ok&&temp.result)).toBe(true);
   expect(sample).toMatchObject({available:true,pin});
   const plan=await t.h.tool(op,'node_cleanup',{pin});
   expect(plan).toMatchObject({available:true,count:0,estimatedBytes:0});

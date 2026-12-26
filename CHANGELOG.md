@@ -3,6 +3,20 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
+## Unreleased
+
+- **`node_resources` reports the visible cgroup v2 memory limit beside the host
+  figures (#349).** A shared build showed 7.3 GiB MemAvailable while only
+  1.7 GiB stood between its usage and a 12 GiB cgroup limit, and only the
+  first was reported. Now a Linux node also returns `cgroup_memory`: its own
+  cgroup's usage, limit, cache and cumulative OOM counters, the visible level
+  with the smallest margin to a hard limit, and whether every level up to the
+  real root could be read. The margin is not available memory, unknown values
+  are `null` or absent, never 0, and no names or paths leave the node. The hub
+  asks for it with its own envelope flag, so older hubs and nodes keep working
+  in every pairing. Reporting only: scheduling is unchanged. See HUB.md,
+  `node_resources`.
+
 ## 1.11.28
 
 - **The board opens on three things: the lead, what needs you, and the nodes.**
