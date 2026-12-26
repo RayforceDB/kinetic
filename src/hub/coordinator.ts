@@ -358,6 +358,9 @@ const machineOf=(detail:string)=>{try{return JSON.parse(detail)?.machine??null}c
 
 export function coordinator(store:Store,origin?:string){
  const {db}=store;
+ // Only admission changes during an upgrade. Existing attempts keep their ownership.
+ let drainUntil:number|null=null;
+ const admits=(t:Task)=>drainUntil===null||(t.parent!==null&&store.now()<drainUntil&&db.exists('attempt',{task:t.parent,outcome:null}));
  const task=(id:number)=>db.get<Task>('task',{id});
  // The head GitHub last said a pull request is at (item-events.ts), or null.
  const currentHead=(repo:string,number:number)=>db.get<{head:string|null}>('item',{repo:ci(repo),number,kind:'pr'},{cols:['head']})?.head??null;
@@ -666,6 +669,7 @@ export function coordinator(store:Store,origin?:string){
  const requiresArg=(v:unknown)=>{if(!isRequires(v))throw new Refused('invalid',`requires is a list of at most 8 of ${Object.keys(REQ).join(', ')}, or pkg:NAME (a Debian package)`);return v};
  const api={
   task,attempt,role,roleIn,contributors,draftContributors,
+  drain(until:number|null){drainUntil=until},
   // The node whose attempt wrote the draft revision a review task reviews, or null (not a draft review).
   reviewWriter:(t:Task):string|null=>reviewsDraft(t)?writerOf(t.draft!,t.draft_rev!)?.node??null:null,
   // The attempts at these tasks that failed or were handed back, by task (eligibility).
@@ -1112,6 +1116,7 @@ export function coordinator(store:Store,origin?:string){
    const open=db.find<Task>('task',{state:'open'},{order:[['priority','desc'],['id','asc']]}).filter(t=>t.parent!==null||!paused.has(t.repo.toLowerCase()));
    const prior=api.prior(open);
    for(const t of open){
+    if(!admits(t))continue;
     const r=role(t.role,t.repo);
     if(!r)continue;
     const needs=parseRequires(t.requires)??parseRequires(r.requires)??[],run=api.runNeeds(t,r);
@@ -1327,7 +1332,7 @@ export function coordinator(store:Store,origin?:string){
   handOff(a:Attempt,p:TaskHandoff):{pin:string,assign:TaskAssign}|null{
    let target:{pin:string,account:number|null,login:string|null}|null=null;
    const t0=task(a.task)!;
-   if(p.to!=='queue'){
+   if(p.to!=='queue'&&admits(t0)){
     const other=Number(p.to.slice('agent:'.length));
     const run=Number.isSafeInteger(other)?db.get<{node:string}>('attempt',{task:other,outcome:null},{cols:['node']}):null;
     const n=run&&nodeRow(run.node);

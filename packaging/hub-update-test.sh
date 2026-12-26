@@ -63,6 +63,9 @@ case "\$1 \$2" in
         if grep -qx "\$v" "$fx/bad" 2>/dev/null; then printf 'rdb written by %s\n' "\$v" > data/hub.rdb/CURRENT; fi ;;
     'compose stop') : > "$fx/running" ;;
     'compose exec') shift 2; [ "\$1" = -T ] && shift; [ "\$1 \$2 \$3" = 'hub kinetic-hub backup' ] || exit 1
+        : > "$fx/backup-started"
+        if [ -f data/update/drain ]; then echo draining >> "$fx/docker.log"; fi
+        [ ! -e "$fx/backup-fail" ] || exit 1
         cp -a data/hub.rdb "data/backups/\${4##*/}" ;;
     'compose logs') echo 'hub | error: it broke' ;;
     'manifest inspect') v=\${3##*:}; [ ! -e "$fx/pull-fail" ] || [ -e "$fx/published" ] ;;
@@ -73,7 +76,16 @@ esac
 STUB
 printf '#!/bin/sh\necho 0\n' > "$stubs/id"
 printf '#!/bin/sh\nexit 0\n' > "$stubs/systemctl"
-printf '#!/bin/sh\nexit 0\n' > "$stubs/sleep"
+cat > "$stubs/sleep" <<STUB
+#!/bin/sh
+if [ -f "$hub/data/update/drain" ] && [ ! -f "$fx/backup-started" ]; then
+    echo wait >> "$fx/docker.log"
+    if [ -f "$fx/cancel" ]; then kill -TERM "\$PPID"; exit 0; fi
+    if [ -s "$fx/reply" ]; then
+        echo "\$(cat "$hub/data/update/drain") \$(cat "$fx/reply")" > "$hub/data/update/drain-ack"
+    fi
+fi
+STUB
 chmod 755 "$stubs"/*
 : > "$fx/bad"
 
@@ -110,11 +122,61 @@ check [ ! -e "$hub/data/hub.db-wal" ]
 check [ ! -e "$hub/data/hub.db-shm" ]
 check [ ! -e "$hub/data/backups/before-1.10.0-20261218T012045Z.db" ]
 
+# Same target each time. Failed backup leaves the host and running hub untouched.
+release 1.1.2; latest 1.1.2
+echo challenge > "$hub/data/update/drain-ready"
+: > "$fx/backup-fail"
+failed_backup() {
+    : > "$fx/docker.log"
+    rm -f "$fx/backup-started"
+    if run update "$@" > "$fx/out" 2>&1; then exit 1; fi
+    contains 'Could not back up' "$st"
+    check [ ! -e "$hub/data/update/drain" ]
+    check [ "$(cat "$fx/running")" = 1.1.1 ]
+}
+waits() { check [ "$(grep -c '^wait$' "$fx/docker.log" || true)" = "$1" ]; }
+failed_backup --service; waits 0
+echo KINETIC_HUB_DRAIN_SECONDS=6 >> "$hub/.env"
+# Reject insufficient space before asking for a pause.
+rm "$fx/backup-started"
+printf '#!/bin/sh\necho header\necho disk 1 1 0\n' > "$stubs/df"
+chmod 755 "$stubs/df"
+if run update --service > "$fx/out" 2>&1; then exit 1; fi
+contains 'Not enough disk space' "$st"
+waits 0
+rm "$stubs/df"
+failed_backup; waits 0
+: > "$hub/data/update/request"
+failed_backup --service; waits 0
+# No challenge from an older hub. A leftover challenge and stale reply get
+# only the acknowledgement budget. Neither case skips the backup.
+rm "$hub/data/update/drain-ready"
+failed_backup --service; waits 0
+echo challenge > "$hub/data/update/drain-ready"
+echo 'challenge old 123 idle' > "$hub/data/update/drain-ack"
+failed_backup --service; waits 3
+# A cancelled preparation cleans up before the backup.
+rm "$fx/backup-started"
+: > "$fx/cancel"
+if run update --service > "$fx/out" 2>&1; then exit 1; fi
+check [ ! -e "$hub/data/update/drain" ]
+check [ ! -e "$fx/backup-started" ]
+rm "$fx/cancel"
+echo busy > "$fx/reply"
+failed_backup --service; waits 6
+contains draining "$fx/docker.log"
+rm "$fx/backup-fail" "$fx/backup-started"
+: > "$fx/docker.log"
+echo idle > "$fx/reply"
+
 # A release that never gets healthy: back to the previous one, its files and its database as they were.
-release 1.1.2; latest 1.1.2; printf '1.1.2\n' > "$fx/bad"
+printf '1.1.2\n' > "$fx/bad"
 printf 'rdb written by 1.1.1\n' > "$hub/data/hub.rdb/CURRENT"
-if run update > "$fx/out" 2>&1; then echo 'a failed update must exit non-zero' >&2; exit 1; fi
+if run update --service > "$fx/out" 2>&1; then echo 'a failed update must exit non-zero' >&2; exit 1; fi
 env_is KINETIC_HUB_VERSION 1.1.1
+waits 1
+contains draining "$fx/docker.log"
+check [ ! -e "$hub/data/update/drain" ]
 env_is KINETIC_HUB_SKIP 1.1.2
 contains '"phase":"rolled-back"' "$st"
 contains 'it broke' "$st"

@@ -1,4 +1,4 @@
-import {mkdirSync,readFileSync,renameSync,writeFileSync} from 'node:fs';
+import {existsSync,mkdirSync,readFileSync,renameSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import type {UpdateControl,UpdateStatus} from './update-control';
 import {isVersion,newer} from '../shared/version';
@@ -45,4 +45,50 @@ export function hostUpdater(o:{dir:string,current:string,latest:()=>string|null,
    return status();
   },
  };
+}
+
+// A single-use challenge scopes a drain to this running hub and this preparation.
+// The host echoes it with its generation and absolute deadline, and keeps the file
+// through backup. Neither replacement nor rollback inherits the old challenge.
+export function watchDrain(dir:string,now:()=>number,drain:(until:number|null)=>void,busy:()=>boolean,pump:()=>void){
+ const path=join(dir,'drain');
+ function publish(name:string,text:string){
+  const tmp=join(dir,'.'+name+'.'+process.pid);
+  writeFileSync(tmp,text+'\n',{mode:0o600});
+  renameSync(tmp,join(dir,name));
+ }
+ let nonce=crypto.randomUUID();
+ try{
+  mkdirSync(dir,{recursive:true,mode:0o700});
+  publish('drain-ready',nonce);
+ }catch{return ()=>{}} // Older or read-only install: the host proceeds without waiting.
+ let active:{request:string,until:number,ack:string}|null=null;
+ function resume(){
+  if(!active)return;
+  active=null;
+  drain(null);
+  pump();
+ }
+ function poll(){
+  try{
+   const request=existsSync(path)?readFileSync(path,'utf8').trim():'';
+   if(active&&(request!==active.request||now()>=active.until+30000))resume();
+   if(!request)return;
+   if(!active){
+    const [key,generation,end,...extra]=request.split(' '),until=Number(end);
+    if(key!==nonce||!generation||extra.length||!Number.isSafeInteger(until)||until<=now()||until>now()+600000)return;
+    nonce=crypto.randomUUID();
+    publish('drain-ready',nonce);
+    active={request,until,ack:''};
+    drain(until);
+   }
+   const ack=busy()?'busy':'idle';
+   if(active.ack!==ack){
+    publish('drain-ack',request+' '+ack);
+    active.ack=ack;
+   }
+  }catch{resume()}
+ }
+ const timer=setInterval(poll,500);
+ return ()=>clearInterval(timer);
 }
