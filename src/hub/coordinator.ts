@@ -28,6 +28,8 @@ export const redone=(db:Rdb,id:number)=>db.find<{data:string}>('event',{subject:
 // Every task reopened after it was done, by id.
 export const redoneTasks=(db:Rdb)=>new Set(db.find<{subject:string,data:string}>('event',{type:'task.reopened'},{cols:['subject','data']}).filter(e=>reopenedFromDone(e.data)).map(e=>Number(e.subject)));
 export const maxFailures=3;
+// How long a node that could not check a task out (TaskFail.stage, #380) waits before it may be given that task again.
+export const checkoutRetryMs=30_000;
 export type TaskState='open'|'assigned'|'waiting'|'done'|'superseded'|'abandoned'|'cancelled';
 export type Task={id:number,repo:string,kind:Kind,number:number,ref:string,base:string|null,target:string|null,role:string,title:string,body:string|null,
  author_id:number|null,state:TaskState,priority:number,failures:number,attempts:number,patch:string,output:string|null,
@@ -236,7 +238,9 @@ export {verdictOf,type Verdict};
 export type Attempt={task:number,n:number,node:string,account:number|null,login:string|null,assigned_at:number,ended_at:number|null,
  outcome:'done'|'yield'|'lost'|'failed'|'cancelled'|'handoff'|null,reason:string|null,entries:number,checkpoint:number,input_tokens:number,output_tokens:number,cost_usd:number,agent?:string|null,models?:string|null,
  // What its node ran it with (task.usage): the model's tier, the effort applied, or one asked for its CLI has no option for.
- tier?:string|null,effort?:string|null,effort_unsupported?:string|null};
+ tier?:string|null,effort?:string|null,effort_unsupported?:string|null,
+ // After a checkout failure below the cap: when its node may be given the task again (#380).
+ retry_at?:number|null};
 export type Opening={repo:string,kind:Kind,number:number,ref:string,base?:string|null,target?:string|null,role:string,title:string,body?:string|null,authorId?:number|null,
  // Who asks (default rule), and what the task is given with when it opens: context and scope (item_give).
  origin?:Origin,context?:ContextEntry[],scope?:'partial'|'fix',
@@ -311,7 +315,8 @@ export const takes=(n:{chosen:'all'|string[],account:number|null,tools?:Tools|nu
 export const reviewers=<N extends {pin:string}>(eligible:N[],writer:string|null):N[]=>
  writer!==null&&eligible.some(n=>n.pin!==writer)?eligible.filter(n=>n.pin!==writer):eligible;
 // How an account's earlier attempt at an open task ended, as far as it decides who continues it (coordinator.prior).
-export type Prior=Pick<Attempt,'task'|'account'|'node'|'outcome'|'reason'>;
+// retry_at: set only while the node waits after a checkout failure (#380), as coordinator.prior reads it at the hub's now.
+export type Prior=Pick<Attempt,'task'|'account'|'node'|'outcome'|'reason'>&{retry_at?:number|null};
 // A clean stop, and nothing else: the node handed the work back because it stopped (task.yield). The reason of any
 // other outcome is free text, and one without a reason tells nothing.
 const stoppedCleanly=(a:Prior)=>a.outcome==='yield'&&a.reason==='stopped';
@@ -321,12 +326,16 @@ const stoppedCleanly=(a:Prior)=>a.outcome==='yield'&&a.reason==='stopped';
 // may: those of them whose account did not fail it or hand it back, a clean stop aside; all when none is left. A task
 // waits while each of them is busy, whoever else is free.
 // untried: among the free ones of may these go first; an account that only stopped continues when none of them is free.
+// waiting: the nodes that may not take it until a time, after a checkout failure there (#380), by pin; they are left out
+// of candidates, so of may whatever else is, and another node, of that account too, takes the task meanwhile.
 export function eligibility<N extends Parameters<typeof takes>[0]&{pin:string}>(online:N[],job:Parameters<typeof takes>[1],writer:string|null,prior:readonly Prior[]){
- const candidates=reviewers(online.filter(n=>takes(n,job)),writer);
+ const waiting=new Map<string,number>();
+ for(const a of prior)if(a.retry_at!=null)waiting.set(a.node,Math.max(waiting.get(a.node)??0,a.retry_at));
+ const candidates=reviewers(online.filter(n=>takes(n,job)),writer).filter(n=>!waiting.has(n.pin));
  const who=(account:number|null,pin:string)=>account!==null?'a'+account:'n'+pin,of=(l:readonly Prior[])=>new Set(l.map(a=>who(a.account,a.node)));
  const tried=of(prior),heldBack=of(prior.filter(a=>!stoppedCleanly(a)));
  const may=candidates.filter(n=>!heldBack.has(who(n.account,n.pin)));
- return {candidates,may:may.length?may:candidates,untried:(n:N)=>!tried.has(who(n.account,n.pin))};
+ return {candidates,may:may.length?may:candidates,untried:(n:N)=>!tried.has(who(n.account,n.pin)),waiting};
 }
 // Whether a node said in ready that it applies drafts (detail.drafts).
 export const draftsOf=(detail:string|null|undefined):boolean=>{try{return JSON.parse(detail||'{}')?.drafts===true}catch{return false}};
@@ -404,12 +413,15 @@ export function coordinator(store:Store,origin?:string){
  };
 
  // incomplete: no attempt can finish the task from its saved work (#225), so it is not given out again by itself.
- function end(emit:Emit,t:Task,a:Attempt,outcome:Exclude<Attempt['outcome'],null>,reason:string|null,incomplete=false){
-  db.update('attempt',{task:a.task,n:a.n},{outcome,reason,ended_at:store.now()});
-  if(outcome==='done')return;
-  emit('task.released',String(t.id),{attempt:a.n,reason:outcome,...reason?{detail:reason.slice(0,500)}:{}},true);
-  if(outcome==='cancelled')return;
+ // checkout: the node could not check the task out (TaskFail.stage, #380): below the cap, that node waits checkoutRetryMs
+ // before it may be given the task again (retry_at, in the released event too), and nobody else does.
+ function end(emit:Emit,t:Task,a:Attempt,outcome:Exclude<Attempt['outcome'],null>,reason:string|null,incomplete=false,checkout=false){
   const failures=t.failures+(outcome==='failed'?1:0);
+  const retry_at=outcome==='failed'&&checkout&&!incomplete&&failures<maxFailures?store.now()+checkoutRetryMs:null;
+  db.update('attempt',{task:a.task,n:a.n},{outcome,reason,ended_at:store.now(),...retry_at!==null?{retry_at}:{}});
+  if(outcome==='done')return;
+  emit('task.released',String(t.id),{attempt:a.n,reason:outcome,...reason?{detail:reason.slice(0,500)}:{},...retry_at!==null?{stage:'checkout',retry_at}:{}},true);
+  if(outcome==='cancelled')return;
   if(failures>=maxFailures||incomplete){
    db.update('task',{id:t.id},{state:'abandoned',failures,ended_at:store.now()});
    emit('task.abandoned',String(t.id),{failures,...incomplete?{reason:'incomplete'}:{}},true);
@@ -669,11 +681,20 @@ export function coordinator(store:Store,origin?:string){
   // The node whose attempt wrote the draft revision a review task reviews, or null (not a draft review).
   reviewWriter:(t:Task):string|null=>reviewsDraft(t)?writerOf(t.draft!,t.draft_rev!)?.node??null:null,
   // The attempts at these tasks that failed or were handed back, by task (eligibility).
+  // A checkout failure's retry_at only while it is ahead of the hub's clock (#380).
   prior(tasks:readonly Task[]):Map<number,Prior[]>{
-   const out=new Map<number,Prior[]>();
-   if(tasks.length)for(const a of db.find<Prior>('attempt',{task:oneOf(tasks.map(t=>t.id)),outcome:oneOf(['failed','yield','handoff'])},{cols:['task','account','node','outcome','reason']}))
-    out.set(a.task,[...out.get(a.task)??[],a]);
+   const out=new Map<number,Prior[]>(),now=store.now();
+   if(tasks.length)for(const a of db.find<Prior>('attempt',{task:oneOf(tasks.map(t=>t.id)),outcome:oneOf(['failed','yield','handoff'])},{cols:['task','account','node','outcome','reason','retry_at']}))
+    out.set(a.task,[...out.get(a.task)??[],{...a,retry_at:a.retry_at!=null&&a.retry_at>now?a.retry_at:null}]);
    return out;
+  },
+  // The earliest time after since (the hub's now) a node that could not check out an open task may be given it again, or
+  // null (#380): the hub pumps then.
+  nextRetry(since=store.now()):number|null{
+   const open=db.find<{id:number}>('task',{state:'open'},{cols:['id']}).map(t=>t.id);
+   if(!open.length)return null;
+   const due=db.find<{retry_at:number}>('attempt',{task:oneOf(open),retry_at:gt(since)},{cols:['retry_at']}).map(r=>r.retry_at);
+   return due.length?Math.min(...due):null;
   },
   oversize,
   // oversize for takes, worked out once per kind of node, and only when asked.
@@ -857,6 +878,8 @@ export function coordinator(store:Store,origin?:string){
      throw new Refused('invalid',`${t.repo}#${t.number} already has a live ${t.role} task`);
     // The earlier result's verdict and changed are not the next one's (prs.ts); task.done sets them again.
     db.update('task',{id},{state:'open',failures:0,ended_at:null,verdict:null,changed:0});
+    // Its count of failures starts again, and so does any wait after a checkout failure (#380).
+    db.update('attempt',{task:id,retry_at:notNull},{retry_at:null});
     // An issue's writer that was not given a scope itself has, as a new one would, the one last given that still stands: what
     // it carried may have been withdrawn or changed since. Its revisions keep theirs.
     if(t.parent===null&&t.kind==='issue'&&kindOf(t.role)==='writes'&&!grantTo(db,t)){
@@ -1281,7 +1304,7 @@ export function coordinator(store:Store,origin?:string){
    const {t,a}=owned(pin,p);
    return store.write(emit=>{
     if(a.outcome!==null)return {duplicate:true};
-    end(emit,t,a,'failed',p.reason||'failed',p.incomplete===true&&inherited(t,a.n).length>0);
+    end(emit,t,a,'failed',p.reason||'failed',p.incomplete===true&&inherited(t,a.n).length>0,p.stage==='checkout');
     return {duplicate:false};
    });
   },
@@ -1347,7 +1370,9 @@ export function coordinator(store:Store,origin?:string){
     const n=run&&nodeRow(run.node);
     const busy=n?db.count('attempt',{node:n.pin,outcome:null}):0;
     const chosen:'all'|string[]=n?JSON.parse(n.projects):[];
-    if(n&&n.online&&busy<n.agents&&n.pin!==a.node&&takes({chosen,account:n.account,tools:toolsOf(n.detail),ready_agents:agentsOf(n.detail),drafts:draftsOf(n.detail),context:contextOf(n.detail)},{...t0,needs:api.needs(t0),run:api.runNeeds(t0),reviews:reviewsDraft(t0),fits:api.fits(t0)}))target=n;
+    // Nor one that waits to retry this task after a checkout failure there (#380): the queue gives it to another meanwhile.
+    const waits=!!n&&(api.prior([t0]).get(t0.id)??[]).some(x=>x.node===n.pin&&x.retry_at!=null);
+    if(n&&n.online&&busy<n.agents&&n.pin!==a.node&&!waits&&takes({chosen,account:n.account,tools:toolsOf(n.detail),ready_agents:agentsOf(n.detail),drafts:draftsOf(n.detail),context:contextOf(n.detail)},{...t0,needs:api.needs(t0),run:api.runNeeds(t0),reviews:reviewsDraft(t0),fits:api.fits(t0)}))target=n;
    }
    store.write(emit=>{
     const t=task(a.task)!;

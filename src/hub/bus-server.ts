@@ -43,6 +43,8 @@ export type Peer={
  topics:Set<string>|null,missed:number,window:{start:number,count:number},replaced?:boolean,
 };
 export type BusOptions={pingMs?:number,
+ // Runs fn after ms, returning what cancels it (by default setTimeout): the wakeup when a node may retry a task it could not check out (#380). Tests pass their own.
+ after?:(ms:number,fn:()=>void)=>()=>void,
  // A lead token began or stopped listening for what the hub asks it (capacity.ts).
  onLead?:(listens:boolean)=>void,
  proposals?:Proposals,projects?:ProjectSwitch,log?:(line:Record<string,unknown>)=>void,
@@ -100,11 +102,25 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   scheduled=true;
   queueMicrotask(()=>{
    scheduled=false;
+   // The time this pass starts: a deadline after it may have kept a task back, even one the clock passed meanwhile (wake).
+   const since=store.now();
    for(const {pin,assign} of coord.pump()){
     const ws=nodes.get(pin);
     if(!ws||!send(ws,notify('task.assign',assign)))coord.lost(pin);
    }
+   wake(since);
   });
+ }
+ // One wakeup, for the earliest time a node may retry an open task it could not check out (#380): the pump runs then, with no
+ // other event. Worked out again from the attempts after every pump, so at start (retry_at is kept) and after a restart too.
+ // since: deadlines after it count, so one the clock passed while the pump ran still arms the wakeup (at once) and is not lost.
+ const after=options.after??((ms:number,fn:()=>void)=>{const t=setTimeout(fn,ms);(t as {unref?:()=>void}).unref?.();return ()=>clearTimeout(t)});
+ let wakeAt:number|null=null,cancelWake:(()=>void)|null=null,stopped=false;
+ function wake(since=store.now()){
+  const at=stopped?null:coord.nextRetry(since);
+  if(at===wakeAt)return;
+  cancelWake?.();cancelWake=null;wakeAt=at;
+  if(at!==null)cancelWake=after(Math.min(Math.max(1,at-store.now()),2**31-1),()=>{cancelWake=null;wakeAt=null;pump()});
  }
 
  // Who a peer is, for permissions (access.ts).
@@ -888,6 +904,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
  }
  const timer=setInterval(pingTick,options.pingMs??20_000);
  timer.unref?.();
+ wake();
 
  // An issue or pull request of a project changed: open boards reload that project's list.
  function itemsChanged(repo:string){
@@ -926,6 +943,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   stop(){
    if(activityTimer){clearTimeout(activityTimer);activityTimer=null}
    clearInterval(timer);
+   stopped=true;cancelWake?.();cancelWake=null;wakeAt=null;
    for(const ws of sockets){queries.drop(ws);ws.close(1001,'shutdown')}
   },
  };

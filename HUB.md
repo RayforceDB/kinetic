@@ -1428,8 +1428,8 @@ Python, C and C++, make, CMake, Ninja, Meson, Rust, Go, Node.js, Java, Zig and
 uv, so requirements matter mostly for older nodes and for packages agents
 added (README.md, What is in the node image).
 
-**Losing an agent.** The only timer is the transport ping: every 20 s the hub
-pings each socket and closes one that missed two. A closed socket is
+**Losing an agent.** The only timer for it is the transport ping: every 20 s
+the hub pings each socket and closes one that missed two. A closed socket is
 `node.lost`, and each of its attempts is released at once (`reason: lost`);
 at start the hub releases everything nodes held. On `yield`, `fail` or
 `lost` the task reopens immediately, and the next `task.assign` carries the
@@ -1440,6 +1440,29 @@ entry says how many. A result that arrives after its socket dropped is still
 taken while nobody else has the task. Failures count toward abandoning the
 task (3); yields, losses and handoffs do not. A checkpoint that had to leave
 something out is told to the next attempt ([Nested repositories](#nested-repositories)).
+
+**A checkout that fails** (#380). A node that could not clone the repository,
+get or resolve the ref, or check it out (a git that does not start there
+included) says so: `task.fail {stage: 'checkout'}`; the agent never ran. The failure counts as any other, and below
+the cap that node may not be given the task again for 30 seconds
+(`checkoutRetryMs`), so a passing Git or network failure cannot spend all
+three attempts in one moment. Only that task on that node waits: its free
+slots take other work at once, and any other eligible node, of the same
+account too, takes the task at once; a handoff to an agent on the waiting
+node goes to the queue instead. The deadline is the attempt's
+`retry_at` (hub time, ms; in `task_get` and in the `task.released` event,
+with `stage: 'checkout'`), kept across a restart, which does not start it
+again. `capacity` agrees with what is handed out: the task
+is not takeable by that node meanwhile, `queue.checkout_retries` lists each
+wait `{task, repo, number, node, name, retry_at}`, and a note says when the
+node may retry a task nobody else can take. When the earliest deadline of an
+open task passes, the hub hands out work again by itself, with no other event
+(also when the deadline passes while a dispatch pass that kept the task back runs).
+The third failure abandons the task as before, with no wait. Any other
+failure, one from an older node (without `stage`), one after the checkout (a
+draft revision or a previous agent's patch that does not apply), or of the
+agent, is given out again at once as before. A cancelled task is not given
+out, and a reopened one drops its waits.
 
 **Subtasks and handoffs** (MCP tools on the agent's attempt token).
 `task_spawn {role, title, prompt, budget_tokens?, requires?, model?, effort?}` opens a subtask of the
@@ -1458,7 +1481,8 @@ its live tasks are cancelled. `task_await {task, wait?}` returns the
 subtask's state and, once done, its output and patch, the moment it ends.
 `task_handoff {to:'queue'|'agent:TASK', note}` releases the caller's attempt
 (`reason: handoff`), leaves the note in the thread, and assigns the task to
-the node running agent TASK when that node has a free slot and is eligible,
+the node running agent TASK when that node has a free slot and is eligible
+(not while it waits to retry the task after a checkout failure there),
 otherwise to the queue. Credit is per account, so a handoff between two
 agents of the same owner adds none.
 

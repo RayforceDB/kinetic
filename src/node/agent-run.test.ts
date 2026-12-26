@@ -1,5 +1,5 @@
 import {test,expect,afterAll} from 'bun:test';
-import {mkdtempSync,readdirSync,readFileSync,existsSync,rmSync} from 'node:fs';
+import {mkdtempSync,readdirSync,readFileSync,existsSync,rmSync,chmodSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {check,limits} from '../shared/bus';
@@ -198,6 +198,60 @@ test('a failing agent fails the attempt with what it said',async()=>{
  const h=harness('fail');
  expect((await h.run.end).outcome).toBe('failed');
  expect(h.of('task.fail')[0].reason).toContain('something broke');
+});
+
+// The checkout stage (#380): only the clone, the ref and its checkout mark a failure, so the hub waits before it gives that node
+// the task again. Every other failure, the agent's own words about a clone included, is sent as before.
+test('a clone or a ref that fails marks the failure as the checkout\'s; the agent never runs',async()=>{
+ for(const [over,said] of [[{repo:'octo/missing'},'could not clone octo/missing'],[{ref:'no-such-branch'},'could not find no-such-branch in octo/demo']] as const){
+  const h=harness('edit',assignment(over));
+  expect((await h.run.end).outcome).toBe('failed');
+  const [fail]=h.of('task.fail');
+  expect(fail.stage).toBe('checkout');
+  expect(fail.reason).toContain(said);
+  expect(check['task.fail'](fail)).not.toBeNull();
+  expect(h.calls()).toEqual([]);
+ }
+});
+
+test('a failure after the checkout, or of the agent, carries no checkout stage, whatever its text says',async()=>{
+ const bad='diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-# something else\n+# changed\n';
+ const patch=harness('edit',assignment({patch:bad}));
+ const draft=harness('edit',assignment({role:{name:'review',prompt:'You review.'},draft:{revision:2,patch:bad}}));
+ const agent=harness('fail');
+ const missing=harness('edit',assignment(),{bin:join(root,'no-such-cli')});
+ for(const h of [patch,draft,agent,missing]){
+  expect((await h.run.end).outcome).toBe('failed');
+  const [fail]=h.of('task.fail');
+  expect(fail.reason).toBeTruthy();
+  expect('stage' in fail).toBe(false);
+ }
+ expect(draft.of('task.fail')[0].reason).toContain('could not apply draft revision 2');
+ expect(missing.of('task.fail')[0].reason).toContain('could not start');
+});
+
+// A git that cannot be started is the checkout's failure while the checkout runs, and nobody's after it: the hub tells them
+// apart by the stage alone. Here git is missing from PATH from the start, or removes itself once the checkout is done.
+test('a git that cannot start marks the failure as the checkout\'s only while the checkout runs',async()=>{
+ const real=Bun.which('git')!;
+ const bins=(gone:boolean)=>{
+  const d=mkdtempSync(join(root,'git-bin-'));
+  if(!gone){writeFileSync(join(d,'git'),`#!/bin/sh\n${JSON.stringify(real)} "$@"; c=$?\n[ "$1" = checkout ] && ${JSON.stringify(Bun.which('rm')!)} -f "$0"\nexit $c\n`);chmodSync(join(d,'git'),0o755)}
+  return d;
+ };
+ const bad='diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-# something else\n+# changed\n';
+ const none=harness('edit',assignment(),{env:{FAKE_MODE:'edit',PATH:bins(true)}});
+ const later=harness('edit',assignment({patch:bad}),{env:{FAKE_MODE:'edit',PATH:bins(false)}});
+ expect((await none.run.end).outcome).toBe('failed');
+ const [first]=none.of('task.fail');
+ expect(first.stage).toBe('checkout');
+ expect(first.reason).toContain('could not prepare the workspace');
+ expect(check['task.fail'](first)).not.toBeNull();
+ expect((await later.run.end).outcome).toBe('failed');
+ const [fail]=later.of('task.fail');
+ expect(fail.reason).toContain('could not prepare the workspace');
+ expect('stage' in fail).toBe(false);
+ for(const h of [none,later])expect(h.of('task.assign')).toEqual([]);
 });
 
 test('quota reset times and batching',()=>{

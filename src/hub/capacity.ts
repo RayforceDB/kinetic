@@ -186,6 +186,14 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
   // Work a free node could take, had its account not failed it or handed it back: it waits for a busy one that did not.
   const waiting=open.filter(t=>hasRole(t)&&!takeableIds.has(t.id)&&who.get(t.id)!.candidates.some(n=>n.free>0)).length;
   if(waiting)notes.push(`${waiting} open task${waiting===1?' waits':'s wait'} for a busy node of another account: the accounts with free agents failed ${waiting===1?'it or handed it':'them or handed them'} back`);
+  // A node that could not check a task out may take it again only from retry_at on (#380); the others may meanwhile.
+  const named=new Map(online.map(n=>[n.pin,n.name]));
+  const retries=open.filter(hasRole).flatMap(t=>[...who.get(t.id)!.waiting].map(([pin,until])=>({task:t.id,repo:t.repo,number:t.number,node:pin,name:named.get(pin)??null,retry_at:until})))
+   .sort((a,b)=>a.retry_at-b.retry_at||a.task-b.task);
+  for(const t of open.filter(t=>hasRole(t)&&!takeableIds.has(t.id))){
+   const mine=retries.filter(x=>x.task===t.id&&named.has(x.node));
+   if(mine.length)notes.push(`${t.role} of ${t.repo}#${t.number} (task ${t.id}) waits after a checkout failure: ${mine.map(x=>`${x.name??x.node} may retry it at ${new Date(x.retry_at).toISOString()}`).join(', ')}`);
+  }
   const count=(list:Task[],key:(t:Task)=>string)=>{const o:Record<string,number>={};for(const t of list)o[key(t)]=(o[key(t)]??0)+1;return o};
 
   // Projects: those registered, those with open tasks, and those nodes chose; named as registered.
@@ -235,7 +243,9 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
    running:sum(n=>n.running),
    free:sum(n=>n.free),
    waiting_for_person:db.count('task',{state:'waiting'}),
-   queue:{open:open.length,takeable:takeable.length,by_project:count(open,t=>t.repo),by_role:count(open,t=>t.role),requirements,run_needs,notes},
+   queue:{open:open.length,takeable:takeable.length,by_project:count(open,t=>t.repo),by_role:count(open,t=>t.role),requirements,run_needs,notes,
+    // Nodes that wait to retry a task they could not check out (#380): until retry_at, the hub's time in ms.
+    checkout_retries:retries},
    by_agent,
    projects,
    // Projects an operator paused: no work is taken in or handed out there (their queued tasks wait).

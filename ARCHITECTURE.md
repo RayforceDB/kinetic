@@ -49,7 +49,7 @@ Event types (the `data` field is JSON):
 | `task.started` | task id | `{attempt, login}`: the public side of an assignment, whose agent took it |
 | `task.journal` | task id | `{attempt, n, entries:[...]}` (private) |
 | `task.checkpoint` | task id | `{attempt, n, patch_sha, omitted?}` (private) |
-| `task.released` | task id | `{attempt, reason:'yield'\|'lost'\|'failed'\|'cancelled', detail?}` |
+| `task.released` | task id | `{attempt, reason:'yield'\|'lost'\|'failed'\|'cancelled', detail?, stage?, retry_at?}` (`stage: 'checkout'` and `retry_at`, the hub's time in ms: the node could not check the task out and may be given it again from then on; HUB.md, A checkout that fails) |
 | `task.done` | task id | `{attempt, contributors:[login...], verdict?}` (verdict: approve, changes or comment, from the result's last `VERDICT:` line) |
 | `task.publish_failed` | task id | `{error, tries, retry_at?, failure?}` (private): publishing failed; one retry is scheduled per failure. `failure`, for a draft's publication: `denied`, `transient` or `forbidden` (none: of no known kind; HUB.md, Publication refused by GitHub) |
 | `task.patch_rejected` | task id | `{error, step:'pull_request', attempt}` (private): an issue task's patch could not become a pull request; nothing reached GitHub, `publish_error` starts `Patch rejected: `, and only `task_republish` tries again (one event per try) |
@@ -116,7 +116,7 @@ send requests and notifications. Types and validators are in
 | `task.checkpoint` | `{task, attempt, n, patch, omitted?}` | A snapshot of the workspace: `git diff` against the task's base ref, after every agent turn that changed files. Sent only when git's output was read whole and is valid UTF-8, so it reaches the hub byte for byte; otherwise the journal gets a `kinetic.note` naming the file and the last checkpoint sent, and a final capture like that fails the attempt. `omitted`: untracked nested Git repositories the patch leaves out, at most 20 paths of 256 characters, escaped; absent: nothing (HUB.md, Nested repositories). |
 | `task.done` | `{task, attempt, output, patch, agent?}` | The final text and the final workspace patch. |
 | `task.yield` | `{task, attempt, reason}` | The contributor paused, a limit was reached, or the agent hit its quota. The work goes back immediately with its journal. |
-| `task.fail` | `{task, attempt, reason, incomplete?}` | The agent or the node failed. `incomplete: true`: the result was refused because the work the attempt started from lacks a nested repository, so the hub gives the task to nobody else by itself. |
+| `task.fail` | `{task, attempt, reason, incomplete?, stage?}` | The agent or the node failed. `incomplete: true`: the result was refused because the work the attempt started from lacks a nested repository, so the hub gives the task to nobody else by itself. `stage: 'checkout'` (#380): the node could not clone the repository, get or resolve the ref, or check it out, and the agent never ran; below the failure cap the hub gives the task to that node again only after 30 s, to others at once. A hub that does not know the field ignores it. |
 | `task.usage` | `{task, attempt, input_tokens, output_tokens, cost_usd?, agent?, models?, tier?, effort?, effort_unsupported?}` | Tokens and cost so far for this attempt, cumulative, as the agent reports them (cost only when the CLI reports one). `models`: each model the agent ran on with its tokens, `{name: tokens}` (at most 16), from the CLI's output, else the model chosen for the agent or its CLI's config. `tier`: the tier of the model it ran, when known; `effort`: the effort passed to the CLI; `effort_unsupported`: one asked for that the CLI has no option for (never both). Sent with every journal batch that changes them and with `task.done`. |
 
 The node writes everything to a local outbox before sending it. After a
@@ -403,7 +403,7 @@ socket that misses two pings is closed. A closed socket is the event
   sends no checkpoint: the hub keeps the last good one. An attempt that undoes
   the whole patch sends an empty one. Events can be cut. To fit the
   assignment frame the hub may omit a reviewer’s workspace patch and trim the
-  oldest events (`kinetic.truncated`). Failures count toward abandoning (3); yields and losses do not.
+  oldest events (`kinetic.truncated`). Failures count toward abandoning (3); yields and losses do not. A failure of the clone, the ref or its checkout is sent with `stage: 'checkout'`; one of anything later in the preparation (a draft revision or a patch that does not apply) is not.
 
   The node indexes event shapes from Claude Code, Codex, Gemini CLI and
   OpenCode without quoting payloads. It recognizes common test, build and
