@@ -5,7 +5,7 @@ import { NavIcon } from "../icons";
 import { ago, cost, span, tokens } from "../format";
 import { nodePath, personPath, projectPath, taskPath } from "../route";
 import { AgentMark, Avatar, Empty, Link, Section, useTick, RoleTag } from "../ui";
-import { groupNodes } from "../node-groups";
+import { groupNodes, nodesByNeed, nodesLine, nodeState } from "../node-groups";
 import { HubUpdate } from "./hub-update";
 
 // The computers that run agents for this hub. Operators see every node and may hold one (it takes
@@ -38,7 +38,7 @@ type Attempt = { task: number; attempt: number; agent: string | null; model?: st
 type Detail = { node: NodeCard; attempts: Attempt[]; history: { seq: number; ts: number; type: string; data: any }[]; operator: boolean; mine?: boolean };
 
 /** Calls again whenever a node.* event arrives (a node connected, changed, was lost or held). */
-function useLive<T>(method: string, params: unknown, enabled: boolean): { data: T | null; error: string | null; reload: () => void } {
+export function useLive<T>(method: string, params: unknown, enabled: boolean): { data: T | null; error: string | null; reload: () => void } {
   const { status } = useHub();
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -52,13 +52,18 @@ function useLive<T>(method: string, params: unknown, enabled: boolean): { data: 
   }, [method, key, enabled, n, status === "live"]);
   useEffect(() => {
     if (!enabled) return;
-    let t: ReturnType<typeof setTimeout> | undefined;
+    // At once after a quiet while, then every few seconds at most, and not while nobody looks: a busy hub has news every second.
+    let t: ReturnType<typeof setTimeout> | undefined, last = 0, owed = false;
+    const soon = () => {
+      if (document.hidden) { owed = true; return; }
+      t ??= setTimeout(() => { t = undefined; last = Date.now(); setN((x) => x + 1); }, Math.max(300, last + 4000 - Date.now()));
+    };
+    const seen = () => { if (!document.hidden && owed) { owed = false; soon(); } };
     const stop = onEvent((e) => {
-      if (!e.type.startsWith("node.") && e.type !== "task.started" && e.type !== "task.released" && e.type !== "task.done") return;
-      clearTimeout(t);
-      t = setTimeout(() => setN((x) => x + 1), 300);
+      if (e.type.startsWith("node.") || e.type === "task.started" || e.type === "task.released" || e.type === "task.done") soon();
     });
-    return () => { stop(); clearTimeout(t); };
+    document.addEventListener("visibilitychange", seen);
+    return () => { stop(); clearTimeout(t); document.removeEventListener("visibilitychange", seen); };
   }, [enabled]);
   return { data, error, reload: () => setN((x) => x + 1) };
 }
@@ -75,17 +80,6 @@ function AgentChip({ a }: { a: AgentDetail }) {
       <span className="chip-state">{STATE_LABEL[a.state]}{until}{a.running ? ` · ${a.running} running` : ""}</span>
     </span>
   );
-}
-
-/** One status per node, each with its own colour: working, free, not taking work, out of quota, held, offline. */
-export function nodeState(n: NodeCard): "working" | "free" | "paused" | "quota" | "held" | "offline" {
-  if (!n.online) return "offline";
-  if (n.hold) return "held";
-  if (n.running.length > 0) return "working";
-  const enabled = n.agents_detail.filter((a) => a.state !== "disabled" && a.state !== "missing");
-  if (enabled.length > 0 && enabled.every((a) => a.state === "quota")) return "quota";
-  if (n.agents === 0 || n.paused) return "paused";
-  return "free";
 }
 
 function Status({ n }: { n: NodeCard }) {
@@ -175,6 +169,28 @@ function NodeRow({ n }: { n: NodeCard }) {
   );
 }
 
+const SHORT: Record<ReturnType<typeof nodeState>, string> = { working: "working", free: "free", paused: "takes no work", quota: "out of quota", held: "held", offline: "offline" };
+/** A node in a line or two: how it is, whose it is, and what it does now. All else is on its own page. */
+export function NodeLine({ n }: { n: NodeCard }) {
+  const st = nodeState(n);
+  return (
+    <li className={`nline st-${st}`}>
+      <span className="st-dot" aria-hidden="true" />
+      <Link to={nodePath(n.pin)} className="nline-name">{label(n)}</Link>
+      {n.login ? <span className="muted small ellipsis">@{n.login}</span> : null}
+      <span className="nline-st">{SHORT[st]}{st === "working" ? ` ${n.running.length}/${n.limit ?? n.agents}` : st === "paused" && n.reason ? `: ${n.reason}` : st === "offline" ? ` · ${ago(n.seen_at)}` : ""}</span>
+      {n.running.length > 0 && (
+        <span className="nline-work">
+          {n.running.map((r) => <Link key={`${r.task}-${r.attempt}`} to={taskPath(r.task)} label={`${r.role} on ${r.repo}#${r.number}: ${r.title}`}>{r.role} {r.repo.split("/")[1]}#{r.number} <span className="muted">{span(r.since, Date.now())}</span></Link>)}
+        </span>
+      )}
+      <UpdateBadge n={n} />
+    </li>
+  );
+}
+/** The nodes online, those with something to see to first. */
+export const NodeLines = ({ list }: { list: NodeCard[] }) => <ul className="nlines">{nodesByNeed(list).map((n) => <NodeLine key={n.pin} n={n} />)}</ul>;
+
 export function Nodes() {
   useTick();
   const s = useHub();
@@ -184,23 +200,15 @@ export function Nodes() {
   const list = data?.nodes ?? [];
   const groups = groupNodes(list, Date.now());
   const online = groups.online;
-  const outdated = online.filter((n) => n.update_available).length;
+  const [full, setFull] = useState(() => localStorage.getItem("kinetic.board.nodes.full") === "1");
   return (
     <div className="page wide">
       <div className="page-head">
         <div>
           <p className="label accent">Nodes</p>
           <h1>The computers running agents</h1>
-          <p className="lede">Each node is a contributor's computer that runs coding agents for this hub. {data?.operator ? "As an operator you see every node and may hold one or hand back what it runs." : signedIn ? "You see your own nodes here." : s.ready ? "Sign in to see your own." : ""}</p>
         </div>
-        <dl className="stats">
-          {/* Before the hub's first snapshot the counts are not known yet, not zero. */}
-          <div><dt><L.Server aria-hidden="true" /> Online</dt><dd>{s.ready ? s.agents.nodes : "…"}<span className="sub">nodes</span></dd></div>
-          <div><dt><L.Bot aria-hidden="true" /> Agents</dt><dd>{s.ready ? s.agents.agents : "…"}<span className="sub">may run now</span></dd></div>
-          {signedIn && data ? <div className={outdated ? "upd-stat" : undefined}><dt><L.ArrowUpCircle aria-hidden="true" /> Can update</dt><dd>{outdated}<span className="sub">{list.find((n) => n.latest)?.latest ? `to ${list.find((n) => n.latest)!.latest}` : "nodes"}</span></dd></div> : null}
-        </dl>
       </div>
-      {signedIn && s.viewer.operator && (s.status === "live" ? <HubUpdate /> : <p className="quiet">Hub update status will refresh when the board reconnects.</p>)}
       {!s.ready ? <p className="quiet" aria-busy="true">Loading the nodes...</p> : !signedIn ? (
         <Empty pic="hand" title={`${s.agents.nodes} node${s.agents.nodes === 1 ? "" : "s"} online, ${s.agents.agents} agent${s.agents.agents === 1 ? "" : "s"} ready.`}>
           <p>Who runs which node is shown only to its owner and the hub's operators. {s.session.signIn ? <><a href={signInUrl()}>Sign in with GitHub</a> to see yours.</> : null}</p>
@@ -211,14 +219,15 @@ export function Nodes() {
         </Empty>
       ) : (
         <>
-          <Section title={`Online · ${online.length}`} id="n-on" icon={L.Plug}>
-            {online.length ? <div className="node-grid">{online.map((n) => <NodeRow key={n.pin} n={n} />)}</div> : <p className="quiet">None of {data.operator ? "the" : "your"} nodes is connected now.</p>}
+          <Section title={nodesLine(online)} id="n-on" icon={L.Plug} action={<button type="button" className="link-btn" aria-pressed={full} onClick={() => { setFull(!full); try { localStorage.setItem("kinetic.board.nodes.full", full ? "0" : "1"); } catch { /* private mode */ } }}>{full ? "In short" : "In full"}</button>}>
+            {online.length ? (full ? <div className="node-grid">{online.map((n) => <NodeRow key={n.pin} n={n} />)}</div> : <NodeLines list={online} />) : <p className="quiet">None of {data.operator ? "the" : "your"} nodes is connected now.</p>}
           </Section>
           {groups.offline.length + groups.earlier.length > 0 && (
-            <Section title={`Offline · ${groups.offline.length + groups.earlier.length}`} id="n-off" icon={L.PlugZap}>
-              {groups.offline.length ? <div className="node-grid">{groups.offline.map((n) => <NodeRow key={n.pin} n={n} />)}</div> : null}
+            <details className="fold">
+              <summary>Offline · {groups.offline.length + groups.earlier.length}</summary>
+              {groups.offline.length ? <NodeLines list={groups.offline} /> : null}
               <EarlierNodes list={groups.earlier} />
-            </Section>
+            </details>
           )}
           {groups.replaced.length > 0 && (
             <Section title={`Replaced and forgotten · ${groups.replaced.length}`} id="n-replaced" icon={L.Archive}>
@@ -229,6 +238,12 @@ export function Nodes() {
             <input type="checkbox" checked={showReplaced} onChange={(e) => setShowReplaced(e.currentTarget.checked)} /> Show nodes replaced by a reinstall or forgotten
           </label>
         </>
+      )}
+      {signedIn && s.viewer.operator && (
+        <details className="fold">
+          <summary>Update of the hub itself</summary>
+          {s.status === "live" ? <HubUpdate /> : <p className="quiet">Hub update status will refresh when the board reconnects.</p>}
+        </details>
       )}
     </div>
   );
@@ -359,21 +374,6 @@ export function NodeView({ pin }: { pin: string }) {
         ) : <p className="quiet">Nothing yet.</p>}
       </Section>
     </div>
-  );
-}
-
-/** The header's note for operators: how many nodes online run an older Kinetic. */
-export function UpdatesIndicator() {
-  const s = useHub();
-  const { data } = useLive<{ nodes: NodeCard[]; operator: boolean }>("nodes.list", {}, s.viewer.kind === "person" && s.viewer.operator);
-  if (!data?.operator) return null;
-  const n = data.nodes.filter((x) => x.online && x.update_available);
-  if (!n.length) return null;
-  const updating = n.filter((x) => x.update?.state === "draining" || x.update?.state === "updating").length;
-  return (
-    <Link to="/nodes" className="upd-ind" label={`Kinetic ${n[0]!.latest} is out: ${n.length} node${n.length === 1 ? "" : "s"} can update${updating ? `, ${updating} updating now` : ""}`}>
-      <L.ArrowUpCircle aria-hidden="true" /> {n.length} node{n.length === 1 ? "" : "s"} can update{updating ? ` · ${updating} updating` : ""}
-    </Link>
   );
 }
 

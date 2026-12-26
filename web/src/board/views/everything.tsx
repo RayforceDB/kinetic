@@ -3,7 +3,7 @@ import * as L from "lucide-react";
 import { KindIcon, NavIcon } from "../icons";
 import { ArrowRight } from "lucide-react";
 import { signInUrl, useCards, useHub, weekCards } from "../hub";
-import { ago, roomTitle, span } from "../format";
+import { ago, cost, roomTitle, span, tokens } from "../format";
 import { roomPath, taskPath } from "../route";
 import type { RoomInfo } from "../types";
 import { AgentMark, Link, Rich, Section, Speaker, useTick, WaitingItem , plainText } from "../ui";
@@ -68,6 +68,32 @@ function Welcome() {
   );
 }
 
+/** The hub in five numbers. */
+function Counters() {
+  const s = useHub();
+  const { doing, waiting } = s.counts;
+  const items: [string, string, typeof L.Bot, string?][] = [
+    ["Agents online", String(s.agents.agents), L.Bot, s.agents.nodes ? `on ${s.agents.nodes} node${s.agents.nodes === 1 ? "" : "s"}` : undefined],
+    ["In progress", String(doing), L.Activity],
+    ["Waiting on a person", String(waiting), L.Hand],
+    ["Done today", String(s.today.done), L.CircleCheck],
+    ["Tokens today", tokens(s.today.input_tokens + s.today.output_tokens), L.Coins, cost(s.today.cost_usd)],
+  ];
+  return (
+    <dl className="counters" aria-label="The hub right now">
+      {items.map(([k, v, I, sub]) => (
+        <div key={k} className={k === "Waiting on a person" && waiting ? "hot" : undefined}>
+          <dt><I aria-hidden="true" />{k}</dt>
+          <dd>
+            <span className="num">{s.ready ? v : "–"}</span>
+            {sub && s.ready && <span className="sub">{sub}</span>}
+          </dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
 export function Everything() {
   useTick();
   const s = useHub();
@@ -93,6 +119,8 @@ export function Everything() {
           </p>
         )}
       </div>
+
+      <Counters />
 
       {s.waiting.length > 0 && (
         <Section title={`Needs you · ${s.waiting.length}`} id="h-wait" icon={NavIcon.waiting} action={<Link to="/needs" className="more">All</Link>}>

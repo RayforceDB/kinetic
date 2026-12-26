@@ -113,16 +113,35 @@ const pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) 
 function set(next: Partial<State>) {
   state = { ...state, ...next };
   for (const w of watchers) w();
+  draw();
+}
+
+// What is on the screen follows the state a few times a second, however many events a busy hub sends: each event drew the
+// whole page anew, and a phone did little else. The first change after a quiet moment is drawn at once.
+const drawMs = 250;
+const views = new Set<() => void>();
+let drawing: ReturnType<typeof setTimeout> | null = null;
+let drawn = 0;
+function draw() {
+  if (!views.size) return;
+  drawing ??= setTimeout(() => {
+    drawing = null;
+    drawn = Date.now();
+    for (const v of [...views]) v();
+  }, Math.min(drawMs, Math.max(0, drawn + drawMs - Date.now())));
+}
+/** Called after changes, at most every drawMs: what React draws by. */
+export function watchViews(fn: () => void) {
+  views.add(fn);
+  return () => { views.delete(fn); };
 }
 
 export function useHub(): State {
-  return useSyncExternalStore(
-    (cb) => {
-      watchers.add(cb);
-      return () => watchers.delete(cb);
-    },
-    () => state,
-  );
+  return useSyncExternalStore(watchViews, () => state);
+}
+/** One thing of the state: the component is drawn again only when that changed. pick gives what the state holds, or a plain value. */
+export function usePick<T>(pick: (s: State) => T): T {
+  return useSyncExternalStore(watchViews, () => pick(state));
 }
 
 /** The board's state now, and a call after each change (notify.ts: outside React). */

@@ -5,6 +5,18 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+- **The board opens on three things: the lead, what needs you, and the nodes.**
+  Everything else (tasks, projects, rooms, people, roles and the old front page,
+  now `/everything`) is folded under *More*. On a phone the navigation is a bar
+  at the bottom of the screen. Nodes are a line or two each, all their details
+  on the node's page or with *In full*. Signed out, the public board is as before.
+- **The board no longer slows down on a busy hub.** Each event drew the whole
+  page again, with every message of the room; now the page is drawn at most four
+  times a second, a room draws its newest messages (*Show earlier* for the rest),
+  and the list of nodes is asked for every few seconds at most.
+- **A room scrolls where it should.** A link to a message goes to that message;
+  a new message moves the page only for a reader at its end; Back returns to the
+  place one left; on a phone the end of the page is the end of the conversation.
 - A same-second pull request metadata webhook no longer redirects reviews to a previous
   commit or clears the current commit’s checks (#365).
 

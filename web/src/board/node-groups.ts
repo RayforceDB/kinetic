@@ -20,3 +20,27 @@ export function groupNodes<T extends Groupable>(list: readonly T[], now: number)
   }
   return out;
 }
+
+type Stated = { online: boolean; hold: boolean; paused: boolean; agents: number; running: readonly unknown[]; agents_detail: readonly { state: string }[]; update_available?: boolean };
+export type NodeState = "working" | "free" | "paused" | "quota" | "held" | "offline";
+/** One status per node, each with its own colour: working, free, not taking work, out of quota, held, offline. */
+export function nodeState(n: Stated): NodeState {
+  if (!n.online) return "offline";
+  if (n.hold) return "held";
+  if (n.running.length > 0) return "working";
+  const enabled = n.agents_detail.filter((a) => a.state !== "disabled" && a.state !== "missing");
+  if (enabled.length > 0 && enabled.every((a) => a.state === "quota")) return "quota";
+  if (n.agents === 0 || n.paused) return "paused";
+  return "free";
+}
+
+const FIRST: NodeState[] = ["held", "quota", "paused", "working", "free", "offline"];
+/** The nodes with something to see to first, then the working and the free ones; as they came within each. */
+export const nodesByNeed = <T extends Stated>(list: readonly T[]): T[] => [...list].sort((a, b) => FIRST.indexOf(nodeState(a)) - FIRST.indexOf(nodeState(b)));
+
+const SAID: [NodeState, string][] = [["working", "working"], ["free", "free"], ["paused", "taking no work"], ["quota", "out of quota"], ["held", "held"]];
+/** The nodes online in one line: "14 online · 9 working · 5 free · 3 can update". */
+export function nodesLine(online: readonly Stated[]): string {
+  const n = (st: NodeState) => online.filter((x) => nodeState(x) === st).length, update = online.filter((x) => x.update_available).length;
+  return [`${online.length} online`, ...SAID.flatMap(([st, said]) => (n(st) ? [`${n(st)} ${said}`] : [])), ...(update ? [`${update} can update`] : [])].join(" · ");
+}

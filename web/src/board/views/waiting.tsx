@@ -24,7 +24,6 @@ export function WaitingView() {
         <div>
           <p className="label accent">Needs you</p>
           <h1>What waits on you</h1>
-          <p className="lede">Only what is meant for you: approvals you decide, questions put to you, and messages that mention you (or <code>@operators</code>, <code>@maintainers</code> of your projects). Each stays here until it is answered, decided or dismissed. Everything else is in the rooms.</p>
         </div>
       </div>
       {!s.session.user ? (
@@ -43,11 +42,11 @@ export function WaitingView() {
         </Empty>
       )}
       {held.length > 0 && (
-        <Section title={`Tasks waiting on a person · ${held.length}`} id="w-held" icon={L.Hand}>
+        <details className="fold"><summary>Tasks waiting on a person · {held.length}</summary>
           <ul className="plain-list">
             {held.map((c) => <li key={c.id}><Link to={taskPath(c.id)}>{c.title}</Link> <span className="muted">· {c.repo}#{c.number} · since {ago(c.live?.since)}</span></li>)}
           </ul>
-        </Section>
+        </details>
       )}
     </div>
   );
