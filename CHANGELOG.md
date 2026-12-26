@@ -5,6 +5,11 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+- **Free agents spread over projects by themselves.** Before, the backlog was served by project name and each routine step waited 30 minutes for the lead, so one project with many steps could take every node while another stood still. Now each free slot takes work from the project with the fewest running tasks for its importance, and routine steps do not wait for the lead.
+  Operators set a project's importance on its page (Pipeline), with `project_set {importance}` or `kinetic-hub project importance OWNER/NAME low|normal|high`. Each step up is twice the share; the default is `normal`.
+  ### Migration
+  Routine steps (triage, a fix after a triage with acceptance criteria, courtesy reviews) now start as soon as an agent is free. To give the lead time to choose first, as before, set `KINETIC_HUB_FILL_WAIT=30`. `KINETIC_HUB_LEAD_WAIT` now covers only questions to people.
+
 - **Inbox write failures no longer interrupt the whole attempt (#361).** The node retries failed messages locally without showing a hook message twice. A failed delivery is recorded without the message text.
 
 - **Show related work omitted from an assignment (#360).** When an older node's

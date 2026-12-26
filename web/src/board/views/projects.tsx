@@ -50,7 +50,7 @@ export function ProjectSwitch({ repo }: { repo: string }) {
 
 type PipelineSettings = {
   repo: string; can_change: boolean;
-  settings: { autopublish: boolean; automerge: "off" | "kinetic"; review_delivery: "comment" | "request_changes" | "off"; lead_merges_people_prs: boolean; lead_merges_own_prs: boolean; rules_off: string[] };
+  settings: { autopublish: boolean; automerge: "off" | "kinetic"; review_delivery: "comment" | "request_changes" | "off"; lead_merges_people_prs: boolean; lead_merges_own_prs: boolean; importance: "low" | "normal" | "high"; rules_off: string[] };
   rules: { name: string; project: string | null; on: string[]; roles: string[]; builtin: boolean; off: boolean }[];
 };
 
@@ -78,6 +78,7 @@ export function PipelinePanel({ repo }: { repo: string }) {
     <Section title="Pipeline" id="p-pipeline" icon={L.Workflow}>
       <p className="muted small">What the hub does by itself here, without the lead. {p.can_change ? "Operators change it." : "The hub's operators change it."}</p>
       <dl className="stats metrics">
+        <div><dt>Importance</dt><dd>{pick("importance", st.importance, [["low", "Low"], ["normal", "Normal"], ["high", "High"]], "Importance")}<span className="sub">its share of the free agents: each step up is twice as many</span></dd></div>
         <div><dt>Publish ready drafts</dt><dd>{pick("autopublish", st.autopublish ? "on" : "off", [["on", "By the hub"], ["off", "The lead decides"]], "Auto-publish")}<span className="sub">once every required review approved the revision</span></dd></div>
         <div><dt>Merge</dt><dd>{pick("automerge", st.automerge, [["off", "People or the lead"], ["kinetic", "Kinetic's ready pull requests"]], "Auto-merge")}<span className="sub">only Kinetic's own pull requests that are ready to merge</span></dd></div>
         <div><dt>Reviews of people's pull requests</dt><dd>{pick("review_delivery", st.review_delivery, [["comment", "Posted as a comment"], ["request_changes", "Request changes when asked"], ["off", "Not posted"]], "Review delivery")}<span className="sub">one review per head, marked as Kinetic's</span></dd></div>

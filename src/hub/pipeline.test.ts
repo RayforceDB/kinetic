@@ -521,7 +521,7 @@ test('settings: operators set them through project_set, the CLI and the board; m
  expect(await admin(db,'project',['rule','octo/project','draft-conflict','off'],new Map(),io)).toBe(0);
  expect(await admin(db,'rule',['off','checks-failed'],new Map(),io)).toBe(0);
  expect(await admin(db,'project',['show','octo/project'],new Map(),io)).toBe(0);
- expect(out.join('\n')).toBe('autopublish\ton\nautomerge\tkinetic\nreview_delivery\tcomment\nlead_merges_people_prs\toff\nlead_merges_own_prs\toff\nrules off\tdraft-conflict');
+ expect(out.join('\n')).toBe('autopublish\ton\nautomerge\tkinetic\nreview_delivery\tcomment\nlead_merges_people_prs\toff\nlead_merges_own_prs\toff\nimportance\tnormal\nrules off\tdraft-conflict');
  expect(err).toEqual(['octo/project: automerge is now kinetic.','octo/project: rule draft-conflict is now off.','Rule checks-failed is off for the hub.']);
 });
 

@@ -82,7 +82,7 @@ export type Options={
  // hub.low and hub.underused no sooner than lowMs after the last.
  // The lead's turn on the backlog: leadWaitMs before auto-fill takes what it left unanswered (KINETIC_HUB_LEAD_WAIT), askMs
  // between two questions, graceMs until a lead that went away counts as gone, minuteMs the unit of asking again (capacity.ts).
- idle?:{delayMs?:number,quietMs?:number,lowMs?:number,leadWaitMs?:number,askMs?:number,graceMs?:number,minuteMs?:number},
+ idle?:{delayMs?:number,quietMs?:number,lowMs?:number,leadWaitMs?:number,fillWaitMs?:number,askMs?:number,graceMs?:number,minuteMs?:number},
  // How soon after a change the hub reads its lead actions again by itself, and how often at most (lead-actions.ts).
  leadActions?:{settleMs?:number,everyMs?:number},
  // What waits on someone while agents are free, asked about (nudges.ts): tests make the times short.

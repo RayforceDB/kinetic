@@ -274,7 +274,7 @@ export type ProjectWithdraw = { repo: string; number: number };
 export type PrRepo = { repo: string };
 export type ProjectSet = { repo: string; active: boolean };
 /** The built-in pipeline's settings of a project (settings.ts): read by operators and maintainers, changed by operators. */
-export type ProjectConfigure = { repo: string; autopublish?: 'on' | 'off'; automerge?: 'off' | 'kinetic'; review_delivery?: 'comment' | 'request_changes' | 'off'; lead_merges_people_prs?: 'on' | 'off'; lead_merges_own_prs?: 'on' | 'off'; rules?: Record<string, 'on' | 'off'> };
+export type ProjectConfigure = { repo: string; autopublish?: 'on' | 'off'; automerge?: 'off' | 'kinetic'; review_delivery?: 'comment' | 'request_changes' | 'off'; lead_merges_people_prs?: 'on' | 'off'; lead_merges_own_prs?: 'on' | 'off'; importance?: 'low' | 'normal' | 'high'; rules?: Record<string, 'on' | 'off'> };
 // Findings and recommendations on the board (HUB.md, Findings; Retrospective).
 export type FindingsQuery = { repo?: string; state?: 'open' | 'filed' | 'dismissed' | 'merged' | 'all' };
 export type FindingAct = { id: number; why?: string };
@@ -448,7 +448,7 @@ export const check = {
   'project.backlog': (p: unknown): PrRepo | null => isObj(p) && isRepo(p.repo) && Object.keys(p).length === 1 ? p as PrRepo : null,
   'hub.backlog': (p: unknown): Record<string, never> | null => p === undefined || p === null || (isObj(p) && !Object.keys(p).length) ? {} : null,
   'project.configure': (p: unknown): ProjectConfigure | null => isObj(p) && isRepo(p.repo) && Object.keys(p).length >= 2
-   && Object.keys(p).every(k => ['repo', 'autopublish', 'automerge', 'review_delivery', 'lead_merges_people_prs', 'lead_merges_own_prs', 'rules'].includes(k))
+   && Object.keys(p).every(k => ['repo', 'autopublish', 'automerge', 'review_delivery', 'lead_merges_people_prs', 'lead_merges_own_prs', 'importance', 'rules'].includes(k))
    && (p.rules === undefined || (isObj(p.rules) && Object.values(p.rules).every(v => v === 'on' || v === 'off'))) ? p as ProjectConfigure : null,
   'project.set': (p: unknown): ProjectSet | null => isObj(p) && isRepo(p.repo) && typeof p.active === 'boolean' && Object.keys(p).length === 2 ? p as ProjectSet : null,
   'role.history': (p: unknown): RoleName | null => isObj(p) && isRoleName(p.name) && (p.project === undefined || isRepo(p.project)) ? p as RoleName : null,

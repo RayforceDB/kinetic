@@ -253,7 +253,8 @@ silently.
 | `KINETIC_HUB_OPERATOR_VERIFIER` | | SHA-256 hex of the operator password |
 | `KINETIC_HUB_OPERATOR_VERIFIER_FILE` | | Or a file holding it (for Docker secrets) |
 | `KINETIC_HUB_PROJECTS_DEFAULT` | `active` | Whether a repository the GitHub App newly reaches is worked on at once (`active`) or waits until an operator turns it on (`paused`); see [Projects on and off](#projects-on-and-off). Projects the hub already has keep their state |
-| `KINETIC_HUB_LEAD_WAIT` | `30` | Minutes the lead has to answer a backlog entry before [auto-fill](#auto-fill) gives it, and a question to `@operators` or `@maintainers` before it is on their "Needs you", 0 to 1440; `0`: the hub never waits |
+| `KINETIC_HUB_LEAD_WAIT` | `30` | Minutes a question to `@operators` or `@maintainers` waits for the lead before it is on their "Needs you", 0 to 1440; `0`: not at all |
+| `KINETIC_HUB_FILL_WAIT` | `0` | Minutes a routine step of the backlog waits for the lead before [auto-fill](#auto-fill) gives it to a free agent, 0 to 1440; `0`: not at all, and the lead is not asked about it |
 | `KINETIC_HUB_AUTOFILL` | `on` | `off`: the hub never fills free agents from the backlog by itself (each project may also turn it off); see [Auto-fill](#auto-fill) |
 | `KINETIC_HUB_AUTOPUBLISH` | `on` | `off`: the hub never publishes a ready draft by itself; the lead does (each project may also turn it off); see [The pipeline](#the-pipeline) |
 | `KINETIC_HUB_RETRO` | `off` | `on`: a retrospective (role `retro`) of every draft that ends, once per draft; see [Retrospective](#retrospective) |
@@ -1401,7 +1402,7 @@ and `n`; a repeated `task.done`, `task.yield` or `task.fail` is acknowledged
 without effect. The hub sends `task.assign` and `task.cancel`.
 
 **Assignment.** A task goes to the first eligible free agent, highest
-priority first, then oldest. Eligible: the node is connected and ready, chose
+priority first, then by its project's share ([Shares](#shares)), then oldest. Eligible: the node is connected and ready, chose
 the task's project (or `all`), its account is not the item's author, and it
 has what the task requires (see What a task requires). Free: it has fewer
 running attempts than `agents`. Among free nodes the least busy goes first,
@@ -2931,9 +2932,10 @@ it now), `paths` and `accept` (a fix after triage), `draft`, `round` and
 `kinetic` where they apply, `takers` (free nodes that may take it: projects chosen,
 toolchains, model tier and effort, never the node of the item's author) and
 `assign`: one free slot for it, one per item, and only for independent
-work (`waits_for`: an entry placed first whose paths it touches). Entries a
-person waits on come first, oldest first; then the rest by project. At most
-50.
+work (`waits_for`: an entry placed first whose paths it touches). Slots go
+to projects by their [shares](#shares), and the entries are listed in that
+order; within a project those a person waits on come first, oldest first. At
+most 50.
 
 `hub.underused` (private, topic `capacity`) says when free agents could take
 entries of the backlog while the queue has nothing for them, after
@@ -3408,12 +3410,26 @@ every five minutes, so what turns up together is asked together. A lead that
 is away is asked when it is back. Between questions `hub.underused`
 is told with `ask` null, as news. Schema version 31 adds `backlog_turn`.
 
+### Shares
+
+Which project a free slot takes work from. A project's load is its running
+tasks divided by its `importance` (`low` 1, `normal` 2, `high` 4; a project
+setting, see [The pipeline](#the-pipeline)). The next slot goes to the least
+loaded project that has something for it, both for queued tasks of one
+priority and for the backlog. Between projects loaded alike, a queued task
+goes by age, and a backlog entry by whether a person waits on it, then by age.
+No slot is kept free: while one project has nothing to do, the others use its
+share. Running work is never stopped, so shares even out as tasks end.
+Work given by hand is queued like any other.
+
 ### Auto-fill
 
-The net under the lead. An entry the lead left unanswered for 30 minutes
-after it was first asked (`KINETIC_HUB_LEAD_WAIT`, minutes; `0`: the hub
-gives it on the next check) the hub gives itself if it is routine, at most one
-per free slot. The time starts again when the entry left the backlog and came
+Free agents take the backlog's routine steps by themselves, at most one per
+free slot, by the projects' [shares](#shares). The lead sets direction
+(importance through the operators, `priority`, `draft_hold`,
+`backlog_decide`) and gives what is not routine. Where the lead is to choose
+first, `KINETIC_HUB_FILL_WAIT` gives it that many minutes from the first
+question about an entry. That time starts again when the entry left the backlog and came
 back, when a person spoke on it, and when no agent was free meanwhile. A hub
 with no lead token, or whose lead has been off the bus for five minutes, does
 not wait. Nor do the steps of Kinetic's own pull requests, the last kind
@@ -4941,9 +4957,9 @@ affected; operator tokens and people are not held to it.
 
 **Settings.** Per project, by operators: `project_set {repo, autopublish?:
 on|off, automerge?: off|kinetic, review_delivery?:
-comment|request_changes|off, lead_merges_people_prs?: on|off, lead_merges_own_prs?: on|off, rules?:
+comment|request_changes|off, lead_merges_people_prs?: on|off, lead_merges_own_prs?: on|off, importance?: low|normal|high, rules?:
 {NAME: on|off}}`; from the shell `kinetic-hub project show OWNER/NAME`,
-`project autopublish|automerge|reviews|lead-merges OWNER/NAME VALUE`,
+`project autopublish|automerge|reviews|lead-merges|importance OWNER/NAME VALUE`,
 `project lead-merges-own RayforceDB/kinetic on|off` and
 `project rule OWNER/NAME RULE on|off`; on the board, the Pipeline panel of a
 project's page (operators change it, the project's maintainers read it; bus
@@ -4958,6 +4974,7 @@ change is a private `project.setting {key, value, was, by}`. Schema version
 | `review_delivery` | `comment` |
 | `lead_merges_people_prs` | `off` |
 | `lead_merges_own_prs` | `off` |
+| `importance` | `normal` |
 | `rules` | every rule on |
 
 ### Drafts

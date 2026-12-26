@@ -13,6 +13,7 @@ import {itemRoom} from './room-names';
 import {isWriter} from './rules';
 import {leadMergeRepo,ruleOff,settingsOf} from './settings';
 import {RETRO} from './catalog';
+import {inTurns,loads} from './share';
 import type {Store} from './store';
 import {turns as makeTurns,type Keyed,type Seen,type Was} from './turns';
 import {nonBlocking} from './nudges';
@@ -903,7 +904,10 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   const slots=new Map(free.map(n=>[n.pin,n.free]));
   const placed:BacklogEntry[]=[];
   let fillable=0,takeable=0;
-  const out:MatchedEntry[]=entries.map(e=>{
+  // Each slot goes to the project with the least on it for its importance (share.ts); between projects alike, what a
+  // person waits on, then what has waited longest. The entries are listed in that order.
+  const load=loads(db,{queued:true}),out:MatchedEntry[]=[];
+  const one=(e:BacklogEntry):MatchedEntry=>{
    const run=coord.runNeeds({role:e.next_role,repo:e.repo});
    const may=free.filter(n=>n.free>0&&!(n.login&&e.author&&n.login.toLowerCase()===e.author.toLowerCase())
     &&takes({chosen:n.chosen,account:n.account,tools:n.tools as any,ready_agents:n.agents_detail as Offer[],drafts:n.drafts},
@@ -917,10 +921,11 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
    const n=may.filter(n=>slots.get(n.pin)!>0).sort((a,b)=>slots.get(b.pin)!-slots.get(a.pin)!)[0];
    if(!n)return m;
    slots.set(n.pin,slots.get(n.pin)!-1);
-   placed.push(e);fillable++;
+   placed.push(e);fillable++;load.take(e.repo);
    m.assign={pin:n.pin,name:n.name};
    return m;
-  });
+  };
+  for(const e of inTurns(entries,load,(a,b)=>Number(b.people)-Number(a.people)||a.since-b.since))out.push(one(e));
   return {entries:out,takeable,fillable};
  }
 

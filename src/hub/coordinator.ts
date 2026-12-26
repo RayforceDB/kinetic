@@ -1,3 +1,4 @@
+import {inTurns,loads} from './share';
 import {createHash,randomBytes} from 'node:crypto';
 import {ci,gt,ne,notNull,oneOf,type Rdb} from './rdb';
 import {effortRank,isAgent,isEffort,isRepo,isRequires,isRoleName,isTier,limits,mainModel,PROTOCOL,runsNeeds,runsNeedsNow,claim,tierRank,unmet,type AgentDetail,type Effort,type Offer,type RunNeeds,type Tier,type Tools,type JournalEntry,type Kind,type TaskAssign,type TaskCheckpoint,type TaskDone,type TaskFail,type TaskJournal,type TaskYield,type TaskUsage,type TaskSpawn,type TaskHandoff,check,spawnLimits} from '../shared/bus';
@@ -1175,8 +1176,15 @@ export function coordinator(store:Store,origin?:string){
    // A paused project's queued tasks wait until it is on again; subtasks serve live work, which finishes.
    const paused=pausedRepos(db);
    const open=db.find<Task>('task',{state:'open'},{order:[['priority','desc'],['id','asc']]}).filter(t=>t.parent!==null||!paused.has(t.repo.toLowerCase()));
-   const prior=api.prior(open);
-   for(const t of open){
+   const prior=api.prior(open),load=loads(db);
+   // Highest priority first; within one, each slot goes to the project with the least running for its importance (share.ts).
+   const queue=function*(){
+    for(let i=0,j=0;i<open.length;i=j){
+     while(j<open.length&&open[j]!.priority===open[i]!.priority)j++;
+     yield* inTurns(open.slice(i,j),load,(a,b)=>a.id-b.id);
+    }
+   };
+   for(const t of queue()){
     if(!admits(t))continue;
     const r=role(t.role,t.repo);
     if(!r)continue;
@@ -1199,7 +1207,7 @@ export function coordinator(store:Store,origin?:string){
     const n=(last&&pool.find(n=>n.pin===last.node))??pool[0]!;
     const assign=assignTo(t.id,n);
     if(!assign)continue;
-    n.running++;n.seen_at=store.now();claim(n.ready_agents,run);
+    n.running++;n.seen_at=store.now();claim(n.ready_agents,run);load.take(t.repo);
     out.push({pin:n.pin,assign});
     if(!nodes.some(n=>n.running<n.agents))break;
    }

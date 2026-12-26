@@ -13,9 +13,9 @@ import {autofills,isPaused} from './registry';
 import {ruleOff} from './settings';
 import type {Store} from './store';
 
-// Auto-fill (HUB.md, Auto-fill): the net under the lead. What to do next is the lead's to choose
-// (turns.ts); only an entry the lead left unanswered for its wait (KINETIC_HUB_LEAD_WAIT), or any when no
-// lead is there, is opened by the hub, on the same coalesced checks that tell hub.underused (capacity.ts).
+// Auto-fill (HUB.md, Auto-fill): free agents take the backlog's routine steps by themselves, by the projects'
+// shares (share.ts); the lead sets direction and gives the rest. Where it is to choose first (KINETIC_HUB_FILL_WAIT),
+// only an entry it left unanswered for that long, or any when no lead is there, is opened by the hub, on the same coalesced checks that tell hub.underused (capacity.ts).
 // Kinetic's own pull requests on their way to a merge are no such choice: their steps wait for nobody.
 // Only the backlog's routine steps, at most one per free slot:
 //   - triage on an issue no Kinetic task ever touched, or worked on only without a triage (before the catalog);

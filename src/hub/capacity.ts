@@ -316,11 +316,11 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
  // minutes after; at most one question per askMs, so that what comes up together is asked together. The
  // routine ones nobody answered for leadWaitMs after the lead was first asked go to auto-fill. Without a lead
  // (none connected for graceMs, or no lead token at all) auto-fill does not wait.
- function watch(w:{delayMs?:number,quietMs?:number,lowMs?:number,leadWaitMs?:number,askMs?:number,graceMs?:number,
+ function watch(w:{delayMs?:number,quietMs?:number,lowMs?:number,leadWaitMs?:number,fillWaitMs?:number,askMs?:number,graceMs?:number,
   // A minute of the spacing between questions (tests make it short).
   minuteMs?:number}={}){
   const delayMs=w.delayMs??5000,quietMs=w.quietMs??60_000,lowMs=w.lowMs??30_000;
-  const minuteMs=w.minuteMs??60_000,leadWaitMs=w.leadWaitMs??30*60_000,askMs=w.askMs??5*60_000,graceMs=w.graceMs??5*60_000;
+  const minuteMs=w.minuteMs??60_000,leadWaitMs=w.fillWaitMs??w.leadWaitMs??30*60_000,askMs=w.askMs??5*60_000,graceMs=w.graceMs??5*60_000;
   // A lead that reconnects, or a hub that just started, is no hub without a lead.
   let goneSince:number|null=null;
   const leadThere=()=>{
@@ -390,7 +390,10 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
    const now=store.now();
    // With a lead, its time runs from the first question about an entry, so nothing is given that it was not asked about.
    // Finishing what is begun (Kinetic's own pull requests) is the hub's, lead or not.
-   const opensAt=(e:MatchedEntry)=>lead&&!fill?.finishing(e)?(waits?.get(e)?.first_asked_at??Infinity)+leadWaitMs:-Infinity;
+   // So are the routine steps where they wait for nobody (KINETIC_HUB_FILL_WAIT 0): free agents take them, and the lead
+   // says where things go by importance, priority, holds and decisions, not one task at a time.
+   const unasked=(e:MatchedEntry)=>!!fill&&(fill.finishing(e)||leadWaitMs===0&&fill.routine(e));
+   const opensAt=(e:MatchedEntry)=>lead&&!unasked(e)?(waits?.get(e)?.first_asked_at??Infinity)+leadWaitMs:-Infinity;
    let left:(MatchedEntry|Left)[]=open;
    if(fill&&open.length){
     // Auto-fill first, for what the lead's time has passed on: what it opens is handed out by the pump, whose
@@ -408,7 +411,7 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
      open=unanswered();
     }
     left=open.flatMap((e):Left[]=>{
-     if(lead&&fill.finishing(e))return [];
+     if(lead&&unasked(e))return [];
      const why=fill.reason(e);
      if(why)return [{...e,not_autofilled:why.not,...why.detail?{detail:why.detail}:{}}];
      // Neither opened nor refused: no longer there.
