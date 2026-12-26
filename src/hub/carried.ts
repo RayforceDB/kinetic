@@ -132,7 +132,7 @@ export function carriedFor(db:Rdb,repo:string,number:number,role?:string,at?:{he
 // The message with a source task's report (publish.ts, report) that the agent of this task may read: the one of its last
 // attempt, in the room of this task's own item (rooms.ts, canRead). None in another item's room, in a thread of its own or
 // not posted (yet).
-function reportFor(db:Rdb,reader:number,source:number):{room:string,seq:number}|null{
+export function reportFor(db:Rdb,reader:number,source:number):{room:string,seq:number}|null{
  const r=taskRef(db,reader),t=db.get<{attempts:number}>('task',{id:source},{cols:['attempts']});
  if(!r||!t)return null;
  const room=itemRoom(r.repo,r.number),seqs=db.find<{seq:number}>('message',{room,task:source,kind:'note'},{cols:['seq']}).map(m=>m.seq);
