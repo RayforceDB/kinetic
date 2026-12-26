@@ -74,6 +74,11 @@ test('a tiered task waits while the node\'s only agent that runs it is at a limi
   // Claude has room again for one: only the first tiered task goes.
   await c.request('ready',{agents:3,projects:'all',agents_detail:[{name:'claude',state:'ready',running:0,max:1,...all},{name:'codex',state:'ready',running:1,tiers:['fast'],effort:'max'}]});
   expect(await c.next('task.assign')).toMatchObject({task:String(id),role:{name:'review2',model:'strong',effort:'high'}});
+  // Capacity counts it as the pump does: Claude's only slot is taken, the second waits, codex has room.
+  const interim=await h.tool(op,'capacity');
+  expect(interim.by_agent.claude.free).toBe(0);
+  expect(interim.queue).toMatchObject({takeable:0,run_needs:[{needs:'model strong, effort high',open:1,takeable:0,free_nodes:0}]});
+  expect(interim.by_agent.codex.free).toBeGreaterThan(0);
   // Until the node says so itself, the hub counts that task as claude's: a plain task opened meanwhile goes, the second tiered one does not.
   const plain2=open(h,'fix',4);
   expect((await c.next('task.assign')).task).toBe(String(plain2));

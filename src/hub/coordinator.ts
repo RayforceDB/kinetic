@@ -1099,6 +1099,17 @@ export function coordinator(store:Store,origin?:string){
    return pins.length;
   },
 
+  // Work sent since a node's last ready (seen_at) is not yet in its agents' running: a task that needs a tier or
+  // effort counts against the agent that will run it (on these copies of what the nodes said), so one at a limit of
+  // its own is not sent a second, and capacity does not count it free.
+  claimSent(nodes:readonly {pin:string,seen_at:number,ready_agents:Offer[]|null}[]){
+   const byPin=new Map(nodes.map(n=>[n.pin,n]));
+   for(const a of db.find<{task:number,node:string,assigned_at:number}>('attempt',{outcome:null},{cols:['task','node','assigned_at']})){
+    const n=byPin.get(a.node),t=n&&a.assigned_at>=n.seen_at?task(a.task):null,r=t?role(t.role,t.repo):null;
+    if(n&&t&&r)claim(n.ready_agents,api.runNeeds(t,r));
+   }
+  },
+
   // Assigns open tasks to free, eligible agents. Returns what to send.
   pump():{pin:string,assign:TaskAssign}[]{
    const out:{pin:string,assign:TaskAssign}[]=[];
@@ -1107,13 +1118,7 @@ export function coordinator(store:Store,origin?:string){
    const nodes=db.find<{pin:string,account:number|null,login:string|null,agents:number,projects:string,seen_at:number,detail:string}>('node',{online:1,agents:gt(0),hold:0})
     .map(n=>({...n,running:busy.get(n.pin)??0,chosen:JSON.parse(n.projects) as 'all'|string[],tools:toolsOf(n.detail),ready_agents:agentsOf(n.detail),drafts:draftsOf(n.detail),context:contextOf(n.detail)}));
    if(!nodes.some(n=>n.running<n.agents))return out;
-   // Work sent since a node's last ready (seen_at) is not yet in its agents' running: a task that needs a tier or
-   // effort counts against the agent that will run it, so one at a limit of its own is not sent a second.
-   const byPin=new Map(nodes.map(n=>[n.pin,n]));
-   for(const a of db.find<{task:number,node:string,assigned_at:number}>('attempt',{outcome:null},{cols:['task','node','assigned_at']})){
-    const n=byPin.get(a.node),t=n&&a.assigned_at>=n.seen_at?task(a.task):null,r=t?role(t.role,t.repo):null;
-    if(n&&t&&r)claim(n.ready_agents,api.runNeeds(t,r));
-   }
+   api.claimSent(nodes);
    // A paused project's queued tasks wait until it is on again; subtasks serve live work, which finishes.
    const paused=pausedRepos(db);
    const open=db.find<Task>('task',{state:'open'},{order:[['priority','desc'],['id','asc']]}).filter(t=>t.parent!==null||!paused.has(t.repo.toLowerCase()));

@@ -25,7 +25,7 @@ import {reconciler} from './reconcile';
 // it wait for another node (coordinator.eligibility, the pump's own decision): a review for one that is not its writer's,
 // work an account failed or handed back for a busy account that did not.
 
-type NodeRow={pin:string,account:number|null,login:string|null,agents:number,projects:string,hold:number,detail:string,running:number};
+type NodeRow={pin:string,account:number|null,login:string|null,agents:number,projects:string,hold:number,detail:string,seen_at:number,running:number};
 type AgentDetail={name:string,state:string,until?:number,running?:number,max?:number,model?:string};
 // models: on the nodes it is enabled on, the models their owners chose for it (configured, 'default':
 // the CLI decides) and the ones its latest attempt there actually ran on (actual), each with how many nodes.
@@ -118,7 +118,7 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
   // Attempts running on each node.
   const running=new Map<string,number>();
   for(const a of db.find<{node:string}>('attempt',{outcome:null},{cols:['node']}))running.set(a.node,(running.get(a.node)??0)+1);
-  return db.find<Omit<NodeRow,'running'>>('node',{online:1},{order:'pin',cols:['pin','account','login','agents','projects','hold','detail']})
+  const list=db.find<Omit<NodeRow,'running'>>('node',{online:1},{order:'pin',cols:['pin','account','login','agents','projects','hold','detail','seen_at']})
    .map((x):NodeRow=>({...x,running:running.get(x.pin)??0}))
    .map(n=>{
     const detail=JSON.parse(n.detail||'{}') as Record<string,unknown>;
@@ -129,6 +129,9 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
      version,outdated:newer(latest(),version),updating:update?.state==='draining'||update?.state==='updating',
      agents_detail:ready_agents,ready_agents,last:lastModelsOf(db,n.pin)};
    });
+  // What the pump sent since a node's last ready counts as its agent's, as the pump counts it.
+  coord.claimSent(list);
+  return list;
  }
  function report(){
   const online=nodes(),free=online.filter(n=>n.free>0);

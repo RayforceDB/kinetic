@@ -94,10 +94,11 @@ export const runsNeedsNow = (agents: readonly Offer[] | null | undefined, need: 
   !need || (!need.model && !need.effort) || (agents ?? []).some(a => a.state === 'ready' && hasRoom(a) && meets(a, need));
 // A task that needs a model tier or effort, just sent to a node: the agent that will run it, as the node chooses
 // (the least busy of those that run it with room), counts it as running until the node's next ready says so itself.
-export const claim = (agents: readonly AgentDetail[] | null | undefined, need: RunNeeds | null | undefined): void => {
+const runningOf = (a: Offer): number => (typeof a.running === 'number' ? a.running : 0);
+export const claim = (agents: readonly Offer[] | null | undefined, need: RunNeeds | null | undefined): void => {
   if (!need || (!need.model && !need.effort)) return;
-  const a = (agents ?? []).filter(a => a.state === 'ready' && hasRoom(a) && meets(a, need)).sort((x, y) => (x.running ?? 0) - (y.running ?? 0))[0];
-  if (a) a.running = (a.running ?? 0) + 1;
+  const a = (agents ?? []).filter(a => a.state === 'ready' && hasRoom(a) && meets(a, need)).sort((x, y) => runningOf(x) - runningOf(y))[0];
+  if (a) a.running = runningOf(a) + 1;
 };
 // tools: the build toolchains its agents can run, by command, with the version each reports
 // (python3, gcc, make, cargo, go, node, ...; see TOOLS), and the Debian packages its agents added
