@@ -7,6 +7,10 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 - **Inbox write failures no longer interrupt the whole attempt (#361).** The node retries failed messages locally without showing a hook message twice. A failed delivery is recorded without the message text.
 
+- **Show related work omitted from an assignment (#360).** When an older node's
+  instructions have no room even for an omission notice, the lead can still see
+  how many entries fit in each attempt in `task_get` and `task.assigned`.
+
 ## 1.11.28
 
 - **The board opens on three things: the lead, what needs you, and the nodes.**

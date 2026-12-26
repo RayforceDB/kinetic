@@ -45,7 +45,7 @@ Event types (the `data` field is JSON):
 | --- | --- | --- |
 | `task.opened` | task id | `{repo, kind:'pr'\|'issue', number, ref, base?, role, title}` |
 | `task.superseded` | task id | `{by}` (a new head was pushed) |
-| `task.assigned` | task id | `{attempt, node, account}` (private) |
+| `task.assigned` | task id | `{attempt, node, account, context_fit?: {selected, included, omitted, notice}}` (private) |
 | `task.started` | task id | `{attempt, login}`: the public side of an assignment, whose agent took it |
 | `task.journal` | task id | `{attempt, n, entries:[...]}` (private) |
 | `task.checkpoint` | task id | `{attempt, n, patch_sha, omitted?}` (private) |
@@ -213,8 +213,15 @@ socket that misses two pings is closed. A closed socket is the event
   (JSON), and `item_give` takes `scope` (`task.scope_given`, which
   `scopeOf` reads beside the agent's `SCOPE:` line). `Coordinator.assignment`
   sends them as `task.assign` `context` and `scope` to nodes whose `ready`
-  says `context: true`, and appends the same text (`renderContext`) to
-  `instructions` for older nodes. `checkInstructions` turns instructions an
+  says `context: true`. On older nodes the hub reserves room for scope and
+  packs whole related entries into the remaining instruction bytes. If even
+  an omission count cannot fit, the node may receive neither related work
+  nor a notice. The lead can read `context_fit` on the private `task.assigned`
+  event or each attempt in `task_get`: `selected` counts entries requested,
+  `included` counts whole entries packed, `omitted` is the difference and
+  `notice` says whether an omission notice was packed. This records initial
+  packing, not later edits or proof of receipt. Missing historical counts
+  mean unknown, not zero. `checkInstructions` turns instructions an
   agent will find hard to use into `notes` on the answer; it never refuses.
 - **Drafts** (`drafts.ts`, HUB.md Drafts). An issue's work is iterated
   inside Kinetic: a top-level issue task's patch becomes the next revision

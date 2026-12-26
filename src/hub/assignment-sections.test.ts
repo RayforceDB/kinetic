@@ -671,3 +671,33 @@ test('a subtask that fits nowhere: the bytes said for its role or its own prompt
   expect(oversizeText(o).includes('neither alone is enough')).toBe(r===undefined&&s===undefined);
  }
 });
+
+// #360: a legacy assignment may not have room even to name what it left out.
+for(const room of [0,46,47,48,null])
+test(`private context fit: ${room===null?'16,300-byte brief and reassignment':room+' bytes for related work on an older node'}`,async()=>{
+ const w=await world();
+ try{
+  if(room===48)for(let i=0;i<100;i++)w.h.db.insert("task",{repo,number:7,role:"triage",state:"done",title:"Other",created_at:1,kind:"issue",ref:"main"});
+  const {h}=w,seen=h.db.insert('task',{repo,number:7,role:'triage',state:'done',title:'Other',created_at:1,kind:'issue',ref:'main',output:'Quoted report.'}).id;
+  const scope=renderContext([],'fix'),text=brief(room===null?16_300:limits.instructions-bytes(scope)-4-room);
+  const {task}=await h.tool(w.lead,'item_give',{repo,number:6,role:'fix',scope:'fix',why:'Next.',instructions:text,context:[{task:seen}]});
+  const c=await w.join(w.alice,false),a=await c.next('task.assign');
+  expect(a).toMatchObject({task,attempt:1});
+  const notice=room===47||room===48;
+  expect(a.instructions).toBe(`${text}\n\n${scope}`+(room===48?`\n\nRelated work left out for lack of room: 1 more.`:notice?`\n\nRelated work left out for lack of room: task ${seen}.`:''));
+  expect(buildPrompt(a)).not.toContain('Quoted report.');
+  const fits=[{selected:1,included:0,omitted:1,notice}];
+  if(room===null){
+   await w.leave(c);
+   const b=await w.join(w.bob,true),next=await b.next('task.assign');
+   expect(next).toMatchObject({task,attempt:2,context:[{ref:`task ${seen}`}]});
+   expect(buildPrompt(next)).toContain('> Quoted report.');
+   fits.push({selected:1,included:1,omitted:0,notice:false});
+  }
+  expect(h.db.count('event',{type:'task.assigned',public:1})).toBe(0);
+  expect(JSON.stringify(h.db.find('event',{public:1},{cols:['data']}))).not.toContain('context_fit');
+  const assigned=events(h,'task.assigned').filter(e=>e.subject===task);
+  const {attempts}=await h.tool(w.lead,'task_get',{id:task,journal:false});
+  expect({assigned:assigned.map(e=>e.context_fit),attempts:attempts.map((a:any)=>a.context_fit)}).toEqual({assigned:fits,attempts:fits});
+ }finally{await w.h.stop()}
+});
