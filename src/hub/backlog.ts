@@ -65,7 +65,7 @@ export type BacklogEntry={repo:string,number:number,kind:'issue'|'pr',title:stri
  draft?:{id:number,revision:number,issue:number},
  // A round: from checks (a red pipeline), review (a person's change request), conflict (its base moved
  // under it) or findings (Kinetic's reviews asked for changes: tasks names them, for context).
- round?:{from:'checks'|'review'|'conflict'|'findings',pull:number,tasks?:string[],base?:string|null},
+ round?:{from:'checks'|'review'|'conflict'|'findings',pull:number,tasks?:string[],base?:string|null,head?:string|null},
  // A Kinetic pull request (a draft's, or one from before drafts): the blocker its step answers, and for
  // the tip of a chain stacked on other Kinetic pull requests, those below it (nearest first).
  // tasks: findings of roles that no longer exist that its review (blocker findings-unresolved) is to dispose of.
@@ -139,6 +139,12 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
  const mark=(k:string)=>{pullsDirty.set(k,++generation)};
  store.listen(e=>{
   const d=e.data??{};
+  // A comparison depends on both pulls, even when the replacement was still open.
+  // Don't wait for minMs after either side changes.
+  if(['item.closed','item.opened','item.updated'].includes(e.type)&&d.kind==='pr'&&typeof d.repo==='string'){
+   const k=pk(d.repo,d.number);
+   for(const [key,c] of pulls)if(c.s?.duplicate_review&&(key===k||pk(c.s.repo,c.s.duplicate_review.replacement)===k))pulls.delete(key);
+  }
   if((e.type==='pr.status'||(e.type.startsWith('item.')&&d.kind==='pr'))&&typeof d.repo==='string'&&Number.isSafeInteger(d.number))mark(pk(d.repo,d.number));
   else if(e.type.startsWith('task.')&&/^\d+$/.test(e.subject)){
    const t=db.get<{repo:string,number:number,kind:string,pull_url:string|null}>('task',{id:Number(e.subject)},{cols:['repo','number','kind','pull_url']});
@@ -181,12 +187,12 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   else if(!still)draftReads.delete(pk(repo,number));   // ready since that read
   return still;
  }
- // The hub's tasks on these items that ended (id, state, stale), by number: what a pr_status read sees of them.
+ // The hub's tasks on these items that ended (id, state, attempt for reopens, stale), by number: what a pr_status read sees of them.
  // Tasks still queued or running are left out: one starting or moving between those states asks no new read.
  function tasksMark(repo:string,numbers:number[]){
   const m=new Map<number,string>();
   if(!numbers.length)return m;
-  for(const t of tasksOn(repo,numbers))if(!live.has(t.state))m.set(t.number,`${m.get(t.number)??''}${t.id}:${t.state}${t.stale_at!==null?'~':''};`);
+  for(const t of tasksOn(repo,numbers))if(!live.has(t.state))m.set(t.number,`${m.get(t.number)??''}${t.id}:${t.state}:${t.attempts}${t.stale_at!==null?'~':''};`);
   return m;
  }
  // Whether a read still says what the tasks on the pull request are: none of them changed since it began.
@@ -244,12 +250,12 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
  // ---- what the hub's records say about an item
  // What a pass asks of each item is read for all of them at once, and again only once its table changed (rdb.ts, memo):
  // a query goes over its whole table and holds the hub meanwhile, so one for each item stops everyone who waits on it.
- type T={id:number,repo:string,number:number,kind:string,role:string,state:string,ended_at:number|null,created_at:number,requires:string|null,
+ type T={id:number,attempts:number,repo:string,number:number,kind:string,role:string,state:string,ended_at:number|null,created_at:number,requires:string|null,
   stale_at:number|null,parent:number|null,credit_selection:number|null,pull_url:string|null};
  const live=new Set(['open','assigned','waiting']);
  const taskIndex=()=>db.memo('backlog.tasks',['task'],()=>{
   const item=new Map<string,T[]>(),pull=new Set<string>(),needs=new Map<string,string>();
-  for(const t of db.find<T>('task',{},{order:'id',cols:['id','repo','number','kind','role','state','ended_at','created_at','requires','stale_at','parent','credit_selection','pull_url']})){
+  for(const t of db.find<T>('task',{},{order:'id',cols:['id','attempts','repo','number','kind','role','state','ended_at','created_at','requires','stale_at','parent','credit_selection','pull_url']})){
    const k=pk(t.repo,t.number),of=item.get(k);
    if(of)of.push(t);else item.set(k,[t]);
    if(t.pull_url)pull.add(t.pull_url.toLowerCase());
@@ -694,6 +700,12 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
    if(!step){const w=waiting(s);put(acc(w.reason,w.detail));continue}
    const stacks=chain.length?`; it stacks on ${chain.map(n=>`#${n}`).join(' ← ')} (Kinetic's, not merged), which wait for it`:'';
    const base={repo,number:i.number,kind:'pr' as const,title:s.title||i.title,url:s.url,author:s.author,people:false,since:headSince(repo,i.number,s.head_at)??i.created??seen(repo,i.number)};
+   if(step.step==='round'&&step.from==='findings'&&s.duplicate_review?.merged){
+    const d=s.duplicate_review;
+    put(acc('lead-decides',`Verify #${i.number} at ${d.head} as a duplicate of merged #${d.replacement} on ${d.branch}@${d.base} (${step.tasks!.map(t=>`task ${t}`).join(', ')}). `+
+     `Matching patch-id ${d.patch}, no-op merge tree ${d.tree}. Use item_give fix for a correction.`,undefined,s));
+    continue;
+   }
    if(step.step==='lead'){put(acc('lead-decides',shortWhy(step.detail)));continue}
    if(step.step==='review'){
     // A merged replacement makes a missing review redundant, but carried findings still need a disposition.
@@ -714,7 +726,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
    if(ran){put(acc('lead-decides',`a round, ${ran.role} (task ${ran.id}), ran at this head ${sha12(s.head.sha)} and it still: ${shortWhy(step.detail)}`));continue}
    if(writers.length>=rounds){put(acc('out-of-rounds',`${writers.length} writer rounds ran on it (the budget is ${rounds}): ${shortWhy(step.detail)}`));continue}
    if(!hasRole('fix',repo)){put(acc('no-role',`it wants a round (${step.from}), and the project has no fix role`));continue}
-   put({entry:{...base,next_role:'fix',step:'round',round:{from:step.from,pull:i.number,...step.tasks?.length?{tasks:step.tasks}:{},base:s.base.ref},
+   put({entry:{...base,next_role:'fix',step:'round',round:{from:step.from,pull:i.number,...step.from==='checks'?{head:s.head.sha}:{},...step.tasks?.length?{tasks:step.tasks}:{},base:s.base.ref},
     kinetic:{pull:i.number,blocker:step.from==='conflict'?'conflicts':step.from==='checks'?'checks-failing':'findings',legacy:true,...chain.length?{chain}:{}},
     why:`Kinetic's pull request from before drafts: ${shortWhy(step.detail)}${stacks}`}});
   }

@@ -1,3 +1,6 @@
+import {duplicateReview,matchesReview,mergedReplacement} from './duplicate-review';
+import {findingsOf,readsOf,roleExists} from './carried';
+import {verdictOf} from '../shared/verdict';
 import {draftOfPull,liveDraft} from './drafts';
 import {graph} from './graph';
 import {workHeld} from './plans';
@@ -105,7 +108,7 @@ export function autofill(store:Store,coord:Pick<Coordinator,'pendWhy'|'dropPendi
    };
    const replaced=()=>e.step==='review'&&e.kinetic?.legacy&&e.kinetic.blocker==='missing-role'&&!e.kinetic.tasks?.length&&kg.supersededBy(e.repo,e.number).some(r=>r.state==='merged');
    if(replaced()||held()||isPaused(db,e.repo)||coord.liveTasks(e.repo,e.number).length||(e.draft&&coord.liveTasks(e.repo,e.draft.issue).length)||!open(e)||(e.kind==='pr'&&drafted(e.repo,e.number)))continue;
-   let refused=false;
+   let refused=false,unwatch:(()=>void)|undefined;
    const why=`Auto-fill from the backlog: ${e.why}`.slice(0,500);
    try{
     let given:{repo:string,role:string,task:number,created:boolean};
@@ -121,10 +124,43 @@ export function autofill(store:Store,coord:Pick<Coordinator,'pendWhy'|'dropPendi
     }else{
      // A round on a draft continues its issue (its next revision); before drafts, it is on the pull request.
      const at=e.step==='round'&&e.draft?e.draft.issue:e.number;
+     const round=e.kinetic?.legacy&&e.step==='round'?e.round:undefined;
+     const findings=round?.from==='findings'?round.tasks:undefined;
+     const sources=findings?.map(id=>db.get<Task>('task',{id:Number(id)}));
+     const duplicate=sources?.length?duplicateReview(sources):null;
+     // Keep the final pull read and handoff synchronous. A webhook during the earlier
+     // verification or give invalidates that decision until the next pass.
+     let changed=false;
+     if(duplicate||round?.from==='checks'||round?.from==='conflict')unwatch=store.listen(({type,data})=>{
+      if(type.startsWith('item.')&&data?.repo?.toLowerCase()===e.repo.toLowerCase()&&
+       (data.number===e.number||duplicate&&data.number===duplicate.replacement))changed=true;
+     });
+     if(round?.from==='checks'&&(!round.head||!(await o.items!.gate(e.repo,round.head,round.base??'')).failing.length))continue;
+     const merged=duplicate&&await mergedReplacement(o.items!,e.repo,duplicate);
      const context=e.step==='round'&&e.round?.from==='findings'&&e.round.tasks?.length
       ?await resolveContext(db,null,e.round.tasks.map(t=>({kind:'task' as const,task:Number(t),note:'a Kinetic review that asked for changes'})) as any).catch(()=>undefined):undefined;
      coord.pendWhy(e.repo,at,e.next_role,why);
      given=await o.items!.give(e.repo,at,e.next_role,undefined,{origin:'hub',pull:pr=>{
+      if(changed||round?.from==='checks'&&(round.head!==pr.head?.sha||round.base!==pr.base?.ref)
+       ||round?.from==='conflict'&&pr.mergeable!==false&&pr.mergeable_state?.toLowerCase()!=='dirty'){
+       refused=true;throw new Error('The round needs a fresh pull status');
+      }
+      if(findings&&sources){
+       const reads=readsOf(db,e.repo,e.number,pr.head?.sha);
+       // Reopening retains the task id but replaces the report in the writer's context.
+       if(sources.some(t=>!t||!reads.some(r=>r.t.id===t.id&&r.t.attempts===t.attempts))){
+        refused=true;throw new Error('Review attempt changed during dispatch');
+       }
+       const current=reads.filter(r=>r.atHead).map(r=>r.t);
+       const latest=[...new Map(current.map(t=>[t.role,t])).values()].filter(t=>(t.verdict??verdictOf(t.output))==='changes'&&roleExists(db,t.role,e.repo));
+       if(latest.some(t=>!findings.includes(String(t.id)))){refused=true;throw new Error('New review findings need fresh context')}
+       const now=duplicateReview(latest);
+       // If the comparison itself changed during dispatch, let a fresh scan verify it.
+       if(now&&matchesReview(now,pr.head?.sha,pr.base?.ref,pr.base?.sha)&&(merged||now.line!==duplicate?.line)){
+        const {unresolved,carried}=findingsOf(db,e.repo,reads);
+        if(!unresolved.length&&!carried.length){refused=true;throw new Error('Review findings need lead verification')}
+       }
+      }
       if(e.kind==='pr'&&drafted(e.repo,e.number,pr)){refused=true;throw new Error('A draft on GitHub')}
      },handoff:open=>{
       if(replaced()){refused=true;throw new Error('A replacement merged')}
@@ -148,7 +184,7 @@ export function autofill(store:Store,coord:Pick<Coordinator,'pendWhy'|'dropPendi
     failed.set(key(e),{at:store.now(),why:msg});
     log({level:'warn',job:'autofill',repo:e.repo,number:e.number,role:e.next_role,error:msg});
     left.push({...e,not_autofilled:'failed',detail:msg});
-   }
+   }finally{unwatch?.()}
   }
   return {opened,left};
  }
