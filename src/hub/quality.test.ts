@@ -1,7 +1,7 @@
 import {test,expect} from 'bun:test';
 import {createToken} from './tokens';
 import {fakeGitHub,startHub,type BusClient,type StartedHub} from './testing';
-import {acceptanceLeftOut,acceptanceSaid,evidenceSaid,overlap,pathsSaid,shownCriterion,touches} from './quality';
+import {acceptanceLeftOut,acceptanceSaid,acceptanceSnapshot,claimsSaid,evidenceSaid,overlap,pathsSaid,shownCriterion,touches} from './quality';
 import {checkFromHub} from '../shared/bus';
 
 // Quality over quantity (HUB.md, Independence and evidence): triage first, overlaps between live work,
@@ -50,6 +50,55 @@ test('a criterion is read whole, the first 20 of them, the rest counted; shorten
   expect(s.length).toBeLessThanOrEqual(500);
   expect(s).toEndWith(' […]');
  }
+});
+
+const plan='ACCEPT: deep case fast\nACCEPT: shallow case fast';
+test('claims pin the triage task, attempt, order and full text, including duplicate positions',()=>{
+ const assigned=acceptanceSnapshot(3272,1,plan);
+ expect(acceptanceSnapshot(3272,1,plan)).toEqual(assigned);
+ expect(assigned.map(c=>c.text)).toEqual(acceptanceSaid(plan));
+ const report=`CLAIM: ${assigned[0]!.ref} covered "10 ms down to 1 ms"`;
+ for(const other of [acceptanceSnapshot(3273,1,plan),acceptanceSnapshot(3272,2,plan),
+  acceptanceSnapshot(3272,1,plan.split('\n').reverse().join('\n')),acceptanceSnapshot(3272,1,plan+' too'),
+  assigned.slice(1),[]])expect(claimsSaid(report,other).claims).toEqual([]);
+ const long='ACCEPT: '+'😀'.repeat(260);
+ const [a,b]=acceptanceSnapshot(3272,1,long+'\n'+long);
+ expect(a!.ref).not.toBe(b!.ref);
+ expect(a!.ref).not.toBe(acceptanceSnapshot(3272,1,long+'\n'+long+'!')[0]!.ref);
+ expect(acceptanceSnapshot(3272,1,(plan+'\n').repeat(12))).toHaveLength(20);
+});
+
+test('only explicit writer claims count, preserving contrary reports and paraphrased evidence',()=>{
+ const assigned=acceptanceSnapshot(3272,1,plan),deep=assigned[0]!.ref,shallow=assigned[1]!.ref;
+ const legacy='Deep chains are now fast. Benchmark took 1 ms instead of 10 ms.\nFAIL: shallow case fast\nSCOPE: partial';
+ const record=`CLAIM: ${deep} covered "Benchmark 1 ms"`;
+ for(const output of [null,undefined,legacy,plan,'> '+record,'    '+record,'FAIL: '+record,'"'+record+'"',
+  'Example:\n'+record,'```text\n'+record+'\n```','~~~\n'+record+'\n~~~','…[cut to fit]\n'+record])
+  expect(claimsSaid(output,assigned).claims).toEqual([]);
+ expect(claimsSaid([record,`CLAIM: ${shallow} remaining "Still 10 ms"`,`CLAIM: ${deep} partial "未測定"`,'',legacy].join('\r\n'),assigned))
+  .toEqual({claims:[{ref:deep,disposition:'covered',evidence:'Benchmark 1 ms'},
+   {ref:shallow,disposition:'remaining',evidence:'Still 10 ms'},{ref:deep,disposition:'partial',evidence:'未測定'}],omitted:false});
+});
+
+test('a final claim needs complete evidence even at EOF or before the transport cut marker',()=>{
+ const assigned=acceptanceSnapshot(3272,1,plan),prefix=`CLAIM: ${assigned[0]!.ref} `;
+ const good=prefix+'covered "Benchmark passed"';
+ expect(claimsSaid(good,assigned).claims).toHaveLength(1);
+ for(const tail of ['covered','covered ""','covered "  "','covered "..."','covered null','covered "ok" extra',
+  'covered "ok" "bad"','passed "ok"','covered "ok\\nno"','covered "bad\\ud800"','covered "Benchmark passed',
+  'covered "Benchmark passed\n…[cut to fit]\n'+good])
+  expect(claimsSaid(good+'\n'+prefix+tail,assigned).claims).toHaveLength(1);
+});
+
+test('claims bound records and mark shortened evidence without splitting Unicode',()=>{
+ const assigned=acceptanceSnapshot(3272,1,plan),prefix=`CLAIM: ${assigned[0]!.ref} covered `;
+ const evidence='x'.repeat(495)+'😀'.repeat(10);
+ const result=claimsSaid((prefix+JSON.stringify(evidence)+'\n').repeat(21),assigned);
+ expect(result.omitted).toBe(true);
+ expect(claimsSaid('CLAIM: bad\n'.repeat(20)+prefix+'"ok"',assigned)).toEqual({claims:[],omitted:true});
+ expect(result.claims).toHaveLength(20);
+ expect(result.claims[0]!.evidence).toBe('x'.repeat(495)+' […]');
+ expect(claimsSaid(prefix+'"'+'a'.repeat(4096)+'"',assigned)).toEqual({claims:[],omitted:true});
 });
 
 test('the lines the hub reads: PATHS, ACCEPT, RAN and CHECKED, plain or in Markdown',()=>{
