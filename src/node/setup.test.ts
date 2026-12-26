@@ -91,12 +91,18 @@ test('on an agent\'s card, + and - give it a limit of its own and A shares the n
  // Claude: + gives it the node's and one more (4, the node's too); A shares the node's again.
  await drive(s,['\x1b[D','+']);
  expect([card('claude').atOnce,s.state.agents.atOnce]).toEqual([4,4]);
+ // The node's down to 2 below Claude's own 4 (Tab to At once and back): - counts from the 2 it may run, the node's stays.
+ await drive(s,['\t','\t','\t','\t','-','-']);
+ expect([card('claude').atOnce,s.state.agents.atOnce]).toEqual([4,2]);
+ expect(screen(s,120,40)).toContain('at once 2');
+ await drive(s,['\x1b[Z','\x1b[Z','\x1b[Z','\x1b[Z','-']);
+ expect([card('claude').atOnce,s.state.agents.atOnce]).toEqual([1,2]);
  await drive(s,['a']);
  expect(card('claude').atOnce).toBe(null);
  // Tab to Continue.
  await drive(s,['\t','\t','\t','\t','\t','\r']);
  expect(s.state.screen).toBe('projects');
- expect(readSettings(t.db).agents).toBe(4);
+ expect(readSettings(t.db).agents).toBe(2);
  expect(readAgents(t.db).filter(a=>a.enabled).map(a=>[a.name,a.atOnce])).toEqual([['claude',null],['codex',1]]);
 });
 

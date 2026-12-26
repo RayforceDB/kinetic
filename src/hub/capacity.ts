@@ -26,7 +26,7 @@ import {reconciler} from './reconcile';
 // work an account failed or handed back for a busy account that did not.
 
 type NodeRow={pin:string,account:number|null,login:string|null,agents:number,projects:string,hold:number,detail:string,running:number};
-type AgentDetail={name:string,state:string,until?:number,running?:number,model?:string};
+type AgentDetail={name:string,state:string,until?:number,running?:number,max?:number,model?:string};
 // models: on the nodes it is enabled on, the models their owners chose for it (configured, 'default':
 // the CLI decides) and the ones its latest attempt there actually ran on (actual), each with how many nodes.
 type AgentKind={enabled_on:number,ready_on:number,quota_on:number,running:number,free:number,quota_until?:number,models:{configured:Record<string,number>,actual:Record<string,number>}};
@@ -208,7 +208,8 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
     k.models.configured[chosen]=(k.models.configured[chosen]??0)+1;
     if(ran)k.models.actual[ran]=(k.models.actual[ran]??0)+1;
    }
-   if(d.state==='ready'){k.ready_on++;k.free+=n.free}
+   // An agent with a limit of its own (max) has no more free than its room under it.
+   if(d.state==='ready'){k.ready_on++;k.free+=typeof d.max==='number'?Math.min(n.free,Math.max(0,d.max-(typeof d.running==='number'?d.running:0))):n.free}
    if(d.state==='quota'){
     k.quota_on++;
     // The earliest a quota ends; 0 means until the person resumes it.

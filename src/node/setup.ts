@@ -207,9 +207,10 @@ export class Setup{
    if(k.name==='space'||k.name==='enter'){this.track(this.toggle(a.cards[a.focus]!.name));return}
    if(letter(k)==='s'){this.track(this.signIn(a.cards[a.focus]!.name,true));return}
    if(letter(k)==='m'){this.openModels(a.cards[a.focus]!.name);return}
-   // Its own limit: no limit counts as the node's; - gives it one less, + one more (and the node with it).
+   // Its own limit, from what it may run now (its own or none, within the node's): - gives it one less; + one
+   // more, and only + raises the node's with it.
    const own=(d:number)=>this.set(s=>{
-    const c=s.agents.cards[s.agents.focus]!,next=Math.max(1,Math.min(MAX_AGENTS,(c.atOnce??s.agents.atOnce)+d));
+    const c=s.agents.cards[s.agents.focus]!,next=Math.max(1,Math.min(MAX_AGENTS,Math.min(c.atOnce??s.agents.atOnce,s.agents.atOnce)+d));
     c.atOnce=next;if(next>s.agents.atOnce)s.agents.atOnce=next;
    });
    if(letter(k)==='-')return own(-1);

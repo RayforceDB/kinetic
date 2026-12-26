@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test';
-import { parseMessage, check, checkFromHub, request, notify, authMessage, limits, mainModel, isRequires, provides, unmet, meets, runsNeeds, runsNeedsNow, PROTOCOL } from './bus';
+import { parseMessage, check, checkFromHub, request, notify, authMessage, limits, mainModel, isRequires, provides, unmet, meets, runsNeeds, runsNeedsNow, claim, PROTOCOL, type AgentDetail } from './bus';
 
 test('messages are JSON-RPC 2.0 and bounded', () => {
   expect(parseMessage(JSON.stringify(request(1, 'ready', { agents: 1, projects: 'all' })))).toMatchObject({ method: 'ready' });
@@ -256,4 +256,13 @@ test('an agent at a limit of its own (max) still runs a tier, but takes no such 
   expect(runsNeedsNow([{ state: 'ready', running: 1, max: 2, ...all }], { model: 'strong' })).toBe(true);
   expect(runsNeedsNow([{ state: 'ready', ...all }], { model: 'strong' })).toBe(true); // an older node says no max
   expect(runsNeedsNow(full, {})).toBe(true); // a role without tier or effort: any agent, by the node's own count
+  // A tiered task just sent counts against the least busy agent that runs it with room; a plain one against none.
+  const sent: AgentDetail[] = [{ name: 'claude', state: 'ready', running: 0, max: 1, ...all } as AgentDetail, { name: 'codex', state: 'ready', running: 0, tiers: ['fast'], effort: 'max' }];
+  claim(sent, {});
+  expect(sent.map(a => a.running)).toEqual([0, 0]);
+  claim(sent, { model: 'strong' });
+  expect(sent.map(a => a.running)).toEqual([1, 0]);
+  expect(runsNeedsNow(sent, { model: 'strong' })).toBe(false);
+  claim(sent, { model: 'strong' }); // none has room: nothing changes
+  expect(sent.map(a => a.running)).toEqual([1, 0]);
 });

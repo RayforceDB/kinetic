@@ -92,6 +92,13 @@ export const runsNeeds = (agents: readonly Offer[] | null | undefined, need: Run
 // Whether it has such an agent with room now: one at a limit of its own (max) takes no task only it can run.
 export const runsNeedsNow = (agents: readonly Offer[] | null | undefined, need: RunNeeds | null | undefined): boolean =>
   !need || (!need.model && !need.effort) || (agents ?? []).some(a => a.state === 'ready' && hasRoom(a) && meets(a, need));
+// A task that needs a model tier or effort, just sent to a node: the agent that will run it, as the node chooses
+// (the least busy of those that run it with room), counts it as running until the node's next ready says so itself.
+export const claim = (agents: readonly AgentDetail[] | null | undefined, need: RunNeeds | null | undefined): void => {
+  if (!need || (!need.model && !need.effort)) return;
+  const a = (agents ?? []).filter(a => a.state === 'ready' && hasRoom(a) && meets(a, need)).sort((x, y) => (x.running ?? 0) - (y.running ?? 0))[0];
+  if (a) a.running = (a.running ?? 0) + 1;
+};
 // tools: the build toolchains its agents can run, by command, with the version each reports
 // (python3, gcc, make, cargo, go, node, ...; see TOOLS), and the Debian packages its agents added
 // (kinetic-install), as pkg:NAME. A task that requires one goes only to a node that has it

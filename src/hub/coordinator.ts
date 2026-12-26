@@ -1,6 +1,6 @@
 import {createHash,randomBytes} from 'node:crypto';
 import {ci,gt,ne,notNull,oneOf,type Rdb} from './rdb';
-import {effortRank,isAgent,isEffort,isRepo,isRequires,isRoleName,isTier,limits,mainModel,PROTOCOL,runsNeeds,runsNeedsNow,tierRank,unmet,type AgentDetail,type Effort,type Offer,type RunNeeds,type Tier,type Tools,type JournalEntry,type Kind,type TaskAssign,type TaskCheckpoint,type TaskDone,type TaskFail,type TaskJournal,type TaskYield,type TaskUsage,type TaskSpawn,type TaskHandoff,check,spawnLimits} from '../shared/bus';
+import {effortRank,isAgent,isEffort,isRepo,isRequires,isRoleName,isTier,limits,mainModel,PROTOCOL,runsNeeds,runsNeedsNow,claim,tierRank,unmet,type AgentDetail,type Effort,type Offer,type RunNeeds,type Tier,type Tools,type JournalEntry,type Kind,type TaskAssign,type TaskCheckpoint,type TaskDone,type TaskFail,type TaskJournal,type TaskYield,type TaskUsage,type TaskSpawn,type TaskHandoff,check,spawnLimits} from '../shared/bus';
 import {createRoom,ensureRoom,itemOf,itemRoom,projectRoom,roomOfTask,taskRoom,textLimit} from './rooms';
 import {consolidationText,coverageFor,eventsOf,type CreditSources,creditSourcesText,type Draft,draftById,latestRevision,partialReported,pinned,publishedWriter,revise,reviewsDraft,revisionAt,startFrom,type Refresh} from './drafts';
 import {acceptanceLeftOut,acceptanceSaid,evidenceSaid,maxAccept,triageOf} from './quality';
@@ -1107,6 +1107,13 @@ export function coordinator(store:Store,origin?:string){
    const nodes=db.find<{pin:string,account:number|null,login:string|null,agents:number,projects:string,seen_at:number,detail:string}>('node',{online:1,agents:gt(0),hold:0})
     .map(n=>({...n,running:busy.get(n.pin)??0,chosen:JSON.parse(n.projects) as 'all'|string[],tools:toolsOf(n.detail),ready_agents:agentsOf(n.detail),drafts:draftsOf(n.detail),context:contextOf(n.detail)}));
    if(!nodes.some(n=>n.running<n.agents))return out;
+   // Work sent since a node's last ready (seen_at) is not yet in its agents' running: a task that needs a tier or
+   // effort counts against the agent that will run it, so one at a limit of its own is not sent a second.
+   const byPin=new Map(nodes.map(n=>[n.pin,n]));
+   for(const a of db.find<{task:number,node:string,assigned_at:number}>('attempt',{outcome:null},{cols:['task','node','assigned_at']})){
+    const n=byPin.get(a.node),t=n&&a.assigned_at>=n.seen_at?task(a.task):null,r=t?role(t.role,t.repo):null;
+    if(n&&t&&r)claim(n.ready_agents,api.runNeeds(t,r));
+   }
    // A paused project's queued tasks wait until it is on again; subtasks serve live work, which finishes.
    const paused=pausedRepos(db);
    const open=db.find<Task>('task',{state:'open'},{order:[['priority','desc'],['id','asc']]}).filter(t=>t.parent!==null||!paused.has(t.repo.toLowerCase()));
@@ -1133,7 +1140,7 @@ export function coordinator(store:Store,origin?:string){
     const n=(last&&pool.find(n=>n.pin===last.node))??pool[0]!;
     const assign=assignTo(t.id,n);
     if(!assign)continue;
-    n.running++;n.seen_at=store.now();
+    n.running++;n.seen_at=store.now();claim(n.ready_agents,run);
     out.push({pin:n.pin,assign});
     if(!nodes.some(n=>n.running<n.agents))break;
    }

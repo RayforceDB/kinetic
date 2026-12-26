@@ -68,10 +68,11 @@ export function dbControl(db:Rdb,apply:(note:string)=>Promise<boolean>|boolean,m
    writeSettings(db,{agents});return done(`Up to ${agents} at once`);
   },
   async agentAtOnce(name,d){
-   // No limit of its own counts as the node's: - gives it one less than the node, + one more (and the node with it).
-   const total=readSettings(db).agents,a=agentChoice(db,name),cur=a.atOnce??total;
+   // From what it may run now: its own limit or none, within the node's. - gives it one less; + one more, and only
+   // + raises the node's with it.
+   const total=readSettings(db).agents,a=agentChoice(db,name),cur=Math.min(a.atOnce??total,total);
    const next=Math.max(1,Math.min(MAX_AGENTS,cur+d));
-   if(next===cur&&a.atOnce!==null)return {text:`${label(name)} already ${next===1?'at the lowest: 1':`at the highest: ${MAX_AGENTS}`} at once`,tone:'info'};
+   if(next===a.atOnce)return {text:`${label(name)} already ${next===1?'at the lowest: 1':`at the highest: ${MAX_AGENTS}`} at once`,tone:'info'};
    setAgent(db,name,{atOnce:next});
    if(next>total)writeSettings(db,{agents:next});
    return done(`${label(name)}: up to ${next} at once${next>total?` · the node up to ${next}`:''}`);

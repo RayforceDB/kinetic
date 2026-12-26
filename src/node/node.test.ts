@@ -35,11 +35,11 @@ function paired(home=false){
  writeSettings(db,{enabled:true,agents:2});
  return {dir,db,key:privateKey,publicKey:pub};
 }
-function node(mode='edit',over:{ack?:(g:Got)=>boolean|{code:number,message:string},agents?:('claude'|'codex'|'gemini'|'opencode')[],env?:Record<string,string>,tools?:()=>Promise<Record<string,string>>,home?:boolean,now?:()=>Date}={}){
+function node(mode='edit',over:{ack?:(g:Got)=>boolean|{code:number,message:string},agents?:('claude'|'codex'|'gemini'|'opencode')[],env?:Record<string,string>,tools?:()=>Promise<Record<string,string>>,home?:boolean,now?:()=>Date,bins?:Partial<typeof bins>}={}){
  const s=paired(over.home),bus=fakeBus({devices:[s.publicKey],ack:over.ack});
  if(over.agents)for(const a of ['claude','codex','gemini','opencode'] as const)setAgent(s.db,a,{enabled:over.agents.includes(a)});
  const log=mkdtempSync(join(root,'calls-')),socket=join(s.dir,'node.sock');
- const n=startNode({db:s.db,origin:bus.origin,publicKey:s.publicKey,key:s.key,bins,state:s.dir,work:join(s.dir,'work'),gitBase,socket,env:{FAKE_MODE:mode,FAKE_LOG:log,...over.env},
+ const n=startNode({db:s.db,origin:bus.origin,publicKey:s.publicKey,key:s.key,bins:{...bins,...over.bins},state:s.dir,work:join(s.dir,'work'),gitBase,socket,env:{FAKE_MODE:mode,FAKE_LOG:log,...over.env},
   tools:over.tools??(async()=>({python3:'3.13.5',make:'4.4.1'})),...over.now?{now:over.now}:{}});
  const calls=()=>readdirSync(log).sort().map(f=>JSON.parse(readFileSync(join(log,f),'utf8')));
  return {...s,bus,n,socket,calls,async close(){await n.stop(3000);bus.stop()}};
@@ -374,6 +374,24 @@ test('an agent with a limit of its own runs no more than that: the others take t
  }finally{await t.close()}
 },20_000);
 
+test('an enabled agent that is not installed adds nothing to what the node offers beside one at a limit of its own',async()=>{
+ // 2 at once; codex 1 of them; gemini on but not installed, so only codex's 1 is offered.
+ const t=node('slow',{agents:['codex','gemini'],bins:{gemini:''}});
+ try{
+  writeSettings(t.db,{agents:2});setAgent(t.db,'codex',{atOnce:1});t.n.refresh();
+  await t.bus.waitFor(g=>g.method==='ready'&&g.params.agents===1&&detail(g,'codex')?.max===1&&detail(g,'gemini')?.state==='missing');
+  expect(t.n.snapshot().offer).toEqual({agents:1,held:0});
+  expect((await t.bus.call('task.assign',assignment())).result).toEqual({accepted:true});
+  await t.bus.waitFor(()=>t.calls().length===1);
+  expect(t.calls()[0].agent).toBe('codex');
+  // Codex busy: the node offers no more, and a second task is refused as beyond codex's limit, not for gemini.
+  await t.bus.waitFor(g=>g.method==='ready'&&g.params.agents===1&&detail(g,'codex')?.running===1);
+  const refused=await t.bus.call('task.assign',assignment({task:'t2',number:4}));
+  expect(refused.error.code).toBe(codes.busy);
+  expect(refused.error.message).not.toContain('installed');
+ }finally{await t.close()}
+},20_000);
+
 test('one agent out of quota hands back its task; the others keep the capacity and take the next',async()=>{
  const t=node('edit',{agents:['claude','codex'],env:{FAKE_MODE_CLAUDE:'quota'},now:beforeReset});
  await t.bus.waitFor(g=>g.method==='ready');
@@ -534,6 +552,12 @@ test('the dashboard of a background node: its keys reach the node through the co
  await until(()=>agentChoice(db,'claude').atOnce===4);
  expect(readSettings(db).agents).toBe(4);expect(d.message).toBe('Claude Code: up to 4 at once · the node up to 4');
  await t.bus.waitFor(g=>g.method==='ready'&&g.params.agents===4&&detail(g,'claude')?.max===undefined);
+ // The node's down to 2 below Claude Code's own 4: - counts from the 2 it may run, and the node's stays.
+ await press('<<');
+ await until(()=>readSettings(db).agents===2);
+ await press('-');
+ await until(()=>agentChoice(db,'claude').atOnce===1);
+ expect(readSettings(db).agents).toBe(2);expect(d.message).toBe('Claude Code: up to 1 at once');
  setAgent(db,'claude',{atOnce:null});writeSettings(db,{agents:3});await notify(t.socket,'reset');
  await t.bus.waitFor(g=>g.method==='ready'&&g.params.agents===3);
  // J: the picker lists the hub's projects; typing filters, Space ticks, Enter saves.

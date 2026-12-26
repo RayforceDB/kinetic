@@ -61,13 +61,32 @@ test('a tiered task waits while the node\'s only agent that runs it is at a limi
   await Bun.sleep(30);
   expect(c.seen('task.assign')).toEqual([]);
   // Capacity: a node runs it, none is free for it now.
-  expect((await h.tool(op,'capacity')).queue).toMatchObject({open:1,takeable:0,run_needs:[{needs:'model strong, effort high',open:1,takeable:0,nodes:1,free_nodes:0}]});
+  const cap=await h.tool(op,'capacity');
+  expect(cap.queue).toMatchObject({open:1,takeable:0,run_needs:[{needs:'model strong, effort high',open:1,takeable:0,nodes:1,free_nodes:0}]});
+  // Claude has no room under its own limit; codex has all the node's free slots (it runs nothing the hub sent).
+  expect(cap.by_agent.claude.free).toBe(0);
+  expect(cap.by_agent.codex.free).toBe(3);
   // A plain task still goes there, to the room codex has.
   const plain=open(h,'fix',2);
   expect((await c.next('task.assign')).task).toBe(String(plain));
-  // Claude has room again: the tiered task goes.
+  // A second tiered task waits behind the first.
+  const second=open(h,'review2',3);
+  // Claude has room again for one: only the first tiered task goes.
   await c.request('ready',{agents:3,projects:'all',agents_detail:[{name:'claude',state:'ready',running:0,max:1,...all},{name:'codex',state:'ready',running:1,tiers:['fast'],effort:'max'}]});
   expect(await c.next('task.assign')).toMatchObject({task:String(id),role:{name:'review2',model:'strong',effort:'high'}});
+  // Until the node says so itself, the hub counts that task as claude's: a plain task opened meanwhile goes, the second tiered one does not.
+  const plain2=open(h,'fix',4);
+  expect((await c.next('task.assign')).task).toBe(String(plain2));
+  await Bun.sleep(30);
+  expect(c.seen('task.assign')).toEqual([]);
+  // The node's ready says claude runs it: still none for the second.
+  await c.request('ready',{agents:3,projects:'all',agents_detail:[{name:'claude',state:'ready',running:1,max:1,...all},{name:'codex',state:'ready',running:1,tiers:['fast'],effort:'max'}]});
+  await Bun.sleep(30);
+  expect(c.seen('task.assign')).toEqual([]);
+  // Its first ends: the second goes.
+  await c.request('task.done',{task:String(id),attempt:1,output:'ok',patch:''});
+  await c.request('ready',{agents:3,projects:'all',agents_detail:[{name:'claude',state:'ready',running:0,max:1,...all},{name:'codex',state:'ready',running:1,tiers:['fast'],effort:'max'}]});
+  expect((await c.next('task.assign')).task).toBe(String(second));
  }finally{await h.stop()}
 });
 

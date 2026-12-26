@@ -109,7 +109,13 @@ export function startNode(o:NodeOptions){
  // With it, what the hub's Nodes view shows the operators and this node's owner: its name and
  // version, how many agents it runs at most, why it takes less now, and each agent CLI's state.
  const host=o.host===undefined?hostName():o.host;
- const offer=(w:Want)=>stopped||!upd.accepting()||!w.usable.some(n=>bin(n))?0:Math.max(0,w.agents-lingering());
+ // Only installed agents count: one that is not runs nothing, so its share of the node's limit is not offered.
+ const offer=(w:Want)=>{
+  const installed=w.usable.filter(n=>bin(n));
+  if(stopped||!upd.accepting()||!installed.length)return 0;
+  const most=ceiling(readSettings(db).agents,readAgents(db).filter(c=>installed.includes(c.name)));
+  return Math.max(0,Math.min(w.agents,most)-lingering());
+ };
  const ready=():Ready=>{
   const w=want(db,held().length,now()),st=readSettings(db),t=now(),machine=machineOf(login(db),host);
   return {agents:offer(w),projects:w.projects,
@@ -179,7 +185,7 @@ export function startNode(o:NodeOptions){
    return refuse(`no agent runs ${a.role.name}'s model and effort: ${why?.why??''}`);
   }
   // An agent with a limit of its own (kinetic limits agents NAME N) takes no task beyond it; the others may.
-  const fits=able.filter(n=>hasRoom(choices.find(c=>c.name===n)!,running(n)));
+  const fits=able.filter(n=>bin(n)&&hasRoom(choices.find(c=>c.name===n)!,running(n)));
   if(able.length&&!fits.length)return refuse(`every agent that runs ${a.role.name} is at its own limit`);
   // Continuity: the agent that wrote the draft revision this task continues, when it fits here.
   const agent=a.prefer_agent&&fits.includes(a.prefer_agent as AgentName)&&bin(a.prefer_agent as AgentName)?a.prefer_agent as AgentName:choose(fits);
