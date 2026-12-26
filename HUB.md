@@ -3003,13 +3003,31 @@ own. A hold or a blocker with nothing newer is a wait, never listed.
 `evidence` gives the draft, its revision, the merged pull requests and the
 files. When part of an issue merged (a writer's pull request with scope
 `part`) and the issue is still open, its `lead-decides` entry keeps its
-reason and id and adds `evidence {part_pulls, unclaimed_accept,
-accept_total, accept_left_out?}`: the merged parts, and the triage's ACCEPT
-lines that none of their reports quotes whole. An unclaimed line is not
-shown to be unfinished, only not claimed; one of more than 500 characters is
-shortened in this list and ends with ` […]`. `accept_total` counts the lines
-used, the first 20, and `accept_left_out` those past them, if any.
-The `backlog` accounted entry carries the same `evidence`.
+reason and id. The same `evidence` appears in the accounted entry of
+`backlog`, in `lead_actions` and at a drain in `hub.reconcile`.
+
+- `criteria` follows the triage order. Each entry gives the reference
+  (`ref`), text, status and the writer's `claims`. A status of `covered`
+  is a writer's claim, pending verification. Both `partial` and
+  `remaining` identify explicit residual work. `unknown` means no valid
+  claim. Silence in a later report leaves earlier claims intact. Different
+  dispositions produce `conflict`, even within one report.
+- Each claim gives its disposition, evidence, pull number, task, attempt
+  and a `report` link (`kinetic://tasks/{id}`). The first example of each
+  disposition per criterion is kept in task order. `claims_omitted` flags
+  repeats or parser limits. `reports` links the first 20 eligible reports,
+  including those without claims. `reports_left_out` counts any others.
+  A reopened writer's new result needs its own publication for that pull.
+- `part_pulls` lists the merged parts. `accept_total` counts the first 20
+  ACCEPT lines and `accept_left_out` counts any beyond them. Criterion
+  text and claim evidence longer than 500 UTF-16 code units are shortened
+  with a final ` […]`.
+- `unclaimed_accept` lists criteria without uncontested reported coverage.
+  For compatibility, a whole quotation in legacy prose still removes an
+  otherwise unknown criterion from this list, even if the quotation
+  describes a failure. Its status stays `unknown`. Use `criteria` to see
+  all outstanding work.
+
 What is left is the lead's to decide: `backlog_decide` takes it as `next_role: lead`, and while a skip or defer of it stands it is
 accounted `decided` and leaves `lead_actions`. When the decision ends (its
 time, what it waited for, a person's word, a newer part), it is an
@@ -5772,9 +5790,10 @@ few lines in final messages, one per line, plain or in Markdown
   not restore them. Older assignments and assignments without room for
   references have no pins.
 
-  These are writer reports. Merged-part reporting still uses the existing
-  whole-text comparison for `unclaimed_accept`. Linking reports and showing
-  claims, residuals, unknowns and conflicts separately remains future work.
+  After a part merges, the lead sees these writer reports alongside
+  residual work, unknowns and conflicts in the issue's `lead-decides`
+  evidence. The hub checks the reference against the assignment receipt
+  and the current triage. It does not verify the writer's evidence.
   Claims have no effect on scope, approval, routing or closure.
 - **Overlaps.** Live work on a project's issues touches paths: a draft not
   closed, its latest revision's files (kept with the revision); before a

@@ -41,7 +41,7 @@ const updateOf=(detail:string|null|undefined):{state:string,to?:string}|null=>{
  try{const u=JSON.parse(detail||'{}')?.update;return u&&typeof u==='object'&&typeof u.state==='string'?u:null}catch{return null}
 };
 // lead-decides after a part of the issue merged (evidence): what is left is a decision, not a writer by default.
-const residual='Read the merged part and the unclaimed ACCEPT lines; give a scoped writer (item_give scope), plan it (item_plan), skip or defer it with why (backlog_decide), or close the issue.';
+const residual='Read the merged part and check writer claims, residuals, unknowns and conflicts against the reports; give a scoped writer (item_give scope), plan it (item_plan), skip or defer it with why (backlog_decide), or close the issue.';
 // What keeps an approved draft from publication that no agent settles by itself (drafts.ts blockers).
 const leadBlockers=new Set(['approval-before-reopen','consolidation-unreviewed','verdict-unclear','verdict-missing','timeline-unread','publish-refused','supersession-invalid']);
 // What may block the waiting side of a pair to test (pair-testable): the same, or another pull request recorded as
