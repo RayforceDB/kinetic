@@ -46,6 +46,7 @@ Event types (the `data` field is JSON):
 | `task.opened` | task id | `{repo, kind:'pr'\|'issue', number, ref, base?, role, title}` |
 | `task.superseded` | task id | `{by}` (a new head was pushed) |
 | `task.assigned` | task id | `{attempt, node, account, context_fit?: {selected, included, omitted, notice}}` (private) |
+| `task.acceptance` | task id | `{attempt, acceptance: {task, attempt, refs, left_out}}` (private, only when the final assignment carries triage references) |
 | `task.started` | task id | `{attempt, login}`: the public side of an assignment, whose agent took it |
 | `task.journal` | task id | `{attempt, n, entries:[...]}` (private) |
 | `task.checkpoint` | task id | `{attempt, n, patch_sha, omitted?}` (private) |

@@ -3,7 +3,7 @@ import {ci,gt,ne,notNull,oneOf,type Rdb} from './rdb';
 import {effortRank,isAgent,isEffort,isRepo,isRequires,isRoleName,isTier,limits,mainModel,PROTOCOL,runsNeeds,runsNeedsNow,claim,tierRank,unmet,type AgentDetail,type Effort,type Offer,type RunNeeds,type Tier,type Tools,type JournalEntry,type Kind,type TaskAssign,type TaskCheckpoint,type TaskDone,type TaskFail,type TaskJournal,type TaskYield,type TaskUsage,type TaskSpawn,type TaskHandoff,check,spawnLimits} from '../shared/bus';
 import {createRoom,ensureRoom,itemOf,itemRoom,projectRoom,roomOfTask,taskRoom,textLimit} from './rooms';
 import {consolidationText,coverageFor,eventsOf,type CreditSources,creditSourcesText,type Draft,draftById,latestRevision,partialReported,pinned,publishedWriter,revise,reviewsDraft,revisionAt,startFrom,type Refresh} from './drafts';
-import {acceptanceLeftOut,acceptanceSaid,evidenceSaid,maxAccept,triageOf} from './quality';
+import {acceptanceLeftOut,acceptanceSaid,acceptanceSnapshot,type AcceptancePin,evidenceSaid,maxAccept,triageOf} from './quality';
 import {kindOf} from './catalog';
 import {scopeSaid} from './scope';
 import {carriedTo,dispositionsOf,roleExists} from './carried';
@@ -352,6 +352,7 @@ const requiresJson=(v:readonly string[]|null|undefined)=>v&&v.length?JSON.string
 export const parseRequires=(v:string|null|undefined):string[]|null=>{if(!v)return null;try{const r=JSON.parse(v);return isRequires(r)?r:null}catch{return null}};
 // The bytes of a task.assign frame.
 export const frameBytes=(assign:TaskAssign)=>Buffer.byteLength(JSON.stringify({jsonrpc:'2.0',method:'task.assign',params:assign}));
+const assignmentLimit=limits.frame-1024;
 // A task and every subtask under it.
 function subtree(db:Rdb,id:number):number[]{
  const out=[id];
@@ -492,16 +493,17 @@ export function coordinator(store:Store,origin?:string){
   return {t,a};
  }
 
- // Pack once, before recording the attempt's private counts. Read the journal after the write as before:
- // listeners can add messages when they hear of the assignment.
+ // Prepare both packings from the same task and triage before listeners hear of the assignment.
  function prepareAssignment(id:number,n:number,token:string){
   const t=task(id)!,r=role(t.role,t.repo)!;
   const node=attempt(id,n)?.node,context=contextOf(node?db.get<{detail:string}>('node',{pin:node},{cols:['detail']})?.detail:null);
-  const missing=inherited(t,n),packed=packedFor(t,missing,context,r);
+  const missing=inherited(t,n),{sections,plan}=sectionsOf(t,missing,context);
+  const initial=packedFor(t,sections,context,r);
   // assignTo makes no attempt of such a task.
-  if(!packed)throw Error(`What task ${id} must be told does not fit in an assignment`);
+  if(!initial)throw Error(`What task ${id} must be told does not fit in an assignment`);
+
   // The model tier and effort it runs with at least, as they are now: a change reaches the next attempt.
-  const assign:TaskAssign={task:String(id),attempt:n,role:{name:r.name,prompt:packed.prompt,kind:kindOf(t.role),...api.runNeeds(t,r)},...t.parent!==null?{parent:String(t.parent)}:{},room:roomOfTask(db,id),repo:t.repo,kind:t.kind,number:t.number,ref:t.ref,
+  const assign:TaskAssign={task:String(id),attempt:n,role:{name:r.name,prompt:initial.prompt,kind:kindOf(t.role),...api.runNeeds(t,r)},...t.parent!==null?{parent:String(t.parent)}:{},room:roomOfTask(db,id),repo:t.repo,kind:t.kind,number:t.number,ref:t.ref,
    ...t.base?{base:t.base}:{},title:t.title,...t.body?{body:t.body}:{},journal:[],patch:t.patch,...origin?{mcp:{url:origin+'/mcp',token}}:{}};
   // A task on a draft: a writer starts from the revision in its patch; a review gets the revision to apply.
   if(t.parent===null&&t.draft!=null&&t.draft_rev!=null&&t.draft_rev>0){
@@ -516,29 +518,50 @@ export function coordinator(store:Store,origin?:string){
   // older ones: the scope a section like the others, the related work in the room they all leave.
   const ctx=parseContext(t.context),scope=scopeOf(t);
   let related='',included=ctx.length,notice=false;
-  const rest=(...of:Section['name'][])=>packed.instructions.filter(s=>of.includes(s.name)).map(s=>s.text);
-  const text=()=>joined([...rest('incomplete','credit_sources','brief','scope','reported'),related,...rest('criteria','consolidation','migration')]);
+  const text=(packed:Packed)=>{
+   const rest=(...of:Section['name'][])=>packed.instructions.filter(s=>of.includes(s.name)).map(s=>s.text);
+   return joined([...rest('incomplete','credit_sources','brief','scope','reported'),related,...rest('criteria','consolidation','migration')]);
+  };
   if(context){if(ctx.length)assign.context=ctx;if(scope)assign.scope=scope}
   else if(ctx.length){
    // The reviews that asked for changes and still stand, first in a round's context: no notice of what is left out displaces them.
-   ({text:related,included,notice}=fitContextDetails(ctx,null,Math.max(0,limits.instructions-Buffer.byteLength(text())-2),standing(t,ctx)));
+   ({text:related,included,notice}=fitContextDetails(ctx,null,Math.max(0,limits.instructions-Buffer.byteLength(text(initial))-2),standing(t,ctx)));
   }
-  const instructions=text();
+  // The key is optional. Repack the criteria whole, keeping even the room already used by
+  // reviews on older nodes. Never record refs for a key that didn't go out.
+  const context_fit={selected:ctx.length,included,omitted:ctx.length-included,notice};
+  let optional:{prompt:string,instructions:string,acceptance:AcceptancePin}|undefined;
+  if(plan){
+   const {tr,over}=plan,refs=acceptanceSnapshot(tr.id,tr.attempts,tr.output).map(c=>c.ref);
+   const key=`Criterion references in bullet order (triage task ${tr.id}, attempt ${tr.attempts}):\n${refs.join('\n')}`+
+    (assign.role.kind==='writes'?'\nFor partial work, put CLAIM lines first, before the report. Use consecutive plain lines of the form CLAIM: <reference> <covered|partial|remaining> "evidence". Copy a reference above, choose one disposition and give specific evidence as a JSON string. Keep the usual scope line at the end.':'');
+   const migration=[...initial.instructions,...initial.moved].filter(s=>s.name==='migration');
+   const keyed=sections.map(s=>s.name==='criteria'?{...s,text:joined([s.text,key])}:s);
+   const fit=pack([...keyed,...migration],promptOf(t,r),related?Buffer.byteLength(related)+2:0);
+   if(fit)optional={prompt:fit.prompt,instructions:text(fit),acceptance:{task:tr.id,attempt:tr.attempts,refs,left_out:over}};
+  }
+  const instructions=text(initial);
   if(instructions)assign.instructions=instructions;
-  return {assign,context_fit:{selected:ctx.length,included,omitted:ctx.length-included,notice}};
+  return {assign,optional,context_fit};
  }
- function withJournal(id:number,assign:TaskAssign):TaskAssign{
+ function withJournal(id:number,{assign,optional}:ReturnType<typeof prepareAssignment>){
+  // task.started listeners can add messages. Size the complete frame now, before giving up
+  // any checkpoint or journal entries. Both choices carry the same other assignment fields.
   let journal=api.context(id);
+  if(optional){
+   const candidate={...assign,journal,role:{...assign.role,prompt:optional.prompt},instructions:optional.instructions||undefined};
+   if(frameBytes(candidate)<=assignmentLimit)return {assign:candidate,acceptance:optional.acceptance};
+  }
   assign.journal=journal;
   // One frame carries it: a review of a draft starts afresh without what an earlier attempt changed (a
   // review leaves no changes), then the oldest journal entries go. Still too large, assignTo ends the task.
   const frame=()=>frameBytes(assign);
-  if(frame()>limits.frame-1024&&assign.draft?.patch&&assign.patch)assign.patch='';
-  if(frame()>limits.frame-1024){
+  if(frame()>assignmentLimit&&assign.draft?.patch&&assign.patch)assign.patch='';
+  if(frame()>assignmentLimit){
    let dropped=0;
-   while(journal.length&&frame()>limits.frame-1024){const cut=Math.max(1,Math.ceil(journal.length/10));journal=journal.slice(cut);dropped+=cut;assign.journal=[{type:'kinetic.truncated',dropped,protocol:PROTOCOL},...journal]}
+   while(journal.length&&frame()>assignmentLimit){const cut=Math.max(1,Math.ceil(journal.length/10));journal=journal.slice(cut);dropped+=cut;assign.journal=[{type:'kinetic.truncated',dropped,protocol:PROTOCOL},...journal]}
   }
-  return assign;
+  return {assign,acceptance:undefined};
  }
  function assignTo(id:number,n:{pin:string,account:number|null,login:string|null}):TaskAssign|null{
   const made=store.write(emit=>{
@@ -551,15 +574,16 @@ export function coordinator(store:Store,origin?:string){
    // apply it as an empty directory, and the next capture would miss it without a word.
    const cut=withoutGitlinks(fresh.patch);
    db.update('task',{id},{state:'assigned',attempts:k,...cut.paths.length?{patch:cut.patch,omitted:omittedJson({attempt:k,own:[],before:omittedPaths([...inherited(fresh,k),...cut.paths])})}:{}});
-   const {assign,context_fit}=prepareAssignment(id,k,token);
-   emit('task.assigned',String(id),{attempt:k,node:n.pin,account:n.account,context_fit});
+   const prepared=prepareAssignment(id,k,token);
+   emit('task.assigned',String(id),{attempt:k,node:n.pin,account:n.account,context_fit:prepared.context_fit});
    // The public side of an assignment, for the board: whose agent took it, never which node.
    emit('task.started',String(id),{attempt:k,login:n.login},true);
-   return {k,assign};
+   return {k,prepared};
   });
   if(!made)return null;
-  const assign=withJournal(id,made.assign);
-  if(frameBytes(assign)<=limits.frame-1024)return assign;
+  const {assign,acceptance}=withJournal(id,made.prepared);
+  if(acceptance)store.write(emit=>emit('task.acceptance',String(id),{attempt:made.k,acceptance}));
+  if(frameBytes(assign)<=assignmentLimit)return assign;
   // Even without its journal it is more than one bus frame (a draft revision and the task's own work):
   // it can never be sent, so the task ends here with the reason rather than going round the queue.
   store.write(emit=>{
@@ -612,7 +636,8 @@ export function coordinator(store:Store,origin?:string){
  };
  // What an attempt at t must be told past its role's prompt and related work, in the order it reads it
  // (assignment-sections.ts). missing: what its saved work lacks. context: its node renders the scope itself.
- function sectionsOf(t:Task,missing:string[],context:boolean):Section[]{
+ function sectionsOf(t:Task,missing:string[],context:boolean){
+  let plan:{tr:NonNullable<ReturnType<typeof triageOf>>,over:number}|undefined;
   const out:Section[]=[];
   // Saved work that lacks something: said first, so nothing below hides it.
   if(missing.length)out.push({name:'incomplete',text:omittedNote(missing)});
@@ -632,6 +657,7 @@ export function coordinator(store:Store,origin?:string){
   // Done is agreed before code: the issue's triage's acceptance criteria, for its writers and reviews.
   if(t.parent===null&&t.kind==='issue'&&t.role!=='triage'){
    const tr=triageOf(db,t.repo,t.number),accept=acceptanceSaid(tr?.output),over=acceptanceLeftOut(tr?.output);
+   if(tr&&tr.attempts>0&&accept.length)plan={tr,over};
    if(tr&&accept.length)
     out.push({name:'criteria',text:`## Acceptance criteria (from triage, task ${tr.id})\n\n${accept.map(c=>`- ${c}`).join('\n')}\n\n${over?`${over} more ACCEPT line${over===1?'':'s'} of that triage ${over===1?'is':'are'} left out here: only the first ${maxAccept} are used.\n\n`:''}A writer works to these; a review checks the change against each and says which hold.`});
   }
@@ -639,15 +665,15 @@ export function coordinator(store:Store,origin?:string){
   // its writers carry and its reviews check.
   const marked=t.parent===null&&t.kind==='issue'&&t.draft!=null?draftById(db,t.draft):null,mark=marked?pinned(db,marked):null;
   if(mark)out.push({name:'consolidation',text:consolidationText(marked!.repo,mark)});
-  return out;
+  return {sections:out,plan};
  }
  // How many entries of a task's related work, which come first, are reviews that asked for changes and still stand.
  const standing=(t:Task,ctx:ContextEntry[])=>{const other=ctx.findIndex(e=>!currentReview(t,e));return other<0?ctx.length:other};
  // Those sections, packed, with the migration notes of the draft's revisions (supersession.ts) at the largest size there is room
  // for, or without them: they never keep a task from its agent (oversize does not count them), nor, on a node that does not
  // render related work itself, the reviews a round is about; the rest of that work gives way only to notes that fit no other way.
- function packedFor(t:Task,missing:string[],context:boolean,r:RoleRow):Packed|null{
-  const sections=sectionsOf(t,missing,context),prompt=promptOf(t,r),bare=pack(sections,prompt),writes=kindOf(t.role)==='writes';
+ function packedFor(t:Task,sections:Section[],context:boolean,r:RoleRow):Packed|null{
+  const prompt=promptOf(t,r),bare=pack(sections,prompt),writes=kindOf(t.role)==='writes';
   const d=t.parent===null&&t.kind==='issue'&&t.draft!=null&&t.draft_rev&&(writes||reviewsDraft(t))?draftById(db,t.draft):null;
   if(!bare||!d)return bare;
   const ctx=context?[]:parseContext(t.context),free=limits.instructions-Buffer.byteLength(joined(bare.instructions.map(s=>s.text)));
@@ -664,7 +690,7 @@ export function coordinator(store:Store,origin?:string){
   const r=role(t.role,t.repo);
   if(!r)return null;
   const k=t.attempts+1,cut=withoutGitlinks(t.patch).paths,had=inherited(t,k);
-  const sections=sectionsOf(t,cut.length?omittedPaths([...had,...cut]):had,context),prompt=promptOf(t,r);
+  const {sections}=sectionsOf(t,cut.length?omittedPaths([...had,...cut]):had,context),prompt=promptOf(t,r);
   return pack(sections,prompt)?null:oversizeOf(sections,prompt,subtaskOf(t));
  }
  // Whether a context entry is a review that asked for changes on just what this task starts from: the draft's revision, on
@@ -1201,7 +1227,7 @@ export function coordinator(store:Store,origin?:string){
    return out;
   },
   assignment(id:number,n:number,token:string):TaskAssign{
-   return withJournal(id,prepareAssignment(id,n,token).assign);
+   return withJournal(id,prepareAssignment(id,n,token)).assign;
   },
 
   journal(pin:string,p:TaskJournal){
