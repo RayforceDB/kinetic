@@ -76,6 +76,8 @@ export type Options={
  githubApp?:{appId:number,privateKey:string,fetch?:typeof fetch}|GitHubApp,
  webhookSecret?:string,
  pingMs?:number,
+ // How long a board's events wait at most for GitHub to confirm its person again (bus-server.ts, Feed).
+ renewMs?:number,
  // hub.idle and hub.busy: one check delayMs after a change, a second hub.idle no sooner than quietMs after the last;
  // hub.low and hub.underused no sooner than lowMs after the last.
  // The lead's turn on the backlog: leadWaitMs before auto-fill takes what it left unanswered (KINETIC_HUB_LEAD_WAIT), askMs
@@ -237,7 +239,7 @@ export function createHub(options:Options){
  const found=makeFindings(store,{items:app?items:null});
  const retros=makeRetro(store,coord,{enabled:options.retro===true,log});
  const roleProposals=proposals(store,coord,rooms,acl,switcher,found);
- const bus=makeBus(store,coord,rooms,{onLead:()=>idleWatch.look(),proposals:roleProposals,projects:switcher,pingMs:options.pingMs,log,access:acl,board:boardData,push,sessions:web,items,releases:release,prs,updates,metrics:measure,findings:found,retro:retros,settings:projectSettings,rules:pipeline,backlog:work,capacity,
+ const bus=makeBus(store,coord,rooms,{onLead:()=>idleWatch.look(),proposals:roleProposals,projects:switcher,pingMs:options.pingMs,renewMs:options.renewMs,log,access:acl,board:boardData,push,sessions:web,items,releases:release,prs,updates,metrics:measure,findings:found,retro:retros,settings:projectSettings,rules:pipeline,backlog:work,capacity,
   migration:{view:(repo,number)=>publish.migrationView(repo,number),preview:(repo,number,r)=>publish.previewRetire(repo,number,r),
    retire:(repo,number,r,fingerprint,why,by)=>publish.retireLines(repo,number,r,fingerprint,why,by)},
   successor:{preview:(repo,number)=>publish.successorPreview(repo,number),acknowledge:(repo,number,pins,why,by)=>publish.acknowledgeSuccessor(repo,number,pins,why,by)}});

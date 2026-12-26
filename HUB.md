@@ -2213,6 +2213,18 @@ person's permission on the repository with the App's installation token
 (never the person's token) and remembers it for five minutes (a refusal for
 one). Write, maintain and admin count as maintaining.
 
+A board stays open longer than that. When a private event comes and the
+maintainer's five minutes are over, the hub asks GitHub again and holds that
+board's events, public ones too, until the answer is there; then they come in
+order, each once. A reconnect with `since` works the same, and `subscribe`
+answers when the replay is complete. One lookup per person and repository serves
+all their boards, and nobody else's board waits. A board waits at most ten
+seconds in all: when GitHub takes longer, fails or refuses, its public events
+go on and the private ones of that time are not sent (they are in their rooms
+once access is confirmed). A failed lookup is tried again with the next private
+event after 15 seconds; for somebody GitHub refused, events ask nothing: opening
+or using the board does.
+
 | | Anyone | Signed in | Contributor to the task | Maintainer of its project | Operator |
 | --- | --- | --- | --- | --- | --- |
 | Public rooms (`#lobby`, `#OWNER/REPO`), task cards, public events | read | read, post | read, post | read, post | read, post |

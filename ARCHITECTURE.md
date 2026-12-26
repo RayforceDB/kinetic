@@ -33,7 +33,7 @@ event(seq INTEGER PRIMARY KEY, ts INTEGER, type TEXT, subject TEXT, data TEXT /*
   views that the hub updates in the same transaction. They could be rebuilt
   from the log.
 - `seq` is the cursor. A subscriber that reconnects with `since: seq` gets
-  every event it missed, so nothing is lost across reconnects.
+  every event it missed and may see, so nothing is lost across reconnects.
 - Public events (task opened and finished, contributor credited, stats) carry
   no private data and stream to anyone. Private events (node identities,
   journal contents) go only to the node that owns them, to operator or lead
@@ -882,7 +882,18 @@ People are peers in the rooms: they post, answer and approve in place.
   Maintainers and operators decide approval requests. Maintainership is
   asked of GitHub with the App's installation token (the collaborator
   permission API), cached for minutes; the person's own token is never kept.
-  The bus filters every event per connection with the same rules.
+  The bus filters every event per connection with the same rules. Where a
+  private event is hidden only because GitHub's answer has run out (or never
+  came: `access.unsettled`), that connection alone stops at its cursor in the
+  log, `access.prepare` asks once for everyone who waits, and the connection
+  reads on from the cursor, up to the log's head, checking its session, its
+  subscription and each event again. Live delivery and `subscribe {since}`
+  share this; no events are queued. All waits of one catch-up share ten
+  seconds, then private events are passed over until the lookup answers. A live
+  catch-up of more than 10000 events closes the socket (1013), and the client
+  reconnects with `since`. Notices outside the log (`presence`, `room.seen`)
+  never wait. Subscribing again while an earlier `subscribe` waits refuses the
+  earlier one as stale.
 
 ## Usage and cost
 

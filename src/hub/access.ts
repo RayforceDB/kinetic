@@ -24,7 +24,8 @@ const loginPattern=/^[A-Za-z0-9-]{1,39}$/,repoPattern=/^[A-Za-z0-9-]{1,39}\/[A-Z
 
 export function access(db:Rdb,app:GitHubApp|null,operators:ReadonlySet<string>=new Set(),options:{now?:()=>number,log?:(line:Record<string,unknown>)=>void}={}){
  const now=options.now??Date.now,log=options.log??(()=>{});
- const cache=new Map<string,{ok:boolean,until:number,failed?:true,id?:number}>();
+ // failed: GitHub did not answer; refused: nor did it then, but it had refused the person before.
+ const cache=new Map<string,{ok:boolean,until:number,failed?:true,refused?:true,id?:number}>();
  const pending=new Map<string,Promise<boolean>>();
  const key=(login:string,repo:string)=>`${login.toLowerCase()}\n${repo.toLowerCase()}`;
  const repoOf=(task:number)=>db.get<{repo:string}>('task',{id:task},{cols:['repo']})?.repo??null;
@@ -56,7 +57,7 @@ export function access(db:Rdb,app:GitHubApp|null,operators:ReadonlySet<string>=n
   if(!p){
    p=ask(login,repo).then(({ok,id})=>{cache.set(k,{ok,until:now()+(ok?positiveMs:negativeMs),...id!==undefined?{id}:{}});return ok},e=>{
     log({level:'warn',job:'permission',repo,error:String((e as Error)?.message??e).slice(0,200)});
-    cache.set(k,{ok:false,until:now()+errorMs,failed:true});
+    cache.set(k,{ok:false,until:now()+errorMs,failed:true,...c&&!c.ok&&(!c.failed||c.refused)?{refused:true}:{}});
     return false;
    }).finally(()=>pending.delete(k));
    pending.set(k,p);
@@ -67,6 +68,7 @@ export function access(db:Rdb,app:GitHubApp|null,operators:ReadonlySet<string>=n
 
  const api={
   operator,
+  repoOf,
   // Synchronous answers from what is known now; prepare() fills in what GitHub knows.
   seesTask(who:Who,task:number):boolean{
    if(operator(who))return true;
@@ -94,6 +96,14 @@ export function access(db:Rdb,app:GitHubApp|null,operators:ReadonlySet<string>=n
   maintains:(who:Who,repo:string)=>operator(who)||(who.kind==='person'&&known(who.login,repo)),
   // Whether GitHub says this person maintains repo, operator or not: who @maintainers addresses.
   isMaintainer:(who:Who,repo:string)=>who.kind==='person'&&known(who.login,repo),
+  // Whether a "no" for this person is only for want of an answer: GitHub was never asked or has yet to
+  // answer, or a grant or a failed lookup has run out. prepare() settles it, one lookup for everyone who waits on it; ask again
+  // what they may see after that. A refusal stands until a request of theirs asks anew: events ask nothing for it.
+  unsettled(who:Who,repo:string):boolean{
+   if(who.kind!=='person'||operator(who))return false;
+   const c=cache.get(key(who.login,repo));
+   return !c||(c.until<=now()&&(c.ok||(!!c.failed&&!c.refused)));
+  },
   // Whether the last answer about this person is missing because GitHub could not be asked: neither a yes nor a no (push.ts asks again).
   unsure:(who:Who,repo:string)=>who.kind==='person'&&!operator(who)&&cache.get(key(who.login,repo))?.failed===true,
   // Whether what GitHub last said of this login is not about this person's account: another's, or a yes that names none.
