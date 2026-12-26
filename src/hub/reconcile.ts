@@ -1,5 +1,5 @@
 import {isRoom,LEAD_WIRE} from '../shared/bus';
-import type {Accounted} from './backlog';
+import type {Accounted,PartEvidence} from './backlog';
 import {itemOf,planRef} from './graph';
 import type {LeadActions} from './lead-actions';
 import {ci,gt,oneOf} from './rdb';
@@ -118,7 +118,7 @@ export function reconciler(store:Store){
   return mine.length||steps||other?[...mine.slice(0,5),...mine.length>5?[`${mine.length-5} more`]:[],...steps?[`${steps} task${steps===1?'':'s'} or plan${steps===1?'':'s'}`]:[],...other?[`${other} outside this project`]:[]].join(', '):'none';
  }
  function evidenceLine(f:Plan['follow_ups'][number]){
-  const e=f.evidence as {part_pulls?:number[],unclaimed_accept?:string[],accept_total?:number,accept_left_out?:number,merged?:number[],revised_after_hold?:boolean,
+  const e=f.evidence as Partial<PartEvidence>&{merged?:number[],revised_after_hold?:boolean,
    deferred_until?:{number:number,pull:number,revision:number,paths:string[]}[],
    roles?:string[],revision?:number,published?:{pull:number,revision:number},sibling?:{number:number,pull?:number,revision?:number,merged?:boolean,base?:string,head:string},paths?:string[],link?:string[]}|undefined;
   if(!e)return '';
@@ -129,7 +129,11 @@ export function reconciler(store:Store){
   }
   // Paths are the project's own, and this note is read only by the lead and the operators.
   if(e.deferred_until)return ` Deferred until ${e.deferred_until.map(d=>`#${d.number}, published as #${d.pull} (revision ${d.revision}) with no live work, which shares ${d.paths.slice(0,5).join(', ')}${d.paths.length>5?` and ${d.paths.length-5} more`:''}`).join('; ')}. The deferral stands.`;
-  if(e.part_pulls)return ` ${e.part_pulls.map(n=>`#${n}`).join(', ')} merged as a part; ${e.unclaimed_accept?.length??0} of ${e.accept_total??0} ACCEPT lines of its triage not claimed by it${e.accept_left_out?`, ${e.accept_left_out} more past the first ${e.accept_total} left out of the count`:''}.`;
+  if(e.part_pulls){
+   const counts=['covered','partial','remaining','unknown','conflict'].map(status=>`${e.criteria?.filter(c=>c.status===status).length??0} ${status}`);
+   return ` ${e.part_pulls.map(n=>`#${n}`).join(', ')} merged as a part; ${e.unclaimed_accept?.length??0} of ${e.accept_total??0} ACCEPT lines unclaimed (includes legacy quotation matching)${e.accept_left_out?`, ${e.accept_left_out} more past the first ${e.accept_total} left out of the count`:''}. `+
+    `Writer reports (unverified): ${counts.join(', ')}${e.claims_omitted?', some records omitted':''}.`;
+  }
   const parts=[e.merged?.length?`${e.merged.map(n=>`#${n}`).join(', ')} merged since and change${e.merged.length===1?'s':''} its files`:'',e.revised_after_hold?'a newer revision came after the hold':''].filter(Boolean);
   return parts.length?` ${parts.join('; ')}.`:'';
  }

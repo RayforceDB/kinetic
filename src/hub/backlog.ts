@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 import type {Outcome} from './outcomes';
-import {takes,type Coordinator} from './coordinator';
+import {redone,takes,type Coordinator} from './coordinator';
 import {plannedSteps} from './plans';
 import {graph,itemRef,planRef,replacementText} from './graph';
 import {defaultRole} from './github-events';
@@ -8,7 +8,7 @@ import {defaultRounds,draftOfPull,eventsOf,latestRevision,liveDraft,parseCi,roun
 import {keptEvents} from './kept-events';
 import type {Item,ProjectItems} from './project-items';
 import type {PrStatus,PrStatusApi} from './prs';
-import {acceptanceLeftOut,acceptanceSaid,maxAccept,overlap,overlapsWith,pathsSaid,shownCriterion,triageOf} from './quality';
+import {acceptanceLeftOut,acceptanceSaid,acceptanceSnapshot,assignedCriteria,claimsSaid,maxAccept,overlap,overlapsWith,pathsSaid,shownCriterion,triageOf} from './quality';
 import {itemRoom} from './room-names';
 import {isWriter} from './rules';
 import {leadMergeRepo,ruleOff,settingsOf} from './settings';
@@ -81,12 +81,58 @@ export type Excluded={in_flight:number,held:number,asked:number,out_of_rounds:nu
 // either an entry or accounted for with one of these, never silently missing.
 export type AccountReason='in-flight'|'held'|'asked'|'out-of-rounds'|'decided'|'github-draft'|'draft-pull'|'chain-link'|'fixed-by'
  |'ready-to-merge'|'ready-to-publish'|'waits'|'reviewed'|'own'|'bot'|'status-pending'|'closed'|'rule-off'|'no-role'|'lead-decides'|'draft'|'fixed-elsewhere'|'blocked'|'planned'|'superseded'|'unclassified';
+// A writer's statement about a merged part, never a gate or proof of completion.
+type PartReport={task:number,attempt:number,pull:number,report:string};
+type PartClaim=PartReport&Omit<ReturnType<typeof claimsSaid>['claims'][number],'ref'>;
+type ReportedCriterion={ref:string,text:string,status:PartClaim['disposition']|'unknown'|'conflict',claims:PartClaim[]};
+export type PartEvidence={part_pulls:number[],unclaimed_accept:string[],accept_total:number,accept_left_out?:number,
+ reports:PartReport[],reports_left_out?:number,criteria:ReportedCriterion[],claims_omitted?:true};
+type Part={id:number,attempts:number,role:string,state:string,pull_url:string,output:string|null,merged_at:number};
+
+function partEvidence(db:Store['db'],tr:NonNullable<ReturnType<typeof triageOf>>,parts:Part[]):PartEvidence{
+ const snapshot=acceptanceSnapshot(tr.id,tr.attempts,tr.output),reports:PartReport[]=[];
+ const criteria:ReportedCriterion[]=snapshot.map(c=>({...c,text:shownCriterion(c.text),status:'unknown',claims:[]}));
+ const over=acceptanceLeftOut(tr.output),pulls=new Set<number>(),legacy:string[]=[];
+ const flat=(t:string)=>t.toLowerCase().replace(/[\s*_`]+/g,' ').trim();
+ let omitted=false,left=0;
+ for(const p of parts){
+  const pull=Number(/\/pull\/(\d+)$/.exec(p.pull_url)?.[1]);
+  if(!(pull>0))continue;
+  pulls.add(pull);
+  if(!p.output||p.state!=='done'||!isWriter(p.role))continue;
+  // Reopening retains the pull URL. Only a fresh publication can tie it to the new result.
+  if(redone(db,p.id)&&!db.find<{data:string}>('event',{type:'task.published',subject:String(p.id)},{cols:['data']}).some(e=>{
+   const pub=JSON.parse(e.data);
+   return pub.kind==='pull_request'&&pub.url===p.pull_url&&pub.attempt===p.attempts;
+  }))continue;
+  const source={task:p.id,attempt:p.attempts,pull,report:`kinetic://tasks/${p.id}`};
+  if(reports.length<maxAccept)reports.push(source);else left++;
+  // Keep the historical quotation count only for prose reports. A stale receipt or a
+  // malformed claim must never fall back to matching its evidence against the plan.
+  if(!db.exists('event',{type:'task.acceptance',subject:String(p.id)})&&!/^CLAIM:/m.test(p.output)){
+   legacy.push(flat(p.output));
+   continue;
+  }
+  const parsed=claimsSaid(p.output,assignedCriteria(db,p.id,p.attempts));
+  omitted||=parsed.omitted;
+  for(const {ref,disposition,evidence} of parsed.claims){
+   const c=criteria.find(c=>c.ref===ref)!;
+   // One source per disposition bounds the list without hiding a late contradiction.
+   if(c.claims.some(a=>a.disposition===disposition)){omitted=true;continue}
+   c.claims.push({...source,disposition,evidence});
+   c.status=c.claims.length===1?disposition:'conflict';
+  }
+ }
+ const unclaimed=snapshot.filter(({text},i)=>{
+  const {status}=criteria[i]!;
+  return status!=='covered'&&(status!=='unknown'||!legacy.some(o=>o.includes(flat(text))));
+ });
+ return {part_pulls:[...pulls],unclaimed_accept:unclaimed.map(c=>shownCriterion(c.text)),accept_total:criteria.length,...over?{accept_left_out:over}:{},
+  reports,...left?{reports_left_out:left}:{},criteria,...omitted?{claims_omitted:true}:{}};
+}
+
 // ref: the item it is accounted to (the pull request that fixes an issue, the tip of a chain, a draft's issue).
-// evidence: for lead-decides after a part of the issue merged (scope part), the merged part pull requests and
-// the triage's ACCEPT lines none of their reports quotes whole (unclaimed: not shown to be unfinished, only not claimed;
-// a long one is shortened here, with a marker). accept_total counts those used, accept_left_out those past the first 20, if any.
 // blockers: for draft, the kinds of what keeps its latest revision from publication (draft_status blockers).
-export type PartEvidence={part_pulls:number[],unclaimed_accept:string[],accept_total:number,accept_left_out?:number};
 export type Accounted={repo:string,number:number,kind:'issue'|'pr',title:string,url:string,author:string|null,reason:AccountReason,detail:string,ref?:number,outcomes?:Outcome[],head?:string|null,evidence?:PartEvidence,blockers?:string[]};
 // The counts kept as excluded (before 1.8) for the reasons they named.
 const excludedKey:Partial<Record<AccountReason,keyof Excluded>>={'in-flight':'in_flight',held:'held',asked:'asked','out-of-rounds':'out_of_rounds',decided:'decided'};
@@ -522,18 +568,12 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   const rl=relook(base,tasks,people,role=>isWriter(role)||!hasRole(role,repo)?(hasRole('triage',repo)?'triage':role):role);
   if(rl)return [rl];
   if(tr&&writer){
-   // A part of the issue merged (scope part) and the issue is still open: the rest is the lead's to decide, with
-   // the merged parts and the triage's ACCEPT lines none of their reports quotes. Unclaimed is not unfinished.
-   const parts=db.find<{id:number,pull_url:string,output:string|null,merged_at:number}>('task',{credit_selection:null,repo:ci(repo),number:i.number,kind:'issue',parent:null,
-    id:gt(tr.id),scope:'part',pull_url:notNull,merged_at:notNull},{order:'id',cols:['id','pull_url','output','merged_at']});
+   const parts=db.find<Part>('task',{credit_selection:null,repo:ci(repo),number:i.number,kind:'issue',parent:null,
+    id:gt(tr.id),scope:'part',pull_url:notNull,merged_at:notNull},{order:'id',cols:['id','attempts','role','state','pull_url','output','merged_at']});
    if(parts.length){
-    const report=db.get<{output:string|null}>('task',{id:tr.id},{cols:['output']})?.output,accept=acceptanceSaid(report),over=acceptanceLeftOut(report);
-    const flat=(t:string)=>t.toLowerCase().replace(/[\s*_`]+/g,' ').trim();
-    const said=parts.map(p=>flat(p.output??''));
-    const unclaimed=accept.filter(a=>!said.some(o=>o.includes(flat(a))));
-    const pulls=[...new Set(parts.map(p=>Number(/\/pull\/(\d+)$/.exec(p.pull_url)?.[1]??0)).filter(n=>n>0))];
-    return [{account:{reason:'lead-decides',evidence:{part_pulls:pulls,unclaimed_accept:unclaimed.map(shownCriterion),accept_total:accept.length,...over?{accept_left_out:over}:{}},since:Math.max(...parts.map(p=>p.merged_at)),
-     detail:`${pulls.map(n=>`#${n}`).join(', ')} merged as part of it (scope part, ${parts.map(p=>`task ${p.id}`).join(', ')}) and the issue is open: ${unclaimed.length} of its triage's (task ${tr.id}) ${accept.length} ACCEPT lines are not claimed by ${parts.length===1?'that part\'s report':'those parts\' reports'}${over?` (${over} more ACCEPT line${over===1?'':'s'} past the first ${maxAccept} left out of this count)`:''}; the lead decides the rest`}}];
+    const evidence=partEvidence(db,tr,parts),{part_pulls:pulls,unclaimed_accept:unclaimed,accept_total:total,accept_left_out:over}=evidence;
+    return [{account:{reason:'lead-decides',evidence,since:Math.max(...parts.map(p=>p.merged_at)),
+     detail:`${pulls.map(n=>`#${n}`).join(', ')} merged as part of it (scope part, ${parts.map(p=>`task ${p.id}`).join(', ')}) and the issue is open: ${unclaimed.length} of its triage's (task ${tr.id}) ${total} ACCEPT lines unclaimed (includes legacy quotation matching)${over?` (${over} more ACCEPT line${over===1?'':'s'} past the first ${maxAccept} left out of this count)`:''}; the lead decides the rest`}}];
    }
    return [acc('lead-decides',`a writer, ${writer.role} (task ${writer.id}, ${writer.state}), went after its triage${writer.ended_at?` and ended on ${day(writer.ended_at)}`:''}, and no pull request of it is open: the lead decides what comes next`)];
   }
