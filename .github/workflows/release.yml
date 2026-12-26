@@ -162,8 +162,10 @@ jobs:
           echo "minor=${version%.*}" >> "$GITHUB_OUTPUT"
       # What makes cached layers change when they should (packaging/node/Dockerfile): the year, for the
       # Debian packages and toolchains, the month, for their updates in a small late layer, and Claude
-      # Code's current stable version, for its layer.
+      # Code's current stable version, for its layer. The hub's image takes none of them: its build
+      # does not depend on Claude Code's download service (the empty build args are unused there).
       - name: Inputs of the cached layers
+        if: matrix.image == 'kinetic-node'
         id: inputs
         run: |
           claude=$(curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 https://downloads.claude.ai/claude-code-releases/stable)
