@@ -4096,6 +4096,28 @@ an explicit review, or `unlink` the edge to restore automatic review once
 no merged replacement remains. Live tasks, rule triggers, approvals, reviews
 of carried findings and rounds for conflicts, checks or findings are unchanged.
 
+**Duplicate-only changes on pull requests from before drafts (#373).**
+With no correction to make, a reviewer can request lead verification.
+Immediately before the final `VERDICT: changes`, write one literal line
+
+```
+DUPLICATE-ONLY: #<replacement> head=<reviewed-sha> base=<branch>@<base-tip-sha> patch-id=<shared-patch-id> tree=<unchanged-tree-id>
+```
+
+Use full lowercase 40-digit Git IDs. The reviewer attests that both stable
+patch IDs match and a test merge leaves the base tree unchanged. The hub
+checks the reviewed head, base branch and tip, and asks GitHub whether that
+other pull request merged into the same branch in this repository. When
+every standing change request gives the same evidence, the backlog shows
+both pull requests, review tasks and comparison under `lead-decides`.
+The lead verifies the comparison and may still give a correction with
+`item_give`. No graph edge is needed. The findings and merge hold stand.
+
+Omit the line on a new review to withdraw the request. Missing or invalid
+evidence, a changed head or base, an unverified merge, or additional
+actionable findings leave ordinary routing in place. Checks, conflict
+rounds and live writers continue as before.
+
 What GitHub says of a pull request is about the head it read (`head`, with
 `source: pull`). It counts for the draft's current revision only at the
 commit Kinetic last wrote for that revision, a credit or breaking-change
