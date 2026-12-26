@@ -5724,6 +5724,41 @@ few lines in final messages, one per line, plain or in Markdown
   the issue (writers and reviews) in its instructions, under "Acceptance
   criteria (from triage, task N)", each whole; criteria that fit in no
   assignment make the task wait (*Room for the instructions*).
+  When space permits, the same section lists one reference per bullet in
+  order, for example `T3272.1.<digest>.C2` for the second criterion of task
+  3272, attempt 1. Copy the full reference from the assignment. The digest
+  binds the first 20 criteria in order, before any display shortening.
+  Extra criteria are counted and have no references. The hub fits the
+  references as a group after reserving the brief, other required sections,
+  migration notes and related work that would otherwise reach the agent.
+  If adding the references would overflow the bus frame with the saved patch
+  and journal, the hub sends the original assignment without references or
+  an acceptance receipt.
+
+  For partial work with references, start the final message with consecutive
+  plain lines in this format, then give the usual report and scope line.
+
+  ```text
+  CLAIM: <reference> covered "Deep chains took 1 ms in the benchmark"
+  CLAIM: <reference> partial "Shallow chains still took 10 ms on ARM"
+  CLAIM: <reference> remaining "The empty input test still fails"
+  ```
+
+  Each line needs one assigned reference, one disposition and evidence as a
+  single JSON string. The parser reads up to 20 opening lines of at most
+  4096 UTF-16 code units each. A bare `CLAIM:` takes a slot without making a
+  claim. A blank line or prose ends the block. After sizing the frame with the
+  final journal, the private `task.acceptance` event records the assignment attempt
+  and `acceptance {task, attempt, refs, left_out}` for that delivery.
+  A retry gets its own selection. Reopening or replacing the selected triage
+  invalidates old references. Reopening or cancelling the replacement does
+  not restore them. Older assignments and assignments without room for
+  references have no pins.
+
+  These are writer reports. Merged-part reporting still uses the existing
+  whole-text comparison for `unclaimed_accept`. Linking reports and showing
+  claims, residuals, unknowns and conflicts separately remains future work.
+  Claims have no effect on scope, approval, routing or closure.
 - **Overlaps.** Live work on a project's issues touches paths: a draft not
   closed, its latest revision's files (kept with the revision); before a
   revision, and for an issue a writer works on without a draft, its latest

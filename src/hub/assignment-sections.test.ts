@@ -1,8 +1,10 @@
 import {expect,test} from 'bun:test';
-import {buildPrompt} from '../node/agent-run';
+import {acceptanceSnapshot,assignedCriteria,claimsSaid} from './quality';
+import {buildPrompt,clip} from '../node/agent-run';
 import {checkFromHub,limits} from '../shared/bus';
 import {renderContext,type ContextEntry} from '../shared/context';
 import {oversizeOf,oversizeText,pack,type Section} from './assignment-sections';
+import {frameBytes} from './coordinator';
 import {fakeGitHub,startHub,type BusClient,type StartedHub} from './testing';
 import {createToken} from './tokens';
 
@@ -68,6 +70,164 @@ function whole(a:any,o:{brief:string,scope?:string,pins?:boolean,note?:boolean,c
  if(o.note){once('## The saved work is incomplete');once('with what is worth keeping of this patch.')}
  return p;
 }
+
+test('a partial writer gets only the pinned prefix, renewed per attempt after restart and retriage',async()=>{
+ const list=['deep case fast','shallow case fast',...Array.from({length:19},(_,i)=>`case ${i} 😀`)];
+ const w=await world({criteria:list});
+ try{
+  const {db}=w.h,tr=db.get<{id:number,output:string}>('task',{role:'triage'})!;
+  db.update('task',{id:tr.id},{attempts:1});
+  const text=brief(16_384);
+  const {task}=await w.h.tool(w.lead,'item_give',{repo,number:6,role:'fix',scope:'partial',instructions:text,why:'First part.'});
+  const id=Number(task),c=await w.join(w.alice,true),a=await c.next('task.assign');
+  const first=acceptanceSnapshot(tr.id,1,tr.output),refs=first.map(c=>c.ref);
+  expect(a).toMatchObject({task,attempt:1,scope:'partial',instructions:text});
+  whole(a,{brief:text,criteria:list.slice(0,20)});
+  expect(a.role.prompt).toContain(refs.join('\n'));
+  expect(a.role.prompt).toContain('CLAIM:');
+  expect(a.role.prompt).not.toContain('case 18 😀');
+  expect(events(w.h,'task.acceptance').at(-1).acceptance).toEqual({task:tr.id,attempt:1,refs,left_out:1});
+  expect(db.count('event',{type:'task.acceptance',public:1})).toBe(0);
+  await w.leave(c);
+  await w.restart();
+  expect(assignedCriteria(db,id,1)).toEqual(first);
+  const retry=await w.join(w.alice,true),b=await retry.next('task.assign');
+  expect(b).toMatchObject({task,attempt:2});
+  expect(b.role.prompt).toContain(refs.join('\n'));
+  const good=`CLAIM: ${refs[0]} covered "Measured 1 ms"`;
+  const clipped=clip(good+`\nCLAIM: ${refs[1]} partial "${'界😀'.repeat(500)}"\n`+good,600);
+  expect(clipped.isWellFormed()).toBe(true);
+  expect(claimsSaid(clipped,assignedCriteria(db,id,2)).claims).toHaveLength(1);
+  w.h.hub.coord.reopen(tr.id);
+  expect(assignedCriteria(db,id,2)).toEqual([]);
+  const other=await w.join(w.bob,true),t=await other.next('task.assign');
+  expect(t).toMatchObject({task:String(tr.id),attempt:2});
+  await other.request('task.done',{task:t.task,attempt:2,output:tr.output,patch:''});
+  await w.leave(other);
+  await w.leave(retry);
+  const next=await w.join(w.alice,true),a3=await next.next('task.assign');
+  expect(a3).toMatchObject({task,attempt:3});
+  const now=acceptanceSnapshot(tr.id,2,tr.output);
+  expect(a3.role.prompt).toContain(now[0]!.ref);
+  expect(assignedCriteria(db,id,3)).toEqual(now);
+  expect(assignedCriteria(db,id,1)).toEqual([]);
+  expect(claimsSaid(good,assignedCriteria(db,id,3)).claims).toEqual([]);
+ }finally{await w.h.stop()}
+},30_000);
+
+test('a completed replacement permanently invalidates earlier claims through reopen, cancellation and another completion',async()=>{
+ const w=await world({criteria:['original plan']});
+ try{
+  const {db,hub:{coord}}=w.h;
+  const original=db.get<{id:number,output:string}>('task',{role:'triage'})!;
+  db.update('task',{id:original.id},{attempts:1});
+  const first=await w.join(w.alice,true,2);
+  const {id}=coord.open({repo,number:6,kind:'issue',role:'fix',title:'Fix',ref:'main',scope:'partial'});
+  const writer=await first.next('task.assign');
+  expect(writer).toMatchObject({task:String(id),attempt:1});
+  const covered=(attempt:number,ref:string)=>claimsSaid(`CLAIM: ${ref} covered "Measured 1 ms"`,assignedCriteria(db,id,attempt)).claims.length;
+  const old=acceptanceSnapshot(original.id,1,original.output)[0]!.ref;
+  expect(covered(1,old)).toBe(1);
+  const replacement=coord.open({repo,number:6,kind:'issue',role:'triage',title:'New',ref:'main'}).id;
+  const output='ACCEPT: different plan';
+  const finish=async(c:BusClient,attempt:number)=>{
+   const a=await c.next('task.assign');
+   expect(a).toMatchObject({task:String(replacement),attempt});
+   await c.request('task.done',{task:a.task,attempt,output,patch:''});
+   await w.leave(c);
+  };
+  expect(covered(1,old)).toBe(1);
+  await finish(first,1);
+  expect(covered(1,old)).toBe(0);
+  const second=await w.join(w.alice,true),retry=await second.next('task.assign');
+  const current=acceptanceSnapshot(replacement,1,output)[0]!.ref;
+  expect(retry).toMatchObject({task:String(id),attempt:2});
+  expect(retry.instructions).toContain(current);
+  expect(covered(2,current)).toBe(1);
+  expect(covered(2,old)).toBe(0);
+  const counts=()=>[covered(1,old),covered(2,current)];
+  coord.reopen(replacement);
+  expect(counts()).toEqual([0,0]);
+  coord.cancel(replacement,'Withdraw the replacement');
+  expect(counts()).toEqual([0,0]);
+  coord.reopen(replacement);
+  await second.request('ready',{agents:2,projects:'all',drafts:true,context:true});
+  await finish(second,2);
+  const third=await w.join(w.alice,true),latest=await third.next('task.assign');
+  expect(latest).toMatchObject({task:String(id),attempt:3});
+  expect(counts()).toEqual([0,0]);
+  expect(covered(3,current)).toBe(0);
+  expect(covered(3,acceptanceSnapshot(replacement,2,output)[0]!.ref)).toBe(1);
+  const unused=coord.open({repo,number:6,kind:'issue',role:'triage',title:'Unused',ref:'main'}).id;
+  coord.cancel(unused,'Never completed');
+  coord.reopen(unused);
+  expect(assignedCriteria(db,id,3)).toEqual(acceptanceSnapshot(replacement,2,output));
+ }finally{await w.h.stop()}
+},30_000);
+
+for(const history of ['empty','large','late-small','late-large'])
+test(`a retry keeps its checkpoint and journal (${history}) when references would overflow the frame`,async()=>{
+ const w=await world({criteria:['deep case fast','shallow case fast']});
+ try{
+  const {h}=w;
+  h.db.update('task',{role:'triage'},{attempts:1});
+  role(h,6004);
+  const late=history.startsWith('late'),c=await w.join(w.alice,true);
+  const task=String(h.hub.coord.open({repo,number:6,kind:'issue',ref:'main',title:'Fix',role:'fix',scope:'partial'}).id);
+  const a=await c.next('task.assign');
+  expect(a.instructions).toContain('Criterion references');
+  // Quotes double in size on the wire. With a late note the key initially fits by a few bytes.
+  const entries=history.endsWith('large')?[{type:'assistant',text:'界'.repeat(500)}]:late?[{type:'x'}]:[];
+  if(entries.length)await c.request('task.journal',{task,attempt:1,n:0,entries});
+  const size=frameBytes({...a,journal:[...a.journal,...entries]});
+  const patch='"'.repeat(Math.floor((limits.frame-1024-size+(late?-2:200))/2));
+  expect(patch.length).toBeLessThan(limits.patch);
+  if(late)expect(size+2*patch.length).toBeLessThanOrEqual(limits.frame-1024);
+  await c.request('task.checkpoint',{task,attempt:1,n:1,patch});
+  await w.leave(c);
+  if(history==='late-small')expect(h.hub.coord.context(Number(task))).toEqual([{type:'x'}]);
+  if(late)h.hub.store.listen(e=>{
+   if(e.type==='task.started'&&e.subject===task)h.hub.store.write(emit=>emit('room.message',a.room,
+    {from:{kind:'brain',name:'hub'},kind:'note',text:'Late note 😀',mentions:[],task:Number(task)}));
+  });
+  const retry=await w.join(w.alice,true);
+  expect(events(h,'task.abandoned')).toEqual([]);
+  const b=await retry.next('task.assign');
+  expect(b).toMatchObject({task,attempt:2,scope:'partial'});
+  expect(b.patch===patch).toBe(true);
+  expect(b.journal).toEqual(h.hub.coord.context(Number(task)));
+  if(late)expect(b.journal.at(-1)).toMatchObject({text:'Late note 😀'});
+  expect(frameBytes(b)).toBeLessThanOrEqual(limits.frame-1024);
+  expect(b.instructions).toContain('- deep case fast\n- shallow case fast');
+  expect(buildPrompt(b)).not.toContain('Criterion references');
+  expect(events(h,'task.acceptance').map(e=>e.attempt)).toEqual([1]);
+  expect(assignedCriteria(h.db,Number(task),1)).toHaveLength(2);
+  expect(assignedCriteria(h.db,Number(task),2)).toEqual([]);
+ }finally{await w.h.stop()}
+},30_000);
+
+test('a correction on an older node keeps the review and brief when no reference key fits',async()=>{
+ const w=await world();
+ try{
+  await w.draft();
+  const {h}=w,d=h.hub.drafts.live(repo,6)!;
+  h.db.delete('event',{type:'draft.consolidation'});
+  const review=h.db.insert('task',{repo,number:6,role:'review',state:'done',title:'Read',created_at:1,kind:'issue',ref:'main',verdict:'changes',draft:d.id,draft_rev:1}).id;
+  const {id}=h.hub.coord.open({repo,kind:'issue',number:6,ref:'main',role:'fix',title:'Issue 6'});
+  role(h,limits.prompt);
+  const context:ContextEntry[]=[{kind:'task',ref:`task ${review}`,title:'Read',text:'Current finding 😀'}];
+  const size=bytes(h.hub.coord.assignment(id,1,'tok').instructions!);
+  const text=brief(limits.instructions-size-bytes(renderContext(context))-4);
+  h.db.update('task',{id},{instructions:text,context:JSON.stringify(context)});
+  h.db.update('task',{role:'triage'},{attempts:1});
+  const c=await w.join(w.alice,false),a=await c.next('task.assign');
+  const p=whole(a,{brief:text});
+  expect(p).toContain('Current finding 😀');
+  expect(p).not.toContain('Criterion references');
+  expect(events(h,'task.acceptance').find(e=>e.subject===a.task&&e.attempt===a.attempt)?.acceptance).toBeUndefined();
+  expect(assignedCriteria(h.db,id,1)).toEqual([]);
+ }finally{await w.h.stop()}
+});
 
 for(const role of ['fix','review'] as const)for(const context of [true,false])for(const related of [true,false])
 test(`a 16,300-byte brief: a ${role} has every section whole, on a node ${context?'with':'without'} context, ${related?'with':'without'} related work; so on retries, after a restart and on a handoff`,async()=>{

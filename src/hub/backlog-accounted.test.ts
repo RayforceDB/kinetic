@@ -1,4 +1,5 @@
 import {test,expect} from 'bun:test';
+import {acceptanceSnapshot} from './quality';
 import {createToken} from './tokens';
 import {fakeGitHub,give,startHub,type BusClient,type StartedHub} from './testing';
 
@@ -77,6 +78,25 @@ async function fixtures(gh:ReturnType<typeof fakeGitHub>,h:StartedHub,c:BusClien
  await give(h,repo,5,'triage');
  await c.next('task.assign');
 }
+
+test('a published partial writer with a claim stays accounted to the open pull request',async()=>{
+ const {gh,h,lead}=await world();
+ try{
+  issue(gh,1,'Slow chains');
+  const output='ACCEPT: deep case fast',triage=done(h,1,'triage',{output});
+  h.db.update('task',{id:triage.id},{attempts:1});
+  const ref=acceptanceSnapshot(triage.id,1,output)[0]!.ref;
+  const writer=done(h,1,'fix',{pull:30,output:`CLAIM: ${ref} covered "Benchmark took 1 ms"\nSCOPE: partial`});
+  h.db.update('task',{id:writer.id},{attempts:1,scope:'part'});
+  h.hub.store.write(emit=>emit('task.acceptance',String(writer.id),{attempt:1,acceptance:{task:triage.id,attempt:1,refs:[ref],left_out:0}}));
+  kinetic(gh,30,writer.id,sha('a'));
+  await h.hub.start();
+  const r=await h.tool(lead,'backlog',{accounted:true});
+  const a=r.accounted.find((x:any)=>x.number===1);
+  expect(a).toMatchObject({kind:'issue',reason:'fixed-by',ref:30});
+  expect(a.evidence).toBeUndefined();
+ }finally{await h.stop()}
+});
 
 test('every open item is an entry or accounted for with its reason: the gaps of a live hub, offline',async()=>{
  const {gh,h,lead}=await world({reads:50});

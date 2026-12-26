@@ -80,6 +80,14 @@ test('only explicit writer claims count, preserving contrary reports and paraphr
    {ref:shallow,disposition:'remaining',evidence:'Still 10 ms'},{ref:deep,disposition:'partial',evidence:'未測定'}],omitted:false});
 });
 
+test('a bare CLAIM: consumes one header slot, never resuming after prose',()=>{
+ const assigned=acceptanceSnapshot(1,1,plan),good=`CLAIM: ${assigned[0]!.ref} covered "1 ms"`;
+ expect(claimsSaid('CLAIM:\r\n'+good,assigned).claims).toHaveLength(1);
+ expect(claimsSaid('CLAIM:\n'.repeat(20)+good,assigned)).toEqual({claims:[],omitted:true});
+ for(const stop of ['','Examples follow','CLAIM examples','CLAIM:example'])
+  expect(claimsSaid(`CLAIM:\n${stop}\n${good}`,assigned).claims).toEqual([]);
+});
+
 test('a final claim needs complete evidence even at EOF or before the transport cut marker',()=>{
  const assigned=acceptanceSnapshot(3272,1,plan),prefix=`CLAIM: ${assigned[0]!.ref} `;
  const good=prefix+'covered "Benchmark passed"';
@@ -138,6 +146,12 @@ test('triage first: the lead\'s writer on an untriaged issue is refused unless t
   const f=await c.next('task.assign');
   expect(f.instructions).toContain(`## Acceptance criteria (from triage, task ${t.task})`);
   expect(f.instructions).toContain('- empty input returns []\n- a test covers it');
+  const refs=acceptanceSnapshot(Number(t.task),t.attempt,'ACCEPT: empty input returns []\nACCEPT: a test covers it').map(c=>c.ref);
+  const check=(a:any)=>{
+   for(const ref of refs)expect(a.instructions).toContain(ref);
+   expect(events(h,'task.acceptance').find(e=>e.subject===a.task).acceptance).toEqual({task:Number(t.task),attempt:t.attempt,refs,left_out:0});
+  };
+  check(f);
   await done(h,c,f,'Fixed.',rev1);
   // A review of the draft gets them too (on bob's node: alice wrote the revision).
   const b=await node(h,'bob',8);
@@ -145,6 +159,7 @@ test('triage first: the lead\'s writer on an untriaged issue is refused unless t
   const r=await b.next('task.assign');
   expect(r.draft).toMatchObject({revision:1});
   expect(r.instructions).toContain('- empty input returns []');
+  check(r);
   // Trivial: the lead says so and why; the why says it.
   const trivial=await give(h,gh,lead,7,'fix',{trivial:true});
   expect(trivial).toMatchObject({role:'fix',why:{value:'Trivial, no triage: A person asked in the room.'}});
