@@ -3,6 +3,10 @@
 Each release's section becomes its GitHub release notes. Keep the heading
 format `## X.Y.Z` (or `## Unreleased` until tagging).
 
+## Unreleased
+
+- **Inbox write failures no longer interrupt the whole attempt (#361).** The node retries failed messages locally without showing a hook message twice. A failed delivery is recorded without the message text.
+
 ## 1.11.28
 
 - **The board opens on three things: the lead, what needs you, and the nodes.**

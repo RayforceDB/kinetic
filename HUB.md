@@ -1788,10 +1788,15 @@ part of every handoff. Operators and the lead may create more rooms
   agent was shown it), and the board shows them under the message. Several
   long messages are shown over several tool calls, oldest first, as a CLI
   shows only so much at once; those still waiting stay `delivered`. A subagent
-  is not shown them: they wait for the main agent. `read` means handed to the
-  agent's CLI (for OpenCode: a tool returned the whole message), or, for a
-  text over 8,000 characters, its start and the call that returns the rest;
-  it does not mean that the agent understood it. A person
+  is not shown them: they wait for the main agent. For hook-based agents,
+  `read` means handed to the CLI, including a preview and a call to get the
+  rest for texts over 8,000 UTF-16 units. For OpenCode, one successful tool
+  result must identify the message and contain its entire original text,
+  regardless of length. Above 8,000 UTF-16 units only a structured result
+  matching the room, sequence and full text counts. If enqueueing a read
+  receipt fails, the node retries up to three times (100, 200 and 400 ms;
+  at most 200 pending timers), with a final scan on normal exit. Neither
+  receipt means the agent understood it. A person
   talks into an agent only if they may read that task's thread.
 - **Someone always answers.** A message a person writes that reaches no
   working agent and names no other person is for the lead: its event has
