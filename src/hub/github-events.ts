@@ -48,7 +48,9 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
  // Whether a repository the App newly reaches starts active or paused (KINETIC_HUB_PROJECTS_DEFAULT).
  projectsDefault:ProjectsDefault='active',
  // Whether the lead put this role on the item off, or decided against it, and that stands (backlog.ts, decidedOn).
- decided:(repo:string,number:number,role:string)=>boolean=()=>false){
+ decided:(repo:string,number:number,role:string)=>boolean=()=>false,
+ // An edited description in full, before item.updated's excerpt limit can hide a closing link.
+ bodyEdited?:(repo:string,pr:Record<string,any>)=>void){
  const {db}=store;
  const startPaused=projectsDefault==='paused';
  const paused=(repo:string)=>isPaused(db,repo);
@@ -110,6 +112,7 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
   const kind=name==='pull_request'?'pr':'issue';
   const item=record(kind==='pr'?p.pull_request:p.issue);
   if(!item||!posInt(item.number))return 'ignored';
+  if(kind==='pr'&&action==='edited'&&record(p.changes)?.body)bodyEdited?.(repo,item);
   if(action==='closed')return `cancelled ${coord.cancelItem(repo,item.number,'closed')}`;
   if(!['labeled','opened','reopened','ready_for_review','synchronize'].includes(action))return noted;
   // Paused: recorded above, nothing opens. A new head still makes results at older heads stale.

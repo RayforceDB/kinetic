@@ -2,7 +2,7 @@ import {ci,like,oneOf,type Rdb} from './rdb';
 import {draftById,eventsOf,givenAt,latestRevision,outputOf,writersOn,type Draft} from './drafts';
 import {isWriter} from './rules';
 import {rayforceDev} from './squash';
-import {closesIssue,closingDirective,scopeSaid,scopeStored} from './scope';
+import {closesIssue,closingNumbers,closingDirective,scopeSaid,scopeStored} from './scope';
 import {createRoom,itemRoom} from './rooms';
 import {Refused} from './coordinator';
 import type {Store} from './store';
@@ -160,6 +160,22 @@ export function wanted(s:PullScope,at:LiveAt|null):Say|'unknown'|null{
 // What scope.ts (references) writes at the start of a partial pull request's title, and of its description.
 const partialTitle=(n:number)=>new RegExp(String.raw`^\s*(?:Part of|Docs for|Tests for|Docs and tests for) #${n}\b`,'i');
 const partialBody=(n:number)=>new RegExp(String.raw`^\s*Partial work on #${n} \(`,'im');
+// Replacement evidence is stricter than linked_issues: no task origins, code examples or
+// additional numbers sharing a closing keyword. Qualified links must name this repository.
+export function replacementIssues(repo:string,live:Pick<LiveText,'title'|'body'>):number[]{
+ if(scopeSaid(live.body)==='partial')return [];
+ // A non-whitespace separator keeps the keyword and reference on opposite sides of code apart.
+ let fence='';
+ const shown=(live.body??'').split(/\r?\n/).map(line=>{
+  const mark=/^[ \t>]*(`{3,}|~{3,})(.*)$/.exec(line);
+  if(!fence&&!mark)return /^(?: {4}| *\t)/.test(line)?'|':line;
+  if(!fence)fence=mark![1]!;
+  else if(mark&&mark[1]!.startsWith(fence)&&!mark[2]!.trim())fence='';
+  return '|';
+ }).join('\n').replace(/<!--[\s\S]*?(?:-->|$)|<(code|pre)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)|(`+)[\s\S]*?\2/gi,'|');
+ const partial=new Set([...shown.matchAll(/^\s*Partial work on #(\d+)\b/gim)].map(m=>Number(m[1])));
+ return [...new Set(closingNumbers(shown,repo,true))].filter(n=>!partialTitle(n).test(live.title)&&!partial.has(n));
+}
 // What of a pull request's title and description does not say scope, each naming the text to edit. A fix's description must
 // close the issue by itself: GitHub takes a squash's title from the commit, when there is one, and not from the pull request.
 export function textProblems(d:{repo:string,number:number},live:Pick<LiveText,'title'|'body'>,scope:Say):string[]{

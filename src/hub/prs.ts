@@ -11,7 +11,7 @@ import {RETRO} from './catalog';
 import {findingsOf,readsOf,roleExists,type Carried} from './carried';
 import {ci,like,notNull,raw as rawWhere,type Where} from './rdb';
 import {draftById,draftOfPull,parseCi} from './drafts';
-import {draftScope,liveText,pullScope,scopeConflict} from './scope-conflict';
+import {draftScope,liveText,pullScope,replacementIssues,scopeConflict} from './scope-conflict';
 import {notRunAt,type Ci} from './pull-rounds';
 
 // One pull request's way to a merge, at its current head (HUB.md, Pull request status): which of
@@ -43,7 +43,10 @@ export type Hold={by:string,by_kind:'lead'|'operator'|'maintainer',why:string,at
 // What people said on GitHub since the head (comments, reviews): no blocker by itself, but the lead reads it.
 export type Attention={kind:'comment'|'review',author:string,state?:string,at:number|null,url:string|null,text:string,note?:string};
 export type RoleResult={writer_credit_at?:string,role:string,task:string,state:string,verdict:string|null,by:string|null,ref:string,current:boolean,stale:boolean,url:string|null};
-export type PrStatus={repo:string,number:number,url:string,title:string,state:'open'|'closed'|'merged',draft:boolean,author:string|null,kinetic:boolean,
+// Internal evidence for backlog accounting only. linked_issues also includes task origins and
+// references that would not close an issue (e.g. on a stack branch).
+export const closingIssues=Symbol('closingIssues');
+export type PrStatus={[closingIssues]?:number[],repo:string,number:number,url:string,title:string,state:'open'|'closed'|'merged',draft:boolean,author:string|null,kinetic:boolean,
  // base.unverified: GitHub did not say whether another pull request is under the base branch.
  result_of?:{task:string,number:number,kind:string,role:string},head:{sha:string|null,ref:string|null},base:{ref:string|null,unverified?:true},labels:string[],
  linked_issues:number[],depends_on:{number:number,why:'body'|'stacked',state:string,merged:boolean,url:string}[],
@@ -259,6 +262,10 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
   const draft=state==='open'?draftOfPull(db,repo,number):null;
   const notRun=draft?notRunAt(parseCi(draft.ci) as Ci|null,head):[];
   const linked=linkedIssues(pr.body,number);
+  const closing=!kinetic&&pr.state==='open'&&pr.draft===false&&pr.user?.type!=='Bot'&&
+   otherHead===null&&knownState(mergeStateStatus)!=='draft'&&knownState(pr.mergeable_state)!=='draft'&&
+   baseRef&&baseRef===pr.base?.repo?.default_branch
+   ?replacementIssues(repo,liveText(pr)):[];
   // A Kinetic fix closes its issue; partial work (scope.ts, task.scope) leaves it open.
   if(origin?.kind==='issue'&&!scopeStored(origin).partial&&!linked.includes(origin.number))linked.unshift(origin.number);
   // What the project's rules want done at this head.
@@ -393,7 +400,7 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
    ?{...duplicate,merged:await mergedReplacement(need(),repo,duplicate)}:null;
   return {repo,number,url,...comparison?{duplicate_review:comparison}:{},title:String(pr.title??''),state,draft:pr.draft===true,author:typeof pr.user?.login==='string'?pr.user.login:null,kinetic,
    ...origin?{result_of:{task:String(origin.id),number:origin.number,kind:origin.kind,role:origin.role}}:{},
-   head:{sha:head,ref:typeof pr.head?.ref==='string'?pr.head.ref:null},base:{ref:baseRef,...unverified?{unverified}:{}},labels,linked_issues:linked,depends_on,
+   head:{sha:head,ref:typeof pr.head?.ref==='string'?pr.head.ref:null},base:{ref:baseRef,...unverified?{unverified}:{}},labels,linked_issues:linked,...closing.length?{[closingIssues]:closing}:{},depends_on,
    mergeable:typeof pr.mergeable==='boolean'?pr.mergeable:null,mergeable_state:typeof pr.mergeable_state==='string'?pr.mergeable_state:null,
    merge_state_status:mergeStateStatus,review_decision:reviewDecision,
    checks:gate?{state:gate.failing.length?'failure':gate.pending.length?'pending':gate.checks.runs.length?'success':'none',failing:gate.failing,pending:gate.pending,required:gate.required,not_run:notRun}

@@ -102,11 +102,14 @@ export const closingDirective=new RegExp(String.raw`\b(?:close[sd]?|fix(?:e[sd])
 // Whether a text of a pull request of repo (its title, its description, a commit message) closes repo's issue #number.
 // GitHub documents a closing word for each issue: own asks for that, and without it "Fixes #5, #6" is taken to close #6 too.
 export function closesIssue(text:string|null|undefined,repo:string,number:number,own=false):boolean{
+ for(const n of closingNumbers(text,repo,own))if(n===number)return true;
+ return false;
+}
+export function* closingNumbers(text:string|null|undefined,repo:string,own:boolean){
  for(const m of String(text??'').matchAll(closingDirective))for(const [ref] of [...m[1]!.matchAll(new RegExp(closingRef,'gi'))].slice(0,own?1:undefined)){
   const at=/^(?:([\w.-]+\/[\w.-]+))?#(\d+)$/.exec(ref)??/^()gh-(\d+)$/i.exec(ref)??/^https?:\/\/(?:www\.)?github\.com\/([\w.-]+\/[\w.-]+)\/issues\/(\d+)(?!\d)/i.exec(ref);
-  if(at&&(at[1]||repo).toLowerCase()===repo.toLowerCase()&&Number(at[2])===number)return true;
+  if(at&&(at[1]||repo).toLowerCase()===repo.toLowerCase())yield Number(at[2]);
  }
- return false;
 }
 
 // The issue reference of a task's pull request title and commit subject, and the first line of its description.
