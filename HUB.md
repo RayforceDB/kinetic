@@ -475,8 +475,12 @@ go through the running hub.
   log (`gen-N/aof`), written and synced to disk before the change answers. A checkpoint writes the tables and the changed days anew,
   makes them durable at once, then makes the new generation current
   (`CURRENT`); the hub checkpoints every 20,000 changes and when it backs up.
-  At start it maps the current generation and applies its log. A hub killed at
-  any moment opens with exactly what it had committed.
+  At start it maps the current generation and applies its log. A day that is
+  rewritten is moved aside (`events/.old-YYYY.MM.DD`) while its replacement
+  goes in place; a start that finds it aside with its place empty puts it back
+  before applying the log, and removes the other leftovers of a rewrite
+  (`.old-` and `.stage-` days); it leaves anything else in `events/` alone. A hub
+  killed at any moment opens with exactly what it had committed.
 - **From a hub before 1.10.** Such a hub kept its data in a SQLite file,
   `hub.db`, which 1.10.x imports into `hub.rdb` at its first start. This
   version does not: beside such a file and no `hub.rdb` made from it, it does
