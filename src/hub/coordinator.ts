@@ -11,7 +11,7 @@ import {isPaused,pausedRepos} from './registry';
 import {LEAD_WIRE,REQUIREMENTS as REQ} from '../shared/bus';
 import {tokenSender} from './tokens';
 import type {Emit,HubEvent,Store} from './store';
-import {fitContextDetails,isContext,renderContext,type ContextEntry} from '../shared/context';
+import {contextLimits,contextNames,fitContextDetails,isContext,renderContext,type ContextEntry} from '../shared/context';
 import {omittedPaths,omittedText,withoutGitlinks} from '../shared/omitted';
 import {verdictOf,type Verdict} from '../shared/verdict';
 import {joined,oversizeOf,pack,type Oversize,type Packed,type Section,type Subtask} from './assignment-sections';
@@ -76,15 +76,29 @@ const briefJson=(text:string|null)=>JSON.stringify(text??'');
 const roundsOf=(t:{rounds?:string|null}):string[]=>{try{const r=JSON.parse(t.rounds??'[]');return Array.isArray(r)?r.filter((x):x is string=>typeof x==='string'&&!!x):[]}catch{return []}};
 // A replacement of a round writer's instructions (instruct): each of its round's blocks the new text keeps verbatim stays
 // its round, and the rest is the brief; never told from headings, only from the text the hub wrote. found: the blocks kept.
+// Where the hub wrote them (writerInstructions): the blocks listed before the inherited heading above it, the heading and
+// its guidance next, a section added later (instruct, round) at the end. So a block is looked for only there: the brief
+// below the heading may have a line of the same text, which is the brief's own.
+const inheritedHeading='## Inherited brief from task ';
 const withoutRounds=(text:string,blocks:string[]):{brief:string,found:string[]}=>{
- let brief=text;const found:string[]=[];
- for(const b of blocks){
-  const at=brief.indexOf(b);
-  if(at<0)continue;
-  found.push(b);
-  brief=[brief.slice(0,at).trimEnd(),brief.slice(at+b.length).trimStart()].filter(Boolean).join('\n\n');
- }
- return {brief,found};
+ const strip=(text:string,blocks:string[],last:(i:number)=>boolean)=>{
+  let brief=text;const found:string[]=[];
+  for(const [i,b] of blocks.entries()){
+   // A complete multiline section stays identifiable beside new prose. A single
+   // rule word may also occur in that prose, so require a line of its own.
+   const lined='\n'+brief+'\n',multi=b.includes('\n');
+   const at=last(i)?multi?brief.lastIndexOf(b):lined.lastIndexOf('\n'+b+'\n'):multi?brief.indexOf(b):lined.indexOf('\n'+b+'\n');
+   if(at<0)continue;
+   found.push(b);
+   brief=[brief.slice(0,at).trimEnd(),brief.slice(at+b.length).trimStart()].filter(Boolean).join('\n\n');
+  }
+  return {brief,found};
+ };
+ const h=blocks.findIndex(b=>b.startsWith(inheritedHeading));
+ const at=h<0?-1:('\n'+text+'\n').indexOf('\n'+blocks[h]+'\n');
+ if(at<0)return strip(text,blocks,()=>false);
+ const above=strip(text.slice(0,at),blocks.slice(0,h),()=>false),below=strip(text.slice(at),blocks.slice(h),i=>i>1);
+ return {brief:[above.brief.trimEnd(),below.brief.trimStart()].filter(Boolean).join('\n\n'),found:[...above.found,...below.found]};
 };
 // The draft's brief (HUB.md, Instructions for a task): what its next writer carries, from its latest writer (from, 0 for
 // none). A writer that kept no brief (brief null: opened before the hub kept them) has it read back from who gave
@@ -178,6 +192,24 @@ export function outdatedAt(db:Rdb,d:Draft,n:number,e:ContextEntry):boolean{
  if(t.kind==='issue')return t.draft===d.id&&t.draft_rev!=null&&t.draft_rev<n;
  return t.repo.toLowerCase()===d.repo.toLowerCase()&&t.number===Number(/\/pull\/(\d+)$/.exec(d.pull_url??'')?.[1])&&(t.stale_at!==null||d.published_rev!==n);
 }
+// Current reviews first, then the saved selection without duplicates or reviews of an older revision.
+export function roundEvidence(db:Rdb,d:Draft,n:number,reviews:ContextEntry[]=[]){
+ const evidence=draftEvidence(db,d.id),related=[...reviews];
+ for(const e of evidence.context)if(!outdatedAt(db,d,n,e)&&!related.some(x=>x.ref===e.ref))related.push(e);
+ return {related,unclear:evidence.unclear};
+}
+// Keep the leading entries. Tell the lead every omitted reference and name as many as fit for the writer.
+export function roundContext(related:ContextEntry[],revision:number|null,fits:(text:string)=>boolean){
+ const context=related.slice(0,contextLimits.entries),names=contextNames(related.slice(contextLimits.entries)),left=names.join(', ');
+ const where=revision===null?'on this pull request':`for revision ${revision} of this draft`;
+ const lead=left?(writer:string)=>`The round ${where} (${writer}) is without part of its related work, as a task takes ${contextLimits.entries} entries: ${left}. @lead: if it needs any of them, give it the list it should have (task_instruct context)${revision===null?'':'; its later rounds carry that list'}.`:null;
+ for(let k=names.length;left&&k>=0;k--){
+  const some=[...names.slice(0,k),...k<names.length?[`${names.length-k} ${k?'more':names.length===1?'entry':'entries'}`]:[]].join(', ');
+  const notice=`## Related work left out\n\nA task takes ${contextLimits.entries} entries of related work, so this one is without: ${some}. Your instructions may refer to them: ask @lead for what you need.`;
+  if(fits(notice))return {context,lead,notice}
+ }
+ return {context,lead,notice:null};
+}
 // The scope a next writer has unless it is given one (HUB.md, Instructions and context): the one the lead or a person last
 // gave to any of these writers, by when it was given (seq), whichever writer opened last; source is the writer they gave it
 // to. A writer that only carries a scope gives none: the one it names (carriedFrom) is asked for what it was given last. A
@@ -248,8 +280,25 @@ export type Opening={repo:string,kind:Kind,number:number,ref:string,base?:string
  refresh?:Refresh,
  // A draft round's writer (pipeline.ts), given in full when it opens, before any node can take it: brief, the
  // instructions the draft's earlier writer had as the lead left them (from: that task), which this one carries in turn;
- // round, this opening's own (the rule's and the round's sections), which the next writer does not carry.
- brief?:{text:string|null,from:number},round?:string};
+ // round and ruleInstructions belong to this opening alone.
+ brief?:{text:string|null,from:number},round?:string,ruleInstructions?:string};
+
+// Use the same text for the pipeline's fit check, the rule and the assignment. Track each generated block
+// separately so a replacement can keep any of them without passing it to the next writer.
+export function writerInstructions(carried:string|null,from:number|null|undefined,round?:string,rule?:string){
+ const heading=round!==undefined&&carried&&from?[`${inheritedHeading}${from}`,
+  'Current work overrides conflicting earlier task instructions. Keep compatible constraints and earlier fixes. Check what remains.']:[];
+ const rounds=[round?.trim(),rule?.trim(),...heading].filter(Boolean);
+ const instructions=(round!==undefined?[...rounds,carried]:[carried,...rounds]).filter(Boolean).join('\n\n');
+ return {rounds,instructions};
+}
+
+// Leave room for the separator only when something follows the round.
+export function roundBudget(brief:{text:string|null,from:number},rule?:string){
+ const rest=writerInstructions(brief.text,brief.from,'',rule).instructions;
+ return limits.instructions-Buffer.byteLength(rest)-(rest?2:0);
+}
+
 // Why a paused project refuses new work.
 export const pausedText=(repo:string)=>`${repo} is paused on this hub: Kinetic takes in no new work there until an operator turns it on`;
 export class Refused extends Error{constructor(readonly code:'denied'|'stale'|'invalid'|'not-found',message:string){super(message)}}
@@ -794,16 +843,17 @@ export function coordinator(store:Store,origin?:string){
      throw new Refused('stale',`${o.repo}#${o.number} is at ${head.slice(0,12)} now, not ${o.ref.slice(0,12)}`);
     }
     // Instructions the lead gave with the item (item_give), or those the superseded task had; a draft round's writer
-    // carries the brief it was opened with instead, then its own sections. Never cut: refused whole, nothing opens.
+    // gets its own sections before the carried brief. Never cut: refused whole, nothing opens.
     const pend={repo:o.repo.toLowerCase(),number:o.number,role:o.role};
     // A writer on the issue's draft carries the draft's brief (draftBrief) unless the lead gave instructions with the
     // item: given, they replace it (blank clears it); left out, the brief is kept.
     const asked=o.brief?null:db.get<{instructions:string}>('pending_instructions',pend);
     const kept=o.brief??(!asked&&from?.writer?draftBrief(db,from.draft):null);
     const carried=kept?kept.text:asked?.instructions??(old?briefOf(old):null);
-    const round=o.round?.trim()||null;
-    const instructions=[carried,round].filter(Boolean).join('\n\n')||null;
-    const briefed=!!kept||round!==null||!!asked&&!!from?.writer;
+    const source=kept?kept.from:asked?null:old?.id;
+    const {rounds,instructions:text}=writerInstructions(carried,source,o.round,o.ruleInstructions);
+    const instructions=text||null;
+    const briefed=!!kept||rounds.length>0||!!asked&&!!from?.writer;
     if(instructions&&Buffer.byteLength(instructions)>limits.instructions)throw new Refused('invalid',`Instructions are at most ${limits.instructions} bytes; these would be ${Buffer.byteLength(instructions)}`);
     // An issue's writer replaced where no draft is open (its base moved on before the first revision, or its draft closed):
     // with its brief, the new one keeps the evidence and the scope (keptOf), each unless given again.
@@ -846,11 +896,10 @@ export function coordinator(store:Store,origin?:string){
      emit('task.required',String(id),{requires:JSON.parse(requires)},true);
     }
     if(asked)db.delete('pending_instructions',pend);
-    if(briefed)db.update('task',{id},{brief:briefJson(carried),...round?{rounds:JSON.stringify([round])}:{}});
+    if(briefed)db.update('task',{id},{brief:briefJson(carried),...rounds.length?{rounds:JSON.stringify(rounds)}:{}});
     if(instructions){
      db.update('task',{id},{instructions});
-     const source=kept?kept.from:asked?null:old?.id;
-     emit('task.instructed',String(id),{instructions,length:Buffer.byteLength(instructions),append:false,...asked?{pending:true}:source!=null&&carried?{from:String(source)}:{},...round?{round:true}:{}});
+     emit('task.instructed',String(id),{instructions,length:Buffer.byteLength(instructions),append:false,...asked?{pending:true}:source!=null&&carried?{from:String(source)}:{},...rounds.length?{round:true}:{}});
     }
     return {id,created:true};
    });

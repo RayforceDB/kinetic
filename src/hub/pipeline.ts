@@ -1,9 +1,9 @@
 import {reportFor} from './carried';
 import {graph,itemOf,replacementText,type Replacement} from './graph';
 import {workHeld} from './plans';
-import {draftBrief,draftEvidence,HeldRefused,outdatedAt,Refused,type Coordinator,type Task} from './coordinator';
+import {draftBrief,HeldRefused,roundContext,roundEvidence,Refused,writerInstructions,type Coordinator,type Task} from './coordinator';
 import {LEAD_WIRE,limits} from '../shared/bus';
-import {contextLimits,contextNames,type ContextEntry} from '../shared/context';
+import {type ContextEntry} from '../shared/context';
 import {resolveContext} from './context';
 import {nonBlocking} from './nudges';
 import {countsForReview,pinned,baseAbout,baseRefusal,baseRefused,deniedAt,deniedPrefix,draftById,draftOfPull,forbiddenAbout,forbiddenNotice,latestRevision,liveDraft,maxTries,oursLabel,stuckAbout,stuckNotice,tellOnce,triedOut,type Draft,type Drafts,type Refresh} from './drafts';
@@ -82,16 +82,16 @@ export function refreshText(revision:number,base:string,m:{base_sha:string,confl
   'changed-in-base':`the draft deletes it and ${base} changed it since: it is there as ${base} has it; delete it if that is still right`,
   'not-text':`it is not text to merge (a binary file or a link): it is there as ${base} has it; redo the draft's change to it if it is still needed`,
   'both-added':`both added it: ${base}'s and the draft's content differ`};
- const at=m.conflicts.slice(0,50).map(c=>`- ${c.path}: ${what[c.what]}`);
+ const at=m.conflicts.map(c=>`- ${c.path}: ${what[c.what]}`);
  return [`## Bring the draft up to its base`,'',
   `The draft conflicted with ${base}. Your checkout is ${base} at ${m.base_sha} with draft revision ${revision} already merged into it: do not merge or rebase anything yourself.`+
   (at.length?` Resolve these, keeping what ${base} changed and what the draft changes:`:' It merged without a conflict here, though GitHub reported one: check that the result holds.'),
-  ...at,...m.conflicts.length>50?[`- and ${m.conflicts.length-50} more: look for the markers`]:[],
+  ...at,
   // Taking out the markers alone would leave the draft's lines in text the base has released since (#332).
   ...m.conflicts.some(c=>c.path===changelog&&(c.what==='content'||c.what==='sections'))?['',`In ${changelog}, keep ${base}'s text as it is at ${m.base_sha}, byte for byte: every section, heading and line of it. `+
    `Put only the draft's own lines back, under the heading the draft had them under; where ${base} has renamed that heading or no longer has it, add the heading again where new entries go, above the section it became. `+
    `Drop the draft's edits to lines that are in another section of ${base} now. Then \`git diff ${m.base_sha} -- ${changelog}\` shows the draft's own lines added, and nothing else.`]:[],
-  ...at.length?['',`Conflicts are marked \`<<<<<<< ${oursLabel(revision)}\`, \`=======\`, \`>>>>>>> ${base}\`; leave no marker behind.`]:[],
+  ...at.length?['',`Where present, conflict markers are \`<<<<<<< ${oursLabel(revision)}\`, \`=======\`, \`>>>>>>> ${base}\`; leave no marker behind.`]:[],
   '',`Then run the tests.${more?'':' Change nothing else: this round only brings the draft up to the current base.'}`].join('\n');
 }
 
@@ -182,7 +182,6 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
   const rev=latestRevision(db,d.id);
   return rev?conflictsAt(d,rev.n)[0]??null:null;
  }
- const outdated=(d:Draft,n:number,e:ContextEntry)=>outdatedAt(db,d,n,e);
  // Gives the draft its next round where one is due and nothing stands in the way.
  async function advance(id:number,blocked?:()=>boolean){
   const d=draftById(db,id);
@@ -246,8 +245,8 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
   const item=rules.draftItem(d,rev);
   if(!item.opening)return;
   // What the round's writer is given, all of it with the opening, so that its first assignment (and every retry) has it
-  // and nothing reaches it later as a message: the draft's brief, as its latest writer had it (what the lead gave, with
-  // any replacement or addition since, never an earlier round's section); the round's own section; the reviews that
+  // and nothing reaches it later as a message: the round's own section, then the rule and the draft's brief as its
+  // latest writer had it (with any replacement or addition, never an earlier round's section). The reviews that
   // asked for changes as its context, those of this revision only, then the evidence last selected for the draft's writer
   // (draftEvidence), as it was saved then: never read again, so a source changed or gone since is no matter.
   const parts:string[]=[];
@@ -273,34 +272,36 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
    }
    parts.push(title+advice);
   }
-  if(refresh)parts.push(refreshText(rev.n,conflict!.base,refresh,changes!==null));
-  const evidence=draftEvidence(db,d.id);
-  const related=[...reviews];
-  for(const e of evidence.context)if(!outdated(d,rev.n,e)&&!related.some(x=>x.ref===e.ref))related.push(e);
-  const context=related.slice(0,contextLimits.entries),names=contextNames(related.slice(contextLimits.entries)),left=names.join(', ');
+  if(refresh){
+   parts.unshift(refreshText(rev.n,conflict!.base,refresh,changes!==null));
+   if(changes)parts.push(`The reviews were on ${d.base_ref}. Address their findings on the current checkout at ${refresh.base_sha}.`);
+  }
+  const eligibleInstructions=await rules.writerInstructions(item,triggers);
+  const evidence=roundEvidence(db,d,rev.n,reviews),{related}=evidence;
   const recovered=draftBrief(db,d.id);
   const brief={text:recovered.text,from:recovered.from};
   // The rules' own instructions for the writer go with them (rules.ts); what would not fit is refused whole, never cut.
-  const sizeWith=(...more:string[])=>Math.max(0,...[undefined,...rules.writerInstructions(d.repo,triggers)].map(r=>Buffer.byteLength([brief.text,r,...parts,...more].filter(Boolean).join('\n\n'))));
+  const sizeWith=(...more:string[])=>Math.max(0,...[undefined,...eligibleInstructions].map(r=>Buffer.byteLength(writerInstructions(brief.text,brief.from,[...parts,...more].join('\n\n'),r).instructions)));
   const size=sizeWith();
   if(size>limits.instructions){
+   if(refresh&&Buffer.byteLength(refreshText(rev.n,conflict!.base,refresh,true))>limits.instructions){
+    tell(d,rev.n,`The hub opened no round for revision ${rev.n} of this draft: the refresh alone exceeds ${limits.instructions} bytes even with an empty brief. The hub cuts none of the conflicting paths. @lead: item_give fix cannot fit either. Ask a maintainer to resolve the conflicts.`);
+    return;
+   }
    tell(d,rev.n,`The hub opened no round for revision ${rev.n} of this draft: its writer's instructions (those of task ${brief.from}, the rule's and the round's) would be ${size} bytes, over the ${limits.instructions} a task takes, and the hub cuts none of them. @lead: give the round yourself (item_give fix) with shorter instructions; the draft's later rounds carry those.`);
    return;
   }
   // The entries past a task's ten are named in the room that is left, down to a count, and never keep a round from opening:
   // without room for that either, only the lead is told of them (below).
-  for(let k=names.length;left&&k>=0;k--){
-   const some=[...names.slice(0,k),...k<names.length?[`${names.length-k} ${k?'more':names.length===1?'entry':'entries'}`]:[]].join(', ');
-   const notice=`## Related work left out\n\nA task takes ${contextLimits.entries} entries of related work, so this one is without: ${some}. Your instructions may refer to them: ask @lead for what you need.`;
-   if(sizeWith(notice)<=limits.instructions){parts.push(notice);break}
-  }
+  const {context,notice,lead}=roundContext(related,rev.n,text=>sizeWith(text)<=limits.instructions);
+  if(notice)parts.push(notice);
   if(recovered.unattributed.length)tell(d,rev.n,`The round for revision ${rev.n} of this draft carries the draft's brief without the instructions of task${recovered.unattributed.length===1?'':'s'} ${recovered.unattributed.join(', ')}: ${recovered.unattributed.length===1?'it was':'they were'} opened before the hub kept a draft's brief, and the hub cannot tell which of ${recovered.unattributed.length===1?'its':'their'} instructions are the lead's and which an earlier round's, so it carries none of them (they stay on ${recovered.unattributed.length===1?'that task':'those tasks'}). @lead: if the round's writer needs any of them, give them to it (task_instruct); its later rounds carry them.`,'round-brief-unattributed');
   const round:RuleItem={...item,opening:{...item.opening,brief,round:parts.join('\n\n'),...context.length?{context}:{},...refresh?{refresh:{revision:rev.n,ref:refresh.base_sha,patch:refresh.patch,only:!changes}}:{}}};
   const fired=await rules.fire(triggers,round,()=>still()?round:null);
   const opened=fired.flatMap(x=>x.opened.map(Number)).map(t=>coord.task(t)).filter((t):t is Task=>!!t&&isWriter(t.role));
   if(opened.length){
    const writer=opened.map(t=>`task ${t.id}`).join(', ');
-   if(left)tell(d,rev.n,`The round for revision ${rev.n} of this draft (${writer}) is without part of the related work selected for its writer, as a task takes ${contextLimits.entries} entries: ${left}. @lead: if it needs any of them, give it the list it should have (task_instruct context); its later rounds carry that list.`,'round-evidence');
+   if(lead)tell(d,rev.n,lead(writer),'round-evidence');
    if(evidence.unclear.length)tell(d,rev.n,`The round for revision ${rev.n} of this draft (${writer}) carries no related work selected for earlier writers: an older hub did not record whether task${evidence.unclear.length===1?'':'s'} ${evidence.unclear.join(', ')} cleared it. @lead: if it needs any, give it the list (task_instruct context, or [] for none); its later rounds carry that.`,'round-evidence-unclear');
   }
   if(changes&&!opened.length&&fired.some(x=>x.skipped.some(s=>s.reason==='rounds')))

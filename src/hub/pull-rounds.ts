@@ -1,14 +1,14 @@
 import {randomBytes} from 'node:crypto';
 import {limits} from '../shared/bus';
-import {Refused,type Coordinator} from './coordinator';
+import {draftBrief,Refused,roundBudget,roundEvidence,type Coordinator} from './coordinator';
 import type {GitHubApp} from './github-app';
 import {failing} from './item-events';
 import {coordinatorBody,type ProjectItems} from './project-items';
 import {isPaused} from './registry';
 import {createRoom,itemOf,leadFirst,projectRoom} from './rooms';
-import {isWriter,type Rules} from './rules';
+import {isWriter,type RuleItem,type Rules} from './rules';
 import type {Emit,Store} from './store';
-import {draftById,draftOfPull,draftRoom,eventsOf,latestRevision,liveDraft,parseCi,repliedTo,type Draft,type Drafts} from './drafts';
+import {draftById,draftOfPull,draftRoom,eventsOf,latestRevision,liveDraft,parseCi,repliedTo,tellOnce,type Draft,type Drafts} from './drafts';
 import {ci as caseless,ne,oneOf,raw} from './rdb';
 import {plainQuestion,type PlainChoice} from './plain';
 
@@ -111,7 +111,7 @@ export function outcomes(output:string):Map<string,{state:'addressed'|'declined'
 }
 
 // The findings as the round's instructions, within budget bytes: the findings that fit (in order) and the text.
-export function render(kind:'review'|'checks',f:Findings,budget:number,nonce=randomBytes(4).toString('hex')):{text:string,items:Finding[]}{
+export function render(kind:'review'|'checks',f:Findings,budget:number,nonce=randomBytes(4).toString('hex'),manual=false):{text:string,items:Finding[]}{
  const open=(label:string)=>`<<<QUOTED ${label} ${nonce}`,close=(label:string)=>`QUOTED ${label} ${nonce}>>>`;
  const quote=(label:string,text:string)=>`${open(label)}\n${text.replaceAll(nonce,'')}\n${close(label)}`;
  const head=kind==='review'?[
@@ -130,7 +130,7 @@ export function render(kind:'review'|'checks',f:Findings,budget:number,nonce=ran
   ...f.logs==='denied'?[`The hub could not read the jobs' logs (the GitHub App lacks the actions: read permission): below are the checks' own summaries; reproduce the failure locally.`]:[],
   `End your report with one line per failed check, exactly: ADDRESSED C1: what you changed, or DECLINED C1: why it is not in the code.`,
  ];
- let text=head.join('\n');
+ let text=head.join('\n'),omitted='';
  const items:Finding[]=[];
  for(const x of f.items){
   let block:string;
@@ -144,12 +144,16 @@ export function render(kind:'review'|'checks',f:Findings,budget:number,nonce=ran
    block=`### ${x.label}: ${x.name} (${x.conclusion})${x.url?`, ${x.url}`:''}\n`+
     quote(x.label,[x.summary&&`Summary:\n${x.summary}`,x.log&&`Last lines of the log:\n${x.log}`].filter(Boolean).join('\n\n')||'(no summary or log)');
   }
-  if(Buffer.byteLength(text+'\n\n'+block)+200>budget)break;
-  text+='\n\n'+block;
+  const left=f.items.length-items.length-1;
+  const notice=left?`\n\n${left} more finding${left===1?' was':'s were'} left out for size: ${left===1?'it is':'they are'} not part of this round.`:'';
+  const next=text+'\n\n'+block;
+  // Manual draft_round keeps its original allowance. Automatic rounds pay only for a real notice.
+  if(Buffer.byteLength(next)+(manual?200:Buffer.byteLength(notice))>budget)break;
+  text=next;
+  omitted=notice;
   items.push(x);
  }
- const left=f.items.length-items.length;
- if(left)text+=`\n\n${left} more finding${left===1?' was':'s were'} left out for size: ${left===1?'it is':'they are'} not part of this round.`;
+ text+=omitted;
  return {text,items};
 }
 
@@ -680,15 +684,9 @@ export function pullRounds(store:Store,coord:Coordinator,o:{app:GitHubApp|null,i
   }catch{return 'unreadable'}
  }
 
- // The round on a task just opened: its findings appended to the task's instructions (as many as fit) as its
- // round, which the draft's next writer does not carry (coordinator.ts, briefOf), kept with the round, said in the room.
- function attach(d:Draft,kind:'review'|'checks',f:Findings,task:number,by:{token:string,scope:string}):{round:number,findings:string[]}|null{
-  const t=coord.task(task);
-  if(!t)return null;
-  const budget=limits.instructions-Buffer.byteLength(t.instructions??'')-16;
-  const {text,items:kept}=render(kind,f,budget);
-  if(!kept.length)return null;
-  coord.instruct(task,text,{append:!!t.instructions,by,round:true});
+ // Record exactly the findings given to the writer, including any omissions for size.
+ function recordRound(d:Draft,kind:'review'|'checks',f:Findings,task:number,kept:Finding[]){
+  const t=coord.task(task)!;
   const findings:Findings={...f,items:kept,...kept.length<f.items.length?{omitted:f.items.length-kept.length}:{}};
   return store.write(emit=>{
    const id=db.insert('draft_round',{draft:d.id,task,kind,pull:f.pull,head:f.head,findings:JSON.stringify(findings),state:'open',created_at:store.now(),updated_at:store.now()}).id;
@@ -717,20 +715,47 @@ export function pullRounds(store:Store,coord:Coordinator,o:{app:GitHubApp|null,i
   {label:'We fix it ourselves',detail:'no agent works on these checks; push your fix to the pull request.'},
   {label:'Leave it',detail:'nothing more is done about these checks at this head.'}];
 
+ function automatic(kind:'review'|'checks',f:Findings,n:number,budget:number){
+  const revision=`Draft revision ${n}\n\n`;
+  const {text,items}=render(kind,f,budget-Buffer.byteLength(revision));
+  return {round:revision+text,items};
+ }
+ function noFit(d:Draft,n:number,kind:'review'|'checks'){
+  const text=`@lead: The GitHub ${kind} findings and writer instructions for draft ${d.id} revision ${n} do not fit in ${limits.instructions} bytes. No writer opened. Give a fix with shorter instructions.`;
+  store.write(emit=>tellOnce(db,store,emit,d,n,`round-${kind}-size`,text));
+ }
+
+ // GitHub reads and rule filters can outlive the draft, its revision or the pull request head.
+ function roundCurrent(d:Draft,n:number|undefined,f:Findings,opened:readonly string[]=[]){
+  const now=liveDraft(db,d.repo,d.number),head=headOf(d.repo,f.pull);
+  return now?.id===d.id&&now.state==='published'&&pullOf(now)===f.pull&&latestRevision(db,d.id)?.n===n&&
+   (!head||head===f.head)&&!isPaused(db,d.repo)&&
+   !coord.liveTasks(d.repo,d.number).some(t=>isWriter(t.role)&&!opened.includes(String(t.id)));
+ }
+
  // A rule's round: the draft's issue as rules see it, the trigger fired, the findings on each writer opened.
- async function fire(trigger:string,d:Draft,f:Findings,kind:'review'|'checks'){
+ async function fire(trigger:string,d:Draft,n:number|undefined,f:Findings,kind:'review'|'checks'){
   const rev=latestRevision(db,d.id);
-  if(!rev)return [];
+  if(!rev||!roundCurrent(d,n,f))return [];
   const item=rules.draftItem(d,rev);
   if(!item.opening)return [];
-  const fired=await rules.fire([trigger],{...item,opening:item.opening});
+  const selected=new Map<string,Finding[]>();
+  const opening={...item.opening,context:roundEvidence(db,d,rev.n).related};
+  const roundItem:RuleItem={...item,opening,renderRound(role,budget){
+   const {round,items}=automatic(kind,f,rev.n,budget);
+   if(!items.length)return null;
+   selected.set(role,items);
+   return round;
+  }};
+  const fired=await rules.fire([trigger],roundItem,opened=>roundCurrent(d,n,f,opened)?roundItem:null);
   const out:{task:number,round:number}[]=[];
   for(const x of fired)for(const id of x.opened.map(Number)){
    const t=coord.task(id);
    if(!t||!isWriter(t.role))continue;
-   const r=attach(d,kind,f,id,{token:`rule ${x.rule}`,scope:'lead'});
-   if(r)out.push({task:id,round:r.round});
+   const kept=selected.get(t.role);
+   if(kept)out.push({task:id,round:recordRound(d,kind,f,id,kept).round});
   }
+  if(!out.length&&fired.some(x=>x.skipped.some(s=>s.reason==='instructions')))noFit(d,rev.n,kind);
   if(!out.length&&fired.some(x=>x.skipped.some(s=>s.reason==='rounds')))
    drafts.ask(draftById(db,d.id)!,kind==='review'?`People reviewed ${d.pull_url} and a rule wants a fix round for it.`:`The checks of ${d.pull_url} fail at ${f.head.slice(0,12)} and a rule wants a fix round for them.`);
   return out;
@@ -740,14 +765,14 @@ export function pullRounds(store:Store,coord:Coordinator,o:{app:GitHubApp|null,i
  async function reviewed(id:number){
   const d=draftById(db,id);
   if(!d||d.state!=='published'||isPaused(db,d.repo)||!rules.wants(d.repo,[REVIEW_TRIGGER]))return;
-  const pull=pullOf(d),w=liveWriter(d);
+  const pull=pullOf(d),w=liveWriter(d),n=latestRevision(db,d.id)?.n;
   if(w){
    store.write(emit=>say(emit,d,`People reviewed ${d.pull_url} while ${w.role} (task ${w.id}) writes the next revision: one writer at a time, so the review waits for the next round (a later review, or the lead's draft_round).`));
    return;
   }
   const f=await reviewFindings(d,pull,await pullHead(d,pull));
   if(!f.items.length)return;
-  await fire(REVIEW_TRIGGER,d,f,'review');
+  await fire(REVIEW_TRIGGER,d,n,f,'review');
  }
 
  // Kept: a re-run the hub waits on at this head, or jobs there that did not run and wait on nobody.
@@ -797,7 +822,7 @@ export function pullRounds(store:Store,coord:Coordinator,o:{app:GitHubApp|null,i
   const d=draftById(db,id);
   if(!d||d.state!=='published')return;
   const pull=pullOf(d);
-  const head=headOf(d.repo,pull);
+  const head=headOf(d.repo,pull),n=latestRevision(db,d.id)?.n;
   if(head&&head!==sha)return;
   const was=parseCi(d.ci) as Ci|null;
   // Re-run at this head, or jobs there that did not run and wait on nobody: a new result counts as the first one, from the
@@ -836,7 +861,7 @@ export function pullRounds(store:Store,coord:Coordinator,o:{app:GitHubApp|null,i
    if(w){store.write(emit=>say(emit,d,`The checks of ${d.pull_url} fail at ${sha.slice(0,12)} (${failingNames.join(', ')}) while ${w.role} (task ${w.id}) writes the next revision: its revision is checked when it is pushed.`));return}
    const f=await checkFindings(d,pull,sha);
    if(!f.items.length)return;
-   const opened=await fire(CHECKS_TRIGGER,d,f,'checks');
+   const opened=await fire(CHECKS_TRIGGER,d,n,f,'checks');
    if(opened.length)store.write(emit=>{const now=draftById(db,id)!;setCi(emit,now,{...fresh(parseCi(now.ci) as Ci),state:'fixing',round:opened[0]!.round})});
    return;
   }
@@ -1032,7 +1057,7 @@ export function pullRounds(store:Store,coord:Coordinator,o:{app:GitHubApp|null,i
   // (the waiting threads, or those listed, and the reviews at its head) or from checks (the failed checks at
   // its head). Refused, with the reason, where the hub would not open it: no draft or no pull request yet,
   // a paused project, a live writer, the rounds spent (drafts.gate asks people), nothing waiting.
-  async give(repo:string,number:number,from:'review'|'checks',x:{why:string,held?:(issue:number,pull:number)=>boolean,threads?:string[],role?:string,who:{lead:boolean,operator:boolean,name:string},by:{token:string,scope:string}}){
+  async give(repo:string,number:number,from:'review'|'checks',x:{why:string,autofill?:boolean,held?:(issue:number,pull:number)=>boolean,threads?:string[],role?:string,who:{lead:boolean,operator:boolean,name:string},by:{token:string,scope:string}}){
    const d=draftOfPull(db,repo,number)??liveDraft(db,repo,number);
    if(!d)throw new Refused('not-found',`${repo}#${number} has no draft`);
    if(d.state!=='published'||!d.pull_url)throw new Refused('invalid',`The draft of ${d.repo}#${d.number} has no pull request yet: reviews and checks on GitHub come after draft_publish`);
@@ -1044,20 +1069,36 @@ export function pullRounds(store:Store,coord:Coordinator,o:{app:GitHubApp|null,i
    if(w)throw new Refused('invalid',`${d.repo}#${d.number} has a live writer, ${w.role} (task ${w.id}): one line of work per item. Give the round once it finished.`);
    const g=drafts.gate(d.repo,d.number,'issue',role,x.who);
    if(g&&'refuse' in g)throw new Refused('invalid',g.refuse);
-   const pull=pullOf(d),head=await pullHead(d,pull);
+   const pull=pullOf(d),n=latestRevision(db,d.id)?.n,head=await pullHead(d,pull);
    const f=from==='review'?await reviewFindings(d,pull,head,x.threads):await checkFindings(d,pull,head);
    if(!f.items.length)throw new Refused('invalid',from==='review'
     ?`Nothing waits on Kinetic in the reviews of ${d.pull_url}${x.threads?.length?' among the threads named':''}: no unresolved thread whose last word is a person's, no review at its head with a body.`
     :`No check failed at ${head.slice(0,12)}, the head of ${d.pull_url}.`);
    const rev=latestRevision(db,d.id);
    const item=rev&&rules.draftItem(d,rev);
-   if(!item?.opening)throw new Refused('invalid',`The draft of ${d.repo}#${d.number} has no revision to continue`);
+   if(!rev||!item?.opening)throw new Refused('invalid',`The draft of ${d.repo}#${d.number} has no revision to continue`);
+   if(!roundCurrent(d,n,f))throw new Refused('stale','The draft or pull request changed while reading GitHub');
    if(x.held?.(d.number,pull))throw new Refused('invalid','Backlog item now held by dependencies or a plan');
-   const t=coord.open({...item.opening,role,origin:x.who.operator?'operator':'lead'});
+   const brief=x.autofill?draftBrief(db,d.id):null;
+   const ready=brief?automatic(from,f,rev.n,roundBudget(brief)):null;
+   if(ready&&!ready.items.length){
+    noFit(d,rev.n,from);
+    throw new Refused('invalid','The findings do not fit in the task\'s instructions');
+   }
+   const t=coord.open({...item.opening,role,...ready&&brief
+    ?{origin:'hub',brief,round:ready.round,context:roundEvidence(db,d,rev.n).related}
+    :{origin:x.who.operator?'operator':'lead'}});
    if(!t.created)throw new Refused('invalid',`${d.repo}#${d.number} has a live ${role} (task ${t.id}) already`);
    coord.explain(t.id,x.why,x.by);
-   const r=attach(d,from,f,t.id,x.by);
-   if(!r){coord.cancel(t.id,'no findings fit');throw new Refused('invalid','The findings do not fit in the task\'s instructions')}
+   let kept=ready?.items;
+   if(!kept){
+    const instructions=coord.task(t.id)!.instructions;
+    const {text,items}=render(from,f,limits.instructions-Buffer.byteLength(instructions??'')-16,undefined,true);
+    if(!items.length){coord.cancel(t.id,'no findings fit');throw new Refused('invalid','The findings do not fit in the task\'s instructions')}
+    coord.instruct(t.id,text,{append:!!instructions,by:x.by,round:true});
+    kept=items;
+   }
+   const r=recordRound(d,from,f,t.id,kept);
    if(from==='checks')store.write(emit=>{
     const now=draftById(db,d.id)!,ci=parseCi(now.ci) as Ci|null;
     setCi(emit,now,{...ci?.head===head?fresh(ci):{since:store.now()},head,state:'fixing',round:r.round,failing:f.items.map(i=>(i as CheckFinding).name)} as Ci);

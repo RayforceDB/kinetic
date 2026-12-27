@@ -518,7 +518,13 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
       if(t&&(text!==undefined||context!==undefined||scope!==undefined))
        return {...text!==undefined?{instructions:text}:{},...context!==undefined?{context}:{},...scope!==undefined?{scope}:{},by:by(c)};
      };
-    },{origin,noted,handoff:<T extends {id:number}>(open:(given?:Given)=>T)=>store.write(()=>{const given=apply();return c.kind==='brain'&&c.plan?plansApi.handoff(c.plan,()=>open(given)):open(given)}),...context!==undefined?{context}:{},...scope?{scope}:{},...start?{refresh:start.refresh}:{}})).catch(e=>{
+    },{origin,noted,handoff:open=>store.write(()=>{
+     const given=apply();
+     const t=c.kind==='brain'&&c.plan?plansApi.handoff(c.plan,()=>open(given)):open(given);
+     // A refused refresh must roll back the opening and any plan handoff with it.
+     if(start&&t.created&&coord.task(t.id)?.ref===start.refresh.ref)coord.instruct(t.id,start.text,{append:!!coord.task(t.id)?.instructions,by:by(c),round:true});
+     return t;
+    }),...context!==undefined?{context}:{},...scope?{scope}:{},...start?{refresh:start.refresh}:{}})).catch(e=>{
      if(e instanceof Already)return {already:e.value};
      // What the hub refused, in the audit trail: duplicates refused count as discarded work (metrics).
      if(refused)audit('action.item_give',`${repo}#${number}`,{repo,number,role,refused,...why?{why}:{}},c);
@@ -538,7 +544,6 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     // Anything still pending (a give that opened nothing new) is not for a later task.
     coord.dropPendingWhy(repo,number,role);coord.dropPendingPriority(repo,number,role);coord.dropPendingInstructions(repo,number,role);coord.dropPendingRequires(repo,number,role);
     const opened=given.task;
-    if(start&&given.created&&coord.task(opened)?.ref===start.refresh.ref)coord.instruct(opened,start.text,{append:!!coord.task(opened)?.instructions,by:by(c),round:true});
     // A live task at an older head was superseded by the new one, which opened with what was given: no agent is told.
     const delivered=rooms.push(noted.filter(n=>n.to?.task===opened));
     if(instructions&&'task' in instructions)instructions={task:String(opened),delivered};

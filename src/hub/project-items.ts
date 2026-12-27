@@ -50,8 +50,8 @@ export const coordinatorBody=(text:string)=>`${quiet(text.trim())}\n\n<sub>Poste
 // given: what the caller changes of a live task, handed over with those findings (carried.ts); a task that supersedes it takes it too.
 // noted: the notes that write makes for a working agent; those of the carried findings are added, and the caller pushes them all
 // once it is committed. Without it, give pushes its own.
-// pull: told GitHub's answer for a pull request before its task opens, with nothing awaited in between; it may throw to stop.
-export type Giving={pull?:(pr:Record<string,any>)=>void,handoff?:<T extends {id:number}>(open:(given?:Given)=>T)=>T,noted?:Noted[],origin:Origin,context?:ContextEntry[],scope?:'partial'|'fix',refresh?:Opening['refresh']};
+// pull: told GitHub's answer and the head selected for opening, with nothing awaited in between. It may throw to stop.
+export type Giving={pull?:(pr:Record<string,any>,head:string|undefined)=>void,handoff?:<T extends {id:number,created:boolean}>(open:(given?:Given)=>T)=>T,noted?:Noted[],origin:Origin,round?:string,context?:ContextEntry[],scope?:'partial'|'fix',refresh?:Opening['refresh']};
 export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,log?:(line:Record<string,unknown>)=>void,
  // Opens and ends tasks (the coordinator); without it, give and withdraw are not available.
  coord?:Pick<Coordinator,'open'|'cancelItem'|'instruct'|'setContext'>,
@@ -257,7 +257,7 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
     const at=o&&options.seen?.(p.full_name,pr.body as Record<string,any>);
     if(o&&at?.head)o={...o,ref:at.head};
     unordered=at?.unordered;
-    how.pull?.(pr.body as Record<string,any>);
+    how.pull?.(pr.body as Record<string,any>,o?.ref);
    }else{
     // The commit to start from: the default branch as it is now, so the final patch applies to a known commit.
     const r=await call(p.installation_id,'GET',`/repos/${p.full_name}`);
@@ -277,7 +277,7 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
    if(missing.length&&(how.context?.length??0)+missing.length>contextLimits.entries)
     throw new ItemsError('invalid',`${name} on #${number} is given ${missing.length===1?'task':'tasks'} ${missing.map(c=>c.task).join(', ')} (carried findings) as context; with yours that is more than ${contextLimits.entries} entries: give at most ${Math.max(0,contextLimits.entries-missing.length)}`);
    before?.(kind,name,unordered);
-   const opening:Opening={...o,role:name,origin:how.origin,...how.context!==undefined?{context:how.context}:{},...how.scope?{scope:how.scope}:{},...how.refresh?{refresh:how.refresh}:{}};
+   const opening:Opening={...o,role:name,origin:how.origin,round:how.round,...how.context!==undefined?{context:how.context}:{},...how.scope?{scope:how.scope}:{},...how.refresh?{refresh:how.refresh}:{}};
    let opened:{id:number,created:boolean};
    // One write: a refusal leaves nothing.
    const noted=how.noted??[];
