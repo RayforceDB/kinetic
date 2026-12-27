@@ -1,3 +1,4 @@
+import {deliver} from '../shared/underused';
 import {buildPrompt} from '../node/agent-run';
 import {test,expect} from 'bun:test';
 import {createToken} from './tokens';
@@ -1832,6 +1833,77 @@ test('outcomes, log tails and the findings within their budget',()=>{
  expect(render('review',f,bytes-1,'nonce1234').items).toHaveLength(r.items.length-1);
  // The quote's marker cannot be closed from inside the quoted text.
  expect(r.text.match(/nonce1234/g)!.length).toBe(r.items.length*2);
+});
+
+for(const from of ['review','checks','missing run'] as const)test(`checks question at a published head with a review thread: ${from} round`,async()=>{
+ const {gh,h,lead,c}=await world({hub:{autofill:false,idle:{delayMs:60000,quietMs:0,lowMs:0,askMs:0}}});
+ try{
+  const {pull,head}=await published(gh,h,lead,c);
+  gh.threads.set(`${repo}#${pull.number}`,[thread('T_neg','src/a.ts',[comment(11,'carol','Negative input overflows.')])]);
+  gh.checkRuns.set(head(),[{id:77,name:'test',status:'completed',conclusion:'failure',app:{slug:'github-actions'}}]);
+  await h.webhook('check_suite',suite(gh,pull.number,head(),'failure'));
+  await settle(h);
+  await h.hub.idleWatch.check();
+  const q=events(h,'hub.underused').at(-1);
+  expect(q?.top[0].identity).toMatchObject({head:head(),trigger:{kind:'checks'}});
+  if(from==='missing run')gh.checkRuns.set(head(),[{name:'test',status:'completed',conclusion:'failure'}]);
+  const r=await h.tool(lead,'draft_round',{repo,number:6,from:from==='review'?'review':'checks',why:'Please fix.'});
+  const {task,attempt}=await c.next('task.assign');
+  expect(task).toBe(r.task);
+  await c.request('task.journal',{task,attempt,n:1,entries:[{type:'kinetic.launch',agent:'claude',attempt,recovery:null}]});
+  const answers=events(h,'hub.answered');
+  if(from!=='checks')expect(answers).toEqual([]);
+  else expect(answers).toMatchObject([{question:q.seq,identity:q.top[0].identity,answer:{kind:'give',task}}]);
+ }finally{await h.stop()}
+});
+
+for(const selected of [true,false])test(`a change request requires its actual review in the round (threads only: ${selected})`,async()=>{
+ const {gh,h,lead,c}=await world({hub:{autofill:false,idle:{delayMs:60000,quietMs:0,lowMs:0,askMs:0}}});
+ try{
+  const {pull,head}=await published(gh,h,lead,c);
+  const review={id:5,user:{login:'carol',type:'User'},state:'CHANGES_REQUESTED',body:'Cover negatives.',submitted_at:'2026-12-02T00:00:00Z',commit_id:head()};
+  gh.threads.set(`${repo}#${pull.number}`,[thread('T_neg','src/a.ts',[comment(11,'carol','Rename this.')])]);
+  gh.reviews.set(`${repo}#${pull.number}`,[review]);
+  await h.webhook('pull_request_review',gh.payload('submitted',repo,pull.number,{review}));
+  await settle(h);
+  await h.hub.idleWatch.check();
+  const q=events(h,'hub.underused').at(-1);
+  expect(q?.top[0].identity).toMatchObject({head:head(),trigger:{kind:'change-request',event:events(h,'item.reviewed').at(-1).seq}});
+  await h.tool(lead,'draft_round',{repo,number:6,from:'review',why:'Please fix.',...selected?{threads:['T_neg']}:{}});
+  const {task,attempt}=await c.next('task.assign');
+  await c.request('task.journal',{task,attempt,n:1,entries:[{type:'kinetic.launch',agent:'claude',attempt,recovery:null}]});
+  expect(events(h,'hub.answered').map(e=>e.question)).toEqual(selected?[]:[q.seq]);
+ }finally{await h.stop()}
+});
+
+for(const webhook of [true,false])for(const relist of [true,false])
+test(`published checks replacement (webhook: ${webhook}, relist: ${relist})`,async()=>{
+ const {gh,h,lead,c}=await world({hub:{autofill:false,backlog:{refreshMs:0,minMs:0},idle:{delayMs:60000,quietMs:0,lowMs:0,askMs:0}}});
+ try{
+  const {pull,head}=await published(gh,h,lead,c);
+  const run=async(id:number,conclusion:string,notify:boolean)=>{
+   gh.checkRuns.set(head(),[{id,name:'test',status:'completed',conclusion}]);
+   if(notify)await h.webhook('check_suite',suite(gh,pull.number,head(),conclusion));
+   await settle(h);
+  };
+  await run(77,'failure',true);
+  await h.hub.idleWatch.check();
+  const q=events(h,'hub.underused').at(-1);
+  expect(q.top[0].identity.trigger.kind).toBe('checks');
+  await run(77,'success',webhook);
+  await run(88,'failure',webhook);
+  const as_of=h.hub.store.head(),top=(await h.hub.backlog.list()).entries;
+  const next=relist?h.hub.store.write(emit=>emit('hub.underused','hub',{as_of,top},false)):null;
+  await h.tool(lead,'draft_round',{repo,number:6,from:'checks',why:'Fix test.'});
+  const {task,attempt}=await c.next('task.assign');
+  await c.request('task.journal',{task,attempt,n:1,entries:[{type:'kinetic.launch',agent:'claude',attempt,recovery:null}]});
+  await h.hub.answered.idle();
+  const replay=h.hub.store.since(q.seq-1,100);
+  for(const order of [replay,[...replay].reverse()])expect(deliver(order)).toEqual([{seq:q.seq,top:q.top}]);
+  expect(events(h,'hub.answered').map(e=>e.question)).toEqual(next?[next.seq]:[]);
+  expect(q.top[0].identity.trigger.runs).toEqual([77]);
+  expect(top[0]?.identity?.trigger.runs).toEqual([88]);
+ }finally{await h.stop()}
 });
 
 test('spent CI rounds link the failing IPC job and the intervening fixture change once',async()=>{

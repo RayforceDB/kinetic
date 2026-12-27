@@ -2794,13 +2794,15 @@ event that may change it (a task ending or opening, a node ready, lost or let
 go, a role or project changing) schedules one check five seconds later,
 after the hub has handed out what it can, and a burst of events makes one
 check. Only a change of state writes an event, and a second `hub.idle` comes
-no sooner than a minute after the last. Both are private, subject `hub`:
+no sooner than a minute after the last. These events are private. Their subject
+is `hub` except for `hub.answered`, whose subject is `OWNER/REPO#N`.
 
 | Event | Data |
 | --- | --- |
 | `hub.idle` | `free`, `nodes` (with a free agent), `queue_open` (open tasks none of them may take), `takeable: 0`, `agents {NAME: free}` (CLIs ready on those nodes), `any_project` (a free node takes every project), `projects_with_free_agents [repo]`, `free_nodes [{pin, name, free, projects, agents, provides}]`, and when open tasks require what no free node has, or wait for another node, `notes` and `requirements` as in `capacity`; `lead_actions {open, new}`: the follow-ups of [Lead actions](#lead-actions) open, and how many of them the last `hub.reconcile` did not list |
 | `hub.busy` | `free`, `running`, `queue_open`, `takeable` |
-| `hub.underused` | `free`, `takeable_backlog`, `fillable`, `backlog_total`, `top` (see [Backlog](#backlog)) |
+| `hub.underused` | `free`, `takeable_backlog`, `fillable`, `backlog_total`, `top` (see [Backlog](#backlog)), `as_of` (the last event before the backlog was read; see [Exact steps](#exact-steps)) |
+| `hub.answered` | `v`, `identity`, `question`, `answer` (see [Exact steps](#exact-steps)) |
 | `hub.used` | `free`, `running`, `takeable_backlog`, `reason` (`no-free`, `queue` or `no-backlog`) |
 | `hub.reconcile` | `follow_ups`, `waits`, `open`, `new` (see [Lead actions: at a drain](#lead-actions)) |
 
@@ -3471,6 +3473,133 @@ about least first), with a free slot for it or not. It is asked again 10, 20,
 every five minutes, so what turns up together is asked together. A lead that
 is away is asked when it is back. Between questions `hub.underused`
 is told with `ask` null, as news. Schema version 31 adds `backlog_turn`.
+
+### Exact steps
+
+A valid `hub.underused` can reach the lead after the work has started. The hub
+keeps the original question and appends a private `hub.answered` receipt on
+the same `capacity` topic when it can prove an answer. Neither event changes
+the lead's turn, grouping, reminders or dispatch timing.
+
+Each backlog entry, including each member of `top`, may carry an `identity`.
+The turn key (repository, number and role) can recur even on the same head.
+Use the complete step identity for correlation.
+
+| Field | Meaning |
+| --- | --- |
+| `v`, `id` | Version `1` and an opaque SHA-256 digest of the version and fields below |
+| `repo`, `number`, `kind`, `step`, `role` | Lowercase repository, item number and kind, backlog step and `next_role` |
+| `pull`, `head` | When a pull request is involved, its number and full commit SHA, including for a published draft listed on its issue |
+| `draft {id, revision}` | The draft and revision the step starts from, if applicable |
+| `trigger` | The evidence for this episode, described below |
+
+The trigger's `kind` distinguishes a first task (`no-task`), a missing review
+(`missing-role`), and a checks round (`checks`). For `no-task`, `event` names
+the latest known `item.opened`, so reopening an item at the same head starts
+a separate episode. For `triage`, `untriaged`
+and `unreviewed-head`, `task` identifies the triggering triage, last task or
+previous review when one exists. For `changes`, `findings` and
+`carried-findings`, `tasks` lists the review task IDs as strings. A
+`person` or `change-request` trigger includes the human event sequence
+(`event`), time (`at`) and author (`by`). A `person` trigger also names the
+previous result in `task`. For each `task` or list of `tasks`, `completions`
+gives the corresponding event sequences in the same order. These are
+`task.done` for results, or the terminal events for work that ended without
+a result. A reopened review or triage completed again has a new sequence,
+even on the same revision. Without this evidence the entry stays visible.
+
+The latest qualifying GitHub or room event
+identifies the episode. At equal timestamps the higher sequence wins.
+This does not change the waiting time used to order the backlog.
+
+A `checks` trigger lists the failing GitHub check run IDs in `runs`. Its
+`event` is the failing `draft.ci` sequence for a published draft, or the
+latest `item.checks` sequence when available for a pull request from before
+drafts. The same `draft.ci` event may cover several failures at one head.
+A complete read and run IDs are required to distinguish them.
+
+For a published draft the hub compares the listed IDs with the failing
+runs attached to the checks round. Partial findings, missing IDs or a
+different set of runs leave the question visible. For a pull request from
+before drafts there is no attached round. After a checks or findings fix
+launches, the hub reads the pull request again from GitHub. It also checks
+pull requests afresh after a skip, defer or question to a person. These
+reads run independently of dispatch and bypass the backlog cache.
+A conflict takes precedence over checks and findings. A checks fix must
+match the listed runs exactly. A findings fix requires the same review
+tasks and a complete read with no failing checks taking precedence.
+A new checks report before launch invalidates either proof. When checking
+blockers, the hub requests the listed head's checks alongside the pull
+request. If GitHub is computing mergeability, it retries only the pull
+request twice, after 100 and 200 ms, keeping the original run evidence.
+An unknown result, a failed lookup or runs that already differ from the
+listing leave the entry visible, even without a webhook.
+
+The hub omits the identity when the evidence is incomplete, for example a
+first review with no known full head or a conflict that can come and go on
+the same head and revision. `hub.underused.as_of` is the last event sequence
+before the backlog read began.
+
+A receipt contains `{v: 1, identity, question, answer}`. The `question` is the
+sequence of the latest matching `hub.underused` listing before the decision,
+room question or task opening. The receipt repeats the entry's identity.
+
+| `answer` | Evidence |
+| --- | --- |
+| `{kind: give, task, attempt, opened, started}` | The matching task's opening sequence and the journal event sequence containing the current node attempt's `kinetic.launch`. At launch the task must be assigned or waiting and match the applicable revision and head. An attached round proves the pull head for a writer on an issue. |
+| `{kind: defer \| skip, decided}` | Sequence of the committed `backlog.decided` for the same classified identity |
+| `{kind: ask, message}` | Sequence of the lead's blocking question to a person in the item's room or its draft pull request's room |
+
+Opening, assignment, the public `task.started` and the node's
+`kinetic.start` all precede successful CLI spawn. Older nodes without launch
+evidence leave the question visible. A plan must already match the step at
+creation and its task must subsequently launch. Refusal, a failed handoff,
+cancellation or supersession before launch, and a late journal from an older
+attempt give no receipt. For a published draft, only the matching checks
+round can answer a checks question. Its own `draft.ci` change to `fixing`
+is part of that handoff. A change request requires a review round whose
+findings include the triggering GitHub review. For a published draft,
+`carried-findings` reviews and `findings` rounds stay visible on launch
+because the hub cannot prove the matching findings from that launch.
+
+An intervening task of any role ends a `no-task` episode and can change
+the last task for `untriaged`, even if it is cancelled or abandoned.
+The hub checks for intervening changes from `as_of` through the answer,
+including new results, revisions, heads, human activity and decisions.
+That interval ends at `started`, `decided` or `message`. A later reply,
+task cancellation or new listing while GitHub answers cannot undo the
+proof or transfer it to another question.
+To bound synchronous history reads on a busy hub,
+the producer checks at most 5,000 event sequences from `as_of` to the answer,
+inclusive of the answer. Longer spans and ambiguous listings stay unanswered.
+This limit imposes no timeout on scheduling or replay.
+
+#### External lead kit integration
+
+The lead kit lives outside this repository. It must call `deliver` from
+`src/shared/underused.ts` immediately before sending queued notices. Pass
+pending `hub.underused` events and received `hub.answered` events from one
+hub, including replay, in their bus shape `{seq, type, data}`. The function
+returns `{seq, top}` for surviving notices in sequence order. Use `seq` to
+look up the original notice and `top.length` for the displayed entry count.
+Keep the original event stream and handle decisions separately. The hub
+does not apply this filter to subscriptions or replay.
+
+Immediately before delivering
+sequence `Q`, omit only entries whose version and `identity.id` match a
+receipt with `question >= Q`. Keep all entries when `as_of` is absent, and
+keep any entry with missing, unknown or ambiguous evidence. The listing's
+draft ID and revision, pull number, round source, blocker and review tasks
+must agree with the identity wherever they appear. Check each
+original batch separately before filtering. If multiple entries in that
+batch share a case-insensitive repository, item number and next role, keep
+all those candidates, even when a later unique reminder has a receipt.
+Preserve the order of survivors, recalculate displayed entry counts from
+them and omit an empty notice. Deduplicate replayed events by sequence.
+Index receipts by identity and question sequence so receipt-first arrival, duplicates and reconnect
+replay with `since` give the same result. A listing after the receipt's
+question stays visible. Replay includes the original events and decisions
+unchanged.
 
 ### Shares
 

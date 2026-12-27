@@ -35,6 +35,7 @@ import {createHash} from 'node:crypto';
 import {brotliCompressSync,constants as zlibConstants,gzipSync} from 'node:zlib';
 import {attachments,AttachmentError,fileLimit} from './attachments';
 import {capacity as makeCapacity} from './capacity';
+import {answers as makeAnswers} from './answers';
 import {nudges as makeNudges} from './nudges';
 import {staleDrafts} from './stale-drafts';
 import {backlog as makeBacklog} from './backlog';
@@ -260,6 +261,8 @@ export function createHub(options:Options){
   if(!bus.send(pin,assign))coord.lost(pin);
  };
  const idleWatch=capacity.watch(options.idle);
+ // What answered an exact step of hub.underused, proven by the log (answers.ts): hub.answered.
+ const answered=makeAnswers(store,work);
  const agentMcp=makeMcp(store,coord,rooms,{actions,origin,deliver,onLead:bus.leadActed,startOf:flow.startOf,settings:projectSettings,requestNode:bus.requestNode,items,capacity,backlog:work,rules:pipeline,publish,prs,updates,metrics:measure,drafts:draftsApi,proposals:roleProposals,projects:switcher,pullRounds:githubRounds,findings:found,retro:retros,...bus.views?{nodes:bus.views}:{}});
  const pair=pairing(options.db);
  const rest=api(options.db);
@@ -348,7 +351,7 @@ export function createHub(options:Options){
  };
  return Object.assign(handle,{
   websocket:bus.websocket,
-  store,coord,rooms,bus,publish,prs,pipeline:flow,settings:projectSettings,metrics:measure,drafts:draftsApi,releases:release,github,app,access:acl,web,board:boardData,items,capacity,backlog:work,idleWatch,actions,nudges:nudger,push,behind,rules:pipeline,projects:switcher,pullRounds:githubRounds,findings:found,retro:retros,
+  store,coord,rooms,bus,publish,prs,pipeline:flow,settings:projectSettings,metrics:measure,drafts:draftsApi,releases:release,github,app,access:acl,web,board:boardData,items,capacity,backlog:work,idleWatch,answered,actions,nudges:nudger,push,behind,rules:pipeline,projects:switcher,pullRounds:githubRounds,findings:found,retro:retros,
   // Once the listener is up: repair what an older hub's records say of its pull requests (outcome-repair.ts, no GitHub), reconcile
   // with GitHub, then publish what was left unpublished.
   async start(){
@@ -363,7 +366,7 @@ export function createHub(options:Options){
    if(!shutdown.signal.aborted)githubRounds.recheckAll();
   },
   async stop(){
-   stopDrain?.();peerNotes.stop();bus.stop();push.stop();actions.stop();idleWatch.stop();nudger.stop();behind.stop();stopRetention();release.stop();publish.stop();prs.stop();githubRounds.stop();shutdown.abort();
+   stopDrain?.();peerNotes.stop();bus.stop();push.stop();actions.stop();idleWatch.stop();answered.stop();nudger.stop();behind.stop();stopRetention();release.stop();publish.stop();prs.stop();githubRounds.stop();shutdown.abort();
    await publish.idle().catch(()=>{});
   },
  });

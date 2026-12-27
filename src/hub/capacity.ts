@@ -373,6 +373,8 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
    let r=report();
    // Free agents and nothing in the queue for them: what the backlog has for them.
    let b:BacklogReport|null=null;
+   // The last event before the backlog was read: what came after may not be in it (hub.answered checks from here).
+   const asOf=store.head();
    if(r.free>0&&r.queue.takeable===0&&o.backlog){
     b=await backlogFor(r,{all:true,accounted:true});
     if(stopped)return;
@@ -473,7 +475,7 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
       lastUnder=now;under=sig;
       // ask: the lead is to answer these entries; again: how many of them it was asked about before. null: news, not a question.
       const asks={ask:ask?{entries:top.length,again:top.filter(e=>(turnOf(e)?.asked??0)>0).length}:null};
-      store.write(emit=>emit('hub.underused','hub',{free:r.free,takeable_backlog:b!.takeable,fillable:b!.fillable,backlog_total:b!.total,...asks,top},false));
+      store.write(emit=>emit('hub.underused','hub',{free:r.free,takeable_backlog:b!.takeable,fillable:b!.fillable,backlog_total:b!.total,...asks,top,as_of:asOf},false));
       if(ask){
        turns!.asked(top);
        // The next question and the end of the lead's time are worked out from what was just asked.

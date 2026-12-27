@@ -150,12 +150,12 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
  }
  // The checks that gate a merge at a head: the base branch's required ones when GitHub tells the App
  // (otherwise every check), which of them fail and which have not finished.
- async function gate(inst:number,full:string,head:string,baseRef:string,expected?:string[]){
+ async function gate(inst:number,full:string,head:string,baseRef:string,expected?:string[],read?:Awaited<ReturnType<typeof checksAt>>){
   const jobs=kineticMain(full,baseRef)?kineticJobs:[];
   if(jobs.length&&!/^[0-9a-f]{40}$/.test(head)){
    return {checks:{sha:head,state:'pending',failing:[],runs:[]},required:null,failing:[],pending:[...jobs]};
   }
-  const {checks,raw,complete}=await checksAt(inst,full,head,expected);
+  const {checks,raw,complete}=read??await checksAt(inst,full,head,expected);
   const b=baseRef?await call(inst,'GET',`/repos/${full}/branches/${baseRef}`).catch(()=>({status:0,body:null})):{status:0,body:null};
   const rsc=b.status===200?(b.body as any)?.protection?.required_status_checks:null;
   const named:string[]|null=rsc?[...new Set<string>([...(Array.isArray(rsc.contexts)?rsc.contexts:[]),...(Array.isArray(rsc.checks)?rsc.checks.map((c:any)=>c?.context):[])].filter((n:unknown):n is string=>typeof n==='string'))]:null;
@@ -170,7 +170,12 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
    if(matches.some(r=>r.status==='completed'&&typeof r.conclusion==='string'&&r.conclusion&&r.conclusion!=='success'))failing.add(name);
    else if(!complete||!matches.length||matches.some(r=>r.status!=='completed'||r.conclusion!=='success'))pending.add(name);
   }
-  return {checks,required,failing:[...failing],pending:[...pending].filter(n=>!failing.has(n))};
+  // Keep the run IDs for backlog correlation. A status alone or a partial read cannot prove a run.
+  const failed=raw.filter(r=>r?.status==='completed'&&failing.has(r.name)&&r.conclusion&&!['success','neutral','skipped'].includes(r.conclusion));
+  // An empty array proves a complete read with no failures. Undefined proves neither.
+  const failedRuns=complete&&!checks.runs.slice(raw.length).some(r=>failing.has(r.name))&&failed.every(r=>Number.isSafeInteger(r.id)&&r.id>0)&&
+   [...failing].every(name=>failed.some(r=>r.name===name))?failed.map(r=>Number(r.id)).sort((a,b)=>a-b):undefined;
+  return {checks,required,failedRuns,failing:[...failing],pending:[...pending].filter(n=>!failing.has(n))};
  }
  // GitHub's refusal, whole: its status and message (and a validation error's details), so the caller knows why.
  function refused(r:{status:number,body:unknown},what:string){
@@ -193,6 +198,22 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
  type Method=typeof methods[number];
 
  const api={
+  // Read the listed head's checks immediately, independently of the mutable pull request.
+  // GitHub may still be computing mergeability. Retry just that read, keeping the original runs.
+  async answerPull(repo:string,number:number,head:string,blockers:boolean){
+   const {installation_id:inst,full_name:full}=project(repo);
+   const [read,first]=await Promise.all([blockers?checksAt(inst,full,head):null,pull(inst,full,number)]);
+   let pr=first;
+   for(let retry=0;;retry++){
+    if(pr.state!=='open'||pr.merged||pr.draft||pr.head?.sha!==head||!pr.base?.ref)return;
+    if(!read)return [];
+    if(pr.mergeable===false||pr.mergeable_state==='dirty')return;
+    if(pr.mergeable===true)return (await gate(inst,full,head,pr.base.ref,undefined,read)).failedRuns;
+    if(pr.mergeable!==null||retry===2)return;
+    await Bun.sleep(100*(retry+1));
+    pr=await pull(inst,full,number);
+   }
+  },
   // A pull request and its commits as GitHub has them now, for its scope (scope-conflict.ts).
   scopeRead:{
    async pull(repo:string,number:number){const p=project(repo);return pull(p.installation_id,p.full_name,number)},

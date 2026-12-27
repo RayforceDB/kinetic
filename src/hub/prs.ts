@@ -43,6 +43,8 @@ export type Hold={by:string,by_kind:'lead'|'operator'|'maintainer',why:string,at
 // What people said on GitHub since the head (comments, reviews): no blocker by itself, but the lead reads it.
 export type Attention={kind:'comment'|'review',author:string,state?:string,at:number|null,url:string|null,text:string,note?:string};
 export type RoleResult={writer_credit_at?:string,role:string,task:string,state:string,verdict:string|null,by:string|null,ref:string,current:boolean,stale:boolean,url:string|null};
+// Internal evidence for backlog entries, kept off the public pr_status response.
+export const failedRuns=new WeakMap<PrStatus,number[]>();
 // Internal evidence for backlog accounting only. linked_issues also includes task origins and
 // references that would not close an issue (e.g. on a stack branch).
 export const closingIssues=Symbol('closingIssues');
@@ -398,7 +400,7 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
    ?duplicateReview(against.map(a=>tasks.find(t=>a.task===String(t.id)))):null;
   const comparison=duplicate&&matchesReview(duplicate,head,baseRef,pr.base?.sha)
    ?{...duplicate,merged:await mergedReplacement(need(),repo,duplicate)}:null;
-  return {repo,number,url,...comparison?{duplicate_review:comparison}:{},title:String(pr.title??''),state,draft:pr.draft===true,author:typeof pr.user?.login==='string'?pr.user.login:null,kinetic,
+  const result:PrStatus={repo,number,url,...comparison?{duplicate_review:comparison}:{},title:String(pr.title??''),state,draft:pr.draft===true,author:typeof pr.user?.login==='string'?pr.user.login:null,kinetic,
    ...origin?{result_of:{task:String(origin.id),number:origin.number,kind:origin.kind,role:origin.role}}:{},
    head:{sha:head,ref:typeof pr.head?.ref==='string'?pr.head.ref:null},base:{ref:baseRef,...unverified?{unverified}:{}},labels,linked_issues:linked,...closing.length?{[closingIssues]:closing}:{},depends_on,
    mergeable:typeof pr.mergeable==='boolean'?pr.mergeable:null,mergeable_state:typeof pr.mergeable_state==='string'?pr.mergeable_state:null,
@@ -409,6 +411,8 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
    attention:attention.sort((a,b)=>Number(!!b.note)-Number(!!a.note)||(b.at??0)-(a.at??0)).slice(0,5),head_at:headAt,blockers,
    // Kinetic's gates and GitHub's: nothing blocks, and GitHub's merge state lets it merge.
    ready_to_merge:state==='open'&&blockers.length===0&&ghState!==null&&mergeableStates.includes(ghState),updated_at:when(pr.updated_at),computed_at:store.now()};
+  if(gate?.failedRuns)failedRuns.set(result,gate.failedRuns);
+  return result;
  }
 
  function status(repo:string,number:number,fresh=false):Promise<PrStatus>{

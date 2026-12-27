@@ -1,3 +1,4 @@
+import {stepIdentity,type BacklogStep,type StepIdentity,type StepTrigger} from '../shared/underused';
 import {createHash} from 'node:crypto';
 import type {Outcome} from './outcomes';
 import {redone,takes,type Coordinator} from './coordinator';
@@ -8,7 +9,7 @@ import {defaultRounds,draftOfPull,eventsOf,latestRevision,liveDraft,parseCi,roun
 import {keptEvents} from './kept-events';
 import type {Item,ProjectItems} from './project-items';
 import {liveText,replacementIssues} from './scope-conflict';
-import {closingIssues,type PrStatus,type PrStatusApi} from './prs';
+import {closingIssues,failedRuns,type PrStatus,type PrStatusApi} from './prs';
 import {acceptanceLeftOut,acceptanceSaid,acceptanceSnapshot,assignedCriteria,claimsSaid,maxAccept,overlap,overlapsWith,pathsSaid,shownCriterion,triageOf} from './quality';
 import {itemRoom} from './room-names';
 import {isWriter} from './rules';
@@ -49,7 +50,7 @@ import {ci,ge,gt,ne,noneOf,notNull,oneOf} from './rdb';
 // lead's account's own, a bot's, its pr_status not read yet (at most `reads` per pass), the rule or the role
 // off, or the lead's to decide. Nothing is silently left out; paused projects are not listed.
 
-export type BacklogStep='triage'|'fix'|'review'|'round'|'relook';
+export {stepIdentity,type BacklogStep,type StepIdentity,type StepTrigger} from '../shared/underused';
 export type BacklogEntry={repo:string,number:number,kind:'issue'|'pr',title:string,url:string,author:string|null,
  next_role:string,step:BacklogStep,why:string,
  // since: when the item began waiting for this step (epoch ms); age_ms: how long ago that was.
@@ -77,7 +78,9 @@ export type BacklogEntry={repo:string,number:number,kind:'issue'|'pr',title:stri
  // A triage of an issue worked only without one (before the catalog's triage, or never with PATHS or ACCEPT).
  untriaged?:boolean,
  // What the lead decided on it before, now over (a defer's end came, or a person spoke).
- was?:Was};
+ was?:Was,
+ // The exact step (HUB.md, Exact steps): absent where the hub cannot tell one episode from the next (a conflict round).
+ identity?:StepIdentity};
 export type Excluded={in_flight:number,held:number,asked:number,out_of_rounds:number,decided:number};
 // Why an open item of an active project has no entry (HUB.md, Backlog, Accounted for): every open item is
 // either an entry or accounted for with one of these, never silently missing.
@@ -341,6 +344,24 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   return snaps.get(k)??null;
  }
 
+ // An entry with its exact step, when it has one.
+ function exact<E extends Omit<BacklogEntry,'age_ms'|'requires'|'overlaps'|'identity'>&{overlaps?:BacklogEntry['overlaps']}>(e:E,x:Parameters<typeof stepIdentity>[1]|null):E&{identity?:StepIdentity}{
+  if(!x)return e;
+  if(x.trigger.kind==='no-task'){
+   const opened=keptEvents(db,'backlog.openings',['item.opened'],r=>r.seq).by.get(`${e.repo}#${e.number}`)?.at(-1);
+   if(opened)x.trigger.event=opened;
+  }
+  const {task,tasks}=x.trigger;
+  const ids=tasks??(task===undefined?[]:[String(task)]);
+  if(ids.length){
+   // A reopened task can finish twice at one revision. Keep the end of each task alongside its ID.
+   const ends=keptEvents(db,'backlog.ends',['task.done','task.cancelled','task.abandoned','task.superseded','task.reopened'],r=>r.type==='task.reopened'?0:r.seq).by;
+   x.trigger.completions=ids.map(id=>ends.get(id)?.at(-1)??0);
+  }
+  const identity=stepIdentity(e,x);
+  return identity?{...e,identity}:e;
+ }
+
  // ---- what the hub's records say about an item
  // What a pass asks of each item is read for all of them at once, and again only once its table changed (rdb.ts, memo):
  // a query goes over its whole table and holds the hub meanwhile, so one for each item stops everyone who waits on it.
@@ -387,13 +408,13 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   return null;
  }
  // What people did on GitHub (not Kinetic's App, not a bot), by item, oldest first.
- const wordsOn=()=>keptEvents<{ts:number,who:string,what:string}>(db,'backlog.words',['item.opened','item.commented','item.updated','item.reviewed'],r=>{
+ const wordsOn=()=>keptEvents<{seq:number,ts:number,who:string,what:string}>(db,'backlog.words',['item.opened','item.commented','item.updated','item.reviewed'],r=>{
   const d=JSON.parse(r.data);
   const who=r.type==='item.commented'?d.comment?.author??d.by:r.type==='item.reviewed'?d.review?.author??d.by:d.by;
   if(isBot(who)||d.comment?.kinetic||d.review?.bot)return null;
   if(r.type==='item.opened'&&d.action!=='reopened')return null;
   if(r.type==='item.updated'&&!['edited','reopened'].includes(d.action))return null;
-  return {ts:r.ts,who,what:r.type==='item.commented'?'commented':r.type==='item.reviewed'?`reviewed (${d.review?.state??'commented'})`:r.type==='item.opened'?'reopened it':'edited it'};
+  return {seq:r.seq,ts:r.ts,who,what:r.type==='item.commented'?'commented':r.type==='item.reviewed'?`reviewed (${d.review?.state??'commented'})`:r.type==='item.opened'?'reopened it':'edited it'};
  }).by;
  // A webhook may be newer than the cached pr_status. Keep withdrawals alongside requests.
  const checksOn=()=>keptEvents<{ts:number,head:string,failed:boolean}>(db,'backlog.checks',['item.checks'],r=>{
@@ -414,20 +435,21 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   // when the gate is selective or GitHub didn't list any runs.
   return !!check?.failed&&(!!checks.required||checks.state==='none');
  }
- const requestsOn=()=>keptEvents<{ts:number,author:string,requested:boolean}>(db,'backlog.requests',['item.reviewed'],r=>{
+ const requestsOn=()=>keptEvents<{seq:number,ts:number,author:string,requested:boolean}>(db,'backlog.requests',['item.reviewed'],r=>{
   const v=JSON.parse(r.data).review;
-  return v&&!isBot(v.author)&&!v.bot&&['changes_requested','approved','dismissed'].includes(v.state)?{ts:r.ts,author:v.author,requested:v.state==='changes_requested'}:null;
+  return v&&!isBot(v.author)&&!v.bot&&['changes_requested','approved','dismissed'].includes(v.state)?{seq:r.seq,ts:r.ts,author:v.author,requested:v.state==='changes_requested'}:null;
  }).by;
  // The last message of a person in each room.
- const lastInRoom=()=>db.memo('backlog.spoke',['message'],()=>new Map(db.find<{room:string,ts:number,from_login:string|null}>('message',{from_kind:'person'},
-  {order:'seq',cols:['room','ts','from_login']}).map(m=>[m.room,m])));
+ const lastInRoom=()=>db.memo('backlog.spoke',['message'],()=>new Map(db.find<{seq:number,room:string,ts:number,from_login:string|null}>('message',{from_kind:'person'},
+  {order:'seq',cols:['seq','room','ts','from_login']}).map(m=>[m.room,m])));
  // The latest word of a person on the item after ts: on GitHub (not Kinetic's App, not a bot) or in its room. Its first
  // `opened` is none: the item may have been known, worked on and decided on from GitHub's list before that webhook came.
- function personAfter(repo:string,number:number,ts:number):{ts:number,who:string,what:string}|null{
+ function personAfter(repo:string,number:number,ts:number):{seq:number,ts:number,who:string,what:string,since?:number}|null{
   const said=wordsOn().get(`${repo}#${number}`)?.findLast(w=>w.ts>ts);
-  if(said)return {ts:said.ts,who:said.who,what:said.what};
   const m=lastInRoom().get(itemRoom(repo,number));
-  return m&&m.ts>ts?{ts:m.ts,who:m.from_login??'a person',what:'wrote in its room'}:null;
+  if(!m||m.ts<=ts||said&&(said.ts>m.ts||said.ts===m.ts&&said.seq>m.seq))return said??null;
+  // Name the later word, but keep the waiting time used for sorting and turns when GitHub spoke too.
+  return {seq:m.seq,ts:m.ts,who:m.from_login??'a person',what:'wrote in its room',since:said?.ts};
  }
  const turns=makeTurns(store,{personAfter,headRead:(repo,number)=>{const s=peek(repo,number)?.s;return s?.head.sha?{sha:s.head.sha,at:s.head_at,seen:s.updated_at,changed:pullsDirty.has(pk(repo,number))}:null}});
  const hasRole=(role:string,repo:string)=>!!coord.role(role,repo);
@@ -497,6 +519,16 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
    return {step:'review',role:defaultRole.pr,detail:`no Kinetic review at its head ${(s.head.sha??'').slice(0,12)}`};
   return null;
  }
+ // Local results and their completion sequences were checked at the answer. Only GitHub
+ // can confirm the head and whether a conflict or different failing checks took precedence.
+ async function currentPull(id:StepIdentity){
+  if(!id.pull||!id.head||!o.items)return false;
+  const t=id.trigger;
+  const blockers=t.kind!=='person'&&t.kind!=='no-task'&&t.kind!=='unreviewed-head';
+  const runs=await o.items.answerPull(id.repo,id.pull,id.head,blockers);
+  if(!runs)return false;
+  return t.kind==='checks'?runs.length===t.runs?.length&&runs.every((n,i)=>n===t.runs![i]):runs.length===0;
+ }
  // Why a Kinetic pull request with no step for agents waits: what stands between it and a merge.
  function waiting(s:PrStatus):Account{
   if(s.state!=='open')return {reason:'closed',detail:`${s.state} on GitHub since the project's list was read`};
@@ -557,8 +589,8 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   const people=!isBot(i.author);
   if(d){
    // Only a step that actually needs a writer spends a round. Reviews and publication can still proceed.
-   const writer=(entry:NonNullable<Out['entry']>):Out=>{
-    if(!spent(d))return {entry};
+   const writer=(entry:Parameters<typeof exact>[0],x:Parameters<typeof exact>[1]=null):Out=>{
+    if(!spent(d))return {entry:exact(entry,x)};
     // A rule reading GitHub may be about to ask. Let the question open the action.
     if(pull&&o.roundPending?.(d.id))return acc('status-pending',`the hub is checking the findings on #${pull} for a round`,pull);
     return acc('out-of-rounds',`the draft used its writer rounds (${rounds+d.granted}): people grant more, or it is published or closed as it is`);
@@ -566,10 +598,13 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
    const last=latestRevision(db,d.id);
    if(!last)return [acc('draft','its draft has no revision yet')];
    const draft={id:d.id,revision:last.n,issue:d.number};
-   const fix=(detail:string)=>{
+   const fix=(detail:string,st:{verdicts:{task:string,role:string,verdict:string|null,current:boolean}[],required_roles:string[]}|null|undefined)=>{
     const ends=db.find<{ended_at:number}>('task',{credit_selection:null,draft:d.id,draft_rev:last.n,verdict:'changes',ended_at:notNull},{cols:['ended_at']}).map(t=>t.ended_at);
+    // Keep the existing waiting time, but name only the verdicts that still block this revision.
+    const reviews=(st?.verdicts??[]).filter(v=>v.current&&v.verdict==='changes'&&st!.required_roles.includes(v.role)).map(v=>v.task).sort();
     const at=ends.length?Math.max(...ends):last.created_at;
-    return writer({...base,next_role:'fix',step:'fix',people:false,since:at,draft,why:`${detail}; no writer took it up`});
+    return writer({...base,next_role:'fix',step:'fix',people:false,since:at,draft,why:`${detail}; no writer took it up`},
+     reviews.length?{draft,trigger:{kind:'changes',tasks:reviews}}:null);
    };
    if(last.n!==d.published_rev&&o.publishing?.(last.task))return [acc('in-flight',`publishing its draft's revision ${last.n}`)];
    if(d.state==='published'&&pull){
@@ -597,14 +632,18 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
      if(next?.ready)return [s.head.sha===d.pushed_sha?acc('ready-to-publish',`#${pull} awaits its draft's approved revision ${last.n}: auto-publish or the lead publishes it`,pull)
       :acc('lead-decides',`#${pull}: revision ${last.n} is not published over ${sha12(s.head.sha)}, which someone else pushed: the lead decides whether the branch should be moved back to ${sha12(d.pushed_sha??'')}`,pull,s)];
      const changes=next?.blockers.find(b=>b.kind==='verdict-changes');
-     if(changes&&!conflict)return [fix(changes.detail)];
+     if(changes&&!conflict)return [fix(changes.detail,next)];
      const refused=next?.blockers.find(b=>b.kind==='publish-refused');
      if(refused&&!conflict)return [acc('draft',refused.detail,pull)];
     }
     const red=ci?.state==='failing'&&!!ci.head&&stillFailing(d,key,ci.head,p);
-    if(red&&ci.head&&!db.exists('draft_round',{draft:d.id,kind:'checks',head:ci.head}))
+    if(red&&ci.head&&!db.exists('draft_round',{draft:d.id,kind:'checks',head:ci.head})){
+     const failure=eventsOf(db,{type:'draft.ci',subject:`${repo}#${i.number}`}).findLast(e=>e.data.draft===d.id);
+     const runs=s?.head.sha===ci.head&&!p?.error&&!pullsDirty.has(pk(repo,pull))?failedRuns.get(s):undefined;
      return [writer({...base,next_role:'fix',step:'round',people:false,since:ci.since??d.updated_at,draft,round:{from:'checks',pull},kinetic:{pull,blocker:'checks-failing',legacy:false},
-      why:`the checks of #${pull} fail at ${ci.head.slice(0,12)} (${(ci.failing??[]).slice(0,3).join(', ')||'failing'}) and no fix round ran for that head`})];
+      why:`the checks of #${pull} fail at ${ci.head.slice(0,12)} (${(ci.failing??[]).slice(0,3).join(', ')||'failing'}) and no fix round ran for that head`},
+      runs&&failure?.data.state==='failing'&&failure.data.head===ci.head?{head:ci.head,pull,draft,trigger:{kind:'checks',event:failure.seq,runs}}:null)];
+    }
     // A person's change request on the pull request since the last review round (and since the revision on it).
     const lastRound=db.find<{created_at:number}>('draft_round',{draft:d.id,kind:'review'},{cols:['created_at']}).reduce((m,r)=>Math.max(m,r.created_at),0);
     const after=Math.max(lastRound,last.created_at);
@@ -616,7 +655,8 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
      return r.requested&&(!s||r.ts>p.at||s.reviews.reviews.some(v=>v.author?.toLowerCase()===who&&v.state==='changes_requested'));
     });
     if(req)return [writer({...base,next_role:'fix',step:'round',people:true,since:req.ts,draft,round:{from:'review',pull},
-     why:`${req.author} asked for changes on #${pull} on ${day(req.ts)}, after the last round`})];
+     why:`${req.author} asked for changes on #${pull} on ${day(req.ts)}, after the last round`},
+     {head:s?.head.sha??null,pull,draft,trigger:{kind:'change-request',event:req.seq,at:req.ts,by:req.author}})];
     // What pr_status says stands between it and a merge: a conflict with its base or Kinetic's findings
     // (a fix round on the issue, unless a writer already went from this revision). Its checks are the
     // draft's ci above; no role is wanted at a draft's pull request's head (its reviews ran on the draft).
@@ -624,8 +664,8 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
     if(!s)return [acc('status-pending',`GitHub could not be read for its draft's pull request #${pull} (${p.error??'unknown'}); read again on a coming pass`,pull)];
     if(step?.step==='review'&&step.tasks?.length){
      if(!hasRole(step.role,repo))return [acc('no-role',`#${pull}: ${shortWhy(step.detail)}, and the project has no ${step.role} role`,pull)];
-     return [{entry:{...base,next_role:step.role,step:'review',people:false,since:headSince(repo,pull,s.head_at)??last.created_at,draft,kinetic:{pull,blocker:'findings-unresolved',legacy:false,tasks:step.tasks},
-      why:`#${pull} (the draft's pull request): ${shortWhy(step.detail)}`}}];
+     return [{entry:exact({...base,next_role:step.role,step:'review',people:false,since:headSince(repo,pull,s.head_at)??last.created_at,draft,kinetic:{pull,blocker:'findings-unresolved',legacy:false,tasks:step.tasks},
+      why:`#${pull} (the draft's pull request): ${shortWhy(step.detail)}`},{head:s.head.sha,pull,draft,trigger:{kind:'carried-findings',tasks:step.tasks}})}];
     }
     if(step?.step==='lead')return [acc('lead-decides',`#${pull}: ${shortWhy(step.detail)}`,pull,s)];
     // Its pull request superseded by a drawn edge (#351): no conflict round by itself, whatever became of the replacement.
@@ -643,17 +683,19 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
     if(!hasRole('fix',repo))return [acc('no-role',`#${pull} wants a round (${step.from}), and the project has no fix role`,pull)];
     return [writer({...base,next_role:'fix',step:'round',people:false,since:headSince(repo,pull,s.head_at)??last.created_at,draft,round:{from:step.from,pull,...step.tasks?.length?{tasks:step.tasks,head:s.head.sha}:{},base:s.base.ref},
      kinetic:{pull,blocker:step.from==='conflict'?'conflicts':'findings',legacy:false},
-     why:`#${pull} (the draft's pull request): ${shortWhy(step.detail)}`})];
+     why:`#${pull} (the draft's pull request): ${shortWhy(step.detail)}`},
+     // A conflict comes and goes with its base at the same head and revision: nothing names one episode of it.
+     step.from==='findings'&&step.tasks?.length?{head:s.head.sha,pull,draft,trigger:{kind:'findings',tasks:step.tasks}}:null)];
    }
    if(!o.drafts)return [acc('draft',`its draft (revision ${last.n}) is not read on this hub`)];
    const s=await o.drafts.status(repo,i.number);
    if(!s)return [acc('draft',`its draft's status could not be read`)];
    const changes=s.blockers.find(b=>b.kind==='verdict-changes');
-   if(changes)return [fix(changes.detail)];
+   if(changes)return [fix(changes.detail,s)];
    const out:Out[]=[];
    for(const role of s.required_roles)
     if(!s.verdicts.some(v=>v.role===role&&v.current)&&!s.running.some(r=>r.role===role))
-     out.push({entry:{...base,next_role:role,step:'review',people:false,since:last.created_at,draft,why:`the project's rules want ${role} at revision ${last.n}, and none ran`}});
+     out.push({entry:exact({...base,next_role:role,step:'review',people:false,since:last.created_at,draft,why:`the project's rules want ${role} at revision ${last.n}, and none ran`},{draft,trigger:{kind:'missing-role'}})});
    if(!out.length)out.push(s.ready?acc('ready-to-publish',`its draft's revision ${last.n} is ready to publish: auto-publish or the lead publishes it`)
     :s.blockers.length&&s.blockers.every(b=>b.kind==='fixed-elsewhere'||b.kind==='fixed-elsewhere-github')
      ?acc('fixed-elsewhere',`its draft, revision ${last.n}, is approved and waits only on another pull request recorded as fixing the issue: ${shortWhy(s.blockers.map(b=>b.detail).join('; '))}`)
@@ -667,8 +709,8 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   if(!tasks.length){
    const role=hasRole('triage',repo)?'triage':defaultRole.issue;
    if(!hasRole(role,repo))return [acc('no-role','no Kinetic task yet, and the project has neither a triage nor a fix role')];
-   return [{entry:{...base,next_role:role,step:'triage',people,since:i.created??seen(repo,i.number),
-    why:`open${i.created?` since ${day(i.created)}`:''}${i.author?` (by ${i.author})`:''}; no Kinetic task yet`}}];
+   return [{entry:exact({...base,next_role:role,step:'triage',people,since:i.created??seen(repo,i.number),
+    why:`open${i.created?` since ${day(i.created)}`:''}${i.author?` (by ${i.author})`:''}; no Kinetic task yet`},{trigger:{kind:'no-task'}})}];
   }
   const tr=triageOf(db,repo,i.number);
   const writer=tr?tasks.filter(t=>isWriter(t.role)&&t.id>tr.id).at(-1):undefined;
@@ -683,8 +725,9 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
    const paths=pathsSaid(output.output)??[],accept=acceptanceSaid(output.output),over=acceptanceLeftOut(output.output);
    if(paths.length||accept.length){
     if(!hasRole(defaultRole.issue,repo))return [acc('no-role',`triage (task ${tr.id}) planned a fix, and the project has no ${defaultRole.issue} role`)];
-    return [{entry:{...base,next_role:defaultRole.issue,step:'fix',people,since:output.ended_at??store.now(),paths,accept:accept.length,overlaps:overlapsWith(db,repo,i.number,paths).map(w=>({number:w.number,paths:w.paths,live:w.live})),
-     why:`triage (task ${tr.id}) finished${paths.length?` with PATHS ${paths.slice(0,3).join(', ')}${paths.length>3?` and ${paths.length-3} more`:''}`:''}${accept.length?`${paths.length?',':' with'} ${accept.length} ACCEPT${over?` (${over} more left out: only the first ${maxAccept} are used)`:''}`:''}; no writer since`}}];
+    return [{entry:exact({...base,next_role:defaultRole.issue,step:'fix',people,since:output.ended_at??store.now(),paths,accept:accept.length,overlaps:overlapsWith(db,repo,i.number,paths).map(w=>({number:w.number,paths:w.paths,live:w.live})),
+     why:`triage (task ${tr.id}) finished${paths.length?` with PATHS ${paths.slice(0,3).join(', ')}${paths.length>3?` and ${paths.length-3} more`:''}`:''}${accept.length?`${paths.length?',':' with'} ${accept.length} ACCEPT${over?` (${over} more left out: only the first ${maxAccept} are used)`:''}`:''}; no writer since`},
+     {trigger:{kind:'triage',task:tr.id}})}];
    }
   }
   const rl=relook(base,tasks,people,role=>isWriter(role)||!hasRole(role,repo)?(hasRole('triage',repo)?'triage':role):role);
@@ -706,17 +749,18 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   if(!hasRole('triage',repo))return [acc('no-role','worked before, never triaged, and the project has no triage role')];
   const last=tasks.reduce((a,b)=>(b.ended_at??b.created_at)>=(a.ended_at??a.created_at)?b:a);
   const when=last.ended_at??last.created_at;
-  return [{entry:{...base,next_role:'triage',step:'triage',people,since:when,untriaged:true,
-   why:`worked before the catalog: last ${last.role} on ${day(when)}; no triage with acceptance criteria`}}];
+  return [{entry:exact({...base,next_role:'triage',step:'triage',people,since:when,untriaged:true,
+   why:`worked before the catalog: last ${last.role} on ${day(when)}; no triage with acceptance criteria`},{trigger:{kind:'untriaged',task:last.id}})}];
  }
- function relook(base:{repo:string,number:number,kind:'issue'|'pr',title:string,url:string,author:string|null},tasks:T[],people:boolean,roleFor:(last:string)=>string):Out|null{
+ function relook(base:{repo:string,number:number,kind:'issue'|'pr',title:string,url:string,author:string|null},tasks:T[],people:boolean,roleFor:(last:string)=>string,head?:string|null):Out|null{
   const done=tasks.filter(t=>t.state==='done'&&t.ended_at!==null).sort((a,b)=>b.ended_at!-a.ended_at!)[0];
   if(!done)return null;
   const p=personAfter(base.repo,base.number,done.ended_at!);
   if(!p)return null;
   const role=roleFor(done.role);
   if(!hasRole(role,base.repo))return null;
-  return {entry:{...base,next_role:role,step:'relook',people:true,since:p.ts,why:`${p.who} ${p.what} on ${day(p.ts)}, after the last result: ${done.role} (task ${done.id})`}};
+  return {entry:exact({...base,next_role:role,step:'relook',people:true,since:p.since??p.ts,why:`${p.who} ${p.what} on ${day(p.ts)}, after the last result: ${done.role} (task ${done.id})`},
+   {head,...base.kind==='pr'?{pull:base.number}:{},trigger:{kind:'person',task:done.id,event:p.seq,at:p.ts,by:p.who}})};
  }
  // Whether a pull request is Kinetic's to look at through its pr_status: a task's result, or an app's.
  const taskPull=(repo:string,n:number)=>taskIndex().pull.has(`https://github.com/${repo}/pull/${n}`.toLowerCase());
@@ -770,8 +814,8 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   // The courtesy review people-pr-review gives a person's pull request: only where the rule is on.
   const noReview=()=>ruleOff(db,repo,'people-pr-review')?acc('rule-off',`${by}: the rule people-pr-review is off ${db.exists('project_setting',{repo:'',key:'rule:people-pr-review',value:'off'})?'for the hub':`for ${repo}`}, so Kinetic does not review it`)
    :!hasRole(role,repo)?acc('no-role',`${by}: the project has no ${role} role`):null;
-  if(!tasks.length)return [noReview()??{entry:{...base,next_role:role,step:'triage',people,courtesy:true,since:i.created??seen(repo,i.number),
-   why:`${by}${i.created?`, open since ${day(i.created)}`:''}; no Kinetic task yet`}}];
+  if(!tasks.length)return [noReview()??{entry:exact({...base,next_role:role,step:'triage',people,courtesy:true,since:i.created??seen(repo,i.number),
+   why:`${by}${i.created?`, open since ${day(i.created)}`:''}; no Kinetic task yet`},{head:itemHead(repo,i.number),pull:i.number,trigger:{kind:'no-task'}})}];
   // Worked on before: is there a Kinetic review at its head now?
   const p=peek(repo,i.number);
   if(!p)return [acc('status-pending',`${by}, worked on before: ${pendingWhy(pass)}`)];
@@ -796,10 +840,11 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
     {order:[['id','desc']],cols:['id','role','state']}).find(t=>!isWriter(t.role)&&t.role!==RETRO);
    if(ended)return [acc('lead-decides',`${by}: its ${ended.role} (task ${ended.id}) at this head ended ${ended.state} without a result: the lead decides whether to try again`,undefined,s)];
    const last=reads.at(-1);
-   return [{entry:{...base,next_role:role,step:'review',people,courtesy:true,since:lastRead(tasks)??i.created??tasks[0]!.created_at,
-    why:`${by}: ${last?`Kinetic's last ${last.role} (task ${last.task}) was at ${sha12(last.ref)}, its head is ${sha12(s.head.sha)} now`:`no Kinetic review at its head ${sha12(s.head.sha)}`}`}}];
+   return [{entry:exact({...base,next_role:role,step:'review',people,courtesy:true,since:lastRead(tasks)??i.created??tasks[0]!.created_at,
+    why:`${by}: ${last?`Kinetic's last ${last.role} (task ${last.task}) was at ${sha12(last.ref)}, its head is ${sha12(s.head.sha)} now`:`no Kinetic review at its head ${sha12(s.head.sha)}`}`},
+    {head:s.head.sha,pull:i.number,trigger:{kind:'unreviewed-head',...last?{task:Number(last.task)}:{}}})}];
   }
-  const rl=relook(base,tasks,people,r=>r);
+  const rl=relook(base,tasks,people,r=>r,s.head.sha);
   if(rl)return [rl];
   const r0=atHead.at(-1)!;
   const self=exception&&s.base.ref==='main';
@@ -876,8 +921,9 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
      continue;
     }
     if(!hasRole(step.role,repo)){put(acc('no-role',`${shortWhy(step.detail)}, and the project has no ${step.role} role`));continue}
-    put({entry:{...base,next_role:step.role,step:'review',kinetic:{pull:i.number,blocker:step.tasks?.length?'findings-unresolved':'missing-role',legacy:true,...step.tasks?.length?{tasks:step.tasks}:{},...chain.length?{chain}:{}},
-     why:`Kinetic's pull request from before drafts: ${shortWhy(step.detail)}${stacks}`}});
+    put({entry:exact({...base,next_role:step.role,step:'review',kinetic:{pull:i.number,blocker:step.tasks?.length?'findings-unresolved':'missing-role',legacy:true,...step.tasks?.length?{tasks:step.tasks}:{},...chain.length?{chain}:{}},
+     why:`Kinetic's pull request from before drafts: ${shortWhy(step.detail)}${stacks}`},
+     {head:s.head.sha,pull:i.number,trigger:step.tasks?.length?{kind:'carried-findings',tasks:step.tasks}:{kind:'missing-role'}})});
     continue;
    }
    // A round is a writer on the pull request, its result pushed as a correction: one per head, and at
@@ -887,9 +933,15 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
    if(ran){put(acc('lead-decides',`a round, ${ran.role} (task ${ran.id}), ran at this head ${sha12(s.head.sha)} and it still: ${shortWhy(step.detail)}`));continue}
    if(writers.length>=rounds){put(acc('out-of-rounds',`${writers.length} writer rounds ran on it (the budget is ${rounds}): ${shortWhy(step.detail)}`));continue}
    if(!hasRole('fix',repo)){put(acc('no-role',`it wants a round (${step.from}), and the project has no fix role`));continue}
-   put({entry:{...base,next_role:'fix',step:'round',round:{from:step.from,pull:i.number,...step.from==='checks'?{head:s.head.sha}:{},...step.tasks?.length?{tasks:step.tasks,head:s.head.sha}:{},base:s.base.ref},
+   // A check run can be replaced at the same head. A later webhook also ends the earlier proof.
+   const runs=step.from==='checks'&&!pullsDirty.has(pk(repo,i.number))?failedRuns.get(s):undefined;
+   const event=runs?keptEvents(db,'backlog.checks',['item.checks'],r=>r.seq).by.get(`${repo}#${i.number}`)?.at(-1):undefined;
+   const trigger:StepTrigger|null=step.from==='checks'&&runs?{kind:'checks',runs,...event?{event}:{}}:
+    step.from==='findings'&&step.tasks?.length?{kind:'findings',tasks:step.tasks}:null;
+   put({entry:exact({...base,next_role:'fix',step:'round',round:{from:step.from,pull:i.number,...step.from==='checks'?{head:s.head.sha}:{},...step.tasks?.length?{tasks:step.tasks,head:s.head.sha}:{},base:s.base.ref},
     kinetic:{pull:i.number,blocker:step.from==='conflict'?'conflicts':step.from==='checks'?'checks-failing':'findings',legacy:true,...chain.length?{chain}:{}},
-    why:`Kinetic's pull request from before drafts: ${shortWhy(step.detail)}${stacks}`}});
+    why:`Kinetic's pull request from before drafts: ${shortWhy(step.detail)}${stacks}`},
+    trigger?{head:s.head.sha,pull:i.number,trigger}:null)});
   }
   return out;
  }
@@ -1191,7 +1243,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   }
   return {decisions:out};
  }
- return {list,match,still,stillWaits,drafted,report,decide,turns,peek,
+ return {list,currentPull,match,still,stillWaits,drafted,report,decide,turns,peek,
   // The next status may still show the old description at the very same GitHub second.
   bodyEdited(repo:string,pr:Record<string,any>){
    observe(pk(repo,pr.number),dated(pr.updated_at),false,new Set(replacementIssues(repo,liveText(pr))));
