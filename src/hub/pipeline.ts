@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import {reportFor} from './carried';
 import {graph,itemOf,replacementText,type Replacement} from './graph';
 import {workHeld} from './plans';
@@ -10,12 +11,13 @@ import {countsForReview,pinned,baseAbout,baseRefusal,baseRefused,deniedAt,denied
 import {ItemsError,type ProjectItems} from './project-items';
 import type {PrStatusApi} from './prs';
 import {isPaused} from './registry';
-import {createRoom,itemRoom} from './rooms';
+import {createRoom,itemRoom,type Noted} from './rooms';
 import {isWriter,type RuleItem,type Rules} from './rules';
 import {changelog,type Conflict,type Merged} from './merge3';
 import {settingsOf} from './settings';
 import type {Emit,Store} from './store';
 import {ci,ne,notNull,type Rdb} from './rdb';
+import {integrationReported,integrationRequest,lastObservation,maxOverlap,observed,sameUpstream} from './integration-evidence';
 
 // The built-in pipeline (HUB.md, The pipeline): the mechanical steps between a result and the next one do
 // not wait for the lead. The lead keeps judgement (priorities, scope, people, exceptions, roles); the hub
@@ -59,7 +61,7 @@ const record=(v:unknown):Record<string,any>|null=>v&&typeof v==='object'&&!Array
 const isBot=(u:any)=>u?.type==='Bot'||typeof u?.login!=='string'||u.login.endsWith('[bot]');
 
 type Publisher={publishDraft:(repo:string,number:number,why:string,by:Record<string,unknown>,supersedes?:number[],o?:{own?:boolean})=>Promise<Record<string,unknown>>,
- refreshed:(d:Draft)=>Promise<({base_sha:string}&Merged)|null>,
+ refreshed:(d:Draft)=>Promise<({base_sha:string,overlap?:string[],upstream?:string}&Merged)|null>,
  // publish.ts: a publication whose answer was lost recorded, nothing written, or the lead told of tries spent with no one told;
  // refused for the App's permissions and other ones granted since (both known).
  recover?:(draft:number)=>Promise<{recorded:boolean,head?:string}>,regranted?:(d:Draft,n:number)=>Promise<boolean>};
@@ -96,7 +98,9 @@ export function refreshText(revision:number,base:string,m:{base_sha:string,confl
 }
 
 export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Drafts,publish:Publisher,prs:PrStatusApi|null,items:ProjectItems|null,
- autopublish?:boolean,delivery?:boolean,checksSettled?:(repo:string,number:number)=>Promise<void>,log?:(line:Record<string,unknown>)=>void}){
+ autopublish?:boolean,delivery?:boolean,checksSettled?:(repo:string,number:number)=>Promise<void>,log?:(line:Record<string,unknown>)=>void,
+ // Pushes the hub's notes to the running attempts they are for, once committed (rooms.ts, push): the integration requests.
+ push?:(notes:Noted[])=>boolean}){
  const kg=graph(store);
  const {db}=store,{rules,drafts}=o,log=o.log??(()=>{});
  const autopublishOn=o.autopublish!==false,deliveryOn=o.delivery!==false;
@@ -325,8 +329,46 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
   if(!d||d.state==='closed'||!d.base||!rules.wants(d.repo,['draft.conflict']))return;
   const n=latestRevision(db,d.id)?.n,r=await o.publish.refreshed(d);
   // A revision made meanwhile is not the one merged here: it has its own check (draft.revised).
-  if(!r?.conflicts.length||latestRevision(db,d.id)?.n!==n)return;
+  if(n===undefined||latestRevision(db,d.id)?.n!==n)return;
+  observe(draftById(db,d.id)!,n,r);
+  if(!r?.conflicts.length)return;
   conflicted(draftById(db,d.id)!,d.base,r.base_sha,'draft',{detail:r.conflicts.map(c=>c.path).join(', ').slice(0,300)});
+ }
+ // What the base check saw (#372, integration-evidence.ts): the base's head commit and the revision's paths it changed
+ // too, or that it could not be read, recorded once per revision, commit and overlap. A clean merge is no test result:
+ // where the overlap is not empty and no review reported checks on that integration, the reviewers at work on the
+ // revision are asked for the affected checks there (requestIntegration). Nothing here blocks or opens work.
+ function observe(d:Draft,n:number,r:({base_sha:string,overlap?:string[],upstream?:string}&Merged)|null){
+  const commit=r?.base_sha??null,all=commit===null?[]:[...r!.overlap??[]].sort();
+  // The digest covers every overlapping path; only the list kept is bounded.
+  const upstream=commit===null||!all.length?'':createHash('sha256').update(r!.upstream??all.join('\n')).digest('hex').slice(0,16);
+  const overlap=all.slice(0,maxOverlap),more=all.length-overlap.length;
+  if(!observed(db,d,{revision:n,commit,overlap,upstream}))return;
+  const parent=latestRevision(db,d.id)?.base_ref??d.base_ref;
+  store.write(emit=>emit('draft.base_observed',`${d.repo}#${d.number}`,{repo:d.repo,number:d.number,draft:d.id,revision:n,parent,base:d.base,commit,overlap,...more?{more}:{},upstream,conflicts:r?r.conflicts.length:null},false));
+  for(const t of coord.liveTasks(d.repo,d.number))requestIntegration(t.id);
+ }
+ // A review at work on a draft's latest revision, asked once per attempt and upstream content at the overlap for checks on
+ // the clean integration into the base commit last observed: the note is pushed to its running attempt (rooms.push), as
+ // the lead's instructions are. A conflicting merge is no clean one: its own round comes first, and nobody is asked.
+ function requestIntegration(id:number){
+  const t=coord.task(id);
+  if(!t||t.parent!==null||t.kind!=='issue'||t.draft==null||isWriter(t.role)||!['assigned','waiting'].includes(t.state))return;
+  const d=draftById(db,t.draft),rev=d&&latestRevision(db,d.id),x=d&&lastObservation(db,d);
+  if(!d||!rev||!d.base||t.draft_rev!==rev.n||!x||x.revision!==rev.n||!x.commit||!x.overlap.length||x.conflicts!==0)return;
+  const parent=rev.base_ref??t.ref;
+  if(x.commit===parent||integrationReported(db,d,x))return;
+  const running=db.get<{n:number,node:string}>('attempt',{task:t.id,outcome:null},{cols:['n','node']});
+  if(!running)return;
+  // Asked already, this attempt, about this commit or another with the same content at the overlap (only other paths moved).
+  const same=sameUpstream(db,d,x),room=itemRoom(d.repo,d.number);
+  if(eventsOf('room.message',room).some(m=>m.data.about==='integration-check'&&m.data.task===t.id&&(m.data.attempt??running.n)===running.n&&m.data.revision===rev.n&&same.has(m.data.commit)))return;
+  const message=store.write(emit=>{
+   createRoom(emit,store,room,false);
+   return emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',mentions:[`agent:${t.id}`],task:t.id,about:'integration-check',draft:d.id,revision:rev.n,attempt:running.n,commit:x.commit,
+    text:integrationRequest({task:t.id,revision:rev.n,parent,base:d.base!,commit:x.commit!,overlap:x.overlap,more:x.more})},false);
+  });
+  o.push?.([{to:{task:t.id,attempt:running.n,node:running.node},message}]);
  }
  // GitHub says the draft's pull request, at head, conflicts with its base: the base's head, as GitHub has it. Said of
  // another head than the current revision's, it is no conflict of the revision: the hub merges that itself.
@@ -599,6 +641,11 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
    const e=db.get<{data:string}>('event',{seq:data.reply_to,type:'room.message'},{cols:['data']}),m=e&&JSON.parse(e.data);
    const q=m&&m.about==='refresh'&&m.passes==null?{draft:m.draft as number|null}:null;
    if(q?.draft)void serial(`draft:${q.draft}`,()=>advance(q.draft!));
+  }
+  // A review that starts after the base was observed is asked too, and so is a task's next attempt (requestIntegration).
+  else if(e.type==='task.assigned'){
+   const t=coord.task(Number(e.subject));
+   if(t&&t.draft!=null)void serial(`draft:${t.draft}`,async()=>requestIntegration(t.id));
   }
   else if(e.type==='draft.granted'||e.type==='draft.conflict'){
    const id=Number(data.draft);

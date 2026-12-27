@@ -3597,6 +3597,75 @@ that brings the draft up to the new base (`draft_round`), is the lead's to
 decide. Nothing is rewritten by itself. Event `draft.behind {repo, number,
 draft, revision, merged: {repo, number}, files}` (private).
 
+### Integration evidence
+
+A draft revision is written and reviewed on its assigned parent, the commit
+its task started from. Its base branch may move meanwhile, and a merge into
+the new head without a conflict is no test result: both sides can pass alone
+and the combination fail (#372). The hub keeps apart what it knows from what
+reviewers report (`src/hub/integration-evidence.ts`):
+
+- **Observed target.** Each time the hub checks a draft against its base
+  (a new revision, a pull request merged in the project, at start: the
+  `draft-conflict` rule's check, no other reads), it records the base
+  branch's head commit, full SHA, and the revision's paths that head changed
+  too since the parent (`overlap`), conflicting or not. A read that fails is
+  recorded too, as unavailable. Event `draft.base_observed {repo, number,
+  draft, revision, parent, base, commit, overlap, more?, upstream,
+  conflicts}` (private), once per revision, commit and overlap; `commit` null
+  when the base could not be read; `overlap` the first 50 paths and `more`
+  how many others; `upstream` a digest of what the head has at every one of
+  them.
+- **The reviewer is asked.** When the overlap is not empty and the merge has
+  no conflict, a review at work on that revision is asked, in the issue's
+  room, for the checks those paths affect (not the whole suite) on a scratch
+  integration: the target commit checked out in a scratch worktree with the
+  review's draft commit merged into it (`git merge --no-commit`, not `git
+  apply`), the tree from `git write-tree` of that merged index. The note is
+  pushed to the running attempt as the lead's instructions are; a review
+  assigned later, and a task's next attempt, are asked when assigned. Each
+  attempt is asked once per content at the overlap: nobody is asked again
+  when only other paths moved (a request outstanding or answered), nor when a
+  review already reported checks on that integration, or on one into a commit
+  with the same content at the overlap. A merge with conflicts is no clean
+  one: its own round (`draft.conflict`) comes first, and nobody is asked to
+  test it. No writer, review or lead alert opens by it, and nothing blocks.
+- **Reported runs.** A review says where each check ran, one line each, read
+  strictly:
+
+  ```
+  RAN: parent ref=<assigned parent, 40 hex> result=pass|fail check=<command or probe — what was seen>
+  RAN: integration target=<target commit, 40 hex> tree=<git write-tree, 40 or 64 hex> result=pass|fail check=<...>
+  ```
+
+  A parent line names the review's own assigned parent. Each `check` is at
+  most 300 characters; a malformed or cut line is only counted as rejected.
+  At most ten are kept, failed integration checks first; `omitted` counts the
+  valid ones past that. They are ordinary `RAN:` lines too. A review that
+  reports a failed integration check, on any of its valid lines, counts as
+  `VERDICT: changes` whatever it ends with (`approve`, `comment`, none):
+  `task.done` verdict `changes`, a hub note says why, and the usual changes
+  round takes it up. Event `draft.evidence {repo, number, draft, revision,
+  task, attempt, role, parent, runs, rejected, omitted?, failed?,
+  contradicted?}` (private), under the draft's own repository and number
+  however the task spells them.
+- **`draft_status` `integration`.** `{state, parent, observed: {base,
+  commit, at, overlap, more, conflicts, unavailable?} | null, retest,
+  evidence, omitted, rejected, contradicted}` for the current revision, from what was recorded,
+  with no read of GitHub. `state` is `unknown` (no structured report, or no
+  observation it can be held against: none yet, the base unreadable, a report
+  from an older node), `parent-only`, `passed` or `failed` (checks reported
+  on the integration into the commit last observed; any failure fails it), or
+  `stale` (reported for another commit only). `evidence` lists each run with
+  `reported_by: reviewer`, its task and attempt, and `current` (at most 20:
+  every failed integration check first, then the newest; `omitted` counts the
+  rest); `retest` is false for a conflicting merge; `tree` is the
+  tree the reviewer says it tested, never a fetchable commit, and the hub does
+  not check it. A new revision starts from `unknown`. A clean merge, a
+  replay, equal files, a matching tree or an approval never make a pass, and
+  `integration` changes no blocker: conflict rounds and the approvals the
+  rules require work as before.
+
 ### Deficit
 
 Free agents with nothing to do are fine: work comes from people and from
@@ -5808,7 +5877,7 @@ few lines in final messages, one per line, plain or in Markdown
 | --- | --- | --- |
 | `PATHS: src/a.ts, src/b/` | triage | The paths the fix is expected to touch, comma or space separated; a trailing `/` is a directory. `PATHS: none`: no change |
 | `ACCEPT: ...` | triage | One acceptance criterion per line, read whole whatever its length; the first 20 are used, and what gives them says how many more there are |
-| `RAN: ...`, `CHECKED: ...` | a read on a pull request or draft revision | What it ran and with what outcome; what it read or verified against what |
+| `RAN: ...`, `CHECKED: ...` | a read on a pull request or draft revision | What it ran and with what outcome; what it read or verified against what. `RAN: parent ...` and `RAN: integration ...` say where (see [Integration evidence](#integration-evidence)) |
 | `FINDING: <low\|medium\|high> <path[:line]> — <title>` | any role (the node asks every task) | A problem seen outside the task; the lines right after it are its evidence (see [Findings](#findings)) |
 | `RECOMMEND: <role:NAME\|lead\|instructions\|docs> — <change>` | retro | One concrete change for next time (see [Retrospective](#retrospective)) |
 

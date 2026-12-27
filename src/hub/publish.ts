@@ -3031,17 +3031,20 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  // A draft's latest revision merged into the current head of its base branch (pipeline.ts, draft.conflict),
  // three ways, as GitHub merges a pull request: reading only the files it touches. conflicts: where both
  // changed the same place; patch: the result against that head, with markers there. null when the hub
- // cannot tell (no App, no base branch, GitHub not answering).
- async function refreshed(d:Draft):Promise<({base_sha:string}&Merged)|null>{
+ // cannot tell (no App, no base branch, GitHub not answering). overlap: the revision's paths the head changed too, sorted;
+ // upstream: what the head has at them, as digests, so that two heads with the same are told apart from others (#372).
+ async function refreshed(d:Draft):Promise<({base_sha:string,overlap?:string[],upstream?:string}&Merged)|null>{
   if(!app||!d.base)return null;
   const inst=installation(d.repo);
   const rev=latestRevision(db,d.id);
   if(inst===null||!rev||!rev.patch.trim())return null;
   try{
    const {sha,tree}=await commitAt(inst,d.repo,d.base);
-   if(sha===d.base_ref)return {base_sha:sha,patch:rev.patch,conflicts:[]};
-   const from=await commitAt(inst,d.repo,d.base_ref),read=reader(inst,d.repo);
-   return {base_sha:sha,...await mergePatch(rev.patch,read(from.tree),read(tree),{ours:oursLabel(rev.n),theirs:d.base})};
+   if(sha===d.base_ref)return {base_sha:sha,patch:rev.patch,conflicts:[],overlap:[],upstream:''};
+   const from=await commitAt(inst,d.repo,d.base_ref),read=reader(inst,d.repo),overlap=new Map<string,string>();
+   const m=await mergePatch(rev.patch,read(from.tree),read(tree),{ours:oursLabel(rev.n),theirs:d.base},overlap);
+   const paths=[...overlap.keys()].sort();
+   return {base_sha:sha,...m,overlap:paths,upstream:paths.map(p=>`${p}\0${overlap.get(p)}`).join('\n')};
   }catch(e){log({level:'warn',job:'publish',draft:d.id,refreshed:String((e as Error)?.message??e).slice(0,200)});return null}
  }
 

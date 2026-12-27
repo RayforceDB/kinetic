@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import {applyPatch,NotText,parsePatch,PatchError} from './patch';
 
 // A three-way merge of a draft's patch into a newer commit of its base branch (publish.ts, refreshed), as
@@ -221,8 +222,13 @@ export function filePatch(path:string,was:{content:string,mode:string}|null,now:
 
 const piecesOf=(patch:string)=>patch.split(/(?<=\n)(?=diff --git )/).filter(p=>p.startsWith('diff --git '));
 
-/** A patch written against `base`, merged into `next`, a newer commit of the same branch. Throws PatchError when it does not apply to base. */
-export async function mergePatch(patch:string,base:Read,next:Read,labels:{ours:string,theirs:string}):Promise<Merged>{
+/**
+ * A patch written against `base`, merged into `next`, a newer commit of the same branch. Throws PatchError when it does not apply to base.
+ * overlap, when given, gets the paths the patch touches that `next` has otherwise than `base` (content, mode, a file there or gone, a
+ * rename's other end), conflicting or not, every one of them, each with a digest of what `next` has there: where both changed, which a clean
+ * merge says nothing about (#372).
+ */
+export async function mergePatch(patch:string,base:Read,next:Read,labels:{ours:string,theirs:string},overlap?:Map<string,string>):Promise<Merged>{
  // Each file's own piece of the patch, for those the base did not touch: kept to the byte (binaries, modes, renames).
  const pieces=piecesOf(patch),files=parsePatch(patch);
  const out:string[]=[],conflicts:Conflict[]=[];
@@ -233,6 +239,8 @@ export async function mergePatch(patch:string,base:Read,next:Read,labels:{ours:s
   const from=f.from,to=f.to,path=to??from!;
   const was=from===null?null:await base(from),there=from===null?null:await look(from);
   const target=to!==null&&to!==from?await look(to):null;
+  if(overlap&&(there==='binary'||target||from!==null&&!same(was,there)))
+   overlap.set(path,createHash('sha256').update(JSON.stringify([there,target])).digest('hex').slice(0,16));
   if(there==='binary'||target==='binary'||was&&there&&(was.mode==='120000'||there.mode==='120000')&&!same(was,there)){
    // No text on the base's side (or a link both sides have): nothing to merge line by line. It stays as the base has it.
    conflicts.push({path,what:'not-text'});

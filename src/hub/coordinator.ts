@@ -5,6 +5,7 @@ import {effortRank,isAgent,isEffort,isRepo,isRequires,isRoleName,isTier,limits,m
 import {createRoom,ensureRoom,itemOf,itemRoom,projectRoom,roomOfTask,taskRoom,textLimit} from './rooms';
 import {consolidationText,coverageFor,eventsOf,type CreditSources,creditSourcesText,type Draft,draftById,latestRevision,partialReported,pinned,publishedWriter,revise,reviewsDraft,revisionAt,startFrom,type Refresh} from './drafts';
 import {acceptanceLeftOut,acceptanceSaid,acceptanceSnapshot,type AcceptancePin,evidenceSaid,maxAccept,triageOf} from './quality';
+import {failedIntegration,runsSaid} from './integration-evidence';
 import {kindOf} from './catalog';
 import {scopeSaid} from './scope';
 import {carriedTo,dispositionsOf,roleExists} from './carried';
@@ -1339,6 +1340,11 @@ export function coordinator(store:Store,origin?:string){
     // An approval of a draft revision says what it ran or checked (RAN:, CHECKED:), or it counts as comment.
     const unproven=verdict==='approve'&&reviewsDraft(t)&&!evidenceSaid(p.output);
     if(unproven)verdict='comment';
+    // Its structured RAN lines (integration-evidence.ts, #372): where it says its checks ran, as reported. A report that
+    // says an integration check failed asks for changes, whatever its verdict (approve, comment, none): a pass elsewhere does
+    // not outweigh it, and it goes the usual changes round.
+    const said=reviewsDraft(t)?runsSaid(p.output,t.ref):null,stated=verdict,contradicted=!!said?.failed&&verdict!=='changes';
+    if(contradicted)verdict='changes';
     // A draft revision an earlier result of this task made keeps that result's message (drafts.ts, outputOf; #259).
     const was=db.find<{n:number}>('attempt',{task:t.id,outcome:'done'},{order:[['n','desc']],cols:['n']}).find(x=>x.n<a.n);
     if(was)db.update('draft_revision',{task:t.id,attempt:was.n,output:null},{output:JSON.stringify(t.output??'')});
@@ -1346,6 +1352,13 @@ export function coordinator(store:Store,origin?:string){
     db.update('task',{id:t.id},{state:'done',output:p.output,patch:p.patch,omitted:null,ended_at:store.now(),verdict,changed:p.patch.trim()?1:0});
     emit('task.done',String(t.id),{attempt:a.n,contributors:contributors(t.id).map(c=>c.login),...verdict?{verdict}:{},...unproven?{unproven:true}:{}},true);
     if(unproven)hubNote(emit,roomOfTask(db,t.id),'VERDICT: approve without a line saying what was run or checked (RAN: or CHECKED:) counts as comment: the approval is not counted.',t.id);
+    if(said&&(said.runs.length||said.rejected)){
+     // Under the draft's own repository and number, however the task spells them (the status reads it there).
+     const rev=revisionAt(db,t.draft!,t.draft_rev!),d=draftById(db,t.draft!),repo=d?.repo??t.repo,number=d?.number??t.number;
+     emit('draft.evidence',`${repo}#${number}`,{repo,number,draft:t.draft,revision:t.draft_rev,task:t.id,attempt:a.n,role:t.role,
+      parent:rev?.base_ref??t.ref,runs:said.runs,rejected:said.rejected,...said.omitted?{omitted:said.omitted}:{},...said.failed?{failed:true}:{},...contradicted?{contradicted:true}:{}},false);
+    }
+    if(contradicted)hubNote(emit,roomOfTask(db,t.id),`${stated?`VERDICT: ${stated}`:'A report without a verdict'} with a failed integration check (RAN: integration ... result=fail) counts as changes${stated==='approve'?': the approval is not counted':''}.`,t.id);
     // Its dispositions of carried findings (carried.ts), on the record: the head they were given at and each source task's outcome.
     // counts: the source task is a retired role's on this repository, carried to this task's role, so the gate
     // reads it (at the head it was given); another role's line is kept on the record and counts for nothing.

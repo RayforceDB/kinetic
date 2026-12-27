@@ -14,6 +14,7 @@ import {proposalsShown,supersessionRefusal,type Proposal} from './supersession';
 import {scopeKey,scopeOf,scopeSaid,scopeStored,type Scope} from './scope';
 import {decisionHolds,scopeConflict,draftScope,type LiveText,type ScopeConflict,type ScopeDecision} from './scope-conflict';
 import {grantsTo} from './coordinator';
+import {integrationOf,type Integration} from './integration-evidence';
 
 // Drafts (HUB.md, Drafts): work on an issue is iterated inside Kinetic before GitHub sees it. A
 // writer's result on an issue is not published when it finishes: it becomes the next revision of the
@@ -608,6 +609,9 @@ export type DraftStatus={repo:string,number:number,draft:number,state:Draft['sta
  rounds:{budget:number,granted:number,used:number,left:number,question:number|null},
  // Other live work in the project whose paths touch this draft's (quality.ts): the lead merges or orders them.
  overlaps:ReturnType<typeof overlapsWith>,
+ // Where the reviews' checks of the current revision ran, as reviewers reported them (integration-evidence.ts, #372): on the
+ // assigned parent, on an integration into the base commit the hub last observed, or neither. Blocks nothing by itself.
+ integration:Integration,
  // Its pull request's checks (pull-rounds.ts), and the rounds given from GitHub: people's review threads, failed checks.
  ci:Record<string,unknown>|null,
  github_rounds:{round:number,kind:string,task:string,state:string,head:string,revision:number|null,sha:string|null,findings:number}[]};
@@ -730,6 +734,7 @@ export function drafts(store:Store,o:{rounds?:number,leadFirst?:()=>number,acces
    ...w?{waiver:{task:w.task,pull_url:w.pull_url,merged:w.merged,reopened:w.reopened,why:w.why,by:w.by}}:{},
    rounds:{budget:rounds,granted:d.granted,used:u,left:Math.max(0,rounds+d.granted-u),question:d.question},
    overlaps:d.state==='closed'?[]:overlapsWith(db,d.repo,d.number,JSON.parse(last.files) as string[]),
+   integration:integrationOf(db,d,last),
    ci:parseCi(d.ci),github_rounds:githubRounds(d.id)};
  }
 
