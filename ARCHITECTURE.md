@@ -616,6 +616,9 @@ events), so they are ordered, replayable and remembered.
     approval; `request` keeps waiting on an earlier one.
   - `task_note {text}`: leaves a note in the task's room for whoever
     continues the work.
+  - `context_report {task, attempt, sha256, from?}`: the whole report of a
+    review whose excerpt in the task's related work was cut, the attempt
+    that excerpt names, in pages (HUB.md, Instructions and context).
   - `migration_notes {from?}`: the migration notes the first commit of the
     draft it reviews or continues would carry, whole, in pages (HUB.md, What
     a change breaks for users).

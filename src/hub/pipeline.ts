@@ -5,7 +5,7 @@ import {workHeld} from './plans';
 import {draftBrief,HeldRefused,roundContext,roundEvidence,Refused,writerInstructions,type Coordinator,type Task} from './coordinator';
 import {LEAD_WIRE,limits} from '../shared/bus';
 import {type ContextEntry} from '../shared/context';
-import {resolveContext} from './context';
+import {reportCut,resolveContext} from './context';
 import {nonBlocking} from './nudges';
 import {countsForReview,pinned,baseAbout,baseRefusal,baseRefused,deniedAt,deniedPrefix,dispositionOf,draftById,draftOfPull,forbiddenAbout,forbiddenNotice,handsOff,latestRevision,liveDraft,maxTries,oursLabel,stuckAbout,stuckNotice,tellOnce,triedOut,whereOf,writerStopped,writersOn,type Draft,type Drafts,type Refresh} from './drafts';
 import {actsNext,decisionSaid} from './disposition';
@@ -279,7 +279,7 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
    // Never use more room than the previous guidance (162 bytes), even on legacy nodes.
    let advice='Read full findings; fix or explain each. Keep fixes. If cut, ask @lead.';
    for(const [i,entry] of reviews.entries()){
-    if(!entry.text.includes('The end of its final report:\n[…] '))continue;
+    if(!reportCut(entry))continue;
     const task=changes.tasks[i]!.task,at=reportFor(db,task,task);
     if(!at)continue;
     const next=advice+'\nroom_read '+JSON.stringify({room:at.room,since:at.seq-1,limit:1});

@@ -11,8 +11,8 @@ export type ContextEntry = {
   // What it is: "task 1917", "message 333045 in #owner/repo/12", "owner/repo#1884".
   ref: string;
   title: string;
-  // The excerpt: a task's role, state, verdict and the end of its final report; a message's author and
-  // text; an item's body.
+  // The excerpt: a task's role, state, verdict and the end of its final report (a review's findings first, and
+  // when cut the read that returns it whole: hub/context.ts); a message's author and text; an item's body.
   text: string;
   url?: string;
   // Why the coordinator points at it, in its words.

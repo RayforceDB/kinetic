@@ -2532,7 +2532,9 @@ Every `task.assign` also carries `mcp {url, token}`: a token for that
 attempt, which expires when the attempt ends. It sees only the agent's
 tools: `rooms_list`, `room_read`, `room_post`, `room_ask` (returns when the
 question is answered, or after its wait; with `who`, a person's answer, and
-the task waits meanwhile), `task_note`, `migration_notes` (what the first
+the task waits meanwhile), `task_note`, `context_report` (the whole report of
+a review cut in its related work; see Instructions and context),
+`migration_notes` (what the first
 commit of the draft it works on would tell users to migrate; see
 Publishing), `draft_comparison` (for a review of a draft revision after an
 approved one, the hub's comparison of the two; see Drafts),
@@ -4297,7 +4299,20 @@ else, and the work they refer to travels with them.
   reference it does not know: a task gives its title, role, state, verdict,
   `why` and up to the last 1.5 KiB of its final report; a room message its room,
   author and text; an item of one of the hub's projects (read through the
-  App) its title, state, author and the start of its body. Private rooms are
+  App) its title, state, author and the start of its body.
+  A review's report (a reading role's, with a verdict) that does not fit is
+  given findings first instead: its `RAN:` and `CHECKED:` lines give way
+  first, counted in one line, then the end of what is left (`[…]`), and its
+  verdict line stays last, all in what the entry has room for. Such an
+  excerpt says `Cut to fit:`, the report's size and the read that returns it
+  whole: `context_report {task, attempt, sha256}`, the agent's tool for
+  reports cut in its own task's related work, in pages of at most 8 KiB, also
+  past the 16 KiB a room message holds and from another item's room. Each
+  page checks again that the task's related work still has that excerpt and
+  that the source task is still done with that attempt and that report: a
+  list replaced or cleared, a source reopened or run again since, or another
+  attempt or digest asked is refused, and no other attempt's report is given
+  in its place (ask the lead, or select the task again). Private rooms are
   fine: the lead sees everything. `task_instruct {context}` replaces a live
   task's context (`[]` clears it). The task keeps it (`task.context`), and a
   private `task.context` event records each change, with `selected`: whether
