@@ -182,6 +182,15 @@ test('installationLog follows GitHub\'s redirect without the token, keeps the ta
  const app=githubApp({appId:7,privateKey:pem,fetch:gh.fetch,now:gh.now});
  const got=await app.installationLog!(9,'/repos/octo/project/actions/jobs/5/logs',24);
  expect(got).toEqual({status:200,text:'line 47\nline 48\nline 49\n',truncated:true});
+ expect(await app.installationLog!(9,'/repos/octo/project/actions/jobs/5/logs',24,true)).toEqual({...got,start:'line 0\nline 1\nline 2\nlin'});
+ // The scan sees every byte once, without the log being held.
+ const seen:number[]=[];
+ expect(await app.installationLog!(9,'/repos/octo/project/actions/jobs/5/logs',24,false,c=>seen.push(c.length))).toEqual(got);
+ expect(seen.reduce((a,b)=>a+b)).toBe(Array.from({length:50},(_,i)=>`line ${i}\n`).join('').length);
+ // A log past the read limit is cut: partial says its end was never seen.
+ const mib=new Uint8Array(1<<20).fill(10);
+ gh.routes.set('/repos/octo/project/actions/jobs/7/logs',()=>new Response(new ReadableStream({pull(c){c.enqueue(mib)}})));
+ expect(await app.installationLog!(9,'/repos/octo/project/actions/jobs/7/logs',24)).toMatchObject({status:200,truncated:true,partial:true});
  const download=gh.calls.find(c=>c.url===where)!;
  expect(download.headers.Authorization).toBeUndefined();
  expect(gh.calls.find(c=>c.url.endsWith('/jobs/5/logs'))!).toMatchObject({redirect:'manual'});

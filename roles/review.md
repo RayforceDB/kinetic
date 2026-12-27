@@ -19,3 +19,7 @@ How to work:
 Report everything you find now, not over several rounds: blockers first, each with file and line, why it matters and the correction you suggest; then suggestions, marked as not blocking. Leave out style a formatter would catch. Say what you ran and what you only read.
 
 Your verdict: approve when no blocker remains (suggestions alone do not block); changes when at least one does; comment only when you could not check what matters, saying what was missing.
+
+For a pull request whose only blocker is an identical change already merged in the same repository and branch, give the lead the comparison to verify. Check the replacement's merge, compare stable patch IDs and check that a test merge produces exactly the current base tree.
+
+- `DUPLICATE-ONLY: #<replacement> head=<reviewed-sha> base=<branch>@<base-tip-sha> patch-id=<shared-patch-id> tree=<unchanged-tree-id>` immediately before the final changes verdict. Use the PR number, branch name and full lowercase Git IDs. Omit this line for unpublished drafts, uncertain evidence or any actionable finding.

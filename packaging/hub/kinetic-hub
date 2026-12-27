@@ -122,6 +122,40 @@ install_bundle() {
     systemctl daemon-reload 2>/dev/null || true
 }
 
+# Only the timer asks a healthy hub to pause admission. No challenge means
+# an older hub. A stale challenge costs at most three seconds of the budget.
+prepare_drain() {
+    seconds=$(env_get KINETIC_HUB_DRAIN_SECONDS)
+    case "$seconds" in ''|0*|*[!0-9]*|????*) return 0 ;; esac
+    [ "$seconds" -le 600 ] && [ -f "$status_dir/drain-ready" ] || return 0
+    challenge=$(cat "$status_dir/drain-ready") || return 0
+    case "$challenge" in ''|*[!a-zA-Z0-9-]*) return 0 ;; esac
+    deadline=$(( $(date +%s%3N) + seconds * 1000 ))
+    request="$challenge ${work##*.} $deadline"
+    printf '%s\n' "$request" > "$work/drain"
+    chmod 644 "$work/drain"
+    trap 'rm -f "$status_dir/drain"; rm -rf "$work"' 0
+    trap 'exit 1' HUP INT TERM
+    mv -fT "$work/drain" "$status_dir/drain"
+    status updating "$current" "$latest" "Waiting up to $seconds seconds for running attempts"
+    elapsed=0
+    while [ "$elapsed" -lt "$seconds" ]; do
+        ack=
+        if [ -f "$status_dir/drain-ack" ]; then ack=$(cat "$status_dir/drain-ack") || ack=; fi
+        case "$ack" in
+            "$request idle") break ;;
+            "$request busy") ;;
+            *) if [ "$elapsed" -ge 3 ]; then rm -f "$status_dir/drain"; break; fi ;;
+        esac
+        remaining=$((deadline - $(date +%s%3N)))
+        [ "$remaining" -gt 0 ] || break
+        if [ "$remaining" -lt 1000 ]; then sleep "$(printf '0.%03d' "$remaining")"; break; fi
+        sleep 1
+        elapsed=$((elapsed + 1))
+    done
+    status updating "$current" "$latest" "Updating from $current to $latest"
+}
+
 # update MODE: manual (kinetic-hub update, or a request from the board) or auto (the timer).
 update() {
     mode=$1
@@ -181,6 +215,7 @@ update() {
         return 1
     fi
     if [ "$(health)" = healthy ]; then
+        if [ "$mode" = auto ]; then prepare_drain; fi
         # A Rayforce database: a directory (kinetic-hub backup).
         name="before-$latest-$(date -u +%Y%m%dT%H%M%SZ)"
         if compose exec -T hub kinetic-hub backup "/var/lib/kinetic-hub/backups/$name" >/dev/null; then

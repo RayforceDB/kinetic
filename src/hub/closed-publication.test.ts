@@ -31,7 +31,7 @@ async function world(o:{delays?:number[],autopublish?:boolean,settleMs?:number,s
  items().push({number:6,title:'Crash on empty input',labels:[],user});
  // log: each call as it is sent. answers: what GitHub says instead, by "METHOD /path": a status, another body, accepted with its
  // answer lost, or not answered (accepted later, or never: accept).
- const log:string[]=[],answers=new Map<string,number|'lost'|'unanswered'|{body:unknown}>(),opened=new Set<number>();
+ const log:string[]=[],answers=new Map<string,number|'lost'|'unanswered'|{body:unknown,status?:number}>(),opened=new Set<number>();
  let late:(()=>Promise<unknown>)|null=null,passed=0,mergedAt='2026-12-02T00:00:00Z';
  let barrier:{is:(call:string)=>boolean,reached:(call:string)=>void,wait:Promise<void>}|null=null,tokens=false;
  // A pull request accepted is there as GitHub has it from then on.
@@ -52,7 +52,7 @@ async function world(o:{delays?:number[],autopublish?:boolean,settleMs?:number,s
   answers.delete(call);
   if(a==='lost'){await send(input,init);throw Error('connection reset')}
   if(a==='unanswered'){late=()=>send(input,init);throw Error('timed out')}
-  if(typeof a==='object')return Response.json(a.body);
+  if(typeof a==='object')return Response.json(a.body,{status:a.status});
   if(a)return Response.json({message:'Server Error'},{status:a});
   if(call===`GET /repos/${repo}/pulls`)return Response.json(items().filter(i=>i.pr?.headRef===url.searchParams.get('head')?.split(':')[1]).map(i=>({number:i.number,title:i.title,body:i.body,user:i.user,
    state:i.state??'open',merged_at:i.pr!.merged?mergedAt:null,html_url:`https://github.com/${repo}/pull/${i.number}`,head:{ref:i.pr!.headRef,sha:i.pr!.head},base:{ref:i.pr!.base}})));
@@ -423,7 +423,7 @@ run('a request GitHub never accepted holds a new draft of the issue, however lon
  await w.publish();
  await w.bounce();
  await w.again();
- expect((await ask(w.publish())).e).toContain('which it may still open');
+ expect((await ask(w.publish())).e).toContain(mayOpen(true));
  expect(w.told()).toEqual([]);
  w.age(3_600_000);
  const n=w.log.length;
@@ -576,6 +576,9 @@ async function sent(w:World,answer:number|'lost'|'unanswered',o:{recorded?:boole
  await w.close();
  if(!o.recorded)w.legacy(o.cleared);
 }
+// Why it is, with no pull request there: a request on record that was not answered, or an older hub's records that show none (#335).
+const mayOpen=(recorded=false)=>recorded?'its request got no clear answer and GitHub shows no pull request of it yet, which it may still open; '
+ :'the older hub\'s records do not show whether one was requested, and GitHub shows none, but one may still open; ';
 // The new draft is refused, writing nothing.
 async function blocked(w:World,text:string){
  const n=w.log.length,m=posts(w);
@@ -632,16 +635,16 @@ for(const recorded of [false,true])upgrade(`${recorded?'recorded by this hub':'a
  const n=w.log.length;
  await w.restart();
  await reopen(w);
- await blocked(w,'which it may still open; the hub looks again after ');
+ await blocked(w,`${mayOpen(recorded)}the hub looks again after `);
  expect(w.told()).toEqual([]);
  for(let i=0;i<2;i++){
   w.pass(ten+1000);
-  await blocked(w,'which it may still open; a person settles it');
+  await blocked(w,`${mayOpen(recorded)}a person settles it`);
   await w.restart();
-  await blocked(w,'which it may still open');
+  await blocked(w,mayOpen(recorded));
  }
  expect(w.told()).toEqual([expect.objectContaining({mentions:['lead'],revision:1,draft:w.draft().id})]);
- for(const text of [recorded?`${w.branch} at ${w.head()})`:`${w.branch}, which was at ${w.head()} when this hub first looked: an older hub sent the request and did not record its commit)`,marker(w.task),`kept/task-${w.task}`,'delete nothing','do not add the line to one','exactly one that is not merged','HUB.md, Left to a person','@lead'])expect(w.told()[0].text).toContain(text);
+ for(const text of [recorded?`${w.branch} at ${w.head()})`:`${w.branch}, which was at ${w.head()} when this hub first looked: an older hub did not record the commit it proposed)`,marker(w.task),`kept/task-${w.task}`,'delete nothing','do not add the line to one','exactly one that is not merged','HUB.md, Left to a person','@lead'])expect(w.told()[0].text).toContain(text);
  // The hub leaves the branch alone.
  expect(w.head()).toBeDefined();
  expect(w.writes(n)).toEqual([]);
@@ -676,6 +679,21 @@ for(const from of ['a request this hub recorded','its branch, seen once','the co
  expect(w.gh.refs.has(`${repo} ${w.branch}`)).toBe(false);
 });
 
+// Its records show that it asked for nothing (#335): no branch or pull request is waited for.
+upgrade('an older hub\'s, denied by GitHub at git/trees before the request: the new draft opens its own at once',async w=>{
+ await w.release();
+ w.answers.set(`POST /repos/${repo}/git/trees`,{body:{message:'Resource not accessible by integration'},status:403});
+ await w.publish();
+ expect(events(w.h,'draft.publish_denied')).toHaveLength(1);
+ await w.close();
+ w.legacy();
+ await w.restart();
+ await reopen(w);
+ expect((await ask(w.publish())).a).toMatchObject({published:true,revision:1,kind:'pull_request'});
+ expect(posts(w)).toBe(1);
+ expect(w.told()).toEqual([]);
+});
+
 // Someone puts the branch back while this hub looks: GitHub may accept the first request again.
 for(const recorded of [false,true])for(const during of ['list','commit'] as const)for(const by of ['draft_publish','a start'] as const)
 upgrade(`${recorded?'recorded by this hub':'an older hub\'s'}, not answered, its commit known and its branch gone, but back during the look of ${by} at the ${during}: nothing is settled, also after a restart, and one accepted then is adopted`,async w=>{
@@ -685,13 +703,13 @@ upgrade(`${recorded?'recorded by this hub':'an older hub\'s'}, not answered, its
  const head=w.head()!,at=`${repo} ${w.branch}`,of=`GET /repos/${repo}/commits/${head}/pulls`,n=w.log.length;
  for(let i=0;i<2;i++){
   w.gh.refs.delete(at);
-  const q=w.pause(during==='list'?list:of),p=by==='a start'?w.restart():blocked(w,'which it may still open');
+  const q=w.pause(during==='list'?list:of),p=by==='a start'?w.restart():blocked(w,mayOpen(recorded));
   expect(await q.there).toBe(during==='list'?list:of);
   w.gh.refs.set(at,head);q.go();
   await p;
   expect(events(w.h,'task.proposal_refused')).toEqual([]);
   await w.restart();
-  await blocked(w,'which it may still open');
+  await blocked(w,mayOpen(recorded));
   expect(w.writes(n)).toEqual([]);
  }
  await w.accept();
@@ -705,7 +723,7 @@ upgrade('its commit known, its branch gone, but read again after the look at the
  const head=w.head()!,at=`${repo} ${w.branch}`,of=`GET /repos/${repo}/commits/${head}/pulls`;
  w.gh.refs.delete(at);
  for(const again of ['502','back']){
-  const q=w.pause(of),p=blocked(w,again==='502'?'GitHub response 502':'which it may still open');
+  const q=w.pause(of),p=blocked(w,again==='502'?'GitHub response 502':mayOpen(true));
   await q.there;
   if(again==='502')w.answers.set(ref(w),502);else w.gh.refs.set(at,head);
   q.go();
@@ -773,7 +791,7 @@ for(const [how,at,answer,text] of unclear)upgrade(`its commit not known, ten min
 upgrade('its commit not known, ten minutes on, the branch back after the empty list: refused, and its commit is known from then on',async w=>{
  const head=await unknown(w);
  w.pass(ten+1000);
- const q=w.pause(list),p=blocked(w,'which it may still open');
+ const q=w.pause(list),p=blocked(w,mayOpen());
  await q.there;w.gh.refs.set(`${repo} ${w.branch}`,head);q.go();
  await p;
  expect(events(w.h,'task.proposal_sent')).toEqual([expect.objectContaining({sha:head,found:true})]);
@@ -941,7 +959,7 @@ upgrade('its branch gone, a pull request a person put the line on, and the branc
  i.body=marker(w.task);
  await blocked(w,'not opened by Kinetic\'s App');
  w.gh.refs.delete(`${repo} ${w.branch}`);
- const q=w.pause(list),p=blocked(w,'which it may still open');
+ const q=w.pause(list),p=blocked(w,mayOpen());
  await q.there;w.gh.refs.set(`${repo} ${w.branch}`,head);q.go();
  await p;
  expect(w.row().pull_url).toBeNull();
@@ -961,7 +979,7 @@ upgrade('its branch gone, its patch compacted since, and the branch back after t
  byHand(w,'closed').body=marker(w.task);
  w.gh.refs.delete(`${repo} ${w.branch}`);
  let q=w.pause(ref(w));
- const p=blocked(w,'which it may still open');
+ const p=blocked(w,mayOpen());
  // The first look, the one for the scope, and the last.
  for(let i=0;i<2;i++){await q.there;const next=w.pause(ref(w));q.go();q=next}
  await q.there;w.gh.refs.set(`${repo} ${w.branch}`,head);q.go();

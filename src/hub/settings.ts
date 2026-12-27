@@ -1,6 +1,7 @@
 import {ci,like,oneOf,type Rdb} from './rdb';
 import {Refused} from './coordinator';
 import type {Store} from './store';
+import {isImportance,type Importance} from './share';
 
 // A project's pipeline settings (HUB.md, The pipeline): what the hub does by itself in it, apart from
 // the lead. Kept in project_setting (schema version 30), one row per changed value; a project without
@@ -11,13 +12,14 @@ import type {Store} from './store';
 // review_delivery         comment | request_changes | off   a review of a person's pull request is posted on it; default comment
 // lead_merges_people_prs  on | off      a lead token may merge, approve and close pull requests other people opened; default off
 // lead_merges_own_prs     on | off      linked lead may self-merge into RayforceDB/kinetic main under strict gates; default off
+// importance              low | normal | high   how large a share of the free agents it gets (share.ts); default normal
 // rule:NAME               on | off      a rule (built in or not) applies in the project; default on. repo '' is the hub.
 //
 // project.setting  subject OWNER/REPO, data {key, value, was, by}
 
-export type Settings={autopublish:boolean,automerge:'off'|'kinetic',review_delivery:'comment'|'request_changes'|'off',lead_merges_people_prs:boolean,lead_merges_own_prs:boolean,rules_off:string[]};
-export const defaults:Settings={autopublish:true,automerge:'off',review_delivery:'comment',lead_merges_people_prs:false,lead_merges_own_prs:false,rules_off:[]};
-const allowed:Record<string,readonly string[]>={autopublish:['on','off'],automerge:['off','kinetic'],review_delivery:['comment','request_changes','off'],lead_merges_people_prs:['on','off'],lead_merges_own_prs:['on','off']};
+export type Settings={autopublish:boolean,automerge:'off'|'kinetic',review_delivery:'comment'|'request_changes'|'off',lead_merges_people_prs:boolean,lead_merges_own_prs:boolean,importance:Importance,rules_off:string[]};
+export const defaults:Settings={autopublish:true,automerge:'off',review_delivery:'comment',lead_merges_people_prs:false,lead_merges_own_prs:false,importance:'normal',rules_off:[]};
+const allowed:Record<string,readonly string[]>={autopublish:['on','off'],automerge:['off','kinetic'],review_delivery:['comment','request_changes','off'],lead_merges_people_prs:['on','off'],lead_merges_own_prs:['on','off'],importance:['low','normal','high']};
 export const settingKeys=Object.keys(allowed);
 
 const rows=(db:Rdb,repo:string)=>db.find<{key:string,value:string}>('project_setting',{repo:repo.toLowerCase()},{cols:['key','value']});
@@ -34,6 +36,7 @@ export function settingsOf(db:Rdb,repo:string):Settings{
   else if(r.key==='review_delivery')s.review_delivery=(allowed.review_delivery!.includes(r.value)?r.value:'comment') as Settings['review_delivery'];
   else if(r.key==='lead_merges_people_prs')s.lead_merges_people_prs=r.value==='on';
   else if(r.key==='lead_merges_own_prs')s.lead_merges_own_prs=leadMergeRepo(repo)&&r.value==='on';
+  else if(r.key==='importance')s.importance=isImportance(r.value)?r.value:'normal';
   else if(r.key.startsWith('rule:')&&r.value==='off')s.rules_off.push(r.key.slice(5));
  }
  s.rules_off.sort();
@@ -75,7 +78,7 @@ export function settings(store:Store){
   get:(repo:string)=>settingsOf(db,repo),
   set,
   // project_set's settings at once: each one given, in order; the answer lists what changed.
-  apply(repo:string,a:{autopublish?:unknown,automerge?:unknown,review_delivery?:unknown,lead_merges_people_prs?:unknown,lead_merges_own_prs?:unknown,rules?:unknown},by?:Record<string,unknown>){
+  apply(repo:string,a:{autopublish?:unknown,automerge?:unknown,review_delivery?:unknown,lead_merges_people_prs?:unknown,lead_merges_own_prs?:unknown,importance?:unknown,rules?:unknown},by?:Record<string,unknown>){
    const out:Record<string,unknown>={};
    const onOff=(k:string,v:unknown)=>{
     if(typeof v==='boolean')return v?'on':'off';
@@ -92,6 +95,7 @@ export function settings(store:Store){
    }
    if(a.automerge!==undefined){if(typeof a.automerge!=='string')throw new Refused('invalid','automerge is off or kinetic');todo.push(['automerge',a.automerge])}
    if(a.review_delivery!==undefined){if(typeof a.review_delivery!=='string')throw new Refused('invalid','review_delivery is comment, request_changes or off');todo.push(['review_delivery',a.review_delivery])}
+   if(a.importance!==undefined){if(!isImportance(a.importance))throw new Refused('invalid','importance is low, normal or high');todo.push(['importance',a.importance])}
    if(a.rules!==undefined){
     if(!a.rules||typeof a.rules!=='object'||Array.isArray(a.rules))throw new Refused('invalid','rules is {NAME: "on" | "off"}');
     const entries=Object.entries(a.rules as Record<string,unknown>);

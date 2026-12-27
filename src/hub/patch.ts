@@ -13,6 +13,8 @@ import {inflateSync} from 'node:zlib';
 // otherwise content is the text itself.
 export type FileChange={path:string,from:string|null,mode:string|null,content:string|null,encoding?:'base64'};
 export class PatchError extends Error{}
+// A file that was read and is not UTF-8: no text to patch or to merge. bytes: what it is.
+export class NotText extends PatchError{constructor(path:string,readonly bytes:Buffer){super(`${path} is not text`)}}
 // Bounds on binary literals: each new file, and all of a patch's together (decoded bytes).
 export const maxBinaryBytes=1024*1024,maxBinaryTotal=4*1024*1024;
 
@@ -47,10 +49,34 @@ function literal(size:number,data:string[]):Buffer{
  return bytes;
 }
 
+// A path as git quotes it (C escapes, and each byte of a UTF-8 character as \ooo): its bytes decoded as UTF-8, so "caf\303\251"
+// is café, as merge3.ts (quote) writes it and as a tree names it. Bytes that are not UTF-8 are refused, never read one by one.
+const escapes:Record<string,number>={a:7,b:8,t:9,n:10,v:11,f:12,r:13,'"':34,'\\':92};
+const utf8=new TextDecoder('utf-8',{fatal:true});
 const unquote=(p:string)=>{
  if(!p.startsWith('"'))return p;
- try{return JSON.parse(p.replace(/\\([0-7]{3})/g,(_,o)=>String.fromCharCode(parseInt(o,8)))) as string}catch{throw new PatchError('Unsupported path quoting')}
+ if(p.length<2||!p.endsWith('"'))throw new PatchError('Unsupported path quoting');
+ const bytes:number[]=[],body=p.slice(1,-1);
+ for(let i=0;i<body.length;i++){
+  const c=body[i]!;
+  if(c==='"')throw new PatchError('Unsupported path quoting');
+  if(c!=='\\'){bytes.push(...Buffer.from(c,'utf8'));continue}
+  const e=body[++i],o=/^[0-3][0-7]{2}/.exec(body.slice(i,i+3));
+  if(o){bytes.push(parseInt(o[0],8));i+=2}
+  else if(e!==undefined&&e in escapes)bytes.push(escapes[e]!);
+  else throw new PatchError('Unsupported path quoting');
+ }
+ try{return utf8.decode(Uint8Array.from(bytes))}catch{throw new PatchError('Unsupported path quoting: a path that is not UTF-8')}
 };
+// The two paths of a diff --git line: each as written or quoted, or, as git leaves a name with spaces unquoted ("a/my file b/my
+// file"), the halves where both name the same path. A rename's halves differ; its rename lines name them. Null: not known here.
+function headerPaths(line:string):[string|null,string|null]|null{
+ const m=/^diff --git (\S+|"[^"]+") (\S+|"[^"]+")$/.exec(line);
+ if(m)return [strip(m[1]!,'a/'),strip(m[2]!,'b/')];
+ const rest=line.slice(11),half=(rest.length-1)/2,a=rest.slice(0,half),b=rest.slice(half+1);
+ if(Number.isInteger(half)&&rest[half]===' '&&a.startsWith('a/')&&b.startsWith('b/')&&a.slice(2)===b.slice(2))return [a.slice(2),a.slice(2)];
+ return null;
+}
 const strip=(p:string,prefix:'a/'|'b/')=>{const u=unquote(p.trim());if(u==='/dev/null')return null;if(!u.startsWith(prefix))throw new PatchError(`Unexpected path ${u}`);return u.slice(2)};
 
 export function parsePatch(text:string):FilePatch[]{
@@ -79,8 +105,8 @@ export function parsePatch(text:string):FilePatch[]{
   if(line.startsWith('diff --git ')){
    header=line;
    f={from:null,to:null,mode:null,hunks:[],rename:false,noNewline:{old:false,new:false},index:null,binary:null,created:false};hunk=null;files.push(f);
-   const m=/^diff --git (\S+|"[^"]+") (\S+|"[^"]+")$/.exec(line);
-   if(m){f.from=strip(m[1]!,'a/');f.to=strip(m[2]!,'b/')}
+   const named=headerPaths(line);
+   if(named)[f.from,f.to]=named;
    continue;
   }
   if(!f)throw new PatchError('Not a git diff');
@@ -158,12 +184,7 @@ export function patchPaths(text:string):string[]{
   }
   if(line.startsWith('diff --git ')){
    diff=true;binary=false;
-   const m=/^diff --git (\S+|"[^"]+") (\S+|"[^"]+")$/.exec(line);
-   if(m){add(strip(m[1]!,'a/'));add(strip(m[2]!,'b/'));continue}
-   // Git quotes only unusual bytes, not spaces: "a/my file.bin b/my file.bin" is split where both halves
-   // name the same path. A rename's halves differ; its rename lines name them.
-   const rest=line.slice(11),half=(rest.length-1)/2,a=rest.slice(0,half),b=rest.slice(half+1);
-   if(Number.isInteger(half)&&rest[half]===' '&&a.startsWith('a/')&&b.startsWith('b/')&&a.slice(2)===b.slice(2))add(a.slice(2));
+   for(const p of headerPaths(line)??[])add(p);
    continue;
   }
   if(!diff)throw new PatchError('Not a git diff');

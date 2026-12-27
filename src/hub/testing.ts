@@ -98,6 +98,53 @@ export async function startHub(opts:Partial<Omit<Options,'db'|'origin'|'verifier
  return started;
 }
 
+// The timers set through the globals from here to restore(), which are real ones: unref, clearing and firing are the runtime's own.
+// Trackers nest, and are restored in reverse order. A timer counts whoever sets it: also one that code running since before sets again.
+export type TrackedTimer={ms:number,fire:()=>void};
+export function trackTimers(){
+ const real={setTimeout:globalThis.setTimeout,setInterval:globalThis.setInterval,clearTimeout:globalThis.clearTimeout,clearInterval:globalThis.clearInterval};
+ const timers=new Map<unknown,TrackedTimer>();
+ const cancel=(t:unknown)=>{timers.delete(t);real.clearTimeout(t as Timer)};
+ Object.assign(globalThis,{
+  setTimeout(fn:(...a:unknown[])=>void,ms=0,...a:unknown[]){
+   const t=real.setTimeout(()=>{timers.delete(t);fn(...a)},ms);
+   // fire: what the runtime does when it is due, now.
+   timers.set(t,{ms,fire(){cancel(t);fn(...a)}});
+   return t;
+  },
+  setInterval(fn:(...a:unknown[])=>void,ms=0,...a:unknown[]){
+   const t=real.setInterval(fn,ms,...a);
+   timers.set(t,{ms,fire:()=>fn(...a)});
+   return t;
+  },
+  clearTimeout:cancel,clearInterval:cancel,
+ });
+ return {
+  live:()=>[...timers.values()],
+  clear(){for(const t of [...timers.keys()])cancel(t)},
+  restore(){Object.assign(globalThis,real)},
+ };
+}
+
+// The hubs of a test that starts them without startHub: begin() in beforeEach, end() in afterEach, which runs after a failed
+// test too. end() stops them all and answers the delays of the timers still live (none, once every hub is stopped);
+// whatever it finds, it leaves no timer and the globals as they were, so nothing reaches the next test or file.
+export function testHubs(){
+ let timers:ReturnType<typeof trackTimers>|undefined;
+ const hubs:Hub[]=[];
+ return {
+  begin(){timers=trackTimers()},
+  create(options:Options){const hub=createHub(options);hubs.push(hub);return hub},
+  async end(){
+   try{
+    const failed=(await Promise.allSettled(hubs.splice(0).map(h=>h.stop()))).find(r=>r.status==='rejected');
+    if(failed)throw failed.reason;
+    return timers!.live().map(t=>t.ms);
+   }finally{timers!.clear();timers!.restore()}
+  },
+ };
+}
+
 export function busClient(address:string,headers?:Record<string,string>):BusClient{
  const ws=headers?new WebSocket(address,{headers} as unknown as string[]):new WebSocket(address);
  const pending=new Map<number|string,{resolve:(v:any)=>void,reject:(e:any)=>void}>();
@@ -144,7 +191,7 @@ export function busClient(address:string,headers?:Record<string,string>):BusClie
 // commit, issues and pull requests with labels, comments, and the git data API.
 // allow: the merge methods the repository allows (all by default); required: its default branch's required checks.
 export type FakeRepo={id:number,full_name:string,private?:boolean,default_branch?:string,files?:Record<string,string>,head?:string,allow?:{merge?:boolean,squash?:boolean,rebase?:boolean},required?:string[]};
-export type FakeItem={number:number,title:string,body?:string,created?:string,updated?:string,labels:string[],user:{id:number,login:string,type?:string},pr?:{head:string,base?:string,headRef?:string,draft?:boolean,merged?:boolean,mergeable?:boolean|null,mergeableState?:string,block?:string,mergeSha?:string,updatedAt?:string,commits?:number},state?:'open'|'closed'};
+export type FakeItem={number:number,title:string,body?:string,created?:string,updated?:string,labels:string[],user:{id:number,login:string,type?:string},pr?:{head:string,base?:string,baseSha?:string,headRef?:string,draft?:boolean,merged?:boolean,mergeable?:boolean|null,mergeableState?:string,block?:string,mergeSha?:string,updatedAt?:string,commits?:number},state?:'open'|'closed'};
 export type FakeFile={filename:string,status:string,additions:number,deletions:number};
 export type FakeThread={id:string,isResolved:boolean,isOutdated:boolean,path:string|null,line:number|null,comments:{databaseId:number,body:string,url:string,author:{login:string,__typename:string}|null}[]};
 export type FakeGitHub=ReturnType<typeof fakeGitHub>;
@@ -163,6 +210,10 @@ export function fakeGitHub(){
   git?:{author?:{name:string,email:string,date?:string},committer?:{name:string,email:string,date?:string}}}>();
  const binaries=new Map<string,Buffer>();   // blobs posted as base64: sha -> bytes
  const calls:string[]=[];
+ // Those of calls that may change something on GitHub: not a GET, a token request, or a GraphQL document known to only
+ // read (it starts with query and names no mutation, even in a comment). Any other document counts, so a mistake shows.
+ const writes:string[]=[];
+ const readOnly=(document:unknown)=>typeof document==='string'&&/^\s*query\b/.test(document)&&!/\bmutation\b/.test(document);
  // Directories of a commit's tree, as non-recursive tree reads name them: sha -> the root tree and the directory's path.
  const subtrees=new Map<string,{root:string,prefix:string}>();
  // recursiveTreeBytes: a recursive tree read answers this many bytes (a repository too large for one response).
@@ -179,9 +230,12 @@ export function fakeGitHub(){
  }
  // A pull request's changed files and reviews ('owner/repo#N'); check runs and commit statuses per commit sha.
  const files=new Map<string,FakeFile[]>(),reviews=new Map<string,{id:number,user:{login:string,type?:string},state:string,body:string,submitted_at:string,commit_id?:string,html_url?:string}[]>();
+ const evidence=new Map<string,unknown>(),checkTargets:string[]=[];
  const checkRuns=new Map<string,{head_sha?:string,name:string,status:string,conclusion:string|null,id?:number,app?:{slug:string},check_suite?:{id:number},output?:{title?:string,summary?:string,text?:string}}[]>(),statuses=new Map<string,{context:string,state:string,description?:string}[]>();
  // The check suites per commit sha (a workflow that failed to start: a suite with conclusion startup_failure and no check run).
  const checkSuites=new Map<string,{id:number,status:string,conclusion:string|null,app?:{slug:string}}[]>();
+ // REST review comments in creation order, independent of the GraphQL thread fixture.
+ const inlineComments=new Map<string,Record<string,unknown>[]>();
  // A pull request's review threads ('owner/repo#N'), as GraphQL gives them; replies posted through REST land in them.
  // An Actions job's log by job id (served through a redirect, as GitHub does); actions.denied: the App lacks actions: read.
  // actions.onRerun: what GitHub does once it accepted a re-run (a new attempt: the job queued again, the jobs that need it gone).
@@ -227,6 +281,7 @@ export function fakeGitHub(){
   const url=new URL(String(input)),method=init.method??'GET',path=url.pathname;
   const body=init.body?JSON.parse(String(init.body)):undefined;
   calls.push(`${method} ${path}${url.search}`);
+  if(method!=='GET'&&!path.endsWith('/access_tokens')&&!(method==='POST'&&path==='/graphql'&&readOnly(body?.query)))writes.push(`${method} ${path}${url.search}`);
   const held=holds.findIndex(h=>`${method} ${path}${url.search}`.startsWith(h.call));
   if(held>=0){const h=holds.splice(held,1)[0]!;h.arrive();await h.wait}
   if(limits.fail&&limits.fail.times>0&&`${method} ${path}${url.search}`.startsWith(limits.fail.call)){limits.fail.times--;return json({message:'Server Error'},limits.fail.status)}
@@ -250,6 +305,15 @@ export function fakeGitHub(){
    const v=body?.variables??{},all=threads.get(`${v.owner}/${v.name}#${v.number}`)??[];
    return json({data:{repository:{pullRequest:{reviewThreads:{nodes:all.map(t=>({...t,comments:{nodes:t.comments}}))}}}}});
   }
+  if(path==='/graphql'&&method==='POST'&&String(body?.query).includes('query ChecksTarget')){
+   const v=body.variables,name=`${v.owner}/${v.name}`,repo=repoOf(name),pr=items.get(name)?.find(i=>i.number===v.number)?.pr;
+   checkTargets.push(v.merge);
+   if(!repo||!pr)return json({message:'Not Found'},404);
+   const base=pr.base??repo.default_branch??'main',commit=commits.get(v.merge);
+   return json({data:{repository:{databaseId:repo.id,
+    pullRequest:{headRefOid:pr.head,baseRefName:base,baseRef:{target:{oid:refs.get(`${name} ${base}`)}},changedFiles:files.get(`${name}#${v.number}`)?.length??0},
+    object:commit?{oid:v.merge,parents:{nodes:commit.parents.map(oid=>({oid}))}}:null}}});
+  }
   if(path==='/graphql'&&method==='POST'){
    const v=body?.variables??{},pr=graphql.get(`${v.owner}/${v.name}#${v.number}`);
    const at=pr?.headRefOid??items.get(`${v.owner}/${v.name}`)?.find(i=>i.number===v.number)?.pr?.head;
@@ -259,6 +323,7 @@ export function fakeGitHub(){
   const repo=repoOf(m[1]!),rest=m[2]??'';
   if(!repo)return json({message:'Not Found'},404);
   const name=repo.full_name,list=items.get(name)!;
+  if(method==='GET'&&evidence.has(rest))return json(evidence.get(rest));
   if(rest==='')return json({id:repo.id,full_name:name,private:!!repo.private,default_branch:repo.default_branch??'main',
    allow_merge_commit:repo.allow?.merge!==false,allow_squash_merge:repo.allow?.squash!==false,allow_rebase_merge:repo.allow?.rebase!==false});
   if((m=/^\/branches\/(.+)$/.exec(rest))&&method==='GET'){
@@ -400,6 +465,14 @@ export function fakeGitHub(){
    return json(page(pullCommits(repo,i).map(sha=>{const c=commits.get(sha)!;return {sha,parents:c.parents.map(sha=>({sha})),author:c.author??null,
     commit:{message:c.message,author:{name:c.author?.login??'someone',email:'x@example.com'},verification:{verified:c.verified===true,reason:c.verified?'valid':'unsigned'}}}}),url));
   }
+  if((m=/^\/pulls\/(\d+)\/comments$/.exec(rest))&&method==='GET'){
+   const all=inlineComments.get(`${name}#${m[1]}`)??[];
+   return json(page(url.searchParams.get('direction')==='desc'?[...all].reverse():all,url));
+  }
+  if((m=/^\/pulls\/(\d+)\/reviews\/(\d+)$/.exec(rest))&&method==='GET'){
+   const r=(reviews.get(`${name}#${m[1]}`)??[]).find(r=>r.id===Number(m![2]));
+   return r?json(r):json({message:'Not Found'},404);
+  }
   if((m=/^\/pulls\/(\d+)\/(files|reviews)$/.exec(rest))){
    const all=(m[2]==='files'?files:reviews).get(`${name}#${m[1]}`)??[];
    return json(page(all,url));
@@ -488,7 +561,8 @@ export function fakeGitHub(){
    const all=(c:string)=>{const out=new Set<string>(),todo=[c];while(todo.length){const x=todo.pop()!;if(out.has(x))continue;out.add(x);todo.push(...commits.get(x)?.parents??[])}return out};
    const ofA=all(a);
    if(![...all(b)].some(c=>ofA.has(c)))return json({message:`No common ancestor between ${a} and ${b}.`},404);
-   return json({status:a===b?'identical':ancestor(a,b)?'ahead':ancestor(b,a)?'behind':'diverged'});
+   const both=[...all(b)].filter(c=>ofA.has(c)),merge_base=both.find(c=>!both.some(x=>x!==c&&ancestor(c,x)))!;
+   return json({merge_base_commit:{sha:merge_base},status:a===b?'identical':ancestor(a,b)?'ahead':ancestor(b,a)?'behind':'diverged'});
   }
   if((m=/^\/git\/ref\/heads\/(.+)$/.exec(rest))){const s=refs.get(`${name} ${m[1]}`);return s?json({object:{sha:s}}):json({message:'Not Found'},404)}
   if((m=/^\/issues\/(\d+)\/timeline$/.exec(rest))&&method==='GET')return json(page(timelines.get(`${name}#${m[1]}`)??[],url));
@@ -508,15 +582,17 @@ export function fakeGitHub(){
  function pullJson(repo:FakeRepo,i:FakeItem){
   return {number:i.number,state:i.state??'open',...i.pr!.updatedAt?{updated_at:i.pr!.updatedAt}:{},draft:!!i.pr!.draft,merged:!!i.pr!.merged,title:i.title,body:i.body??null,user:i.user,labels:i.labels.map(n=>({name:n})),
    html_url:`https://github.com/${repo.full_name}/pull/${i.number}`,mergeable:i.pr!.mergeable===undefined?true:i.pr!.mergeable,mergeable_state:i.pr!.mergeableState??(i.pr!.mergeable===false?'dirty':'clean'),additions:3,deletions:1,changed_files:(files.get(`${repo.full_name}#${i.number}`)??[]).length,commits:i.pr!.commits??(commits.has(i.pr!.head)?pullCommits(repo,i).length:1),
-   head:{sha:i.pr!.head,ref:i.pr!.headRef??'feature',repo:{id:repo.id,full_name:repo.full_name}},base:{sha:repo.head,ref:i.pr!.base??repo.default_branch??'main',repo:{id:repo.id,full_name:repo.full_name,private:!!repo.private,default_branch:repo.default_branch??'main'}}};
+   head:{sha:i.pr!.head,ref:i.pr!.headRef??'feature',repo:{id:repo.id,full_name:repo.full_name}},base:{sha:i.pr!.baseSha??repo.head,ref:i.pr!.base??repo.default_branch??'main',repo:{id:repo.id,full_name:repo.full_name,private:!!repo.private,default_branch:repo.default_branch??'main'}}};
  }
- return {key,fetch:fetcher,calls,limits,hold,permissions,accounts,installations,items,labels,comments,pulls,refs,blobs,trees,commits,addRepo,files,reviews,checkRuns,checkSuites,statuses,timelines,graphql,threads,jobLogs,actions,annotations,jobs,actionRuns,reruns,runReruns,
+ return {key,fetch:fetcher,calls,evidence,checkTargets,limits,hold,permissions,accounts,installations,items,labels,comments,pulls,refs,blobs,trees,commits,addRepo,files,reviews,inlineComments,checkRuns,checkSuites,statuses,timelines,graphql,threads,jobLogs,actions,annotations,jobs,actionRuns,reruns,runReruns,
   // A push to a branch: a new commit on it with these files changed (null: deleted). Returns its sha.
-  push(repoName:string,branch:string,changed:Record<string,string|null>){
+  push(repoName:string,branch:string,changed:Record<string,string|Buffer|null>){
    const parent=refs.get(`${repoName} ${branch}`)!,base=new Map(trees.get(commits.get(parent)!.tree)!.map(e=>[e.path,e]));
    for(const [path,content] of Object.entries(changed)){
     if(content===null){base.delete(path);continue}
-    const b=sha1('blob '+content);blobs.set(b,content);base.set(path,{path,mode:'100644',type:'blob',sha:b});
+    const b=typeof content==='string'?sha1('blob '+content):sha1('bytes '+content.toString('base64'));
+    if(typeof content==='string')blobs.set(b,content);else binaries.set(b,content);
+    base.set(path,{path,mode:'100644',type:'blob',sha:b});
    }
    const entries=[...base.values()],tree=sha1('tree '+JSON.stringify(entries));trees.set(tree,entries);
    const sha=sha1('commit '+tree+parent);commits.set(sha,{tree,parents:[parent],message:'push'});
@@ -556,6 +632,7 @@ export function fakeGitHub(){
    const b=e?binaries.get(e.sha)??(blobs.has(e.sha)?Buffer.from(blobs.get(e.sha)!):undefined):undefined;
    return e&&b?{sha:e.sha,mode:e.mode,bytes:b}:null;
   },
+  writes,
  };
 }
 

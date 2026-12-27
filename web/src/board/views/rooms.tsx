@@ -1,12 +1,14 @@
 import * as L from "lucide-react";
 import { NavIcon } from "../icons";
-import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Lock, Send } from "lucide-react";
-import { call, callWhenLive, followRoom, HubError, itemOfRoom, markRead, noThread, signInUrl, useAllRooms, useCards, useHub, type RoomThread } from "../hub";
+import { call, callWhenLive, followRoom, HubError, itemOfRoom, markRead, noThread, signInUrl, useAllRooms, useCards, useHub, usePick, type RoomThread } from "../hub";
 import { ago, plannedStatus, roomTitle, speakerOf } from "../format";
-import { roomPath, taskPath } from "../route";
+import { cameBack, roomPath, taskPath, useNamed } from "../route";
+import { restore, useNarrow, useStick } from "../scroll";
+import { SHOWN, windowStart } from "../window";
 import type { Card, Delivery, LeadStatus, Message, MessageKind, RoomInfo, Route } from "../types";
-import { AgentMark, Avatar, Empty, PICTURE, plainText, Link, MessageItem, RoleTag, Section, Speaker, StateBadge, TaskCard, stateName, useTick } from "../ui";
+import { Ago, AgentMark, Avatar, Empty, PICTURE, plainText, Link, MessageItem, RoleTag, Section, Speaker, StateBadge, TaskCard, stateName, useTick } from "../ui";
 import { RoomTile } from "./everything";
 import { TopicBrief } from "../brief";
 import { HoldBar } from "./prs";
@@ -190,6 +192,7 @@ export function Composer({ room, replyTo, onPosted, onCancel, people = [], task 
   const [pick, setPick] = useState(0);
   const area = useRef<HTMLTextAreaElement>(null);
   const suggestions = useSuggestions(room, people);
+  const narrow = useNarrow(860);
   // Who it reaches, asked of the hub as the text changes (it knows who works and who may talk to whom).
   useEffect(() => {
     if (!session.user) return;
@@ -270,13 +273,13 @@ export function Composer({ room, replyTo, onPosted, onCancel, people = [], task 
           ref={area}
           autoFocus={!!replyTo}
           value={text}
-          rows={2}
+          rows={narrow ? 1 : 2}
           maxLength={16000}
           role="combobox"
           aria-expanded={options.length > 0}
           aria-controls={`mentions-${room}`}
           aria-autocomplete="list"
-          placeholder="Write to the room. Type @ to mention the lead, a working agent or a person."
+          placeholder={room.startsWith("#lead/") ? "Write to the lead" : narrow ? "Write to the room, @ to mention" : "Write to the room. Type @ to mention the lead, a working agent or a person."}
           onChange={(e) => { setText(e.target.value); setCaret(e.target.selectionStart); setPick(0); }}
           onSelect={(e) => setCaret((e.target as HTMLTextAreaElement).selectionStart)}
           onPaste={(e) => { const fs = [...e.clipboardData.files]; if (fs.some((f) => f.type.startsWith("image/"))) { e.preventDefault(); void attach(fs); } }}
@@ -307,20 +310,25 @@ export function Composer({ room, replyTo, onPosted, onCancel, people = [], task 
           </ul>
         )}
       </div>
-      <RouteHint route={route} room={room} />
+      {/* In one's own conversation with the lead it is the lead that answers: said only when it is not so. */}
+      {!(room.startsWith("#lead/") && route?.lead_online) && <RouteHint route={route} room={room} />}
       {text.includes("](") && <Pictures text={text} />}
       <div className="compose-bar">
         <input ref={file} type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden onChange={(e) => { void attach([...(e.target.files ?? [])]); e.target.value = ""; }} />
         <button type="button" className="icon-btn" onClick={() => file.current?.click()} aria-label="Attach a picture" title="Attach a picture (or paste or drop one)" disabled={sending > 0}>
           {sending > 0 ? <L.Loader2 className="spin" aria-hidden="true" /> : <L.ImagePlus aria-hidden="true" />}
         </button>
-        {!replyTo && (
+        {!replyTo && (narrow ? (
+          <select className="compose-kind" aria-label="Kind of message" value={kind} onChange={(e) => setKind(e.target.value as MessageKind)}>
+            {KINDS.map((k) => <option key={k.kind} value={k.kind}>{k.label}</option>)}
+          </select>
+        ) : (
           <div className="seg" role="radiogroup" aria-label="Kind of message">
             {KINDS.map((k) => (
               <button key={k.kind} type="button" role="radio" aria-checked={kind === k.kind} className={kind === k.kind ? "on" : undefined} onClick={() => setKind(k.kind)}>{k.label}</button>
             ))}
           </div>
-        )}
+        ))}
         <span className="muted small">Enter sends, Shift+Enter adds a line</span>
         <button type="submit" className="btn primary" disabled={busy || sending > 0 || !text.trim()}>
           Send <Send aria-hidden="true" />
@@ -347,7 +355,7 @@ export function useRoom(room: string, visible: boolean): RoomThread {
 
 /** Under a message the viewer sent: whether it reached the agent it was for, and whether anyone answered. */
 function Fate({ m, deliveries, answer, leadOnline }: { m: Message; deliveries: Delivery[]; answer?: Message; leadOnline: boolean }) {
-  const { leadActivity, leadWho, leadStatus } = useHub();
+  const leadActivity = usePick((s) => s.leadActivity), leadWho = usePick((s) => s.leadWho), leadStatus = usePick((s) => s.leadStatus);
   useTick(5000);
   const down = leadDown(leadStatus);
   const mine = deliveries.filter((d) => d.seq === m.seq);
@@ -385,12 +393,31 @@ function Fate({ m, deliveries, answer, leadOnline }: { m: Message; deliveries: D
 
 /** In an item's room: which task a message belongs to. */
 function TaskTag({ id }: { id: number }) {
-  const c = useHub().work.get(id);
+  const c = usePick((s) => s.work.get(id));
   return <Link to={taskPath(id)} className="tag task-tag" label={`Task ${id}${c ? `, ${c.role}` : ""}`}>{c ? `${c.role} · ` : ""}task {id}</Link>;
 }
 
-export function Thread({ room, messages, canDecide, onAnswer, deliveries = [], since = null, tags = true }: { room: string; messages: Message[]; canDecide: boolean; onAnswer?: (m: Message) => void; deliveries?: Delivery[]; since?: number | null; tags?: boolean }) {
-  const { session, lead, work } = useHub();
+const NONE: Delivery[] = [];
+/** The task a question was asked from, when it was no person's. */
+const askedBy = (m: Message) => (m.kind !== "question" || m.from.kind === "person" ? null : typeof m.task === "number" ? m.task : m.from.kind === "agent" && typeof m.from.task === "number" ? m.from.task : null);
+/** The room's messages, the newest of them at first. Drawn again only when something of its own changed, not with every event of the hub. */
+export const Thread = memo(function Thread({ room, messages, canDecide, onAnswer, deliveries = NONE, since = null, tags = true, named = null }: { room: string; messages: Message[]; canDecide: boolean; onAnswer?: (m: Message) => void; deliveries?: Delivery[]; since?: number | null; tags?: boolean; named?: number | null }) {
+  const session = usePick((s) => s.session), lead = usePick((s) => s.lead);
+  const [limit, setLimit] = useState(SHOWN);
+  const height = useRef<number | null>(null);
+  const top = useRef<number | null>(null);
+  // Earlier messages come in above: what the reader looks at stays where it is.
+  useLayoutEffect(() => {
+    const el = document.scrollingElement;
+    if (height.current === null || !el) return;
+    el.scrollTop = el.scrollHeight - height.current;
+    height.current = null;
+  }, [limit]);
+  // The tasks that asked something and have ended.
+  const ended = usePick((s) => messages.flatMap((m) => {
+    const id = askedBy(m), c = id === null ? undefined : s.work.get(id);
+    return c && !c.live && !["open", "assigned", "waiting"].includes(c.state) ? [id] : [];
+  }).join(" "));
   const inItem = !!itemOfRoom(room);
   const me = session.user?.login.toLowerCase();
   const bySeq = useMemo(() => new Map(messages.map((m) => [m.seq, m])), [messages]);
@@ -408,16 +435,15 @@ export function Thread({ room, messages, canDecide, onAnswer, deliveries = [], s
   // The lead's next word in the room after a message for it: its answer, whether or not it replied to it.
   const leadAfter = (m: Message) => messages.find((x) => x.seq > m.seq && (x.from.kind === "brain" || x.from.kind === "lead") && x.from.scope !== "operator" && x.from.name !== "hub");
   // An agent's, the lead's or the hub's question nobody answered, whose task has ended (HUB.md, Needs you).
-  const unanswered = (m: Message) => {
-    if (m.kind !== "question" || m.from.kind === "person" || answers.has(m.seq)) return false;
-    const id = typeof m.task === "number" ? m.task : m.from.kind === "agent" && typeof m.from.task === "number" ? m.from.task : null;
-    const c = id === null ? undefined : work.get(id);
-    return !!c && !c.live && !["open", "assigned", "waiting"].includes(c.state);
-  };
+  const over = new Set(ended.split(" "));
+  const unanswered = (m: Message) => !answers.has(m.seq) && askedBy(m) !== null && over.has(String(askedBy(m)));
   const isMine = (m: Message) => !!me && m.from.kind === "person" && m.from.login?.toLowerCase() === me;
   // The first message from someone else the viewer had not seen when the room opened.
   const first = since === null ? undefined : messages.find((m) => m.seq > since && !isMine(m));
   const fresh = first ? messages.filter((m) => m.seq >= first.seq && !isMine(m)).length : 0;
+  // What is drawn stays drawn as new ones come: taking one away above would move what the reader looks at.
+  const start = windowStart(messages, limit, [first?.seq, named], top.current);
+  top.current = messages[start]?.seq ?? null;
   const item = (m: Message) => (
     <MessageItem m={m} decided={decided.get(m.seq)} canDecide={canDecide} replyTo={m.reply_to !== undefined ? bySeq.get(m.reply_to) : undefined}
       about={<>{tags && inItem && m.task !== undefined ? <TaskTag id={m.task} /> : null}{unanswered(m) ? <span className="tag unanswered-tag" title="Nobody answered, and the task that asked has ended: the work went on without it. It is no longer on anyone's Needs you.">unanswered · its task ended</span> : null}</>}
@@ -426,20 +452,29 @@ export function Thread({ room, messages, canDecide, onAnswer, deliveries = [], s
       status={isMine(m) ? <Fate m={m} deliveries={deliveries} answer={answers.get(m.seq) ?? (m.for ? leadAfter(m) : undefined)} leadOnline={lead} /> : undefined} />
   );
   return (
+    <>
+    {start > 0 && (
+      <button type="button" className="btn small earlier" onClick={() => {
+        const el = document.scrollingElement;
+        if (el) height.current = el.scrollHeight - el.scrollTop;
+        setLimit(messages.length - start + 60);
+      }}><L.ChevronUp aria-hidden="true" /> Show earlier · {start}</button>
+    )}
     <ol className="msgs" aria-label={`Messages in ${roomTitle(room)}`}>
-      {runs(messages).map((r) => r.length === 1 && !isHubNote(r[0]!)
+      {runs(messages.slice(start)).map((r) => r.length === 1 && !isHubNote(r[0]!)
         ? <MessageRow key={r[0]!.seq} divider={r[0] === first ? fresh : 0}>{item(r[0]!)}</MessageRow>
         : <MessageRow key={`hub-${r[0]!.seq}`} divider={first && r.includes(first) ? fresh : 0}>
             <li className="hub-notes">
-              <details>
-                <summary className="small muted">What the hub did: {r.length} note{r.length === 1 ? "" : "s"}, {ago(r.at(-1)!.ts)}</summary>
+              <details open={named !== null && r.some((m) => m.seq === named) ? true : undefined}>
+                <summary className="small muted">What the hub did: {r.length} note{r.length === 1 ? "" : "s"}, <Ago ts={r.at(-1)!.ts} /></summary>
                 <ol className="msgs">{r.map((m) => <Fragment key={m.seq}>{item(m)}</Fragment>)}</ol>
               </details>
             </li>
           </MessageRow>)}
     </ol>
+    </>
   );
-}
+});
 /** The hub's own notes (rounds given, revisions pushed, jobs re-run, notes for the lead): its record of what it did,
  * folded on the board so a room reads as people, the lead and agents talking. Its questions stay in the open. */
 export const isHubNote = (m: Message) => m.kind === "note" && (m.from.kind === "brain" || m.from.kind === "lead") && speakerOf(m.from).kind === "hub";
@@ -499,14 +534,20 @@ function topicState(c: Card): { text: string; cls: string } {
 /** The messages of an item's room by topic, one per task, and General for the rest. */
 function useTopics(messages: Message[], tasks: Card[]): Topic[] {
   const work = useHub().work;
-  return useMemo(() => {
+  // Apart from the tasks: these change with every event, and each topic's messages stay the same list meanwhile.
+  const said = useMemo(() => {
     const bySeq = new Map(messages.map((m) => [m.seq, m]));
     const groups = new Map<number | "general", Message[]>();
-    for (const c of tasks) groups.set(c.id, []);
     for (const m of messages) {
-      const t = topicOf(m, bySeq) ?? "general";
-      groups.set(t, [...(groups.get(t) ?? []), m]);
+      const t = topicOf(m, bySeq) ?? "general", list = groups.get(t);
+      if (list) list.push(m);
+      else groups.set(t, [m]);
     }
+    return groups;
+  }, [messages]);
+  return useMemo(() => {
+    const groups = new Map<number | "general", Message[]>(tasks.map((c) => [c.id, []]));
+    for (const [k, list] of said) groups.set(k, list);
     const out: Topic[] = [];
     for (const [key, list] of groups) {
       const task = key === "general" ? undefined : work.get(key) ?? tasks.find((c) => c.id === key);
@@ -515,7 +556,7 @@ function useTopics(messages: Message[], tasks: Card[]): Topic[] {
     }
     // General first, then the live topics, then the rest, newest activity first.
     return out.sort((a, b) => (a.key === "general" ? -1 : b.key === "general" ? 1 : 0) || Number(b.live) - Number(a.live) || b.last - a.last);
-  }, [messages, tasks, work]);
+  }, [said, tasks, work]);
 }
 
 function TopicHead({ t, open, onToggle, onOpen, waits = 0 }: { t: Topic; open: boolean; onToggle: () => void; onOpen?: () => void; waits?: number }) {
@@ -557,7 +598,6 @@ export function Room({ room }: { room: string }) {
   const [answering, setAnswering] = useState<Message | null>(null);
   const [topic, setTopic] = useState<TopicKey>("all");
   const [folds, setFolds] = useState<Map<number | "general", boolean>>(new Map());
-  const end = useRef<HTMLDivElement>(null);
   const info = s.rooms.get(room);
   const taskId = /^#task\/(\d+)$/.exec(room)?.[1];
   // A person's own conversation with the lead (#lead/LOGIN).
@@ -573,29 +613,13 @@ export function Room({ room }: { room: string }) {
   const projectRepo = !taskId && !item && leadOf === null && room !== "#lobby" && room.includes("/") ? room.slice(1) : item ? (task?.repo ?? item.repo) : null;
   const repo = task?.repo ?? item?.repo;
   const canDecide = !!s.session.user && (s.viewer.operator || (!!repo && s.viewer.maintains.some((r) => r.toLowerCase() === repo.toLowerCase())));
-  const count = messages?.length ?? 0;
   const lastSeq = messages?.at(-1)?.seq ?? 0;
   // Signed in, the hub has the cursor; signed out, this browser. Before the read, the room info's.
   const divider = since ?? (info?.seen ?? null);
-  const scrolled = useRef(false);
-  // The newest message stays above the composer, which sticks to the bottom of the screen: the page's very
-  // bottom, not the end of the list (that put the last message behind the composer, to be scrolled to again).
-  const toBottom = () => requestAnimationFrame(() => { const el = document.scrollingElement; if (el) el.scrollTo({ top: el.scrollHeight }); });
-  const posted = useRef(false);
-  useEffect(() => {
-    // First open: to the first new message, if any; then follow new messages when the reader is at the bottom.
-    const el = document.scrollingElement;
-    if (!el || location.hash || !messages) return;
-    if (!scrolled.current) {
-      scrolled.current = true;
-      const mark = document.getElementById("new");
-      if (mark) { mark.scrollIntoView({ block: "center" }); return; }
-      toBottom();
-      return;
-    }
-    // After one's own message always; otherwise only for a reader already at the bottom.
-    if (posted.current || el.scrollHeight - el.scrollTop - el.clientHeight < 600 || count < 30) { posted.current = false; toBottom(); }
-  }, [count]);
+  const stick = useStick();
+  const named = useNamed();
+  // Below this the room is one column, and what is said about it folds above the messages: the page ends with the composer.
+  const narrow = useNarrow(1180);
   // What is on screen counts as read, as far as the thread lacks nothing.
   useEffect(() => { if (visible && whole) markRead(room, whole); }, [room, visible, whole, info?.last]);
   const people = useMemo(() => {
@@ -615,18 +639,66 @@ export function Room({ room }: { room: string }) {
   // What waits on the viewer in this room (their "Needs you" entries here), and the topics that hold it.
   const here = s.waiting.filter((w) => w.room === room);
   const waitsIn = (t: Topic) => here.filter((w) => t.messages.some((m) => m.seq === w.request)).length;
-  const isOpen = (t: Topic) => topic !== "all" || (folds.get(t.key) ?? (t.key === "general" ? t.messages.length > 0 : t.live || waitsIn(t) > 0));
-  const show = (w: (typeof here)[number]) => {
-    const t = topics.find((x) => x.messages.some((m) => m.seq === w.request));
-    if (t && topic !== "all" && topic !== t.key) setTopic(t.key);
-    if (t && topic === "all" && !isOpen(t)) setFolds((f) => new Map(f).set(t.key, true));
-    setTimeout(() => document.getElementById(`m${w.request}`)?.scrollIntoView({ block: "center" }), 50);
+  const unfolded = (t: Topic) => folds.get(t.key) ?? (t.key === "general" ? t.messages.length > 0 : t.live || waitsIn(t) > 0);
+  const isOpen = (t: Topic) => topic !== "all" || unfolded(t);
+  const [showing, setShowing] = useState<number | null>(null);
+  /** Goes to a message, in whatever topic it is and however far back. */
+  const reveal = (seq: number) => {
+    const t = topics.find((x) => x.messages.some((m) => m.seq === seq));
+    if (t && topic !== "all" && topic !== t.key) setTopic("all");
+    if (t && topic !== t.key && !unfolded(t)) setFolds((f) => new Map(f).set(t.key, true));
+    stick.to({ id: `m${seq}` });
   };
+  // Where a room opens: at the message the address names, else at the first new one, else at its end. The same when a link
+  // to a message of this room is followed later.
+  const opened = useRef(-1);
+  useEffect(() => {
+    if (!messages || opened.current === named.nth) return;
+    const first = opened.current === -1;
+    opened.current = named.nth;
+    if (named.seq !== null && messages.some((m) => m.seq === named.seq)) { setShowing(named.seq); reveal(named.seq); }
+    else if (first && cameBack() !== null) restore(cameBack()!);
+    else if (first) stick.to(firstNew && (!byTopic || isOpen(topics.find((t) => t.messages.includes(firstNew))!)) ? { id: "new" } : "end");
+  }, [messages, named]);
+  const show = (w: (typeof here)[number]) => {
+    reveal(w.request);
+    setShowing(w.request);
+  };
+  // How many came while the reader is further up.
+  const [low, setLow] = useState(0);
+  useEffect(() => { if (!stick.away) setLow(lastSeq); }, [stick.away, lastSeq]);
+  const below = stick.away && low ? (messages ?? []).filter((m) => m.seq > low).length : 0;
   const fold = (t: Topic) => setFolds((f) => new Map(f).set(t.key, !isOpen(t)));
   const postTask = typeof topic === "number" ? topic : undefined;
   const isPr = !!item && !taskId && kind === "pr";
   const lastHub = messages?.filter((m) => m.from.kind === "brain").at(-1)?.seq ?? 0;
   const [held, setHeld] = useHold(repo ?? null, item?.number ?? null, isPr && canDecide, lastHub);
+  const about = (
+    <>
+        {item ? (
+          itemTasks.length > 0 && (
+            <Section title={`Tasks · ${itemTasks.length}`} id="r-task" icon={NavIcon.tasks}>
+              {itemTasks.slice(0, 8).map((c) => <TaskCard key={c.id} c={c} compact />)}
+              {itemTasks.length > 8 && <p className="muted small">and {itemTasks.length - 8} earlier.</p>}
+            </Section>
+          )
+        ) : task && (
+          <Section title="Task" id="r-task" icon={NavIcon.tasks}>
+            <TaskCard c={task} />
+            <p className="small"><StateBadge state={task.state} /> <Link to={taskPath(task.id)}>Journal, handoffs and usage</Link></p>
+          </Section>
+        )}
+        {item && !taskId && <Planned repo={item.repo} number={item.number} last={lastSeq} />}
+        {leadOf !== null && <Decisions room={room} last={lastSeq} />}
+        {leadOf === null && <Section title={`In this room · ${people.length}`} id="r-people" icon={L.Users}>
+          {people.length ? <ul className="plain-list">{people.map((f, i) => <li key={i}><Speaker from={f} compact /></li>)}</ul> : <p className="quiet">Nobody has spoken yet.</p>}
+        </Section>}
+        {info && <p className="muted small">{info.messages} messages{info.last_ts ? `, last ${ago(info.last_ts)}` : ""}.</p>}
+        {leadOf !== null ? <p className="muted small">Everything you write here goes to the lead, which answers here: what stands now, new work you want, a project's direction. Choose Decision for what is settled: the lead follows it until a newer one says otherwise. Only you, the lead and the hub's operators read this conversation.</p>
+        : <p className="muted small">A working agent gets what mentions it, answers it, or is said in its own room, at its next step. What reaches no working agent goes to the lead{s.lead ? "" : " (not connected now)"}. Mention <code>@operators</code> or <code>@maintainers</code> to put it on their "Needs you". Everything said here is kept for whoever continues the work.</p>}
+        {room !== "#lobby" && <p className="small"><Link to={roomPath("#lobby")}>Lobby</Link></p>}
+    </>
+  );
   return (
     <div className="page room-page">
       <div className="room-main">
@@ -659,6 +731,7 @@ export function Room({ room }: { room: string }) {
             {projectRepo && <p className="head-links"><Link to={`/p/${projectRepo}`}>Project board</Link><a href={`https://github.com/${projectRepo}`} rel="noopener noreferrer">On GitHub</a></p>}
           </div>
         </div>
+        {narrow && messages && <details className="room-about"><summary>About this room</summary>{about}</details>}
         {error ? (
           error.code === 4003 ? (
             <Empty pic="journal" title="This room is private.">
@@ -708,53 +781,29 @@ export function Room({ room }: { room: string }) {
                   <section key={t.key} className={`topic ${t.live ? "is-live" : ""}`} aria-label={t.key === "general" ? "General" : `Task ${t.key}`}>
                     <TopicHead t={t} open={isOpen(t)} onToggle={() => fold(t)} onOpen={topic === "all" ? () => setTopic(t.key) : undefined} waits={waitsIn(t)} />
                     {isOpen(t) && (t.messages.length
-                      ? <Thread room={room} messages={t.messages} canDecide={canDecide} onAnswer={setAnswering} deliveries={deliveries} since={firstNew && t.messages.includes(firstNew) ? divider : null} tags={false} />
+                      ? <Thread room={room} messages={t.messages} canDecide={canDecide} onAnswer={setAnswering} deliveries={deliveries} since={firstNew && t.messages.includes(firstNew) ? divider : null} tags={false} named={showing} />
                       : <p className="quiet topic-empty">Nothing said in this topic yet.</p>)}
                   </section>
                 ))}
               </>
-            ) : <Thread room={room} messages={messages} canDecide={canDecide} onAnswer={setAnswering} deliveries={deliveries} since={divider} />}
-            <div ref={end} />
+            ) : <Thread room={room} messages={messages} canDecide={canDecide} onAnswer={setAnswering} deliveries={deliveries} since={divider} named={showing} />}
             <div className="compose-wrap">
+              {stick.away && <button type="button" className={`btn small to-end${below ? " has-new" : ""}`} onClick={() => stick.to("end")}><L.ArrowDown aria-hidden="true" /> {below ? `${below} new` : "Latest"}</button>}
               {byTopic && !answering && (
                 <p className="topic-target muted small">{typeof topic === "number"
                   ? <>Posting in the topic of task {topic}{isLive(s.work.get(topic)) ? ": its agent gets it at its next step." : "."}</>
                   : <>Posting in General. Pick a topic above to write to one task's agent.</>}</p>
               )}
-              <Composer key={`${answering?.seq ?? 0} ${topic}`} room={room} replyTo={answering} people={logins} task={postTask} onPosted={() => { posted.current = true; setAnswering(null); toBottom(); }} onCancel={() => setAnswering(null)} />
+              <Composer key={`${answering?.seq ?? 0} ${topic}`} room={room} replyTo={answering} people={logins} task={postTask} onPosted={() => { setAnswering(null); stick.to("end"); }} onCancel={() => setAnswering(null)} />
             </div>
           </>
         )}
       </div>
-      <aside className="room-side" aria-label="About this room">
-        {item ? (
-          itemTasks.length > 0 && (
-            <Section title={`Tasks · ${itemTasks.length}`} id="r-task" icon={NavIcon.tasks}>
-              {itemTasks.slice(0, 8).map((c) => <TaskCard key={c.id} c={c} compact />)}
-              {itemTasks.length > 8 && <p className="muted small">and {itemTasks.length - 8} earlier.</p>}
-            </Section>
-          )
-        ) : task && (
-          <Section title="Task" id="r-task" icon={NavIcon.tasks}>
-            <TaskCard c={task} />
-            <p className="small"><StateBadge state={task.state} /> <Link to={taskPath(task.id)}>Journal, handoffs and usage</Link></p>
-          </Section>
-        )}
-        {item && !taskId && <Planned repo={item.repo} number={item.number} last={lastSeq} />}
-        {leadOf !== null && <Decisions room={room} last={lastSeq} />}
-        {leadOf === null && <Section title={`In this room · ${people.length}`} id="r-people" icon={L.Users}>
-          {people.length ? <ul className="plain-list">{people.map((f, i) => <li key={i}><Speaker from={f} compact /></li>)}</ul> : <p className="quiet">Nobody has spoken yet.</p>}
-        </Section>}
-        {info && <p className="muted small">{info.messages} messages{info.last_ts ? `, last ${ago(info.last_ts)}` : ""}.</p>}
-        {leadOf !== null ? <p className="muted small">Everything you write here goes to the lead, which answers here: what stands now, new work you want, a project's direction. Choose Decision for what is settled: the lead follows it until a newer one says otherwise. Only you, the lead and the hub's operators read this conversation.</p>
-        : <p className="muted small">A working agent gets what mentions it, answers it, or is said in its own room, at its next step. What reaches no working agent goes to the lead{s.lead ? "" : " (not connected now)"}. Mention <code>@operators</code> or <code>@maintainers</code> to put it on their "Needs you". Everything said here is kept for whoever continues the work.</p>}
-        {room !== "#lobby" && <p className="small"><Link to={roomPath("#lobby")}>Lobby</Link></p>}
-      </aside>
+      {!narrow && <aside className="room-side" aria-label="About this room">{about}</aside>}
     </div>
   );
 }
 
-/** Who the lead is and whether it listens now, at the top of a conversation with it. */
 /** Why the lead cannot answer now (lead.status), in a few words, with the next try. */
 export function leadDown(st: LeadStatus | null): string | null {
   if (st?.state !== "unavailable") return null;
@@ -762,7 +811,8 @@ export function leadDown(st: LeadStatus | null): string | null {
   return `${st.reason ?? "its model does not answer"}${next}`;
 }
 
-function LeadHead() {
+/** Who the lead is and whether it listens now, at the top of a conversation with it; short: that alone. */
+export function LeadHead({ short = false }: { short?: boolean }) {
   const s = useHub();
   useTick(30_000);
   const who = s.leadWho;
@@ -780,8 +830,8 @@ function LeadHead() {
       {who.github ? <Avatar login={who.github} size={20} /> : <L.BrainCircuit aria-hidden="true" />}
       {s.lead ? <span className="dot live" aria-hidden="true" /> : null}
       <span>{s.lead
-        ? <>The lead{who.name ? ` (${who.name})` : ""} is listening: it answers here, and can give work, ask people and hold merges for you.</>
-        : <>The lead{who.name ? ` (${who.name})` : ""} is not connected right now; it reads what you write here when it is back.</>}</span>
+        ? <>The lead{who.name ? ` (${who.name})` : ""} is listening{short ? "." : ": it answers here, and can give work, ask people and hold merges for you."}</>
+        : <>The lead{who.name ? ` (${who.name})` : ""} is not connected right now{short ? "." : "; it reads what you write here when it is back."}</>}</span>
     </p>
   );
 }

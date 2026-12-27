@@ -114,6 +114,49 @@ for(const agent of ['codex','gemini','opencode'] as const)describe(agent,()=>{
  });
 });
 
+// #381: a Codex turn's final answers reach the hub in order, once, without its commentary; a failure after them is one.
+describe('codex final answers',()=>{
+ const A='## Findings\n\n1. A.\n2. B.\n3. C.\n4. D.\n5. E.\n\nRAN: bun test (5 failing)\nVERDICT: changes',B='The empty filter is a sixth case.\nVERDICT: changes';
+ test('both answers are the task output, the earlier verdict line left out',async()=>{
+  const h=run('codex','finals',assignment({mcp}),undefined,{FAKE_FINAL_A:A,FAKE_FINAL_B:B});
+  expect((await h.run.end).outcome).toBe('done');
+  const out=h.of('task.done')[0].output as string;
+  expect(out).toBe('## Findings\n\n1. A.\n2. B.\n3. C.\n4. D.\n5. E.\n\nRAN: bun test (5 failing)\n\n'+B);
+  expect(out).not.toContain('Checking the empty filter');expect(out).not.toContain('Reading the journal');
+ });
+ test('a partial answer then a final one: both are the task output',async()=>{
+  const h=run('codex','finals',assignment({mcp}),undefined,{FAKE_FINAL_A:A,FAKE_PHASE_A:'partial_answer',FAKE_FINAL_B:B});
+  expect((await h.run.end).outcome).toBe('done');
+  expect(h.of('task.done')[0].output).toBe('## Findings\n\n1. A.\n2. B.\n3. C.\n4. D.\n5. E.\n\nRAN: bun test (5 failing)\n\n'+B);
+ });
+ test('a later answer without a verdict withholds an earlier approval',async()=>{
+  const h=run('codex','finals',assignment({mcp}),undefined,{FAKE_FINAL_A:'Fine.\nVERDICT: approve',FAKE_FINAL_B:'One more note.'});
+  expect((await h.run.end).outcome).toBe('done');
+  const out=h.of('task.done')[0].output as string;
+  expect(out).toStartWith('Fine.\n\nOne more note.');expect(out).not.toContain('VERDICT');
+ });
+ test('older messages without a phase: the last is the output; commentary alone is none',async()=>{
+  let h=run('codex','legacy');
+  expect((await h.run.end).outcome).toBe('done');
+  expect(h.of('task.done')[0].output).toBe('Done, as an older CLI says it.');
+  h=run('codex','commentary');
+  expect((await h.run.end).outcome).toBe('done');
+  expect(h.of('task.done')[0].output).toBe('');
+ });
+ for(const mode of ['finals-failed','finals-exit'])test(`${mode}: no report after final answers`,async()=>{
+  const h=run('codex',mode,assignment({mcp}),undefined,{FAKE_FINAL_B:'Fine.\nVERDICT: approve'});
+  expect((await h.run.end).outcome).toBe('failed');
+  expect(h.of('task.done')).toEqual([]);
+  expect(h.of('task.fail')).toHaveLength(1);
+ });
+ test('finals-quota: a usage limit after final answers yields',async()=>{
+  const h=run('codex','finals-quota',assignment({mcp}),()=>new Date(2026,11,15,10,0),{FAKE_FINAL_B:'Fine.\nVERDICT: approve'});
+  expect((await h.run.end).outcome).toBe('yielded');
+  expect(h.of('task.done')).toEqual([]);
+  expect(h.of('task.yield')).toEqual([{task:'t1',attempt:1,reason:'quota'}]);
+ });
+});
+
 // #298: what an agent without a hook was shown is what its completed tools returned, not what its calls name.
 const room=(seq:number,text:string)=>({task:'t1',attempt:1,seq,room:'#task/t1',from:{kind:'person',login:'maint'},kind:'message' as const,text});
 test('opencode: a message is read once a completed tool returned the whole of it',async()=>{

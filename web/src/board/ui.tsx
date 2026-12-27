@@ -1,9 +1,9 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { AtSign, BookmarkCheck, Check, Clock, Clock3, Coins, CornerDownRight, EyeOff, HelpCircle, MessageSquareReply, NotebookPen, ShieldQuestion, ThumbsUp, Gavel, Reply, X, Undo2, type LucideIcon } from "lucide-react";
 import { BRANDS } from "../site/brands";
 import { KindIcon, StateIcon } from "./icons";
-import { call, dismiss, HubError, useHub } from "./hub";
+import { call, dismiss, HubError, usePick } from "./hub";
 import { ago, avatar, cost, githubItem, roomTitle, speakerOf, tokens } from "./format";
 import { go, personPath, roomPath, taskPath } from "./route";
 import type { Card, From, Message, Waiting } from "./types";
@@ -96,12 +96,14 @@ export function Empty({ pic = "chat", title, children }: { pic?: string; title: 
 
 /** Who said something: a person, an agent on a task, the lead (its token's name beside it, its GitHub
  *  avatar when its message recorded one), an operator's token, or the hub (speakerOf). */
-export function Speaker({ from, compact = false }: { from: From; compact?: boolean }) {
-  const { leadWho } = useHub();
+export function Speaker({ from, compact = false, plain = false }: { from: From; compact?: boolean; plain?: boolean }) {
+  const leadWho = usePick((s) => s.leadWho);
   const said = speakerOf(from);
   // The lead token's messages from before its GitHub login was set carry none: the same token's login now, so
   // one lead keeps one face. A login recorded when it posted stays as it was.
   const v = said.kind === "lead" && !said.github && said.name && leadWho.github && leadWho.name === said.name ? { ...said, github: leadWho.github } : said;
+  // Inside a link of its own: no links in it.
+  if (plain && (v.kind === "agent" || v.kind === "person")) return <span className="who">@{v.login ?? "agent"}</span>;
   if (v.kind === "agent")
     return (
       <span className="who who-agent">
@@ -322,7 +324,7 @@ export function Choices({ m, other = false, picked, onDone, after }: { m: Pick<M
 
 /** One message in a room, styled by its kind. In an item's room, about: the task it belongs to (role and number). */
 export function MessageItem({ m, decided, canDecide, replyTo, answer, onAnswer, status, about }: { m: Message; decided?: Message; canDecide?: boolean; replyTo?: Message; answer?: Message; onAnswer?: (m: Message) => void; status?: ReactNode; about?: ReactNode }) {
-  const me = useHub().session.user?.login;
+  const me = usePick((s) => s.session.user?.login);
   const kind = m.kind;
   return (
     <li className={`msg k-${kind.replace(".", "-")} ${m.from.kind === "agent" ? "from-agent" : ""} ${m.reply_to !== undefined ? "is-reply" : ""}`} id={`m${m.seq}`}>
@@ -332,7 +334,7 @@ export function MessageItem({ m, decided, canDecide, replyTo, answer, onAnswer, 
         {kind === "approval.reply" && m.decision && <span className={`badge ${m.decision === "approve" ? "ok" : "no"}`}>{m.decision === "approve" ? "Approved" : "Denied"}</span>}
         {kind === "answer" && m.choice && <span className="badge ok choice-badge" title="The option picked">Chose {m.choice}</span>}
         {about}
-        <time className="msg-time" dateTime={new Date(m.ts).toISOString()} title={new Date(m.ts).toLocaleString()}><Clock3 aria-hidden="true" />{ago(m.ts)}</time>
+        <time className="msg-time" dateTime={new Date(m.ts).toISOString()} title={new Date(m.ts).toLocaleString()}><Clock3 aria-hidden="true" /><Ago ts={m.ts} /></time>
       </div>
       {replyTo && (
         <a className="msg-reply" href={`#m${replyTo.seq}`}>
@@ -347,7 +349,7 @@ export function MessageItem({ m, decided, canDecide, replyTo, answer, onAnswer, 
       )}
       {kind === "approval.request" && (
         decided ? (
-          <p className="msg-foot">{decided.decision === "approve" ? "Approved" : "Denied"} by {decided.from.login ? `@${decided.from.login}` : decided.from.kind === "brain" || decided.from.kind === "lead" ? "the operator" : "someone"} {ago(decided.ts)}.</p>
+          <p className="msg-foot">{decided.decision === "approve" ? "Approved" : "Denied"} by {decided.from.login ? `@${decided.from.login}` : decided.from.kind === "brain" || decided.from.kind === "lead" ? "the operator" : "someone"} <Ago ts={decided.ts} />.</p>
         ) : canDecide ? (
           <Decide request={m.seq} room={m.room} />
         ) : (
@@ -393,13 +395,24 @@ export function TaskCard({ c, children, compact = false }: { c: Card; children?:
   );
 }
 
+/** A long text folded to its first lines, whole on a click. */
+function Long({ text }: { text: string }) {
+  const long = text.length > 420 || text.split("\n").length > 7;
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <p className={`wait-text${long && !open ? " is-cut" : ""}`}><Rich text={text} /></p>
+      {long && <button type="button" className="link-btn wait-more" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? "Show less" : "Show all of it"}</button>}
+    </>
+  );
+}
+
 /** Things waiting on the viewer: approvals they decide and questions that mention them. */
 const TO: Record<NonNullable<Waiting["to"]>, string> = { you: "for you", operators: "for the operators", maintainers: "for the maintainers" };
 /** One entry of "Needs you": decide an approval, answer a question (or pick a choice), or read a mention; dismiss takes it off the list. */
 export function WaitingItem({ w }: { w: Waiting }) {
-  const { work } = useHub();
+  const task = usePick((s) => (w.task !== null ? s.work.get(w.task) : undefined));
   const [error, setError] = useState("");
-  const task = w.task !== null ? work.get(w.task) : undefined;
   const where = task ? `${task.repo}#${task.number} · ${task.title}` : w.repo && w.number ? `${w.repo}#${w.number}` : roomTitle(w.room);
   const label = w.kind === "approval" ? "Approval" : w.kind === "question" ? "Question" : "Mention";
   const I = w.kind === "approval" ? ShieldQuestion : w.kind === "question" ? HelpCircle : AtSign;
@@ -419,7 +432,7 @@ export function WaitingItem({ w }: { w: Waiting }) {
       {w.back !== undefined && <p className="small muted wait-back">Back on your list: you put it aside for later {ago(w.back)}, and nobody has answered it since.</p>}
       <div className="wait-body">
         <Speaker from={w.from} compact />
-        <p className="wait-text"><Rich text={w.text} /></p>
+        <Long text={w.text} />
       </div>
       {w.kind === "approval" ? <Decide request={w.request} room={w.room} />
         : (
@@ -435,6 +448,22 @@ export function WaitingItem({ w }: { w: Waiting }) {
 }
 
 export const itemUrl = (c: Card) => githubItem(c.repo, c.kind, c.number);
+
+// One clock for all times on the page; each is drawn again only when its words change.
+const clocks = new Set<() => void>();
+let clock: ReturnType<typeof setInterval> | null = null;
+function onClock(fn: () => void) {
+  clocks.add(fn);
+  clock ??= setInterval(() => { for (const c of [...clocks]) c(); }, 20_000);
+  return () => {
+    clocks.delete(fn);
+    if (!clocks.size && clock) { clearInterval(clock); clock = null; }
+  };
+}
+/** "2 min ago", kept true by itself. */
+export function Ago({ ts }: { ts: number | null | undefined }) {
+  return <>{useSyncExternalStore(onClock, () => ago(ts))}</>;
+}
 
 /** Re-renders every so often, so "2 min ago" stays true. */
 export function useTick(ms = 30000) {

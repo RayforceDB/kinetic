@@ -12,8 +12,8 @@ export const authMessage = (nonce: string) => `${PROTOCOL}\n${nonce}`;
 export const limits = Object.freeze({ frame: 4 * 1024 * 1024, entries: 200, patch: 2 * 1024 * 1024, output: 256 * 1024, prompt: 32 * 1024, agents: 32, instructions: 16 * 1024 });
 
 // Legacy nodes require empty node.resources params but ignore extra envelope fields.
-// A hub opts into the extended reply per request; absence means exactly four fields.
-export type ResourceOptions = { managed_temp?: true };
+// A hub opts into each extended field per request; absence means exactly four fields.
+export type ResourceOptions = { managed_temp?: true; cgroup_memory?: true };
 export type Request = ResourceOptions & { jsonrpc: '2.0'; id: number | string; method: string; params?: unknown };
 export type Notification = { jsonrpc: '2.0'; method: string; params?: unknown };
 export type Response = { jsonrpc: '2.0'; id: number | string; result?: unknown; error?: { code: number; message: string; data?: unknown } };
@@ -70,13 +70,17 @@ export type Auth = { device: string; signature: string } | { token: string } | {
 // that do not know of tiers do not say, and get no task whose role sets model or effort. effort: the highest effort it
 // runs with (its contributor's cap, else its CLI's highest); absent beside tiers, its CLI has no effort
 // option, so a role's effort is not applied there (and the run reports it unsupported).
+// max: the most tasks it runs at once, when its contributor gave it a limit of its own below the node's;
+// a hub sends a task only such an agent can run only while running is below it. Older nodes do not say.
 export type AgentState = 'ready' | 'quota' | 'disabled' | 'missing' | 'signed-out';
-export type AgentDetail = { name: string; state: AgentState; until?: number; running?: number; model?: string; tiers?: Tier[]; effort?: Effort };
+export type AgentDetail = { name: string; state: AgentState; until?: number; running?: number; max?: number; model?: string; tiers?: Tier[]; effort?: Effort };
 // Whether an agent a node reported runs a task that needs this: a role without model or effort needs
 // nothing; otherwise the agent must say its tiers (a node that knows of them), offer the tier, and run
 // the effort unless its CLI has no effort option.
 // (Takes what a hub kept of an older ready too: anything else in tiers or effort meets nothing.)
-export type Offer = { state?: unknown; tiers?: unknown; effort?: unknown };
+export type Offer = { state?: unknown; tiers?: unknown; effort?: unknown; running?: unknown; max?: unknown };
+// Whether an agent a node reported has room for one more task under a limit of its own (max), if it gave one.
+const hasRoom = (a: Offer): boolean => typeof a.max !== 'number' || (typeof a.running === 'number' ? a.running : 0) < a.max;
 // A value this hub does not know (a newer node's tier or effort) is kept out of the match, never trusted.
 export const meets = (a: Offer, need: RunNeeds | null | undefined): boolean =>
   !need || (!need.model && !need.effort) || (Array.isArray(a.tiers)
@@ -85,6 +89,17 @@ export const meets = (a: Offer, need: RunNeeds | null | undefined): boolean =>
 // Whether a node's ready agents_detail has a ready agent that meets it.
 export const runsNeeds = (agents: readonly Offer[] | null | undefined, need: RunNeeds | null | undefined): boolean =>
   !need || (!need.model && !need.effort) || (agents ?? []).some(a => a.state === 'ready' && meets(a, need));
+// Whether it has such an agent with room now: one at a limit of its own (max) takes no task only it can run.
+export const runsNeedsNow = (agents: readonly Offer[] | null | undefined, need: RunNeeds | null | undefined): boolean =>
+  !need || (!need.model && !need.effort) || (agents ?? []).some(a => a.state === 'ready' && hasRoom(a) && meets(a, need));
+// A task that needs a model tier or effort, just sent to a node: the agent that will run it, as the node chooses
+// (the least busy of those that run it with room), counts it as running until the node's next ready says so itself.
+const runningOf = (a: Offer): number => (typeof a.running === 'number' ? a.running : 0);
+export const claim = (agents: readonly Offer[] | null | undefined, need: RunNeeds | null | undefined): void => {
+  if (!need || (!need.model && !need.effort)) return;
+  const a = (agents ?? []).filter(a => a.state === 'ready' && hasRoom(a) && meets(a, need)).sort((x, y) => runningOf(x) - runningOf(y))[0];
+  if (a) a.running = runningOf(a) + 1;
+};
 // tools: the build toolchains its agents can run, by command, with the version each reports
 // (python3, gcc, make, cargo, go, node, ...; see TOOLS), and the Debian packages its agents added
 // (kinetic-install), as pkg:NAME. A task that requires one goes only to a node that has it
@@ -144,7 +159,10 @@ export type TaskYield = { task: string; attempt: number; reason: YieldReason };
 // incomplete (optional, #225): the attempt finished, and its result was refused because the work it started from
 // lacks what an earlier capture left out (TaskAssign.omitted). Another attempt would end the same way, so the hub
 // gives the task to nobody else by itself. An older hub ignores the field.
-export type TaskFail = { task: string; attempt: number; reason: string; incomplete?: true };
+// stage (optional, #380): 'checkout' when the node could not clone the repository, get or resolve the ref, or check it
+// out, so the agent never ran. The hub waits before it gives the task to that node again. An older hub ignores the field,
+// and a failure without it is any other.
+export type TaskFail = { task: string; attempt: number; reason: string; incomplete?: true; stage?: 'checkout' };
 export type TaskAssign = {
   task: string; attempt: number; role: Role;
   repo: string; kind: Kind; number: number; ref: string; base?: string; title: string; body?: string;
@@ -256,7 +274,7 @@ export type ProjectWithdraw = { repo: string; number: number };
 export type PrRepo = { repo: string };
 export type ProjectSet = { repo: string; active: boolean };
 /** The built-in pipeline's settings of a project (settings.ts): read by operators and maintainers, changed by operators. */
-export type ProjectConfigure = { repo: string; autopublish?: 'on' | 'off'; automerge?: 'off' | 'kinetic'; review_delivery?: 'comment' | 'request_changes' | 'off'; lead_merges_people_prs?: 'on' | 'off'; lead_merges_own_prs?: 'on' | 'off'; rules?: Record<string, 'on' | 'off'> };
+export type ProjectConfigure = { repo: string; autopublish?: 'on' | 'off'; automerge?: 'off' | 'kinetic'; review_delivery?: 'comment' | 'request_changes' | 'off'; lead_merges_people_prs?: 'on' | 'off'; lead_merges_own_prs?: 'on' | 'off'; importance?: 'low' | 'normal' | 'high'; rules?: Record<string, 'on' | 'off'> };
 // Findings and recommendations on the board (HUB.md, Findings; Retrospective).
 export type FindingsQuery = { repo?: string; state?: 'open' | 'filed' | 'dismissed' | 'merged' | 'all' };
 export type FindingAct = { id: number; why?: string };
@@ -345,7 +363,7 @@ const isUpdate = (v: unknown): v is UpdateState => isObj(v) && (v.mode === 'auto
   && UPDATE_STATES.includes(v.state as string) && (v.to === undefined || isVersion(v.to));
 const AGENT_STATES: readonly string[] = ['ready', 'quota', 'disabled', 'missing', 'signed-out'];
 const isAgentDetail = (v: unknown): v is AgentDetail => isObj(v) && isAgent(v.name) && AGENT_STATES.includes(v.state as string)
-  && (v.until === undefined || nat(v.until)) && (v.running === undefined || nat(v.running)) && (v.model === undefined || (typeof v.model === 'string' && v.model.length <= 120))
+  && (v.until === undefined || nat(v.until)) && (v.running === undefined || nat(v.running)) && (v.max === undefined || (nat(v.max) && (v.max as number) >= 1)) && (v.model === undefined || (typeof v.model === 'string' && v.model.length <= 120))
   // tiers, effort: names this hub may not know yet (a newer node's) pass, so its ready is not refused; meets ignores them.
   && (v.tiers === undefined || (Array.isArray(v.tiers) && v.tiers.length <= 8 && v.tiers.every(t => str(t, 32))))
   && (v.effort === undefined || str(v.effort, 32));
@@ -430,7 +448,7 @@ export const check = {
   'project.backlog': (p: unknown): PrRepo | null => isObj(p) && isRepo(p.repo) && Object.keys(p).length === 1 ? p as PrRepo : null,
   'hub.backlog': (p: unknown): Record<string, never> | null => p === undefined || p === null || (isObj(p) && !Object.keys(p).length) ? {} : null,
   'project.configure': (p: unknown): ProjectConfigure | null => isObj(p) && isRepo(p.repo) && Object.keys(p).length >= 2
-   && Object.keys(p).every(k => ['repo', 'autopublish', 'automerge', 'review_delivery', 'lead_merges_people_prs', 'lead_merges_own_prs', 'rules'].includes(k))
+   && Object.keys(p).every(k => ['repo', 'autopublish', 'automerge', 'review_delivery', 'lead_merges_people_prs', 'lead_merges_own_prs', 'importance', 'rules'].includes(k))
    && (p.rules === undefined || (isObj(p.rules) && Object.values(p.rules).every(v => v === 'on' || v === 'off'))) ? p as ProjectConfigure : null,
   'project.set': (p: unknown): ProjectSet | null => isObj(p) && isRepo(p.repo) && typeof p.active === 'boolean' && Object.keys(p).length === 2 ? p as ProjectSet : null,
   'role.history': (p: unknown): RoleName | null => isObj(p) && isRoleName(p.name) && (p.project === undefined || isRepo(p.project)) ? p as RoleName : null,

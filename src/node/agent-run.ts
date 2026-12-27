@@ -7,6 +7,7 @@ import {renderContext} from '../shared/context';
 import {omittedPaths,omittedText,unquoted,withoutGitlinks} from '../shared/omitted';
 import {agentEnv,agentHome,appliedEffort,harness,stateDir,type AgentName,type Effort,type Signal} from './harness';
 import {inbox as makeInbox,INBOX_ENV,writeHook,type Inbox} from './harness/inbox';
+import {processGroup,type Kernel,type ProcessGroup} from './process-group';
 export {usageTracker} from './harness/claude';
 export {isQuota,quotaReset} from './harness/quota';
 
@@ -52,6 +53,7 @@ export type RunOptions={
  // anyway, so a process that never lets go (a git helper holding its output open, say) cannot hold
  // the node's slot forever.
  abandonMs?:number,
+ pidfd?:Kernel|null, // the system calls that signal a process group (process-group.ts); tests replace them
 };
 const KINETIC_DIR='.kinetic';
 // A command's output after it exited: a helper it started may still hold the pipe open (git's
@@ -140,8 +142,6 @@ export class Refused extends Error{
   super(`the workspace diff is not valid UTF-8${path?` in ${path}`:''}: the hub keeps patches as text, so its bytes would change on the way (a file in another encoding? convert it to UTF-8, or mark it binary in .gitattributes)`);
  }
 }
-// Commands run in their own process group, so a stop reaches everything they started.
-type Proc={pid:number,kill:(s?:number|NodeJS.Signals)=>void,exited:Promise<number>};
 /** A line of the CLI's stdout as a journal entry: its JSON object, else the text as kinetic.output. The kinetic.* types are
  * the node's own (kinetic.start, kinetic.launch, notes): one the CLI prints is journaled as its text, so it cannot pass for one. */
 export function fromCli(line:string):JournalEntry{
@@ -150,7 +150,6 @@ export function fromCli(line:string):JournalEntry{
  const type=(e as {type?:unknown}).type;
  return typeof type==='string'&&type.startsWith('kinetic.')?{type:'kinetic.output',text:line}:e as JournalEntry;
 }
-function kill(p:Proc,sig:NodeJS.Signals){try{process.kill(-p.pid,sig)}catch{try{p.kill(sig)}catch{}}}
 const FRAME=limits.frame-4096; // room for the JSON-RPC envelope
 const ENTRY=256*1024,CUT=16*1024;
 
@@ -409,6 +408,9 @@ export function launchInput(a:TaskAssign,delivery:'hook'|'file'='hook',tools?:To
  else if(a.draft&&!a.journal.length&&a.attempt===1)lines.push('',`This task continues Kinetic's draft for this issue from revision ${a.draft.revision}: its changes are already applied to this checkout (not committed). `+
   'Build on them, and leave the whole result in the working tree: it becomes the next revision, which is reviewed inside Kinetic before anything goes to GitHub.');
  else if(a.draft)lines.push('',`Writer continuing draft revision ${a.draft.revision}. Verify its state in the working tree and leave the whole result there for the next revision.`);
+ if(kind==='writes')lines.push('',`Checkpoints and the final patch include local commits and working tree edits against the pinned assignment (${a.ref}). Keep this workspace on that history. `+
+  'Test integration with newer upstream in a separate scratch clone or worktree under $TMPDIR. Do not check out a newer base here, merge or rebase onto it, or copy its files into this workspace. '+
+  'If the change needs a newer base, save your work here against the assigned parent and ask the lead for a fresh writer assignment on the saved draft revision.');
  const recovery:Recovery|null=a.attempt>1||a.journal.length||(a.patch&&(!a.draft||reviewsRevision))?{events:a.journal.length,patch:!!a.patch}:null;
  if(recovery)lines.push('',continuation(a,kind!=='writes',recovery));
  const held=a.patch?gitlinkChanges(a.patch):[];
@@ -489,24 +491,33 @@ export function runAgent(a:TaskAssign,o:RunOptions){
  };
  const usage=()=>{const m=models();return {...parser.usage(),...Object.keys(m).length?{models:m}:{},...ran}};
  const tell=()=>o.progress?.({...p});
- let stopping:Stop|null=null,handoffs=new Map<string,string>(),child:Proc|null=null,cli:Proc|null=null,finalizing=false,killer:ReturnType<typeof setTimeout>|undefined;
+ let stopping:Stop|null=null,handoffs=new Map<string,string>(),child:ProcessGroup|null=null,cli:ProcessGroup|null=null,finalizing=false;
  let jn=0,cn=0,lastPatch:string|null='',lastOmitted='',quota:number|null=null,final:{text:string,error:boolean}|null=null,stderr='';
  const id={task:a.task,attempt:a.attempt};
  // Room messages the hub pushed: kept until the workspace has its inbox.
- let box:Inbox|null=null;const early:RoomDelivery[]=[],subagents=new Set<string>();
+ let box:Inbox|null=null;const early=new Map<number,RoomDelivery>(),subagents=new Set<string>();
  mkdirSync(o.work,{recursive:true});
  const dir=mkdtempSync(join(o.work,`${a.repo.replace('/','-')}-${a.number}-`));
+ // KINETIC_INBOX: where the inbox hook finds this run's messages. No other attempt has this value, so on an older
+ // kernel it also tells this one's processes, git's too, from others (process-group.ts).
+ const inboxDir=join(dir,KINETIC_DIR,'inbox');env[INBOX_ENV]=inboxDir;
+ // Commands run in their own process group, so a stop reaches everything they started. Called in the tick of the spawn.
+ const groupOf=(proc:Parameters<typeof processGroup>[0])=>processGroup(proc,`${INBOX_ENV}=${inboxDir}`,o.pidfd);
+ // Git ended. After a stop, what it left in its group ends before the run does.
+ async function release(g:ProcessGroup){
+  child=null;
+  try{if(stopping&&!finalizing){await g.settle();throw new Stopped()}}finally{g.close()}
+ }
  async function run(cmd:string[],input?:string|Uint8Array,extra:Record<string,string>={}){
   if(stopping&&!finalizing)throw new Stopped();
   const proc=Bun.spawn(cmd,{cwd:dir,env:{...env,...extra},stdin:input===undefined?'ignore':new Blob([input]),stdout:'pipe',stderr:'pipe',detached:true});
-  child=proc;
+  const g=child=groupOf(proc);
   const o1=collect(proc.stdout),o2=collect(proc.stderr);
   const code=await proc.exited;
   let t:ReturnType<typeof setTimeout>|undefined;
   await Promise.race([Promise.all([o1.done,o2.done]),new Promise(r=>t=setTimeout(r,GRACE))]);clearTimeout(t);
   o1.cancel();o2.cancel();
-  child=null;
-  if(stopping&&!finalizing)throw new Stopped();
+  await release(g);
   return {out:o1.text(),err:o2.text(),code};
  }
  const git=(args:string[],input?:string|Uint8Array,extra?:Record<string,string>)=>run(['git',...args],input,extra);
@@ -515,16 +526,15 @@ export function runAgent(a:TaskAssign,o:RunOptions){
  async function capture(args:string[],extra:Record<string,string>){
   if(stopping&&!finalizing)throw new Stopped();
   const proc=Bun.spawn(['git',...args],{cwd:dir,env:{...env,...extra},stdin:'ignore',stdout:'pipe',stderr:'pipe',detached:true});
-  child=proc;
+  const g=child=groupOf(proc);
   const o1=collectBytes(proc.stdout,FRAME),o2=collect(proc.stderr);
   const code=await proc.exited;
   let t:ReturnType<typeof setTimeout>|undefined;
   await Promise.race([Promise.all([o1.done,o2.done]),new Promise(r=>t=setTimeout(r,GRACE))]);clearTimeout(t);
   o1.cancel();o2.cancel();
   const state=o1.state();
-  if(state==='reading')kill(proc,'SIGKILL');
-  child=null;
-  if(stopping&&!finalizing)throw new Stopped();
+  if(state==='reading')g.signal('SIGKILL');
+  await release(g);
   return {out:o1.bytes(),err:o2.text(),code,state};
  }
  async function must(args:string[],what:string,input?:string){
@@ -591,13 +601,21 @@ export function runAgent(a:TaskAssign,o:RunOptions){
  let base='',prepared=false,ignored:string[]=[];
  async function prepare(){
   const url=`${(o.gitBase??'https://github.com').replace(/\/$/,'')}/${a.repo}${o.gitBase&&!/^https?:/.test(o.gitBase)?'':'.git'}`;
-  await must(['clone','--quiet',url,'.'],`could not clone ${a.repo}`);
-  if(a.kind==='pr')await git(['fetch','--quiet','origin',`+refs/pull/${a.number}/head:refs/kinetic/pull`]);
+  // Clone, the ref and its checkout: a failure here is the checkout's (stage checkout, #380), and nothing after it is.
+  // Any error from them is (a git that does not start, too), a stop aside.
+  const checkout=async(f:()=>Promise<void>)=>{try{await f()}catch(e){
+   if(e instanceof Stopped||e instanceof CheckoutFailed)throw e;
+   throw new CheckoutFailed(e instanceof Failed?e.message:`could not prepare the workspace: ${(e as Error).message}`);
+  }};
   let sha='';
-  for(const c of [a.ref,`origin/${a.ref}`]){const r=await git(['rev-parse','--verify','--quiet',`${c}^{commit}`]);if(!r.code){sha=r.out.trim();break}}
-  if(!sha&&!(await git(['fetch','--quiet','origin',a.ref])).code)sha=await must(['rev-parse','FETCH_HEAD^{commit}'],'could not resolve the fetched ref');
-  if(!sha)throw new Failed(`could not find ${a.ref} in ${a.repo}`);
-  await must(['checkout','--quiet','--detach',sha],`could not check out ${a.ref}`);
+  await checkout(async()=>{
+   await must(['clone','--quiet',url,'.'],`could not clone ${a.repo}`);
+   if(a.kind==='pr')await git(['fetch','--quiet','origin',`+refs/pull/${a.number}/head:refs/kinetic/pull`]);
+   for(const c of [a.ref,`origin/${a.ref}`]){const r=await git(['rev-parse','--verify','--quiet',`${c}^{commit}`]);if(!r.code){sha=r.out.trim();break}}
+   if(!sha&&!(await git(['fetch','--quiet','origin',a.ref])).code)sha=await must(['rev-parse','FETCH_HEAD^{commit}'],'could not resolve the fetched ref');
+   if(!sha)throw new Failed(`could not find ${a.ref} in ${a.repo}`);
+   await must(['checkout','--quiet','--detach',sha],`could not check out ${a.ref}`);
+  });
   base=sha;
   appendFileSync(join(dir,'.git','info','exclude'),`\n/${KINETIC_DIR}/\n`);
   mkdirSync(join(dir,KINETIC_DIR),{recursive:true});
@@ -639,17 +657,90 @@ export function runAgent(a:TaskAssign,o:RunOptions){
   }
   writeFileSync(join(dir,KINETIC_DIR,'journal.jsonl'),a.journal.map(e=>JSON.stringify(e)).join('\n')+(a.journal.length?'\n':''));
   box=makeInbox(join(dir,KINETIC_DIR));
-  for(const d of early.splice(0))deliver(d);
+  for(const d of early.values())deliver(d);
+  early.clear();
   prepared=true;
  }
- /** A room message for this agent: into its inbox, and the hub hears it got there. */
+ // A push need not come again. Retry only here, with a bound on both work and retained
+ // messages. Repeated notifications neither restart the budget nor change the text.
+ const retries=new Map<number,{message:RoomDelivery,timer:ReturnType<typeof setTimeout>}>();
+ const readRetries=new Map<number,ReturnType<typeof setTimeout>>();
+ const readExhausted=new Set<number>();
+ const delivered=new Set<number>(); // Enqueued, not just written to the workspace.
+ const failed=new Set<number>(); // Only sequence numbers survive exhaustion, for deduplication.
+ let closed=false;
+ function giveUp(seq:number,reason:string){
+  box?.forget(seq);
+  failed.add(seq);
+  // The outbox can share the failing disk. Even a final note is best effort.
+  try{journal([{type:'kinetic.note',text:`inbox delivery of room message #${seq} incomplete: ${reason}.${box?" The agent may already have seen the text.":""}`}])}
+  catch{console.error('Inbox retry could not report delivery status.')}
+ }
  function deliver(d:RoomDelivery){
-  if(d.task!==a.task||d.attempt!==a.attempt)return;
-  if(!box){if(early.length<200)early.push(d);return}
-  if(box.put(d))o.send('room.delivered',{...id,seq:d.seq,state:'delivered'});
+  if(closed||d.task!==a.task||d.attempt!==a.attempt||delivered.has(d.seq)||retries.has(d.seq)||failed.has(d.seq))return;
+  if(!box){
+   if(early.has(d.seq))return;
+   if(early.size<200)early.set(d.seq,d);else giveUp(d.seq,'early queue full');
+   return;
+  }
+  attempt(d,0);
+ }
+ function attempt(d:RoomDelivery,n:number){
+  if(!box)return;
+  const seq=d.seq;
+  try{
+   // put is idempotent: a retry after an outbox failure only repeats the send.
+   box.put(d);
+   o.send('room.delivered',{...id,seq,state:'delivered'});
+   delivered.add(seq);
+  }catch{
+   if(closed)return giveUp(seq,'run ended');
+   if(n===3)return giveUp(seq,'4 attempts exhausted');
+   if(retries.size>=200)return giveUp(seq,'retry queue full');
+   const timer=setTimeout(()=>{
+    retries.delete(seq);
+    if(closed)return;
+    attempt(d,n+1);
+   },100*2**n);
+   retries.set(seq,{message:d,timer});
+   return;
+  }
+  if(n&&!closed)shown();
+ }
+ // On normal CLI exit, take the next scheduled try now, before the final read scan.
+ // On stop the attempt may no longer be ours; just cancel the timers.
+ function closeInbox(flush=false){
+  if(closed)return;
+  closed=true;
+  early.clear();
+  for(const [seq,{message,timer}] of retries){
+   clearTimeout(timer);
+   if(flush)attempt(message,1);else box?.forget(seq);
+  }
+  retries.clear();
+  for(const timer of readRetries.values())clearTimeout(timer);
+  readRetries.clear();readExhausted.clear();
+  if(flush)shown();
  }
  // What the agent was shown since the last look (its hook moved it to seen/), as read.
- function shown(){if(box)for(const seq of box.read())o.send('room.delivered',{...id,seq,state:'read'})}
+ // Once rejected, only that sequence's timer (or the final scan) may retry it.
+ function shown(retry?:number,n=0){
+  if(stopping)return;
+  box?.read(seq=>{
+   if(retry!==undefined&&seq!==retry)return false;
+   if(!delivered.has(seq)||readRetries.has(seq)||readExhausted.has(seq))return false;
+   try{o.send('room.delivered',{...id,seq,state:'read'});return true}
+   catch{
+    if(closed)return false;
+    if(n===3||readRetries.size>=200)readExhausted.add(seq);
+    else readRetries.set(seq,setTimeout(()=>{
+     readRetries.delete(seq);
+     if(!closed)shown(seq,n+1);
+    },100*2**n));
+    return false;
+   }
+  });
+ }
  /** The workspace against the base commit: tracked changes, commits the agent made and new files. */
  async function diff():Promise<{patch:string,omitted:string[],total:number}>{
   const index=join(dir,'.git','kinetic-index');
@@ -784,18 +875,13 @@ export function runAgent(a:TaskAssign,o:RunOptions){
   for(const x of parser.see(e))signal(x);
   usageNow();tell();
  }
- let scratch:ManagedScratch|undefined,localTemp:string|undefined,group=0;
+ let scratch:ManagedScratch|undefined,localTemp:string|undefined,group:ProcessGroup|undefined;
  let submission:AbortController|undefined;
- function groupGone(){
-  if(group<=0)return false;
-  try{process.kill(-group,0);return false}catch(e){return (e as NodeJS.ErrnoException).code==='ESRCH'}
- }
  async function agent(){
   const home=agentHome(name,state);
   const launch=h.launch({bin:o.bin,dir,kinetic:join(dir,KINETIC_DIR),home,mcp:a.mcp,model:o.model,effort:applied,...h.delivery==='hook'?{hook:writeHook(join(state,'hooks'))}:{}});
   if(stopping)throw new Stopped();
   // PWD too: OpenCode takes its project directory from it, not from the process's working directory.
-  // KINETIC_INBOX: where the inbox hook finds this run's messages.
   // Say at once which agent runs this, so the hub and the board show it before the first event.
   // effort: the level on its command line; effort_unsupported: one was chosen but its CLI has no such option, so it ran on its own.
   journal([{type:'kinetic.start',agent:name,...o.model?{model:o.model}:{},...applied?{effort:applied}:o.effort?{effort_unsupported:o.effort}:{},...o.tier?{tier:o.tier}:{}}]);
@@ -805,8 +891,8 @@ export function runAgent(a:TaskAssign,o:RunOptions){
   const temp=scratch?scratch.temp:(localTemp=privateTemp(env));
   const tmp={TMPDIR:temp,TMP:temp,TEMP:temp};
   const input=launchInput(a,h.delivery,o.tools,ignored);
-  const proc=Bun.spawn(launch.argv,{cwd:dir,env:{...env,...launch.env,...tmp,PWD:dir,[INBOX_ENV]:join(dir,KINETIC_DIR,'inbox')},stdin:new Blob([input.prompt]),stdout:'pipe',stderr:'pipe',detached:true});
-  group=proc.pid;cli=proc;p.phase='running';tell();
+  const proc=Bun.spawn(launch.argv,{cwd:dir,env:{...env,...launch.env,...tmp,PWD:dir,[INBOX_ENV]:inboxDir},stdin:new Blob([input.prompt]),stdout:'pipe',stderr:'pipe',detached:true});
+  group=cli=groupOf(proc);p.phase='running';tell();
   // The launch receipt: the CLI was spawned with this prompt on its stdin, whose Continuation section stated this
   // recovery (null: none). Proof of construction and launch only, not that the CLI read stdin or a model used it.
   const receipt:LaunchReceipt={type:'kinetic.launch',agent:name,attempt:a.attempt,recovery:input.recovery};
@@ -833,18 +919,22 @@ export function runAgent(a:TaskAssign,o:RunOptions){
    if(entries.length)journal(entries);
   }
   if(rest.trim()){const e=fromCli(rest);seen(e);journal([e])}
-  const code=await proc.exited;await errs;clearTimeout(late);cli=null;clearTimeout(killer);
+  const code=await proc.exited;await errs;clearTimeout(late);cli=null;
+  // What the CLI left in its group ends before the workspace is read for the last time and the slot is free. A process
+  // in a session of its own is not in the group, and is left alone.
+  if(!await group.settle()&&stopping!=='cancel')journal([{type:'kinetic.note',text:"could not confirm that every process the agent's CLI left in its process group has ended: one may still run. The result is reported as usual."+
+   (scratch?' The private temp directory can only be sealed if the process group is confirmed gone and the hub accepts the result.':'')}]);
   for(const x of parser.end?.()??[])signal(x);
-  shown();
+  closeInbox(true);
   usageNow();
   if(usageDirty){usageDirty=false;o.send('task.usage',{...id,...usage(),agent:name})}
   return code;
  }
- async function finish(why:Exclude<RunEnd['outcome'],'done'|'cancelled'>,reason:string,yieldReason?:YieldReason,incomplete=false):Promise<RunEnd>{
+ async function finish(why:Exclude<RunEnd['outcome'],'done'|'cancelled'>,reason:string,yieldReason?:YieldReason,incomplete=false,stage?:'checkout'):Promise<RunEnd>{
   // Before the workspace is ready (a conflicting patch, a stop) it is no work to save: the hub keeps the checkpoint it has.
   if(prepared){await chain;await checkpoint().catch(()=>{})}
   if(why==='yielded')o.send('task.yield',{...id,reason:yieldReason!});
-  else o.send('task.fail',{...id,reason:clip(reason,4000),...incomplete?{incomplete}:{}});
+  else o.send('task.fail',{...id,reason:clip(reason,4000),...incomplete?{incomplete}:{},...stage?{stage}:{}});
   return {outcome:why,reason,...yieldReason==='quota'?{quota:{until:quota??0}}:{}};
  }
  let abandon:(r:RunEnd)=>void=()=>{},abandonTimer:ReturnType<typeof setTimeout>|undefined;
@@ -853,10 +943,11 @@ export function runAgent(a:TaskAssign,o:RunOptions){
   try{
    try{await prepare()}catch(e){
     if(e instanceof Stopped)return await stopped();
-    return await finish('failed',e instanceof Failed?e.message:`could not prepare the workspace: ${(e as Error).message}`);
+    return await finish('failed',e instanceof Failed?e.message:`could not prepare the workspace: ${(e as Error).message}`,undefined,false,e instanceof CheckoutFailed?'checkout':undefined);
    }
    let code:number;
    try{code=await agent()}catch(e){
+    await group?.settle();
     if(e instanceof Stopped)return await stopped();
     return await finish('failed',`could not start ${h.label}: ${(e as Error).message}`);
    }
@@ -880,14 +971,15 @@ export function runAgent(a:TaskAssign,o:RunOptions){
    if(bytes(JSON.stringify(done))>FRAME)return await finish('failed','the final changes are too large to send to the hub');
    // Local success still queues exactly one terminal report. Never infer ACK
    // from send returning, or let a surviving helper disappear during the wait.
-   if(scratch&&o.submitDone&&groupGone()){
+   if(scratch&&o.submitDone&&group?.gone()){
     submission=new AbortController();
     const accepted=await o.submitDone(done,submission.signal);
-    if(accepted===true&&!stopping&&groupGone())await scratch.complete(submission.signal);
+    if(accepted===true&&!stopping&&group.gone())await scratch.complete(submission.signal);
    }else o.send('task.done',done);
    return {outcome:'done',reason:''};
   }finally{
-   clearTimeout(killer);clearTimeout(abandonTimer);
+   closeInbox();
+   group?.close();clearTimeout(abandonTimer);
    if(!o.keep){
     if(localTemp)try{rmSync(localTemp,{recursive:true,force:true})}catch{}
     try{rmSync(dir,{recursive:true,force:true})}catch{}
@@ -915,6 +1007,7 @@ export function runAgent(a:TaskAssign,o:RunOptions){
  function stop(why:Stop,to?:string){
    if(why==='handoff'&&to&&!p.handoff)p.handoff=to;
    if(stopping)return;
+   closeInbox();
    stopping=why;p.phase='stopping';tell();
    // Already committed to task.done: revoke sealing, never send a competing yield.
    if(submission){submission.abort();return}
@@ -926,13 +1019,13 @@ export function runAgent(a:TaskAssign,o:RunOptions){
     o.send('task.yield',{...id,reason:why});abandon({outcome:'yielded',reason:why});
    },o.abandonMs??60_000);
    // A clone can take long; a diff cannot.
-   const g=!base?child:null;
-   if(g){kill(g,'SIGTERM');setTimeout(()=>kill(g,'SIGKILL'),5000)}
-   const c=cli;if(!c)return;
-   kill(c,'SIGTERM');killer=setTimeout(()=>kill(c,'SIGKILL'),5000);
+   if(!base)child?.stop();
+   cli?.stop();
  }
 }
 class Stopped extends Error{}
 class Failed extends Error{}
+// The clone, the ref or its checkout failed (TaskFail.stage): the agent never ran.
+class CheckoutFailed extends Failed{}
 class TooLarge extends Error{}
 export type AgentRun=ReturnType<typeof runAgent>;

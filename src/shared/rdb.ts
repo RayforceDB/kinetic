@@ -130,6 +130,12 @@ export class Rdb {
   private readonly checkpointEvery: number;
   private closed = false;
   private readonly sources = new Map<string, string>();
+  /** How often each table's rows changed (changed), and how often rows of the history that were there did. */
+  private readonly versions = new Map<string, number>();
+  private rewrites = 0;
+  /** The highest key the history was seen with: rows above it are new, any other put changes the history. */
+  private newest = 0;
+  private readonly memos = new Map<string, { at: string; value: unknown }>();
   private readonly encoder = new TextEncoder();
   private readonly decoder = new TextDecoder();
 
@@ -158,6 +164,7 @@ export class Rdb {
       this.openDir(this.dir);
     }
     this.loadCounters();
+    if (this.history) this.newest = this.maxOf(this.history, this.spec(this.history).key[0]!);
   }
 
   /** The bound name of a table. */
@@ -239,8 +246,19 @@ export class Rdb {
   private select(table: string, where: Where = {}, cols?: string[]): { src: string; params: Params } {
     // A partitioned table has the virtual column `date`: rows are read with the table's own columns.
     if ((!cols || !cols.length) && this.parted(table)) cols = this.spec(table).cols.map((c) => c.name);
-    const { cond, params } = this.compileWhere(table, where);
     const proj = cols && cols.length && !cols.some((c) => QUERY_WORDS.has(c)) ? ' ' + cols.map((c) => `${c}: ${c}`).join(' ') : '';
+    // Rayforce evaluates every part of an `and` over every row. Over the history, the parts that build or search
+    // a text for each row (lower, like) see only the rows the others admit.
+    if (this.parted(table) && !where.$raw) {
+      const slow = Object.entries(where).filter(([, c]) => c !== null && typeof c === 'object' && !Array.isArray(c) && ['ci', 'like'].includes((c as { op?: string }).op ?? ''));
+      if (slow.length && slow.length < Object.keys(where).length) {
+        const names = new Set(slow.map(([k]) => k));
+        const all = this.compileWhere(table, Object.fromEntries([...Object.entries(where).filter(([k]) => !names.has(k)), ...slow]));
+        const cut = all.parts.length - slow.length, and = (parts: string[]) => (parts.length === 1 ? parts[0]! : `(and ${parts.join(' ')})`);
+        return { src: `(select {from: (select {from: $${table} where: ${and(all.parts.slice(0, cut))}${proj}}) where: ${and(all.parts.slice(cut))}${proj}})`, params: all.params };
+      }
+    }
+    const { cond, params } = this.compileWhere(table, where);
     const src = cond === null && !proj ? `$${table}` : `(select {from: $${table}${cond === null ? '' : ` where: ${cond}`}${proj}})`;
     return { src, params };
   }
@@ -271,7 +289,7 @@ export class Rdb {
     return this.count(table, where) > 0;
   }
 
-  private compileWhere(table: string, where: Where): { cond: string | null; params: Params } {
+  private compileWhere(table: string, where: Where): { cond: string | null; parts: string[]; params: Params } {
     const spec = this.spec(table);
     const parts: string[] = [];
     const params: Params = {};
@@ -318,7 +336,60 @@ export class Rdb {
       }
     }
     const cond = parts.length === 0 ? null : parts.length === 1 ? parts[0]! : `(and ${parts.join(' ')})`;
-    return { cond, params };
+    return { cond, parts, params };
+  }
+
+  // ---------- what was read, kept while it holds ----------
+
+  /**
+   * What `make` reads from `tables`, kept under `key` until one of them changes: every query scans its table and
+   * holds the process while it does, so what is asked for each of many items is read for all of them once. The value
+   * is shared by those who ask: they never change it. A change in a transaction still running counts, and so does its
+   * undoing; a change to the history by day counts once committed, when queries see it.
+   */
+  memo<T>(key: string, tables: readonly string[], make: () => T): T {
+    const at = tables.map((t) => this.version(t)).join(' ');
+    const kept = this.memos.get(key);
+    if (kept && kept.at === at) return kept.value as T;
+    const value = make();
+    this.memos.set(key, { at, value });
+    return value;
+  }
+
+  /** How often a table changed since the database was opened: the same number, the same rows. */
+  version(table: string): number {
+    return this.versions.get(this.spec(table).name) ?? 0;
+  }
+
+  /** The highest key the history was seen with (0: none). */
+  get newestEvent(): number {
+    return this.newest;
+  }
+
+  /**
+   * How often rows of the history that were there changed or went (a new row is none): while it is the same, what
+   * was read of the history up to a key still holds, and only the rows after that key are to be read.
+   */
+  get historyRewrites(): number {
+    return this.rewrites;
+  }
+
+  /** The history's rows of these types after key `seq`, in order. The key goes first: it leaves the last days to read. */
+  historyAfter<T = Row>(seq: number, types: string[], cols: string[]): T[] {
+    const spec = this.spec(this.history!), key = spec.key[0]!, proj = (cs: string[]) => cs.map((c) => `${c}: ${c}`).join(' ');
+    const src = seq > 0
+      ? `(select {from: (select {from: $${spec.name} where: (> ${key} @seq) ${proj(spec.cols.map((c) => c.name))}}) where: (in type @types) ${proj(cols)}})`
+      : `(select {from: $${spec.name} where: (in type @types) ${proj(cols)}})`;
+    return this.all<T>(`(xasc ${src} '${key})`, seq > 0 ? { seq, types } : { types }, { table: spec.name });
+  }
+
+  /** Rows put (none: rows deleted, or a table replaced): what was kept of the table no longer holds. */
+  private changed(spec: TableSpec, put: Row[] | null): void {
+    this.versions.set(spec.name, (this.versions.get(spec.name) ?? 0) + 1);
+    if (spec.name !== this.history) return;
+    const key = spec.key[0]!;
+    if (!put || put.some((r) => Number(r[key]) <= this.newest)) this.rewrites++;
+    if (put) for (const r of put) this.newest = Math.max(this.newest, Number(r[key]));
   }
 
   // ---------- writing ----------
@@ -614,6 +685,7 @@ export class Rdb {
 
   private applyPut(spec: TableSpec, rows: Row[]): void {
     if (rows.length === 0) return;
+    this.changed(spec, rows);
     if (spec.name === this.history && this.dir !== null) {
       for (const r of rows) this.dirtyDays.add(rayDay(Number(r.ts)));
       if (this.eventsParted) return this.putParted(spec, rows);
@@ -718,6 +790,7 @@ export class Rdb {
 
   private applyDel(spec: TableSpec, keys: unknown[][]): void {
     if (keys.length === 0) return;
+    this.changed(spec, null);
     if (this.parted(spec.name)) return this.rewriteEvents([], keys.map((k) => k[0]));
     if (spec.name === this.history && this.dir !== null) for (const d of this.daysOfKeys(keys.map((k) => k[0]))) this.dirtyDays.add(d);
     const t = this.t(spec.name);
@@ -828,6 +901,7 @@ export class Rdb {
   /** Maps the history's partitions, if it has any; else the history starts in memory. */
   private openEvents(): void {
     const root = this.eventsRoot();
+    this.recoverDays(root);
     const days = existsSync(root) ? readdirSync(root).filter((n) => /^\d{4}\.\d{2}\.\d{2}$/.test(n)) : [];
     if (days.length) {
       this.ray.run(`(set ${this.t(this.history!)} (.db.parted.get "${root}" '${this.history}))`);
@@ -836,6 +910,29 @@ export class Rdb {
       this.create(this.tables[this.history!]!);
       this.eventsParted = false;
     }
+  }
+
+  /**
+   * Puts the history's days back as they were before a replacement that was interrupted (publishDays),
+   * before they are mapped and the AOF is applied. A day moved aside (`.old-DAY`) whose place is empty
+   * goes back: it was the day in place, as of the generation's start or later, so the AOF applied over
+   * it gives every committed change again. One whose place is taken is out of date and goes, as does
+   * every staged day (`.stage-DAY`), complete or not: never put in place here, what it held is in the
+   * AOF. Each step is a rename or a removal that can be done again, so opening interrupted here too
+   * still finds the history. Only these names, for a real day, are touched: any other entry stays as
+   * it is. Limits: a day an older build left aside and opened past (no recovery then, a checkpoint
+   * since) comes back without what that build's AOF had changed in it; a running
+   * process whose publishDays failed between its renames is not repaired until it opens again.
+   */
+  private recoverDays(root: string): void {
+    if (!existsSync(root)) return;
+    let restored = false;
+    for (const name of readdirSync(root)) {
+      const aside = replacedDay(name);
+      if (aside?.kind === 'old' && !existsSync(join(root, aside.day))) { renameSync(join(root, name), join(root, aside.day)); restored = true; }
+    }
+    if (restored) syncDir(root);
+    for (const name of readdirSync(root)) if (replacedDay(name)) rmSync(join(root, name), { recursive: true, force: true });
   }
 
   /**
@@ -914,6 +1011,7 @@ export class Rdb {
     const spec = this.spec(table);
     const full = rows.map((r) => this.check(spec, Object.fromEntries(spec.cols.map((c) => [c.name, r[c.name] === undefined ? (c.default ?? null) : r[c.name]]))));
     this.ray.bind(this.t(table), columnsOf(spec, full));
+    this.changed(spec, null);
     this.loadCounters();
   }
 
@@ -1017,6 +1115,18 @@ function syncAll(dir: string): void {
 
 /** The first millisecond of a database day. */
 const dayStartMs = (day: number): number => Date.UTC(2000, 0, 1) + day * 86_400_000;
+
+/**
+ * The day a name in the history's root is set aside or staged for, as publishDays names them
+ * (`.old-DAY`, `.stage-DAY`, DAY a real date as dayName writes it); else null, for any other entry,
+ * which recovery leaves alone.
+ */
+function replacedDay(name: string): { kind: 'old' | 'stage'; day: string } | null {
+  const m = name.match(/^\.(old|stage)-((\d{4})\.(\d{2})\.(\d{2}))$/);
+  if (!m) return null;
+  const day = m[2]!;
+  return dayName(rayDay(Date.UTC(Number(m[3]), Number(m[4]) - 1, Number(m[5])))) === day ? { kind: m[1] as 'old' | 'stage', day } : null;
+}
 
 function syncDir(dir: string): void {
   try { const fd = openSync(dir, 'r'); fsyncSync(fd); closeSync(fd); } catch { /* not every system syncs a directory */ }

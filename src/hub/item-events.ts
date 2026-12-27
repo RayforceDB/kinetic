@@ -50,6 +50,14 @@ export function outcome(r:{pull_url?:unknown,merged_at?:unknown,closed_at?:unkno
  return {state:r.merged_at?'merged':r.closed_at?'closed':'open',merged_at:(r.merged_at as number|null)??null,closed_at:(r.closed_at as number|null)??null,
   review:(r.review_state as string|null)??null,checks:st?.state??null,failing:st?.failing??[]};
 }
+// What became of task t's pull request s, on the task and told as result.merged or result.closed: the one writer of it, for the webhook
+// (closed), the recovery of a lost publication (publish.ts, outcomeFound) and the repair of an older hub's record (outcome-repair.ts).
+// at: when, as the hub knows it. more: what its event says besides; null: no event, as it is told already or proves nothing.
+export function recordOutcome(db:Rdb,emit:Emit,t:Pick<Task,'id'|'role'|'number'|'kind'>,s:{repo:string,number:number,url:string},state:'merged'|'closed',at:number,more:Record<string,unknown>|null){
+ db.update('task',{id:t.id},r=>state==='merged'?{merged_at:r.merged_at??at,closed_at:null}:{closed_at:at});
+ if(more)emit(`result.${state}`,String(t.id),{...resultBase(t,s),...more});
+}
+const resultBase=(t:Pick<Task,'id'|'role'|'number'|'kind'>,s:{repo:string,number:number,url:string})=>({task:String(t.id),repo:s.repo,number:s.number,url:s.url,role:t.role,item:t.number,item_kind:t.kind});
 export type ItemSummary={repo:string,number:number,kind:'pr'|'issue',title:string,author:string|null,labels:string[],state:'open'|'closed',merged?:boolean,draft?:boolean,url:string};
 // GitHub's own limit for an item: rules look for a pull request's labels here (current), so none may be cut.
 const labelsMax=100;
@@ -94,7 +102,7 @@ export type PullState='open'|'merged'|'closed'|null;
 // (conflict: two webhooks, or one and a comment), or only a comment told the closing, not whether it was merged. unmergedAt: when an
 // observation had it closed without merging.
 type Told={state:PullState,last:string,at:number|null,unmergedAt:number|null,conflict:boolean};
-function toldState(db:Rdb,repo:string,number:number):Told|null{
+export function toldState(db:Rdb,repo:string,number:number):Told|null{
  const row=db.get<{state:string,merged:number,head_at:number|null,meta_at:number|null,meta_state:string|null,pr_observation:string|null}>('item',{repo:ci(repo),number,kind:'pr'},
   {cols:['state','merged','head_at','meta_at','meta_state','pr_observation']});
  if(row?.merged===1||mergeTold(db,repo,number).length)return {state:'merged',last:'closed',at:null,unmergedAt:null,conflict:false};
@@ -147,16 +155,22 @@ export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:
  // A pull request's head only moves forward: a head is taken when GitHub's updated_at for it (at) is no
  // older than the one the known head came with. A webhook delivered late, or a read of GitHub that
  // raced a push, never puts back an older head. Equal times keep the order things arrived in, unless
- // strict (a read of the API, which must not undo a webhook of the same second).
+ // strict (a read of the API) or when a metadata snapshot would undo a push of the same second.
  // Its title, labels and draft move forward the same way, against the latest time the hub has of it
  // (stamp): an older webhook or an equal or older read leaves them, and so does one without updated_at
  // once the pull request has a time. at alone (no pr: a comment's) times the metadata, not the head.
  // meta_state is the state said with them: a comment never changes the state kept, but one that says
  // closed keeps an older webhook from opening the pull request again, and rules from trusting it (current).
- // Returns the head kept, and the item as the hub now has it (what its event carries). push: a synchronize said it.
- function keep(s:ItemSummary,head?:string|null,at?:number|null,strict=false,pr?:Record<string,any>,push=false):{head:string|null,s:ItemSummary}{
+ // Returns the head kept, and the item as the hub now has it (what its event carries). action: the webhook that said it.
+ function keep(s:ItemSummary,head?:string|null,at?:number|null,strict=false,pr?:Record<string,any>,action?:string):{head:string|null,s:ItemSummary}{
   const before=known(s.repo,s.number);
-  const t=typeof at==='number'&&Number.isFinite(at)?at:null,ht=pr?t:null;
+  const t=typeof at==='number'&&Number.isFinite(at)?at:null;
+  // A metadata webhook may carry a pre-push snapshot. Only a strictly newer snapshot can
+  // reveal a missed push. Apply this to the head alone: same-second labels, edits and base
+  // changes still count, and a real synchronize (even a force-push back) still wins a tie.
+  const snapshot=action&&action!=='synchronize';
+  if(snapshot&&before?.head&&(t===null||t<=(before.head_at??0)))head=null;
+  const ht=pr&&head?t:null;
   const older=!!head&&!!before?.head&&before.head!==head&&ht!==null&&before.head_at!==null&&(strict?ht<=before.head_at:ht<before.head_at);
   const next=older?before!.head:head??before?.head??null;
   const nextAt=older?before!.head_at:head&&head!==before?.head?ht:Math.max(ht??0,before?.head_at??0)||null;
@@ -172,7 +186,7 @@ export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:
   const state=late||shut?before!.state:s.state,merged=late||shut?before!.merged===1:s.merged===true;
   db.upsert('item',{repo:before?.repo??s.repo,number:s.number,kind:s.kind,title:meta.title,author:s.author,labels:JSON.stringify(meta.labels),pr_observation:observation,state,merged:merged?1:0,draft:meta.draft?1:0,
    url:s.url,head:next,head_at:nextAt,checks,meta_at:s.kind==='pr'&&!stale?Math.max(t??0,stamp??0)||null:before?.meta_at??null,meta_state:s.kind==='pr'&&!stale?s.state:before?.meta_state??null,updated_at:store.now()});
-  if(s.kind==='pr'&&next&&!before?.head)pinSkips(s.repo,s.number,next,nextAt,push);
+  if(s.kind==='pr'&&next&&!before?.head)pinSkips(s.repo,s.number,next,nextAt,action==='synchronize');
   if(s.kind==='pr'&&head&&!older)endSkips(s.repo,s.number,head,ht,head!==before?.head);
   return {head:next,s:stale?{...s,...meta,state:state==='closed'?'closed':'open',merged}:s};
  }
@@ -201,7 +215,6 @@ export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:
  }
  const updatedAt=(i:Record<string,any>)=>typeof i.updated_at==='string'?Date.parse(i.updated_at):null;
  const subject=(s:{repo:string,number:number})=>`${s.repo}#${s.number}`;
- const resultBase=(t:Task,s:{repo:string,number:number,url:string})=>({task:String(t.id),repo:s.repo,number:s.number,url:s.url,role:t.role,item:t.number,item_kind:t.kind});
 
  // Whether the opening of a pull request was told (a reopening is not it): its `opened` webhook came in order.
  const openingTold=(repo:string,number:number)=>db.find<{data:string}>('event',{type:'item.opened',subject:ci(`${repo}#${number}`)},{cols:['data']})
@@ -214,12 +227,12 @@ export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:
    const merged=s.merged===true;
    // Merged is for good: not closed unmerged by a webhook that comes late, nor told twice, as when a lost publication was found
    // merged before its webhook came (publish.ts, receipt; #283).
-   // Nor is a closing without a merge that such a recovery told (#284).
-   if(merged?mergeResults(db,t).length>0:t.merged_at!==null||t.closed_at!==null&&closeResults(db,t).at(-1)?.data.found===true)continue;
-   db.update('task',{id:t.id},merged?{merged_at:t.merged_at??store.now(),closed_at:null}:{closed_at:store.now()});
+   // Nor is a closing without a merge that such a recovery told (#284), or the repair of an older hub's record (#285).
+   const last=merged||t.closed_at===null?null:closeResults(db,t).at(-1)?.data;
+   if(merged?mergeResults(db,t).length>0:t.merged_at!==null||last&&(last.found===true||last.recorded))continue;
    // Where it was merged, so metrics tell a fix on the default branch from a step of a stack.
    const into=merged&&typeof i.base?.ref==='string'?{base:i.base.ref,...typeof record(p.repository)?.default_branch==='string'?{default_branch:p.repository.default_branch}:{}}:{};
-   emit(merged?'result.merged':'result.closed',String(t.id),{...resultBase(t,s),by,...into});
+   recordOutcome(db,emit,t,s,merged?'merged':'closed',store.now(),{by,...into});
   }
   return 'closed';
  }
@@ -251,9 +264,10 @@ export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:
   }
   const given=kind==='pr'&&typeof i.head?.sha==='string'?i.head.sha:null;
   // An older webhook's event carries what the hub knows (title, labels, draft, state, merged), not its own.
-  const kept=kind==='pr'?keep(said,given,updatedAt(i),false,i,action==='synchronize'):keep(said);
+  const changes=record(p.changes)?Object.keys(p.changes).slice(0,10):undefined;
+  const kept=kind==='pr'?keep(said,given,updatedAt(i),false,i,action):keep(said);
   const s=kept.s,head=kind==='pr'?kept.head:null;
-  // A webhook about a head the pull request has moved past says so: what it asks for is at the newer head.
+  // older_head names a rejected snapshot, not proof of ordering when timestamps tie or are absent.
   const older=!!given&&!!head&&given!==head;
   const by=login(p.sender);
   const pr=kind==='pr'?{head,base:typeof i.base?.ref==='string'?i.base.ref:null,...older?{older_head:given}:{}}:{};
@@ -265,7 +279,6 @@ export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:
   if(action==='closed')return closed(emit,s,p,i);
   const label=typeof record(p.label)?.name==='string'?String(p.label.name):undefined;
   const reviewer=login(p.requested_reviewer)??(typeof record(p.requested_team)?.slug==='string'?`team:${p.requested_team.slug}`:null);
-  const changes=record(p.changes)?Object.keys(p.changes).slice(0,10):undefined;
   emit('item.updated',subject(s),{...s,action,by,...pr,...label!==undefined?{label}:{},...reviewer?{reviewer}:{},
    ...changes?{changes}:{},...action==='edited'&&changes?.includes('body')?{body:excerpt(i.body)}:{}});
   return 'updated';
@@ -374,7 +387,7 @@ export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:
     if(name==='pull_request_review'){
      const i=record(p.pull_request),r=record(p.review);
      if(action!=='submitted'||!i||!r||!posInt(i.number))return 'ignored';
-     const s=keep(summary(repo,'pr',i),typeof i.head?.sha==='string'?i.head.sha:null,updatedAt(i),false,i).s;
+     const s=keep(summary(repo,'pr',i),typeof i.head?.sha==='string'?i.head.sha:null,updatedAt(i),false,i,action).s;
      const review={id:r.id,author:login(r.user),state:String(r.state??'').toLowerCase().slice(0,40),...excerpt(r.body),url:typeof r.html_url==='string'?r.html_url:s.url,
       ...typeof r.commit_id==='string'?{commit:r.commit_id}:{},...record(r.user)?.type==='Bot'||String(login(r.user)??'').endsWith('[bot]')?{bot:true}:{}};
      emit('item.reviewed',subject(s),{...s,action,by:login(p.sender),review});

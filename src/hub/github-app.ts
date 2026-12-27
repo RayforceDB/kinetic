@@ -39,7 +39,7 @@ export type GitHubApp={
  // options.before runs once the token is there (it may have to be fetched) with nothing awaited between it
  // and the request: what it throws is thrown on, and nothing is sent.
  installationCall(installationId:number,method:'GET'|'POST'|'PUT'|'PATCH'|'DELETE',path:string,body?:unknown,maxBytes?:number,
-  options?:{redirect?:'report',before?:()=>void}):Promise<{status:number,body:unknown,location?:string|null,limited?:boolean}>,
+  options?:{redirect?:'report',before?:()=>void}):Promise<{status:number,body:unknown,location?:string|null,limited?:boolean,next?:boolean}>,
  // The permissions GitHub said it granted the installation's current token (minted for it if there is none), or null
  // when it did not say: what changed grants are told by (publish.ts, a denied publication), never a probe of a write.
  grants?(installationId:number):Promise<Record<string,string>|null>,
@@ -47,9 +47,10 @@ export type GitHubApp={
  // may not have it (publish.ts, a refused publication tried again).
  renew?(installationId:number):void,
  // A log as the installation (an Actions job's, /repos/R/actions/jobs/ID/logs): GitHub answers with a
- // redirect to a short-lived download URL, which is fetched without the token. Only the last maxBytes
- // are kept (truncated says so). status is GitHub's own answer: 403 when the App lacks actions: read.
- installationLog?(installationId:number,path:string,maxBytes:number):Promise<{status:number,text:string|null,truncated?:boolean}>,
+ // redirect to a short-lived download URL, which is fetched without the token. The last maxBytes and optionally the first maxBytes
+ // are kept (truncated says so). scan sees every byte read, once, and keeps what it needs; partial says the
+ // read stopped before the log's end. status is GitHub's own answer: 403 when the App lacks actions: read.
+ installationLog?(installationId:number,path:string,maxBytes:number,keepStart?:boolean,scan?:(chunk:Uint8Array)=>void):Promise<{status:number,text:string|null,truncated?:boolean,start?:string,partial?:boolean}>,
 };
 
 // The message GitHub answers a write the App's installation is not granted with (403), whatever the permission.
@@ -117,7 +118,7 @@ export function githubApp(options:AppOptions):GitHubApp{
  const granted=new Map<number,Record<string,string>>();
 
  // redirect 'manual' hands a 3xx back unfollowed (with its Location); 'error', the default, throws on one.
- async function get(path:string,auth:string,accept:string,maxBytes:number,method='GET',json?:unknown,redirect:'error'|'manual'='error'):Promise<{status:number,body:string,location:string|null,limited?:boolean}>{
+ async function get(path:string,auth:string,accept:string,maxBytes:number,method='GET',json?:unknown,redirect:'error'|'manual'='error'):Promise<{status:number,body:string,location:string|null,limited?:boolean,next?:boolean}>{
   if(!validPath(path))throw Error('Invalid GitHub path');
   const timeout=AbortSignal.timeout(TIMEOUT_MS);
   let r:Response;
@@ -140,7 +141,9 @@ export function githubApp(options:AppOptions):GitHubApp{
   try{body=new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks))}catch{throw Error(`GitHub response not UTF-8 for ${path}`)}
   // A rate limit's own signs (GitHub: a secondary limit says Retry-After, the primary one no requests remaining).
   const limited=(r.status===403||r.status===429)&&(r.headers.get('retry-after')!==null||r.headers.get('x-ratelimit-remaining')==='0');
-  return {status:r.status,body,location:r.headers.get('location'),...limited?{limited}:{}};
+  // A list with more pages names the next one, however many entries this page has.
+  const next=/;\s*rel="?next"?/i.test(r.headers.get('link')??'');
+  return {status:r.status,body,location:r.headers.get('location'),...limited?{limited}:{},...next?{next}:{}};
  }
  const parse=(body:string,path:string)=>{try{return JSON.parse(body) as unknown}catch{throw Error(`GitHub response not JSON for ${path}`)}};
 
@@ -201,7 +204,7 @@ export function githubApp(options:AppOptions):GitHubApp{
    if(r.status!==200&&r.status!==201)throw new GitHubError(r.status,path);
    return parse(r.body,path);
   },
-  async installationLog(id,path,maxBytes){
+  async installationLog(id,path,maxBytes,keepStart=false,scan){
    if(!validPath(path))throw Error('Invalid GitHub path');
    const token=await installationToken(id);
    const signal=()=>{const t=AbortSignal.timeout(TIMEOUT_MS*4);return options.signal?AbortSignal.any([t,options.signal]):t};
@@ -217,16 +220,21 @@ export function githubApp(options:AppOptions):GitHubApp{
    }
    if(from.status!==200){await from.body?.cancel().catch(()=>{});return {status:from===r?r.status:from.status,text:null}}
    // Keep the tail: a job's log may be far larger than what is worth reading. At most LOG_READ is read at all.
-   let parts:Buffer[]=[],held=0,size=0,truncated=false;
-   const trim=()=>{const all=Buffer.concat(parts);parts=[all.subarray(Math.max(0,all.length-maxBytes))];if(all.length>maxBytes)truncated=true;held=parts[0]!.length};
+   let parts:Buffer[]=[],held=0,size=0,truncated=false,partial=false;
+   let start:string|undefined;
+   const trim=()=>{
+    const all=Buffer.concat(parts);
+    if(keepStart)start??=all.subarray(0,maxBytes).toString('utf8');
+    parts=[all.subarray(Math.max(0,all.length-maxBytes))];if(all.length>maxBytes)truncated=true;held=parts[0]!.length};
    if(from.body)for await(const part of from.body){
     size+=part.length;
+    scan?.(part);
     parts.push(Buffer.from(part));held+=part.length;
     if(held>2*maxBytes)trim();
-    if(size>LOG_READ){truncated=true;await from.body.cancel().catch(()=>{});break}
+    if(size>LOG_READ){truncated=partial=true;await from.body.cancel().catch(()=>{});break}
    }
    trim();
-   return {status:200,text:new TextDecoder('utf-8').decode(parts[0]),...truncated?{truncated}:{}};
+   return {status:200,text:new TextDecoder('utf-8').decode(parts[0]),...keepStart?{start}:{},...truncated?{truncated}:{},...partial?{partial}:{}};
   },
   async installationCall(id,method,path,body,maxBytes=JSON_LIMIT,options){
    const token=await installationToken(id);
@@ -236,7 +244,7 @@ export function githubApp(options:AppOptions):GitHubApp{
    if(r.status===401&&tokens.get(id)?.token===token)tokens.delete(id);
    let json:unknown=null;
    try{json=r.body?JSON.parse(r.body):null}catch{json=null}
-   return report&&r.status>=300&&r.status<400?{status:r.status,body:json,location:r.location}:{status:r.status,body:json,...r.limited?{limited:true}:{}};
+   return report&&r.status>=300&&r.status<400?{status:r.status,body:json,location:r.location}:{status:r.status,body:json,...r.limited?{limited:true}:{},...r.next?{next:true}:{}};
   },
  };
 }

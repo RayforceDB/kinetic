@@ -199,9 +199,9 @@ test('the deficit matches free slots to tasks they may take: ten free, ten tasks
  const d=deficitOf(nodes,open,needs,['octo/a','octo/b']);
  expect(d.deficit).toMatchObject({total:8,free:10,filled:2});
  expect(d.deficit.by_node).toEqual([
-  {pin:'big',name:'big',free:2,takeable:10,reasons:{no_tasks_for_projects:[],missing_tools:{},project_not_chosen:0,author_excluded:0}},
-  {pin:'a',name:'a',free:4,takeable:0,reasons:{no_tasks_for_projects:[],missing_tools:{cc:10,make:10},project_not_chosen:0,author_excluded:0}},
-  {pin:'b',name:'b',free:4,takeable:0,reasons:{no_tasks_for_projects:[],missing_tools:{cc:10,make:10},project_not_chosen:0,author_excluded:0}}]);
+  {pin:'big',name:'big',free:2,takeable:10,reasons:{no_tasks_for_projects:[],missing_tools:{},project_not_chosen:0,author_excluded:0,waits_for_other_account:0}},
+  {pin:'a',name:'a',free:4,takeable:0,reasons:{no_tasks_for_projects:[],missing_tools:{cc:10,make:10},project_not_chosen:0,author_excluded:0,waits_for_other_account:0}},
+  {pin:'b',name:'b',free:4,takeable:0,reasons:{no_tasks_for_projects:[],missing_tools:{cc:10,make:10},project_not_chosen:0,author_excluded:0,waits_for_other_account:0}}]);
  expect(d.deficit.by_project).toEqual([
   {repo:'octo/b',free_slots_choosing_it:6,open:0,takeable_tasks:0,missing:6,tools:[]},
   {repo:'octo/a',free_slots_choosing_it:10,open:10,takeable_tasks:10,missing:0,tools:[]}]);
@@ -210,8 +210,8 @@ test('the deficit matches free slots to tasks they may take: ten free, ten tasks
  // Who may take what: a project not chosen, a node's own owner's item.
  const mine=deficitOf([node('own',1,{clang:'1',make:'1'},['octo/a'],42),node('other',1,{clang:'1',make:'1'},['octo/b'])],[{id:1,repo:'octo/a',author_id:42,role:'fix'} as any],new Map([[1,[]]]),['octo/a','octo/b']);
  expect(mine.deficit.total).toBe(2);
- expect(mine.deficit.by_node.map(n=>n.reasons)).toEqual([{no_tasks_for_projects:[],missing_tools:{},project_not_chosen:0,author_excluded:1},
-  {no_tasks_for_projects:['octo/b'],missing_tools:{},project_not_chosen:1,author_excluded:0}]);
+ expect(mine.deficit.by_node.map(n=>n.reasons)).toEqual([{no_tasks_for_projects:[],missing_tools:{},project_not_chosen:0,author_excluded:1,waits_for_other_account:0},
+  {no_tasks_for_projects:['octo/b'],missing_tools:{},project_not_chosen:1,author_excluded:0,waits_for_other_account:0}]);
  expect(mine.replenish).toContain('other: all 1 open task are in projects it did not choose');
  // Enough work for every slot: no deficit, nothing to replenish.
  const full=deficitOf([node('big',2,{clang:'1',make:'1'})],open.slice(0,3),needs,['octo/a']);

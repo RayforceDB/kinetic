@@ -1,4 +1,4 @@
-import {appendFileSync,existsSync,mkdirSync,readdirSync,readFileSync,renameSync,rmSync,writeFileSync} from 'node:fs';
+import fs,{existsSync,mkdirSync,readdirSync,readFileSync,renameSync,rmSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import type {RoomDelivery} from '../../shared/bus';
 
@@ -102,8 +102,11 @@ const headline=(d:RoomDelivery)=>`[Kinetic room message #${d.seq} in ${d.room} f
  * in new/ has it; or as room_read's answer. A text cut at MAX is whole only in the last.
  */
 function holds(out:string,d:RoomDelivery):boolean{
- const text=`${headline(d)}\n${d.text}`;
- if(out.includes(text)||out.replace(/^\d+: /gm,'').includes(text)||out.includes(JSON.stringify(text).slice(1,-1)))return true;
+ // A cut message's missing tail could itself be a prefix of the generated pointer.
+ if(d.text.length<=MAX){
+  const text=`${headline(d)}\n${d.text}`;
+  if(out.includes(text)||out.replace(/^\d+: /gm,'').includes(text)||out.includes(JSON.stringify(text).slice(1,-1)))return true;
+ }
  try{
   const v=JSON.parse(out),rows=Array.isArray(v)?v:v?.items;
   return Array.isArray(rows)&&rows.some(r=>r?.seq===d.seq&&r.room===d.room&&r.text===d.text);
@@ -114,27 +117,67 @@ export function inbox(kinetic:string){
  const dir=join(kinetic,'inbox'),fresh=join(dir,'new'),seen=join(dir,'seen'),tmp=join(dir,'tmp');
  for(const d of [fresh,seen,tmp])mkdirSync(d,{recursive:true});
  const name=(seq:number)=>`${String(seq).padStart(15,'0')}.txt`;
- // What was put here: the hook moves the files meanwhile, so they do not tell.
+ // The hook can claim a file before even the first append returns. Remember publication
+ // independently of completion: never recreate that file, even if new/ is now empty.
+ const pending=new Map<number,{message:RoomDelivery,published:boolean}>();
  const had=new Map<number,RoomDelivery>(),reported=new Set<number>();
+ // Keep both tool and hook evidence until the receipt is queued, even if seen/ disappears.
+ const shown=new Set<number>();
  const seqs=(d:string)=>{try{return readdirSync(d).filter(f=>/^\d+\.txt$/.test(f)).map(f=>Number(f.slice(0,-4)))}catch{return []}};
+ const md=join(kinetic,'inbox.md'),stage=join(tmp,'inbox.md');
+ // An append can throw after writing some or all of the bytes. Restore only complete
+ // records, in commit order, before allowing any more appends. Never truncate in place.
+ let dirty=false;
+ function repair(){
+  fs.writeFileSync(stage,Array.from(had.values(),render).join(''));
+  fs.renameSync(stage,md);
+  dirty=false;
+ }
+ function mark(seq:number){try{renameSync(join(fresh,name(seq)),join(seen,name(seq)))}catch{}}
  return {
   dir,
-  /** Puts a message in the inbox; false if it was there already. */
+  /** True on first completion. On error the caller can retry this sequence or give it up. */
   put(d:RoomDelivery):boolean{
-   if(had.has(d.seq))return false;
-   had.set(d.seq,d);
-   const f=name(d.seq),body=render(d);
-   writeFileSync(join(tmp,f),JSON.stringify(body).slice(1,-1));
-   renameSync(join(tmp,f),join(fresh,f));
-   appendFileSync(join(kinetic,'inbox.md'),body);
+   const seq=d.seq;
+   if(had.has(seq))return false;
+   const entry=pending.get(seq)??{message:d,published:false};
+   pending.set(seq,entry);
+   const f=name(seq),body=render(entry.message);
+   if(!entry.published){
+    fs.writeFileSync(join(tmp,f),JSON.stringify(body).slice(1,-1));
+    fs.renameSync(join(tmp,f),join(fresh,f));
+    entry.published=true;
+   }
+   if(dirty)repair();
+   try{fs.appendFileSync(md,body)}catch(e){
+    dirty=true;
+    try{repair()}catch{} // Still dirty: another delivery will retry the repair first.
+    throw e;
+   }
+   pending.delete(seq);
+   had.set(seq,entry.message);
+   if(shown.has(seq))mark(seq);
    return true;
   },
-  /** For an agent without a hook: a tool that completed returned this. Marks the messages it holds whole as shown. */
-  output(text:string){for(const s of seqs(fresh)){const d=had.get(s);if(d&&holds(text,d))try{renameSync(join(fresh,name(s)),join(seen,name(s)))}catch{}}},
+  forget(seq:number){
+   pending.delete(seq);shown.delete(seq);
+   try{rmSync(join(tmp,name(seq)),{force:true})}catch{}
+   if(dirty)try{repair()}catch{} // A later append still has to repair first.
+  },
+  /** A completed tool can show even a pending message (for example via room_read). */
+  output(text:string){
+   for(const [s,entry] of pending)if(holds(text,entry.message))shown.add(s);
+   for(const s of seqs(fresh)){const d=had.get(s);if(d&&!reported.has(s)&&holds(text,d)){shown.add(s);mark(s)}}
+  },
   /** Whether a subagent runs whose hook calls do not say so (Gemini CLI): the messages wait for the main agent meanwhile. */
   hold(on:boolean){const f=join(dir,'subagent');try{if(on)writeFileSync(f,'');else rmSync(f,{force:true})}catch{}},
-  /** Messages the agent was shown since the last call. */
-  read():number[]{const out=seqs(seen).filter(s=>!reported.has(s)).sort((a,b)=>a-b);for(const s of out)reported.add(s);return out},
+  /** Consume evidence only when the caller has queued the read receipt. */
+  read(report:(seq:number)=>boolean=()=>true):number[]{
+   for(const s of seqs(seen))if(!reported.has(s)&&(had.has(s)||pending.get(s)?.published))shown.add(s);
+   const out=[...shown].filter(s=>had.has(s)).sort((a,b)=>a-b).filter(report);
+   for(const s of out){reported.add(s);shown.delete(s)}
+   return out;
+  },
  };
 }
 export type Inbox=ReturnType<typeof inbox>;

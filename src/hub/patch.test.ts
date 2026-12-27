@@ -150,3 +150,18 @@ test('refuses a hunk record cut before its newline instead of completing it',asy
   expect(contained).toBeInstanceOf(PatchError);
  }
 });
+
+test('a quoted path is git\'s octal UTF-8 bytes decoded as UTF-8; one that is not UTF-8 is refused',async()=>{
+ const tree:Record<string,string>={'ж.txt':'one\n','tab\there':'x\n'};
+ const at=async(p:string)=>p in tree?{content:tree[p]!,mode:'100644'}:null;
+ const patch=['diff --git "a/\\320\\266.txt" "b/\\320\\266.txt"','--- "a/\\320\\266.txt"','+++ "b/\\320\\266.txt"','@@ -1 +1 @@','-one','+two',
+  'diff --git "a/tab\\there" "b/tab\\there"','deleted file mode 100644','--- "a/tab\\there"','+++ /dev/null','@@ -1 +0,0 @@','-x',''].join('\n');
+ expect(await applyPatch(patch,at)).toMatchObject([{path:'ж.txt',content:'two\n'},{path:'tab\there',content:null}]);
+ expect(patchPaths(patch)).toEqual(['ж.txt','tab\there']);
+ await expect(applyPatch('diff --git "a/caf\\351" "b/caf\\351"\nnew file mode 100644\n--- /dev/null\n+++ "b/caf\\351"\n@@ -0,0 +1 @@\n+x\n',at)).rejects.toThrow('not UTF-8');
+});
+
+test('a mode-only change of a name with a space, which git leaves unquoted and gives no ---/+++ lines, applies',async()=>{
+ const at=async(p:string)=>p==='run me'?{content:'echo hi\n',mode:'100644'}:null;
+ expect(await applyPatch('diff --git a/run me b/run me\nold mode 100644\nnew mode 100755\n',at)).toMatchObject([{path:'run me',content:'echo hi\n',mode:'100755'}]);
+});

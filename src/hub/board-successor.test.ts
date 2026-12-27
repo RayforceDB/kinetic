@@ -14,6 +14,11 @@ const repo='octo/project',user={id:42,login:'maintainer'};
 const events=(h:StartedHub,type:string)=>h.db.find<{seq:number,subject:string,data:string,public:number}>('event',{type},{order:'seq',cols:['seq','subject','data','public']})
  .map(e=>({seq:e.seq,subject:e.subject,public:e.public===1,...JSON.parse(e.data)}));
 const all=(h:StartedHub)=>h.db.count('event',{});
+// What a refusal could have recorded: every event but what the hub tells by itself meanwhile of the push someone else
+// made (#375): the pull request's status read again, and the lead's actions on it (lead-decides) with their notes.
+const background=new Set(['pr.status','hub.actionable','hub.action_end']);
+const recordedAny=(h:StartedHub)=>h.db.find<{type:string,data:string}>('event',{},{cols:['type','data']})
+ .filter(e=>!background.has(e.type)&&!(e.type==='room.message'&&JSON.parse(e.data).action!==undefined)).length;
 const diff=(path:string,from:string,to:string)=>`diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-${from}\n+${to}\n`;
 const rev1=diff('src/a.ts','export const a=1;','export const a=2;');
 const rev2=rev1+diff('README.md','# Project','# Project!');
@@ -191,13 +196,13 @@ test('refused with nothing recorded: a changed tree, a merge, two commits, a clo
   ];
   for(const [what,make,error] of cases){
    w.reset();
-   const child=make(),n0=all(h),before=writes(gh).length;
+   const child=make(),n0=recordedAny(h),before=writes(gh).length;
    const a=await boss.request('draft.successor',{repo,number:6}).then(()=>null,(x:Error)=>x);
    expect(`${what}: ${a?.message}`).toContain(error);
    const b=await boss.request('draft.successor_acknowledge',{repo,number:6,revision:2,parent:pushed,child,fingerprint:fp,why:'x'}).then(()=>null,(x:Error)=>x);
    expect(`${what}: ${b?.message}`).toContain(error);
    expect(b!.message).toContain('Nothing was recorded');
-   expect(all(h)).toBe(n0);
+   expect(recordedAny(h)).toBe(n0);
    expect(writes(gh).length).toBe(before);
   }
   // What stays inside the draft: its own issue as GH-6, the known note as BREAKING-CHANGE, a ! subject with notes, a trailer after it.
@@ -521,10 +526,10 @@ test('Rayforce dev: a commit like rayforce 74ee97c (the subject retitled, four m
   // Inside the draft but not what Rayforce dev's squash footer accepts: refused at the preview as publication would refuse it.
   for(const m of [kinetic.replace(/Fixes #6\./,'Closes #6.'),kinetic.replace(/Fixes #6\./,'Fixes RayforceDB/rayforce#6')]){
    expect(m).not.toBe(kinetic);
-   const child=put(m),n0=all(h);
+   const child=put(m),n0=recordedAny(h);
    await expect(boss.request('draft.successor',{repo:ray,number:6})).rejects.toThrow(`Revision 3 would not publish on top of commit ${child.slice(0,12)}: Rayforce dev`);
    await expect(boss.request('draft.successor_acknowledge',{repo:ray,number:6,revision:3,parent:pushed,child,fingerprint:'0'.repeat(64),why:'x'})).rejects.toThrow('would not publish');
-   expect(all(h)).toBe(n0);
+   expect(recordedAny(h)).toBe(n0);
   }
   // The real shape: Kinetic's own message with only its subject retitled by the maintainer.
   const retitled=['fix(core): crash on empty input',...kinetic.split('\n').slice(1)].join('\n');

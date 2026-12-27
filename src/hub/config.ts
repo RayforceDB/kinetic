@@ -11,7 +11,7 @@ import {checkOrigin} from './origin';
 export const settings=['config','db','origin','listen','tls-cert','tls-key','trust-proxy',
  'github-client-id','github-min-age-days','github-allow','github-app-id','github-app-key','github-webhook-secret',
  'github-client-secret','github-client-secret-file','operators',
- 'operator-verifier','operator-verifier-file','release-check','updater-dir','draft-rounds','projects-default','retro','autofill','autopublish','lead-wait'] as const;
+ 'operator-verifier','operator-verifier-file','release-check','updater-dir','draft-rounds','projects-default','retro','autofill','autopublish','lead-wait','fill-wait'] as const;
 export type Setting=(typeof settings)[number];
 export const envName=(s:string)=>'KINETIC_HUB_'+s.toUpperCase().replace(/-/g,'_');
 const bySetting=new Map(settings.map(s=>[envName(s),s]));
@@ -116,6 +116,7 @@ export type HubConfig={
  retro:boolean,                           // a retrospective of every draft that ends (retro.ts); off by default
  autofill:boolean,                        // the hub fills free agents from the backlog by itself (autofill.ts); on by default
  leadWaitMs:number,                       // how long the lead has to answer a backlog entry before auto-fill takes it (turns.ts, capacity.ts)
+ fillWaitMs:number,                       // how long a routine step waits for the lead before a free agent takes it (capacity.ts); 0: not at all
  autopublish:boolean,                     // the hub publishes ready drafts by itself (pipeline.ts); on by default, each project may turn it off
 };
 
@@ -194,10 +195,12 @@ export function resolve(raw:Raw,read:(path:string)=>string=p=>readFileSync(p,'ut
  if(!truthy.has(autofill)&&!falsy.has(autofill))errors.push(`${label(raw,'autofill')} must be on or off: whether the hub fills free agents from the projects' backlog by itself (default on).`);
  const leadWait=get('lead-wait')||'30';
  if(!/^\d{1,4}$/.test(leadWait)||Number(leadWait)>1440)errors.push(`${label(raw,'lead-wait')} must be whole minutes from 0 to 1440: how long the lead has to answer a backlog entry before the hub gives it itself (default 30; 0: the hub never waits).`);
+ const fillWait=get('fill-wait')||'0';
+ if(!/^\d{1,4}$/.test(fillWait)||Number(fillWait)>1440)errors.push(`${label(raw,'fill-wait')} must be whole minutes from 0 to 1440: how long a routine step of the backlog waits for the lead before a free agent takes it (default 0: not at all).`);
  const autopublish=(get('autopublish')||'on').toLowerCase();
  if(!truthy.has(autopublish)&&!falsy.has(autopublish))errors.push(`${label(raw,'autopublish')} must be on or off: whether the hub publishes a draft by itself once every required review approved it (default on).`);
  if(errors.length)return {config:null,errors};
- return {errors,config:{retro:truthy.has(retro),autofill:truthy.has(autofill),leadWaitMs:Number(leadWait)*60_000,autopublish:truthy.has(autopublish),projectsDefault:projectsDefault as 'active'|'paused',updaterDir,db,origin,hostname:listen![1]!.replace(/^\[|\]$/g,''),port:Number(listen![2]),
+ return {errors,config:{retro:truthy.has(retro),autofill:truthy.has(autofill),leadWaitMs:Number(leadWait)*60_000,fillWaitMs:Number(fillWait)*60_000,autopublish:truthy.has(autopublish),projectsDefault:projectsDefault as 'active'|'paused',updaterDir,db,origin,hostname:listen![1]!.replace(/^\[|\]$/g,''),port:Number(listen![2]),
   tls:has('tls-cert')?{cert:get('tls-cert')!,key:get('tls-key')!}:undefined,
   trustProxy:truthy.has(proxy),github,operators,githubApp,webhookSecret,verifier,verifierFile,releaseCheck:releaseCheck===''||truthy.has(releaseCheck),draftRounds:Number(rounds)}};
 }

@@ -21,7 +21,7 @@ import {stats} from './api';
 import {ci,oneOf} from './rdb';
 import {graph,itemOf as graphItem,planOf,planRef} from './graph';
 import type {Access,Who} from './access';
-import {backAfterMs,type Board} from './board';
+import {backAfterMs,readTo,type Board} from './board';
 import {ItemsError,type ProjectItems} from './project-items';
 import type {PrStatus,PrStatusApi} from './prs';
 import type {MetricsApi} from './metrics';
@@ -43,8 +43,13 @@ export type Peer={
  topics:Set<string>|null,missed:number,window:{start:number,count:number},replaced?:boolean,
 };
 export type BusOptions={pingMs?:number,
+ // Runs fn after ms, returning what cancels it (by default setTimeout): the wakeup when a node may retry a task it could not check out (#380). Tests pass their own.
+ after?:(ms:number,fn:()=>void)=>()=>void,
  // A lead token began or stopped listening for what the hub asks it (capacity.ts).
  onLead?:(listens:boolean)=>void,
+ // An assignment went to its node: called after its task.assign frame (in a pump, after every frame of the batch), so what
+ // it pushes to any of them reaches the node after their assign (peers.ts).
+ onAssigned?:(assign:TaskAssign)=>void,
  proposals?:Proposals,projects?:ProjectSwitch,log?:(line:Record<string,unknown>)=>void,
  // The newest Kinetic release (releases.ts): told to every node in hello; asked again when a node connects.
  releases?:{latest():string|null,touch():void},
@@ -76,8 +81,8 @@ const topicOf:Record<string,string>={task:'tasks',node:'nodes',room:'rooms',role
 // Roles and their prompts are not secret: their events reach every client that subscribes to roles.
 const roleEvents=new Set(['role.defined','role.removed']);
 // Events after which an assignment may have become possible. task.instructed, task.context and draft.consolidation: what the
-// task must be told may fit now (coordinator.ts, oversize).
-const triggers=new Set(['task.opened','task.released','task.reopened','task.prioritized','task.required','task.done','task.cancelled','task.superseded','node.ready','role.defined','project.resumed','task.instructed','task.context','draft.consolidation']);
+// task must be told may fit now (coordinator.ts, oversize). review.released: a lead's claim of a review ended (review-claim.ts).
+const triggers=new Set(['task.opened','task.released','task.reopened','task.prioritized','task.required','task.done','task.cancelled','task.superseded','node.ready','role.defined','project.resumed','task.instructed','task.context','draft.consolidation','review.released']);
 
 export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions={}){
  const {db}=store,log=options.log??(()=>{});
@@ -94,17 +99,37 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
  };
 
  const queries=nodeRequests(nodes,send);
+ const assigned=(assign:TaskAssign)=>{try{options.onAssigned?.(assign)}catch(e){log({level:'error',job:'assigned',error:String((e as Error)?.message??e).slice(0,500)})}};
 
  function pump(){
   if(scheduled)return;
   scheduled=true;
   queueMicrotask(()=>{
    scheduled=false;
+   // The time this pass starts: a deadline after it may have kept a task back, even one the clock passed meanwhile (wake).
+   const since=store.now();
+   // onAssigned runs only once the whole batch is sent: every attempt of it is live from the start, so a push to another of
+   // them made at the first frame would reach its node before its own task.assign, which drops it (#412).
+   const sent:TaskAssign[]=[];
    for(const {pin,assign} of coord.pump()){
     const ws=nodes.get(pin);
     if(!ws||!send(ws,notify('task.assign',assign)))coord.lost(pin);
+    else sent.push(assign);
    }
+   for(const assign of sent)assigned(assign);
+   wake(since);
   });
+ }
+ // One wakeup, for the earliest time a node may retry an open task it could not check out (#380): the pump runs then, with no
+ // other event. Worked out again from the attempts after every pump, so at start (retry_at is kept) and after a restart too.
+ // since: deadlines after it count, so one the clock passed while the pump ran still arms the wakeup (at once) and is not lost.
+ const after=options.after??((ms:number,fn:()=>void)=>{const t=setTimeout(fn,ms);(t as {unref?:()=>void}).unref?.();return ()=>clearTimeout(t)});
+ let wakeAt:number|null=null,cancelWake:(()=>void)|null=null,stopped=false;
+ function wake(since=store.now()){
+  const at=stopped?null:coord.nextRetry(since);
+  if(at===wakeAt)return;
+  cancelWake?.();cancelWake=null;wakeAt=at;
+  if(at!==null)cancelWake=after(Math.min(Math.max(1,at-store.now()),2**31-1),()=>{cancelWake=null;wakeAt=null;pump()});
  }
 
  // Who a peer is, for permissions (access.ts).
@@ -312,7 +337,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   const head=store.head();
   const at=Math.min(seq,head);
   db.upsert('room_read',{account:p.account!,room,seq:at,at:store.now()},(old,row)=>({seq:Math.max(old.seq,row.seq),at:row.at}));
-  const now=db.get<{seq:number}>('room_read',{account:p.account!,room},{cols:['seq']})!.seq;
+  const now=readTo(db,p.account!,[room]).get(room)!;
   const boards=[...sockets].filter(ws=>ws.data.kind==='person'&&ws.data.account===p.account&&ws.data.topics);
   if(boards.length){
    const m=notify('room.seen',{room,seq:now,...options.board?.unread(who(p),room,now)});
@@ -358,7 +383,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   if(method==='rooms.list'){
    if(!check['rooms.list'](params)||!options.board)throw new Refused('invalid','rooms.list takes no arguments');
    const w=who(p);
-   return (w.kind==='person'&&options.access?options.access.prepare(w):Promise.resolve()).then(()=>({rooms:options.board!.rooms(w)}));
+   return (w.kind==='person'&&options.access?options.access.prepare(w):Promise.resolve()).then(()=>({rooms:options.board!.rooms(w),viewer:options.board!.viewer(w)}));
   }
   if(method==='work.counts'){
    if(!check['work.counts'](params)||!options.board)throw new Refused('invalid','work.counts takes no arguments');
@@ -545,7 +570,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   // (with the rules that apply there); operators change them, signed in or with an operator token.
   if(method==='project.settings'||method==='project.configure'){
    const r=check[method](params) as {repo:string}&Record<string,unknown>|null;
-   if(!r||!options.settings)throw new Refused('invalid',method==='project.settings'?'project.settings takes {repo}':'project.configure takes {repo, autopublish?, automerge?, review_delivery?, lead_merges_people_prs?, lead_merges_own_prs?, rules?}');
+   if(!r||!options.settings)throw new Refused('invalid',method==='project.settings'?'project.settings takes {repo}':'project.configure takes {repo, autopublish?, automerge?, review_delivery?, lead_merges_people_prs?, lead_merges_own_prs?, importance?, rules?}');
    const w=who(p),access=options.access;
    const operator=p.kind==='token'?tokenScope(db,p.name!)==='operator':p.kind==='person'&&!!access?.operator(w);
    if(method==='project.configure'){
@@ -638,7 +663,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
     const read=()=>{
      const messages=rooms.read(speaker??{kind:'anonymous'},r.room,r.since,200,r.last);
      if(!speaker||p.kind==='node')return {messages};
-     const seen=p.kind==='person'?db.get<{seq:number}>('room_read',{account:p.account??-1,room:r.room},{cols:['seq']})?.seq??null:null;
+     const seen=p.kind==='person'?readTo(db,p.account??-1,[r.room]).get(r.room)??null:null;
      return {messages,deliveries:deliveries(r.room,messages),...p.kind==='person'?{seen}:{},lead:{online:leadOnline()},brain:{online:leadOnline()}};
     };
     if(options.access&&speaker?.kind==='person'&&(task!==null||item))return (item?options.access.prepare(who(p),[item.repo]):options.access.prepareTask(who(p),task!)).then(read);
@@ -888,6 +913,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
  }
  const timer=setInterval(pingTick,options.pingMs??20_000);
  timer.unref?.();
+ wake();
 
  // An issue or pull request of a project changed: open boards reload that project's list.
  function itemsChanged(repo:string){
@@ -922,10 +948,11 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   // A newer release: every node hears it at once (hub.latest).
   leadListens,leadHears,
   announce(latest:string){for(const ws of nodes.values())send(ws,notify('hub.latest',{latest}))},
-  send:(pin:string,assign:TaskAssign)=>{const ws=nodes.get(pin);return !!ws&&send(ws,notify('task.assign',assign))},
+  send:(pin:string,assign:TaskAssign)=>{const ws=nodes.get(pin),sent=!!ws&&send(ws,notify('task.assign',assign));if(sent)assigned(assign);return sent},
   stop(){
    if(activityTimer){clearTimeout(activityTimer);activityTimer=null}
    clearInterval(timer);
+   stopped=true;cancelWake?.();cancelWake=null;wakeAt=null;
    for(const ws of sockets){queries.drop(ws);ws.close(1001,'shutdown')}
   },
  };

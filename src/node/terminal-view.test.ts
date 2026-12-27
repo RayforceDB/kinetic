@@ -81,7 +81,7 @@ test('header, sections and full shortcut legend on a wide terminal', () => {
   for (const s of ['AGENTS 2', 'JOBS 2', 'claude', 'paused', '2/3', 'Refactor ledger compaction', 'queued', '› Limit for claude set to 3'])
     expect(text).toContain(s);
   expect(lines.at(-1)).toContain(
-    '↑↓ navigate   +/- agents at once   P pause/resume   Q quit');
+    '↑↓ navigate   +/- agents at once   </> node at once   P pause/resume   Q quit');
 });
 
 test('shortcuts shrink gracefully and always keep quit', () => {

@@ -1,19 +1,24 @@
-import {test,expect} from 'bun:test';
+import {test,expect,beforeEach,afterEach} from 'bun:test';
 import {createHash,generateKeyPairSync,randomBytes} from 'node:crypto';
 import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {checkOrigin,createHub} from './server';
 import {Rdb} from './rdb';
+import {testHubs,trackTimers} from './testing';
 
 const origin='https://kinetic.example.test';
 const password=randomBytes(32).toString('hex');
 const verifier=createHash('sha256').update(password).digest('hex');
 const basic='Basic '+Buffer.from('kinetic:'+password).toString('base64');
 
+const hubs=testHubs();
+beforeEach(hubs.begin);
+afterEach(async()=>{expect(await hubs.end()).toEqual([])});
+
 function setup(options:{trustProxy?:boolean,now?:()=>number}={}){
  const db=new Rdb();const lines:Record<string,unknown>[]=[];
- const handle=createHub({db,origin,verifier,log:l=>lines.push(l),...options});
+ const handle=hubs.create({db,origin,verifier,log:l=>lines.push(l),...options});
  // What a TLS-terminating proxy forwards: plain HTTP on loopback, any Host.
  const send=async(path:string,init:RequestInit={},address='203.0.113.7')=>(await handle(new Request('http://127.0.0.1:8080'+path,init),address))!;
  return {db,lines,handle,send};
@@ -84,7 +89,76 @@ test('the public origin must be a bare https origin',()=>{
  expect(checkOrigin('https://kinetic.example.test')).toBe('https://kinetic.example.test');
  expect(checkOrigin('https://kinetic.example.test/')).toBe('https://kinetic.example.test');
  for(const bad of ['http://kinetic.example.test','https://kinetic.example.test/base','kinetic.example.test',''])expect(()=>checkOrigin(bad)).toThrow('origin');
- expect(()=>createHub({db:new Rdb(),origin,verifier:'weak'})).toThrow();
+});
+
+// createHub throws and returns nothing to stop: whatever timers it has set by then are cleared here, not by the teardown.
+test('after a hub fails to start and its test cleans up, no timer is live',()=>{
+ const outer=globalThis.setTimeout;
+ for(const [bad,error] of [[{verifier:'weak'},'verifier'],[{verifier,github:{clientId:'bad'}},'GitHub client ID']] as const){
+  const timers=trackTimers();
+  try{
+   expect(()=>createHub({db:new Rdb(),origin,log:()=>{},...bad})).toThrow(error);
+  }finally{timers.clear();timers.restore()}
+  expect(timers.live()).toEqual([]);
+  expect(globalThis.setTimeout).toBe(outer);
+ }
+});
+
+// What broke the board's tests (#340): a clock installed after the hub was started got its next timer.
+test('a live hub sets its next timer on a clock installed later; a stopped one sets none',async()=>{
+ const settleMs=1234,first=trackTimers();
+ const run=async(stop:'never'|'before its timer'|'mid-read')=>{
+  const hub=hubs.create({db:new Rdb(),origin,verifier,log:()=>{},leadActions:{settleMs}});
+  // Its read of the backlog waits until it is let go.
+  const {list}=hub.backlog,read=Promise.withResolvers<void>();let reads=0;
+  hub.backlog.list=async(...a)=>{reads++;await read.promise;return list(...a)};
+  const due=()=>first.live().filter(t=>t.ms===settleMs);
+  expect(due()).toHaveLength(1);
+  const later=trackTimers();
+  try{
+   if(stop==='before its timer')await hub.stop();
+   for(const t of due())t.fire();
+   if(stop==='mid-read')await hub.stop();
+   read.resolve();
+   // The read and what follows it are promises only: all of it has run by the next turn of the event loop.
+   await new Promise(r=>setImmediate(r));
+   return {reads,set:later.live().map(t=>t.ms)};
+  }finally{later.restore()}
+ };
+ try{
+  expect(await run('never')).toEqual({reads:1,set:[60_000]});
+  expect(await run('before its timer')).toEqual({reads:0,set:[]});
+  expect(await run('mid-read')).toEqual({reads:1,set:[]});
+ }finally{first.restore()}
+});
+
+test('a failing test has its hubs stopped, and a hub left running fails its test',()=>{
+ const dir=mkdtempSync(join(tmpdir(),'kinetic-teardown-'));
+ try{
+  const file=join(dir,'teardown.test.ts'),at=(f:string)=>JSON.stringify(join(import.meta.dir,f));
+  writeFileSync(file,`
+import {test,expect,beforeEach,afterEach} from 'bun:test';
+import {Rdb} from ${at('rdb')};
+import {createHub} from ${at('server')};
+import {testHubs,trackTimers} from ${at('testing')};
+const all=trackTimers(),own=globalThis.setTimeout,hubs=testHubs(),left=[],stopped=[],after=[];
+const options=()=>({db:new Rdb(),origin:'${origin}',verifier:'${verifier}',log:()=>{}});
+beforeEach(hubs.begin);
+afterEach(async()=>{const ms=await hubs.end();left.push(ms.length);after.push(all.live().length,globalThis.setTimeout===own);expect(ms).toEqual([])});
+test('fails',()=>{
+ for(let i=0;i<2;i++){const hub=hubs.create(options()),{stop}=hub;hub.stop=()=>{stopped.push(i);return stop()}}
+ throw Error('the test failed');
+});
+test('stopped after it',()=>{expect(stopped).toEqual([0,1]);expect(left).toEqual([0])});
+test('leaves a hub',()=>{createHub(options())});
+test('caught after it',()=>{expect(left[2]).toBeGreaterThan(0);expect(after).toEqual([0,true,0,true,0,true])});
+`);
+  const r=Bun.spawnSync([process.execPath,'test',file],{cwd:join(import.meta.dir,'../..'),env:{...process.env,FORCE_COLOR:undefined,NO_COLOR:'1'},stdout:'pipe',stderr:'pipe'});
+  const out=r.stderr.toString();
+  for(const line of ['error: the test failed','(fail) fails','(fail) leaves a hub',' 2 pass',' 2 fail'])expect(out).toContain(line);
+  expect(out).not.toMatch(/\d+ errors?\n/);
+  expect(r.exitCode).not.toBe(0);
+ }finally{rmSync(dir,{recursive:true,force:true})}
 });
 
 test('the server process starts, answers health checks and refuses oversized bodies',async()=>{
@@ -114,7 +188,7 @@ test('with a GitHub client ID, nodes pair by signing in with GitHub',async()=>{
   ?Response.json({device_code:'d',user_code:'ABCD-EFGH',expires_in:900,interval:0})
   :url.endsWith('/access_token')?Response.json({access_token:'t'})
   :Response.json({id:1,login:'octo',type:'User',created_at:'2015-01-01T00:00:00Z'})) as unknown as typeof globalThis.fetch;
- const handle=createHub({db,origin,verifier,log:()=>{},github:{clientId:'Iv1.0123456789abcdef',fetch}});
+ const handle=hubs.create({db,origin,verifier,log:()=>{},github:{clientId:'Iv1.0123456789abcdef',fetch}});
  const send=async(path:string,body:object)=>(await handle(new Request('http://127.0.0.1:8080'+path,json(body)),'203.0.113.9'))!;
  const n=node();
  expect(await (await send('/pair/request',{publicKey:n.key,name:'box'})).json()).toEqual({code:'ABCD-EFGH',method:'github',verify:'https://github.com/login/device'});

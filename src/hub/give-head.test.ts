@@ -338,3 +338,112 @@ test('at an unchanged head the lead gets the finished review again and an operat
   expect(w.tasks()).toEqual([expect.objectContaining({id:old,stale_at:null}),expect.objectContaining({id:again.task,ref:D,state:'open'})]);
  }finally{await w.h.stop()}
 });
+
+// #365: the metadata changed at D, but its webhook arrived after the push to E.
+for(const [action,extra] of [
+ ['edited',{changes:{body:{from:'Old description'}}}],
+ ['edited',{changes:{title:{from:'Old title'}}}],
+ ['edited',{changes:{title:{from:'Old title'},body:{from:'Old description'}}}],
+ ['edited',{changes:{base:{ref:{from:'main'}}}}],
+ ['labeled',{label:{name:'urgent'}}],
+] as const)
+for(const way of ways)test(`#365 ${way}: a same-second ${action==='edited'?Object.keys(extra.changes).join('+')+' edit':'label'} cannot rewind a push or the review`,async()=>{
+ const w=await world();
+ try{
+  w.gh.items.get(repo)![0]!.body='New description';
+  w.push(D,at1);
+  if(action==='edited'&&'base' in extra.changes)w.pr.base='release';
+  if(action==='labeled')w.gh.items.get(repo)![0]!.labels.push('urgent');
+  const edit=w.gh.payload(action,repo,n,extra);
+  w.push(E,at1);
+  await w.webhook();
+  expect(w.head()).toBe(E);
+  w.h.db.update('item',{number:n},{checks:'[]'});
+  expect((await w.h.webhook('pull_request',edit)).status).toBeLessThan(300);
+  const afterEdit=w.head(),start=w.gh.calls.length;
+  const checks=w.h.db.get('item',{number:n},{cols:['checks']});
+  const event=w.h.hub.store.since(0).filter(e=>e.type==='item.updated').at(-1)?.data;
+  const first=await ask(w.h,w.lead,way);
+  expect(w.gh.calls.slice(start)).toContain(`GET /repos/${repo}/pulls/${n}`);
+  expect(first.refused).toBeNull();
+  const again=await ask(w.h,w.lead,'direct');
+  expect(again.task).toBe(first.task);
+  expect({afterEdit,live:w.pr.head,stored:w.head(),refs:w.tasks().map(t=>t.ref)})
+   .toEqual({afterEdit:E,live:E,stored:E,refs:[E]});
+  expect(checks).toEqual({checks:'[]'});
+  expect(event).toMatchObject({action,head:E,base:w.pr.base??'main'});
+  if(action==='labeled')expect(event).toMatchObject({label:'urgent',labels:['urgent']});
+  else{
+   expect(event?.changes).toEqual(Object.keys(extra.changes));
+   if('body' in extra.changes)expect(event?.body).toMatchObject({excerpt:'New description'});
+  }
+ }finally{await w.h.stop()}
+});
+
+test('#365: a real same-second synchronize back to the original SHA still wins',async()=>{
+ const w=await world();
+ try{
+  w.push(E,at1);await w.webhook();
+  expect(w.head()).toBe(E);
+  w.push(D,at1);await w.webhook();
+  expect(w.head()).toBe(D);
+  const a=await ask(w.h,w.lead,'direct');
+  expect(w.tasks()).toEqual([expect.objectContaining({id:a.task,ref:D,state:'open'})]);
+ }finally{await w.h.stop()}
+});
+
+for(const at of [at0,at1,undefined])test(`#365: body snapshot at ${at} preserves checks and head time`,async()=>{
+ const w=await world();
+ try{
+  w.push(D,at);
+  const edit=w.gh.payload('edited',repo,n,{changes:{body:{from:'Previous'}}});
+  w.push(E,at1);await w.webhook();
+  w.h.db.update('item',{number:n},{checks:'[]'});
+  const read=()=>w.h.db.get('item',{number:n},{cols:['head','head_at','checks']});
+  const before=read();
+  expect((await w.h.webhook('pull_request',edit)).status).toBeLessThan(300);
+  expect(read()).toEqual(before);
+ }finally{await w.h.stop()}
+});
+
+test('#365: a strictly newer body edit reveals a missed push and checks follow the new head',async()=>{
+ const w=await world();
+ try{
+  w.h.db.update('item',{number:n},{checks:'[]'});
+  w.push(E,at2);
+  const edit=w.gh.payload('edited',repo,n,{changes:{body:{from:'Previous'}}});
+  await w.h.webhook('pull_request',edit);
+  const read=()=>w.h.db.get('item',{number:n},{cols:['head','head_at','checks']});
+  expect(read()).toEqual({head:E,head_at:Date.parse(at2),checks:null});
+  await w.h.webhook('check_suite',{...edit,action:'completed',check_suite:{head_sha:E,conclusion:'success',app:{slug:'ci'},pull_requests:[{number:n}]}});
+  expect(read()).toMatchObject({checks:JSON.stringify({sha:E,runs:{ci:'success'}})});
+ }finally{await w.h.stop()}
+});
+
+for(const way of ways)test(`#365 ${way}: a same-second push after a label leaves the old review stale`,async()=>{
+ const w=await world();
+ try{
+  const old=await w.reviewed();
+  w.push(D,at1);
+  await w.webhook('labeled');
+  w.push(E,at1);
+  await w.webhook();
+  const a=await ask(w.h,w.lead,way);
+  expect(a).toEqual({task:expect.any(Number),refused:null,already:false});
+  expect(w.tasks()).toEqual([expect.objectContaining({id:old,ref:D,stale_at:expect.any(Number)}),expect.objectContaining({id:a.task,ref:E,state:'open'})]);
+ }finally{await w.h.stop()}
+});
+
+for(const action of ['opened','reopened'])for(const way of ways)test(`#365 ${way}: late ${action} in the same second cannot move a review back`,async()=>{
+ const w=await world();
+ try{
+  w.push(D,at1);
+  const late=w.gh.payload(action,repo,n);
+  w.push(E,at1);
+  await w.webhook();
+  expect((await w.h.webhook('pull_request',late)).status).toBeLessThan(300);
+  expect(w.head()).toBe(E);
+  expect((await ask(w.h,w.lead,way)).refused).toBeNull();
+  expect(w.tasks().map(t=>t.ref)).toEqual([E]);
+ }finally{await w.h.stop()}
+});

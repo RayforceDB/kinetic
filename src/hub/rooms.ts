@@ -5,7 +5,7 @@ import type {Access} from './access';
 import {tokenSender,type TokenScope} from './tokens';
 import {itemOf,leadRoomOf,reservedRoom,roomFor,roomOfTask,taskOf,taskRoom,type TaskRef} from './room-names';
 import {addressesPerson,repliedTo,settling} from './settle';
-import {dispositionSaid,labelOf} from './disposition';
+import {asks,dispositionSaid,labelOf,picks} from './disposition';
 import {deriveChoices,findChoice,isChoices,toChoices,type Choice} from '../shared/choices';
 export {followUpsRoom,itemOf,itemRoom,leadRoom,leadRoomOf,projectRoom,roomFor,roomOfTask,roomsOfTask,taskOf,taskRoom} from './room-names';
 
@@ -475,11 +475,20 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
   if(muted(who))throw new RoomError('muted','Muted by the hub owner');
   const replied=opts.reply_to!==undefined?message(opts.reply_to):null;
   if(opts.reply_to!==undefined&&(!replied||replied.room!==name))throw new RoomError('invalid','reply_to is not a message in this room');
+  // Whether an option was picked, also where the lead's pick is kept in its text below.
+  const chose=opts.choice!==undefined;
   if(who.kind==='lead'&&replied?.kind==='question'){
    // The lead's reply to a question that came to it first is its answer, also when it did not say so: whoever asked goes
    // on. Not once it passed the question on. About a draft's rounds it answers only what is its to decide (drafts.ts).
    if(kind==='message'&&replied.lead_until!==undefined&&!roomMessages(db,name,{after:replied.seq,match:{passes:replied.seq}}).length)kind='answer';
-   else if(kind==='answer'&&replied.about==='rounds'&&replied.lead_until===undefined&&sender(who).scope==='lead'){kind='message';if(opts.choice!==undefined)opts={...opts,choice:undefined}}
+   else if(kind==='answer'&&replied.about==='rounds'&&replied.lead_until===undefined&&sender(who).scope==='lead'){
+    // The option it picked stays in the text, so "No more rounds" with a reason is not read as a grant.
+    kind='message';
+    const picked=opts.choice!==undefined&&replied.options?findChoice(replied.options,opts.choice):undefined,more=text.trim();
+    if(picked)text=!more||more.toLowerCase()===picked.label.toLowerCase()?picked.label:more.toLowerCase().startsWith(picked.label.toLowerCase())?more:`${picked.label}: ${more}`;
+    if(Buffer.byteLength(text)>textLimit)throw new RoomError('invalid',`Messages are 1 to ${textLimit} bytes`);
+    if(opts.choice!==undefined)opts={...opts,choice:undefined};
+   }
    // What becomes of a draft after "No more rounds" is the lead's to decide whenever it does (disposition.ts).
    else if(kind==='message'&&replied.about==='disposition'&&dispositionSaid(undefined,text))kind='answer';
   }
@@ -532,13 +541,23 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
    const repo=itemOf(name)?.repo,named=who.kind==='person'&&!replied.about&&replied.mentions.some(x=>x.toLowerCase()===who.login.toLowerCase());
    if(who.kind!=='person'||access&&!named&&!(repo?access.maintains(who,repo):access.operator(who)))Object.assign(data,{undecided:true});
   }
-  // A draft's decision is one of three (disposition.ts): a word that picks none leaves it open, whoever says it, and the
-  // lead says why.
-  if(replied?.kind==='question'&&replied.about==='disposition'&&(kind==='answer'||kind==='message')){
-   const said=dispositionSaid(choice,text);
+  // A word under the question about a draft's rounds that asks something back ("One more round?") neither grants nor
+  // refuses one (drafts.ts): it leaves the question open, unless an option was picked.
+  if(replied?.kind==='question'&&replied.about==='rounds'&&!chose&&asks(text))Object.assign(data,{undecided:true});
+  // A draft's decision is one of three (disposition.ts): a word that picks none leaves it open, whoever says it and of
+  // whatever kind (a question back, a note), and the lead says why.
+  const lead=(speaker as {scope?:unknown}).scope==='lead';
+  if(replied?.kind==='question'&&replied.about==='disposition'){
+   const said=kind==='answer'||kind==='message'?dispositionSaid(choice,text):null;
+   // The lead's answer, or its word that names one of the three, that picks none is refused, so it never believes it decided.
+   if(!said&&lead&&(opts.kind==='answer'||names(text)))throw new RoomError('invalid',`Nothing was recorded: that picks none of ${Object.values(labelOf).map(l=>`"${l}"`).join(', ')}, or asks back. Answer "LABEL: REASON", or pick the option with a reason; a reason may hold links`);
    if(!said)Object.assign(data,{undecided:true});
-   else if(kind==='answer'&&!said.why&&(speaker as {scope?:unknown}).scope==='lead')throw new RoomError('invalid',`Say why: "${labelOf[said.choice]}: REASON". The reason is kept with the decision`);
+   else if(kind==='answer'&&!said.why&&lead)throw new RoomError('invalid',`Say why: "${labelOf[said.choice]}: REASON". The reason is kept with the decision`);
   }
+  // A person who meant to answer one of the hub's questions about a draft (an answer, or a word that names one of its
+  // options) and decided nothing hears so under their word, so nobody believes it was recorded.
+  const unheard=who.kind==='person'&&(data as {undecided?:boolean}).undecided===true&&(replied?.about==='disposition'||replied?.about==='rounds')
+   &&(kind==='answer'||kind==='message')&&(opts.kind==='answer'||names(text,replied.options?.map(o=>o.label)));
   // Options: the asker's, or those its text lists (kept with the message, so everyone sees the same).
   const options=opts.options?toChoices(opts.options):derivedOptions(kind,text,mentions,speaker);
   if(options)Object.assign(data,{options},opts.options?{}:{derived:true});
@@ -559,6 +578,12 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
    // posts no decision kind of its own). Kept for the lead's playbook and the board (decisions.ts).
    const decided=kind==='decision'?[text.trim()]:who.kind==='lead'?[...text.matchAll(/^DECISION:[ \t]*(\S.*)$/gm)].map(x=>x[1]!.trim()):[];
    for(const d of decided)emit('decision.recorded',name,{text:d.slice(0,2000),by:speaker,message:e.seq},false);
+   if(unheard&&who.kind==='person'){
+    const repo=itemOf(name)?.repo,mayDecide=!access||replied!.mentions.some(x=>x.toLowerCase()===who.login.toLowerCase())||(repo?access.maintains(who,repo):access.operator(who));
+    emit('room.message',name,{from:{kind:LEAD_WIRE,name:'hub'},kind:'note',reply_to:e.seq,mentions:[who.login],...tag!==undefined?{task:tag}:{},
+     text:`@${who.login} nothing was recorded: ${mayDecide?`that picks none of ${(replied!.options??[]).map(o=>`"${o.label}"`).join(', ')}, or asks back. Pick one, or write "LABEL: REASON" (a reason may hold links)`
+      :'only a maintainer of the project, an operator or the lead decides it'}. The question stays open.`},room(name)!.public===1);
+   }
    // @brain reaches the lead in 1.2; the hub says once per room and speaker that it is @lead now.
    if(who.kind!=='lead'&&mentions.some(x=>x.toLowerCase()==='brain')&&!hinted.has(`${name} ${who.key}`)){
     hinted.add(`${name} ${who.key}`);
@@ -572,17 +597,39 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
   return m;
  }
 
- const answered=(name:string,seq:number)=>roomMessages(db,name,{after:seq,match:{reply_to:seq,kind:'answer'}}).some(e=>JSON.parse(e.data).undecided!==true);
+ // Whether a text begins with one of the labels (by default a draft's three decisions): it means to pick one.
+ const names=(text:unknown,labels:string[]=Object.values(labelOf))=>{const t=String(text??'').trim().toLowerCase();return labels.some(l=>t.startsWith(l.toLowerCase()))};
+ // Whether a reply m answers question q: an answer, or a person's plain word under one of the hub's questions about a draft
+ // that names one of its options in so many words, which drafts.ts takes as their answer ("No more rounds", "Take it over: ...").
+ // What else is said there ("Thanks.", a question back) answers nothing. One by somebody who does not decide it never does.
+ const writes=(q:Pick<Message,'about'|'options'>,text:unknown)=>!!q.about&&!!q.options?.some(o=>picks(o.label,undefined,text)!==null);
+ const settles=(q:Pick<Message,'about'|'options'>|null,m:any)=>m.undecided!==true&&(m.kind==='answer'||m.kind==='message'&&m.from?.kind==='person'&&!!q&&writes(q,m.text));
+ const answered=(name:string,seq:number)=>{const q=message(seq);return roomMessages(db,name,{after:seq,match:{reply_to:seq}}).some(e=>settles(q,JSON.parse(e.data)))};
  // A person answered what the lead passed on: the same answer, in their name, to the question it came from. Also once that
- // is answered, when it asks what becomes of a draft, or they picked an option about one: whose answer holds is drafts.ts's to say.
+ // is answered, when it asks what becomes of a draft, or they picked an option about one, by a click or in so many words:
+ // whose answer holds is drafts.ts's to say. The copy is written in the write that keeps their answer (store.within), so what
+ // it decides commits with the answer or neither does (drafts.ts); agents get it once that write committed.
+ const copies=new Map<number,HubEvent>();
  store.listen(e=>{
+  const c=e.type==='room.message'?copies.get(e.seq):undefined;
+  if(!c)return;
+  copies.delete(e.seq);
+  // A write undone gives its numbers out again: only the copy itself is delivered.
+  if(c.ts!==e.ts||JSON.stringify(c.data)!==JSON.stringify(e.data))return;
+  const m=toMessage(e),q=message(e.data.reply_to);
+  const to=q?recipients(m,undefined,q).agents:[];
+  if(to.length)for(const f of deliverers)try{f(m,to)}catch{}
+ });
+ store.within(e=>{
   if(e.type!=='room.message'||!(e.data.kind==='answer'||e.data.kind==='message'&&e.data.from?.kind==='person')||e.data.undecided||typeof e.data.reply_to!=='number')return;
   const asked=message(e.data.reply_to),q=asked?.passes!==undefined?message(asked.passes):null;
-  if(!q||q.about!=='disposition'&&!(q.about&&typeof e.data.choice==='string')&&answered(q.room,q.seq))return;
+  if(!q||q.about!=='disposition'&&!(q.about&&(typeof e.data.choice==='string'||writes(q,e.data.text)))&&answered(q.room,q.seq))return;
   const choice=typeof e.data.choice==='string'&&q.options?findChoice(q.options,e.data.choice)?.label:undefined,task=taskOfMessage(q);
-  const m=toMessage(store.write(emit=>emit('room.message',q.room,{from:e.data.from,kind:'answer',text:e.data.text,mentions:[],reply_to:q.seq,...choice!==undefined?{choice}:{},...task!==null&&itemOf(q.room)?{task}:{}},room(q.room)?.public===1)));
-  const to=recipients(m,undefined,q).agents;
-  if(to.length)for(const f of deliverers)try{f(m,to)}catch{}
+  // One that picks none of a draft's three decisions leaves the question open there too.
+  const none=q.about==='disposition'&&!dispositionSaid(choice,e.data.text);
+  const copy=store.write(emit=>emit('room.message',q.room,{from:e.data.from,kind:'answer',text:e.data.text,mentions:[],reply_to:q.seq,...choice!==undefined?{choice}:{},...task!==null&&itemOf(q.room)?{task}:{},...none?{undecided:true}:{}},room(q.room)?.public===1));
+  if(copies.size>10000)copies.clear();
+  copies.set(copy.seq,copy);
  });
 
  // Who a message would reach if this speaker posted it now (the board's composer); nothing is posted.
@@ -663,7 +710,9 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
 
  // A question is answered, so whatever else the lead made of it for people is over: their lists lose it too.
  store.listen(e=>{
-  if(e.type!=='room.message'||e.data.kind!=='answer'||e.data.undecided||typeof e.data.reply_to!=='number')return;
+  if(e.type!=='room.message'||e.data.undecided||typeof e.data.reply_to!=='number')return;
+  // A person's plain word that picks one of the options of the hub's question about a draft answers it as well (settles).
+  if(!settles(message(e.data.reply_to),e.data))return;
   const all=roomMessages(db,e.subject,{match:{passes:e.data.reply_to}}).filter(r=>r.seq!==e.seq&&JSON.parse(r.data).kind==='question');
   const done=repliedTo(db,all.map(r=>({seq:r.seq,subject:r.subject})));
   const copies=all.filter(r=>!done.has(r.seq));

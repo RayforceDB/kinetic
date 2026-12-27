@@ -552,3 +552,43 @@ test('#106: a review a rule opens at a new head is handed a retired role\'s carr
   expect(JSON.parse(opened.context!).map((x:any)=>x.ref)).toEqual([`task ${audit.task}`]);
  }finally{await h.stop()}
 });
+
+// #394: one writer per issue across roles. A rule that names another writer while one is live skips only that
+// writer; its other roles, and a later rule on the same webhook, still open, and it says so once.
+for(const order of [['fix','audit-a'],['audit-a','fix']])test(`a rule [${order}] with another writer live skips only the competing writer`,async()=>{
+ const gh=world();
+ const {h,op}=await setup(gh);
+ try{
+  await h.tool(op,'role_define',{name:'docs',prompt:'Write the docs.'});
+  await h.tool(op,'rule_define',{name:'triage',on:'issue.labeled:bug',roles:order.map(role=>({role}))});
+  await h.tool(op,'rule_define',{name:'zz-later',on:'issue.labeled:bug',roles:[{role:'audit-b'}]});
+  const docs=(await give(h,repo,6,'docs')).task;
+  item(gh,6).labels.push('bug');
+  // The same delivery twice: the second opens nothing and tells nothing.
+  for(let n=0;n<2;n++)expect((await h.webhook('issues',gh.payload('labeled',repo,6,{label:{name:'bug'}}))).status).toBe(200);
+  const live=tasks(h).filter(t=>t.number===6);
+  expect(live.map(t=>[t.role,t.state])).toEqual([['docs','open'],['audit-a','open'],['audit-b','open']]);
+  const audit=String(live.find(t=>t.role==='audit-a')!.id);
+  expect(events(h,'rule.fired').map(e=>[e.subject,e.opened,e.skipped])).toEqual([
+   ['triage',[audit],[{role:'fix',reason:'writer',task:String(docs)}]],
+   ['zz-later',[String(live.find(t=>t.role==='audit-b')!.id)],[]],
+  ]);
+ }finally{await h.stop()}
+});
+
+test('a failure unrelated to the writer still rolls back the rule and reaches the caller',async()=>{
+ const gh=world();
+ const {h,op}=await setup(gh);
+ try{
+  await h.tool(op,'role_define',{name:'docs',prompt:'Write the docs.'});
+  await h.tool(op,'rule_define',{name:'triage',on:'issue.labeled:bug',roles:[{role:'fix'},{role:'audit-a'}]});
+  await give(h,repo,6,'docs');
+  // Instructions over the limit for audit-a (written past the tool's check): coord.open refuses that role.
+  h.db.insert('pending_instructions',{repo,number:6,role:'audit-a',instructions:'x'.repeat(1_000_000),created_at:Date.now()});
+  item(gh,6).labels.push('bug');
+  // The delivery fails (GitHub retries it) and nothing of the rule's write is kept, not even fix's skip.
+  expect((await h.webhook('issues',gh.payload('labeled',repo,6,{label:{name:'bug'}}))).status).toBe(503);
+  expect(tasks(h).filter(t=>t.number===6).map(t=>t.role)).toEqual(['docs']);
+  expect(events(h,'rule.fired')).toEqual([]);
+ }finally{await h.stop()}
+});

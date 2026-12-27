@@ -1,3 +1,4 @@
+import {buildPrompt} from '../node/agent-run';
 import {installRules} from './rule-catalog';
 import {graph} from './graph';
 import {test,expect} from 'bun:test';
@@ -240,16 +241,19 @@ test('auto-fill opens rounds and reviews on Kinetic\'s pull requests within free
 });
 
 // A draft for #6, published as pull request #1000 (as GitHub then tells the hub).
-async function publishedDraft(gh:ReturnType<typeof fakeGitHub>,h:StartedHub,lead:string,c:BusClient){
+async function publishedDraft(gh:ReturnType<typeof fakeGitHub>,h:StartedHub,lead:string,c:BusClient,brief?:string,selected=1){
  issue(gh,6,'Crash on empty input');
- await give(h,repo,6,'fix');
+ const sources=Array.from({length:brief?selected:0},(_,i)=>h.db.insert('task',{repo,number:7,role:'triage',state:'done',title:'Cases',created_at:1,kind:'issue',ref:'main',output:'Saved triage. Case '+i}).id);
+ if(brief){
+  await h.tool(lead,'item_give',{repo,number:6,role:'fix',why:'Crash.',trivial:true,instructions:brief,context:sources.map(task=>({task}))});
+ }else await give(h,repo,6,'fix');
  await finish(c,'Fixed the bound.',diff('src/a.ts','export const a=1;','export const a=2;'));
  await h.hub.publish.idle();
  await h.tool(lead,'draft_publish',{repo,number:6,why:'Small fix.'});
  const p=gh.pulls[0]!,key=`${repo} ${p.head}`;
  gh.items.get(repo)!.push({number:p.number,title:p.title,body:p.body,labels:[],user:app,pr:{head:gh.refs.get(key)!,headRef:p.head}});
  await h.webhook('pull_request',gh.payload('opened',repo,p.number));
- return {pull:p.number,head:()=>gh.refs.get(key)!,item:()=>gh.items.get(repo)!.find(i=>i.number===p.number)!};
+ return {sources,pull:p.number,head:()=>gh.refs.get(key)!,item:()=>gh.items.get(repo)!.find(i=>i.number===p.number)!};
 }
 
 test('#106: a draft\'s pull request whose only findings are a retired role\'s: a review on its issue disposes of them; asked and left outstanding, a round',async()=>{
@@ -385,5 +389,355 @@ for(const from of ['checks','conflict'] as const)test(`auto-fill rechecks the pu
   expect(h.hub.coord.liveTasks(repo,6)).toEqual([]);
   if(from==='checks')expect(result.left[0]?.detail).toContain('held by dependencies');
   else expect(events(h,'draft.conflict')).toHaveLength(1);
+ }finally{await h.stop()}
+});
+
+for(const from of ['checks','findings'] as const)for(const [context,length] of [[true,12000],[false,12000],[true,16384]] as const)
+test(`rendered auto-fill ${from} with a ${length}-byte brief (context: ${context})`,async()=>{
+ const {gh,h,lead}=await world();
+ try{
+  await h.hub.start();
+  const c=await h.connect(h.pairNode());
+  await c.request('ready',{agents:1,projects:'all',drafts:true,context});
+  const brief='Old goal'.padEnd(length,'x');
+  const {pull,head}=await publishedDraft(gh,h,lead,c,brief);
+  if(from==='findings'){
+   await give(h,repo,6,'review');
+   await finish(c,'Off by one.\nRAN: bun test\nVERDICT: changes');
+  }else{
+   gh.checkRuns.set(head(),[{name:'ci',status:'completed',conclusion:'failure',output:{summary:'Off by one.'}}]);
+   await h.webhook('check_suite',gh.payload('completed',repo,pull,{check_suite:{head_sha:head(),conclusion:'failure',app:{slug:'github-actions'},head_branch:'kinetic/x',pull_requests:[{number:pull,base:{repo:{full_name:repo}}}]}}));
+  }
+  const entry=(await h.hub.backlog.report({})).entries.find(e=>e.number===6)!;
+  expect(entry.round?.from).toBe(from);
+  const filler=autofill(h.hub.store,h.hub.coord,{items:h.hub.items,rounds:()=>h.hub.pullRounds});
+  const assign={name:'alice',pin:'test'};
+  const result=await filler.fill({entries:[{...entry,assign,takers:[assign]}]},()=>true,h.hub.backlog.drafted);
+  if(length===16384){
+   expect(result.opened).toEqual([]);
+   expect(result.left[0]?.detail).toContain('do not fit');
+   expect(events(h,'room.message').filter(e=>e.mentions.includes('lead')&&e.text.includes('do not fit'))).toHaveLength(1);
+   expect(events(h,'task.opened').filter(e=>e.role==='fix')).toHaveLength(1);
+   return;
+  }
+  expect(result.left).toEqual([]);
+  const a=await c.next('task.assign'),prompt=buildPrompt(a);
+  expect(events(h,'task.instructed').filter(e=>e.round)).toHaveLength(1);
+  expect(h.hub.coord.task(Number(a.task))!.instructions).toEndWith(brief);
+  expect(prompt).toContain(brief);
+  const current=prompt.slice(0,prompt.indexOf(brief));
+  expect(current).toContain('Draft revision 1');
+  expect(current).toContain(from==='checks'?'Off by one.':`tasks ${entry.round!.tasks![0]}`);
+  expect(current).toContain('## Inherited brief from task');
+  expect(prompt).toContain('Off by one.');
+  expect(prompt).toContain('Saved triage.');
+  expect(prompt.indexOf('Off by one.')).toBeLessThan(prompt.indexOf('Saved triage.'));
+ }finally{await h.stop()}
+});
+
+for(const [context,reviews,length] of [[true,2,12000],[false,2,12000],[true,11,12000],[true,2,15800]] as const)
+test(`auto-fill with ${reviews} reviews and ten selected entries (context: ${context}, brief: ${length})`,async()=>{
+ const {gh,h,lead}=await world();
+ try{
+  await h.hub.start();
+  const c=await h.connect(h.pairNode());
+  await c.request('ready',{agents:1,projects:'all',drafts:true,context});
+  const {sources}=await publishedDraft(gh,h,lead,c,'Old goal'.padEnd(length,'x'),10);
+  await give(h,repo,6,'review');
+  await finish(c,'First finding.\nRAN: bun test\nVERDICT: changes');
+  const entry=(await h.hub.backlog.report({})).entries.find(e=>e.number===6)!;
+  const tasks=entry.round!.tasks!;
+  for(let i=1;i<reviews;i++)tasks.push(String(h.db.insert('task',{repo,number:6,draft:entry.draft!.id,draft_rev:entry.draft!.revision,role:'review',state:'done',title:'Review',created_at:1,kind:'issue',ref:'main',output:'More findings.\nVERDICT: changes'}).id));
+  const filler=autofill(h.hub.store,h.hub.coord,{items:h.hub.items});
+  const assign={name:'alice',pin:'test'};
+  const result=await filler.fill({entries:[{...entry,assign,takers:[assign]}]},()=>true,h.hub.backlog.drafted);
+  const notes=events(h,'room.message').filter(e=>e.mentions.includes('lead'));
+  if(length===15800){
+   // The round fits alone, but even a count of the omitted entries would exceed 16 KiB.
+   expect(result.opened).toEqual([]);
+   expect(result.left[0]?.detail).toContain('16384 bytes');
+   expect(notes.filter(e=>e.about==='round-findings-size')).toHaveLength(1);
+   return;
+  }
+  if(reviews>10){
+   expect(result.opened).toEqual([]);
+   expect(result.left[0]?.detail).toContain('11 review');
+   expect(notes.some(e=>e.text.includes('11 review')&&e.text.includes('10 entries')&&!e.text.includes('shorter'))).toBe(true);
+   return;
+  }
+  expect(result.left).toEqual([]);
+  const a=await c.next('task.assign'),prompt=buildPrompt(a);
+  const left=sources.slice(8).map(id=>`task ${id}`).join(', ');
+  expect(prompt).toContain('## Related work left out');
+  expect(prompt).toContain(left);
+  expect(notes.filter(e=>e.about==='round-evidence'&&e.text.includes(left))).toHaveLength(1);
+  expect(prompt).toContain('First finding.');
+  expect(prompt).toContain('More findings.');
+  expect(prompt.indexOf('More findings.')).toBeLessThan(prompt.indexOf('Saved triage.'));
+  expect(prompt).toContain('Saved triage. Case 7');
+  expect(prompt).not.toContain('Saved triage. Case 8');
+ }finally{await h.stop()}
+});
+
+for(const pending of [true,false])test(`a PR round identifies only a superseded brief as inherited (pending: ${pending})`,async()=>{
+ const {h}=await world();
+ try{
+  const coord=h.hub.coord,item={repo,kind:'pr' as const,number:9,role:'fix',title:'Follow-up'};
+  coord.pendInstructions(repo,9,'fix','Previous goal');
+  const old=coord.open({...item,ref:sha('a')});
+  if(pending)coord.pendInstructions(repo,9,'fix','Fresh instructions');
+  const next=coord.open({...item,ref:sha('b'),round:'Current findings'});
+  const text=coord.task(next.id)!.instructions!;
+  if(pending)expect(text).toBe('Current findings\n\nFresh instructions');
+  else expect(text).toContain(`## Inherited brief from task ${old.id}`);
+ }finally{await h.stop()}
+});
+
+for(const context of [true,false])test(`auto-fill keeps ten reports and identifies the omitted review on a pre-draft PR (context: ${context})`,async()=>{
+ const {gh,h}=await world();
+ try{
+  pull(gh,22,3);
+  await h.hub.start();
+  const c=await h.connect(h.pairNode());
+  await c.request('ready',{agents:1,projects:'all',context});
+  for(let i=0;i<11;i++){
+   const role='area'+i+'-review';
+   h.hub.coord.defineRole(role,'Review this area.');
+   await give(h,repo,22,role);
+   await finish(c,'Finding '+i+'.\nRAN: bun test\nVERDICT: changes');
+  }
+  const entry=(await h.hub.backlog.report({})).entries.find(e=>e.number===22)!;
+  const tasks=entry.round!.tasks!;
+  expect(tasks).toHaveLength(11);
+  const filler=autofill(h.hub.store,h.hub.coord,{items:h.hub.items});
+  const assign={name:'alice',pin:'test'};
+  const result=await filler.fill({entries:[{...entry,assign,takers:[assign]}]},()=>true,h.hub.backlog.drafted);
+  expect(result.left).toEqual([]);
+  const a=await c.next('task.assign'),prompt=buildPrompt(a);
+  if(context)expect(a.context?.map((e:any)=>e.ref)).toEqual(tasks.slice(0,10).map(t=>'task '+t));
+  expect(prompt.match(/> Finding \d+\./g)).toHaveLength(10);
+  expect(prompt).toContain('## Related work left out');
+  expect(prompt).toContain('without: task '+tasks[10]);
+  expect(prompt).not.toContain('task 0');
+  expect(events(h,'room.message').filter(e=>e.about==='round-evidence'&&e.mentions.includes('lead')&&e.text.includes('task '+tasks[10]))).toHaveLength(1);
+ }finally{await h.stop()}
+});
+
+for(const posted of [true,false])test(`legacy auto-fill gives a recovery pointer even when no review excerpt fits (posted: ${posted})`,async()=>{
+ const {gh,h,lead}=await world();
+ try{
+  await h.hub.start();
+  const c=await h.connect(h.pairNode());
+  await c.request('ready',{agents:1,projects:'all',drafts:true,context:false});
+  const brief='Old goal'.padEnd(15920,'x');
+  await publishedDraft(gh,h,lead,c,brief);
+  await give(h,repo,6,'review');
+  const review=await finish(c,'Off by one.\nRAN: bun test\nVERDICT: changes');
+  await h.hub.publish.idle();
+  const receipt=h.db.find<{seq:number,data:string}>('event',{type:'room.message'},{cols:['seq','data']})
+   .find(e=>JSON.parse(e.data).report===Number(review.task))!;
+  if(!posted)h.db.delete('message',{seq:receipt.seq});
+  const entry=(await h.hub.backlog.report({})).entries.find(e=>e.number===6)!;
+  const filler=autofill(h.hub.store,h.hub.coord,{items:h.hub.items});
+  const assign={name:'alice',pin:'test'};
+  const result=await filler.fill({entries:[{...entry,assign,takers:[assign]}]},()=>true,h.hub.backlog.drafted);
+  expect(result.left).toEqual([]);
+  const a=await c.next('task.assign'),prompt=buildPrompt(a);
+  expect(Buffer.byteLength(a.instructions)).toBeLessThanOrEqual(16384);
+  expect(prompt).toContain(brief);
+  expect(prompt).not.toContain('> Off by one.');
+  const current=prompt.slice(0,prompt.indexOf(brief));
+  expect(current).toContain('tasks '+review.task);
+  if(posted)expect(current).toContain('room_read '+JSON.stringify({room:'#octo/project/6',since:receipt.seq-1,limit:1}));
+  else expect(current).not.toContain('room_read');
+  expect(current).toContain('Ask @lead for missing reports.');
+ }finally{await h.stop()}
+});
+
+for(const draft of [true,false])test(`auto-fill abandons findings when a PR moves during the issue read (draft: ${draft})`,async()=>{
+ const {gh,h,lead}=await world();
+ try{
+  if(!draft)pull(gh,22,3);
+  await h.hub.start();
+  const c=await h.connect(h.pairNode());
+  await c.request('ready',{agents:1,projects:'all',drafts:true,context:true});
+  const number=draft?6:22;
+  const pr=draft?(await publishedDraft(gh,h,lead,c)).pull:number;
+  await give(h,repo,number,'review');
+  await finish(c,'Old finding.\nRAN: bun test\nVERDICT: changes');
+  const entry=(await h.hub.backlog.report({})).entries.find(e=>e.number===number)!;
+  expect(entry.round?.from).toBe('findings');
+  const filler=autofill(h.hub.store,h.hub.coord,{items:h.hub.items});
+  const assign={name:'alice',pin:'test'};
+  const slow=gh.hold(`GET /repos/${repo}/issues/${number}`);
+  const result=filler.fill({entries:[{...entry,assign,takers:[assign]}]},()=>true,h.hub.backlog.drafted);
+  try{
+   await slow.reached;
+   gh.items.get(repo)!.find(i=>i.number===pr)!.pr!.head=sha('8');
+   await h.webhook('pull_request',gh.payload('synchronize',repo,pr));
+  }finally{slow.release()}
+  expect((await result).opened).toEqual([]);
+  // The next backlog read can immediately select findings that still stand at the new head.
+  expect(filler.reason({...entry,assign,takers:[assign]})).toBeNull();
+  expect(h.hub.coord.liveTasks(repo,number)).toEqual([]);
+  const fresh=(await h.hub.backlog.report({})).entries.find(e=>e.number===number)!;
+  expect(fresh.round).toMatchObject({head:sha('8'),tasks:entry.round!.tasks});
+  const retry=await filler.fill({entries:[{...fresh,assign,takers:[assign]}]},()=>true,h.hub.backlog.drafted);
+  expect(retry.opened).toHaveLength(1);
+  expect(buildPrompt(await c.next('task.assign'))).toContain('> Old finding.');
+ }finally{await h.stop()}
+});
+
+for(const draft of [true,false])for(const approve of draft?[false]:[true,false])
+test(`a distinct review changes the pending findings selection (draft: ${draft}, approval: ${approve})`,async()=>{
+ const {gh,h,lead}=await world();
+ try{
+  if(!draft)pull(gh,22,3);
+  await h.hub.start();
+  const c=await h.connect(h.pairNode());
+  await c.request('ready',{agents:1,projects:'all',drafts:true,context:true});
+  const number=draft?6:22;
+  if(draft)await publishedDraft(gh,h,lead,c);
+  await give(h,repo,number,'review');
+  const review=await finish(c,'Old finding.\nRAN: bun test\nVERDICT: changes');
+  const select=async()=>(await h.hub.backlog.report({})).entries.find(e=>e.number===number&&e.round?.from==='findings');
+  const entry=(await select())!;
+  expect(entry.round?.tasks).toEqual([review.task]);
+  const filler=autofill(h.hub.store,h.hub.coord,{items:h.hub.items});
+  const assign={name:'alice',pin:'test'};
+  const fill=(e:typeof entry)=>filler.fill({entries:[{...e,assign,takers:[assign]}]},()=>true,h.hub.backlog.drafted);
+  const slow=gh.hold(`GET /repos/${repo}/issues/${number}`);
+  const result=fill(entry);
+  let next;
+  try{
+   await slow.reached;
+   const role=approve?'review':'area-review';
+   if(!approve)h.hub.coord.defineRole(role,'Review this area.');
+   h.hub.coord.open({repo,number,role,kind:draft?'issue':'pr',ref:review.ref,title:'Another review'});
+   next=await finish(c,`New result.\nRAN: bun test\nVERDICT: ${approve?'approve':'changes'}`);
+   expect(next.task).not.toBe(review.task);
+   await h.hub.publish.idle();
+  }finally{slow.release()}
+  expect(await result).toEqual({opened:[],left:[]});
+  expect(filler.reason({...entry,assign,takers:[assign]})).toBeNull();
+  const fresh=await select();
+  if(approve){expect(fresh).toBeUndefined();return}
+  expect(fresh?.round?.tasks).toEqual([review.task,next.task]);
+  expect((await fill(fresh!)).opened).toHaveLength(1);
+  const prompt=buildPrompt(await c.next('task.assign'));
+  expect(prompt).toContain('> Old finding.');
+  expect(prompt).toContain('> New result.');
+ }finally{await h.stop()}
+});
+
+for(const draft of [true,false])for(const context of [true,false])for(const outcome of ['approve','changes','unchanged'])
+test(`auto-fill rechecks the review during the issue read (draft: ${draft}, context: ${context}, ${outcome})`,async()=>{
+ const {gh,h,lead}=await world();
+ try{
+  if(!draft)pull(gh,22,3);
+  await h.hub.start();
+  const c=await h.connect(h.pairNode());
+  await c.request('ready',{agents:1,projects:'all',drafts:true,context});
+  const number=draft?6:22,brief='Old goal'.padEnd(15920,'x');
+  if(draft)await publishedDraft(gh,h,lead,c,brief);
+  await give(h,repo,number,'review');
+  const review=await finish(c,'Old finding.\nRAN: bun test\nVERDICT: changes');
+  await h.hub.publish.idle();
+  const select=async()=>(await h.hub.backlog.report({})).entries.find(e=>e.number===number&&e.round?.from==='findings');
+  const entry=(await select())!;
+  expect(entry.round?.tasks).toEqual([review.task]);
+  const filler=autofill(h.hub.store,h.hub.coord,{items:h.hub.items});
+  const assign={name:'alice',pin:'test'};
+  const fill=(e:typeof entry)=>filler.fill({entries:[{...e,assign,takers:[assign]}]},()=>true,h.hub.backlog.drafted);
+  const slow=gh.hold(`GET /repos/${repo}/issues/${number}`);
+  const result=fill(entry);
+  try{
+   await slow.reached;
+   if(outcome!=='unchanged'){
+    h.hub.coord.reopen(Number(review.task));
+    const next=await finish(c,`New result.\nRAN: bun test\nVERDICT: ${outcome}`);
+    expect(next.task).toBe(review.task);
+    expect(next.attempt).toBe(review.attempt+1);
+    await h.hub.publish.idle();
+   }
+  }finally{slow.release()}
+  let answer=await result;
+  if(outcome!=='unchanged'){
+   expect(answer).toEqual({opened:[],left:[]});
+   expect(h.hub.coord.liveTasks(repo,number)).toEqual([]);
+   expect(filler.reason({...entry,assign,takers:[assign]})).toBeNull();
+   const fresh=await select();
+   if(outcome==='approve'){expect(fresh).toBeUndefined();return}
+   expect(fresh?.round?.tasks).toEqual([review.task]);
+   answer=await fill(fresh!);
+  }
+  expect(answer.opened).toHaveLength(1);
+  const a=await c.next('task.assign'),prompt=buildPrompt(a);
+  const finding=outcome==='changes'?'New result.':'Old finding.';
+  expect(Buffer.byteLength(a.instructions)).toBeLessThanOrEqual(16384);
+  const pointer=prompt.match(/room_read (\{[^}]+\})/)!;
+  expect(pointer).toBeTruthy();
+  if(draft){
+   const heading=prompt.indexOf('## Inherited brief from task');
+   expect(prompt).toContain('Draft revision 1');
+   expect(prompt.indexOf('Draft revision 1')).toBeLessThan(heading);
+   expect(prompt.indexOf(pointer[0])).toBeLessThan(heading);
+   expect(prompt.indexOf(brief)).toBeGreaterThan(heading);
+  }
+  if(context||!draft)expect(prompt).toContain(finding);
+  else expect(prompt).not.toContain('> '+finding);
+  if(outcome==='changes')expect(prompt).not.toContain('Old finding.');
+  const got=await h.tool(a.mcp.token,'room_read',JSON.parse(pointer[1]!));
+  expect(got).toHaveLength(1);
+  expect(got[0].text).toStartWith(finding);
+ }finally{await h.stop()}
+});
+
+// A writer the lead gives during the issue read clears the draft's evidence and finishes before the read returns: the
+// round built before it does not open, and the next writer carries what that writer left, never the selection before it.
+test('findings auto-fill does not restore evidence a writer cleared during the issue read',async()=>{
+ const {gh,h,lead}=await world();
+ try{
+  h.hub.coord.defineRole('docs','Write the docs.');
+  await h.hub.start();
+  const c=await h.connect(h.pairNode());
+  await c.request('ready',{agents:1,projects:'all',drafts:true,context:true});
+  const {sources}=await publishedDraft(gh,h,lead,c,'Old goal: bound the input.');
+  await give(h,repo,6,'review');
+  const review=await finish(c,'Off by one.\nRAN: bun test\nVERDICT: changes');
+  await h.hub.publish.idle();
+  const select=async()=>(await h.hub.backlog.report({})).entries.find(e=>e.number===6&&e.round?.from==='findings');
+  const entry=(await select())!;
+  expect(entry.round?.tasks).toEqual([review.task]);
+  const filler=autofill(h.hub.store,h.hub.coord,{items:h.hub.items});
+  const assign={name:'alice',pin:'test'};
+  const fill=(e:typeof entry)=>filler.fill({entries:[{...e,assign,takers:[assign]}]},()=>true,h.hub.backlog.drafted);
+  const slow=gh.hold(`GET /repos/${repo}/issues/6`);
+  const result=fill(entry);
+  try{
+   await slow.reached;
+   await h.tool(lead,'item_give',{repo,number:6,role:'docs',why:'Docs.',trivial:true,instructions:'New scope',context:[]});
+   const docs=await c.next('task.assign');
+   expect(docs.role.name).toBe('docs');
+   expect(buildPrompt(docs)).not.toContain('Saved triage.');
+   await c.request('task.done',{task:docs.task,attempt:docs.attempt,output:'Nothing to document.',patch:''});
+   await h.hub.publish.idle();
+  }finally{slow.release()}
+  // Built before the docs writer, the round is not opened; with a writer gone from this revision, the lead decides.
+  expect(await result).toEqual({opened:[],left:[]});
+  expect(h.hub.coord.liveTasks(repo,6)).toEqual([]);
+  expect(filler.reason({...entry,assign,takers:[assign]})).toBeNull();
+  expect(await select()).toBeUndefined();
+  expect(events(h,'task.opened').filter(e=>e.role==='fix')).toHaveLength(1);
+  // The next writer carries what the docs writer left: its brief, and none of the evidence it cleared.
+  await h.tool(lead,'item_give',{repo,number:6,role:'fix',why:'Off by one.',trivial:true,context:[{task:Number(review.task)}]});
+  const a=await c.next('task.assign'),prompt=buildPrompt(a);
+  expect(a.role.name).toBe('fix');
+  expect(h.hub.coord.task(Number(a.task))!.instructions).toBe('New scope');
+  expect(prompt).toContain('> Off by one.');
+  expect(prompt).not.toContain('Saved triage.');
+  expect(prompt).not.toContain('Old goal');
+  expect(a.context?.map((e:any)=>e.ref)).toEqual([`task ${review.task}`]);
+  expect(sources).toHaveLength(1);
  }finally{await h.stop()}
 });

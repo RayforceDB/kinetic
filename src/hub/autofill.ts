@@ -1,8 +1,13 @@
-import {draftOfPull,liveDraft} from './drafts';
+import {createRoom,itemRoom} from './rooms';
+import {LEAD_WIRE,limits} from '../shared/bus';
+import {contextLimits} from '../shared/context';
+import {draftOfPull,latestRevision,liveDraft,tellOnce} from './drafts';
+import {duplicateReview,matchesReview,mergedReplacement} from './duplicate-review';
+import {findingsOf,readsOf,reportFor,roleExists} from './carried';
 import {graph} from './graph';
 import {workHeld} from './plans';
-import type {Coordinator,Task} from './coordinator';
-import {resolveContext} from './context';
+import {draftBrief,roundBudget,roundContext,roundEvidence,verdictOf,type Coordinator,type Task} from './coordinator';
+import {taskEntry} from './context';
 import type {PullRounds} from './pull-rounds';
 import type {Backlog,BacklogReport,MatchedEntry} from './backlog';
 import type {ProjectItems} from './project-items';
@@ -10,9 +15,9 @@ import {autofills,isPaused} from './registry';
 import {ruleOff} from './settings';
 import type {Store} from './store';
 
-// Auto-fill (HUB.md, Auto-fill): the net under the lead. What to do next is the lead's to choose
-// (turns.ts); only an entry the lead left unanswered for its wait (KINETIC_HUB_LEAD_WAIT), or any when no
-// lead is there, is opened by the hub, on the same coalesced checks that tell hub.underused (capacity.ts).
+// Auto-fill (HUB.md, Auto-fill): free agents take the backlog's routine steps by themselves, by the projects'
+// shares (share.ts); the lead sets direction and gives the rest. Where it is to choose first (KINETIC_HUB_FILL_WAIT),
+// only an entry it left unanswered for that long, or any when no lead is there, is opened by the hub, on the same coalesced checks that tell hub.underused (capacity.ts).
 // Kinetic's own pull requests on their way to a merge are no such choice: their steps wait for nobody.
 // Only the backlog's routine steps, at most one per free slot:
 //   - triage on an issue no Kinetic task ever touched, or worked on only without a triage (before the catalog);
@@ -45,7 +50,7 @@ export type Left=MatchedEntry&{not_autofilled:NotAutofilled,detail?:string};
 
 const hub={token:'hub',scope:'hub'};
 
-export function autofill(store:Store,coord:Pick<Coordinator,'pendWhy'|'dropPendingWhy'|'liveTasks'|'instruct'>,o:{items?:ProjectItems|null,enabled?:boolean,
+export function autofill(store:Store,coord:Pick<Coordinator,'pendWhy'|'dropPendingWhy'|'liveTasks'|'currentHead'>,o:{items?:ProjectItems|null,enabled?:boolean,
  // Rounds from GitHub on a draft's pull request (pull-rounds.ts): a checks round goes through it.
  refresh?:(repo:string,number:number,held:()=>boolean)=>Promise<Task|null>,rounds?:()=>Pick<PullRounds,'give'>|null,
  // A step that failed to open is not tried again for this long.
@@ -86,6 +91,21 @@ export function autofill(store:Store,coord:Pick<Coordinator,'pendWhy'|'dropPendi
  const routine=(e:MatchedEntry)=>{const r=reason(e);return !r||r.not==='no-free-slot'||r.not==='overlaps'&&e.waits_for!==undefined&&!e.overlaps.some(w=>w.live)};
  // Finishing what is begun, not choosing what comes next: the steps of Kinetic's own pull requests toward a merge. They wait for no lead.
  const finishing=(e:MatchedEntry)=>!!e.kinetic&&routine(e);
+ // As in pr_status, the latest PR result per role counts at this head, along with
+ // every review of the published revision and any findings that survived a push.
+ function selection(repo:string,pull:number,head:string|null){
+  const reads=readsOf(db,repo,pull,head);
+  const current=reads.filter(r=>r.atHead).map(r=>r.t);
+  const latest=new Map(current.filter(t=>t.kind==='pr').map(t=>[t.role,t]));
+  const against=current.filter(t=>(t.kind==='issue'||latest.get(t.role)===t)&&
+   (t.verdict??verdictOf(t.output))==='changes'&&roleExists(db,t.role,repo));
+  const {unresolved,carried}=findingsOf(db,repo,reads);
+  // A retired role alone needs a disposition before the backlog offers a writer.
+  if(!against.length&&!unresolved.length&&(carried.some(c=>!c.asked)||!carried.some(c=>c.asked?.outcome==='outstanding')))return null;
+  const ids=new Set([...against.map(t=>String(t.id)),...unresolved.map(x=>x.task),...carried.map(x=>x.task)]);
+  const attempts=new Map(reads.filter(r=>ids.has(String(r.t.id))).map(r=>[r.t.id,r.t.attempts]));
+  return {attempts,against,other:!!(unresolved.length||carried.length)};
+ }
  // Opens what it may of a backlog report matched to free agents. Returns the tasks opened and the
  // entries with a free slot (or a taker) it left, each with why.
  // open: whether an entry still waits for an answer; asked again before each, since what comes before takes time.
@@ -103,14 +123,15 @@ export function autofill(store:Store,coord:Pick<Coordinator,'pendWhy'|'dropPendi
     const numbers=[e.number,e.draft?.issue,e.round?.pull,e.kinetic?.pull,draft?.number,Number(draft?.pull_url?.split('/').pop()),...actual];
     return workHeld(db,kg,e.repo,...new Set(numbers.filter((n):n is number=>!!n)));
    };
-   if(held()||isPaused(db,e.repo)||coord.liveTasks(e.repo,e.number).length||(e.draft&&coord.liveTasks(e.repo,e.draft.issue).length)||!open(e)||(e.kind==='pr'&&drafted(e.repo,e.number)))continue;
-   let refused=false;
+   const replaced=()=>e.step==='review'&&e.kinetic?.legacy&&e.kinetic.blocker==='missing-role'&&!e.kinetic.tasks?.length&&kg.supersededBy(e.repo,e.number).some(r=>r.state==='merged');
+   if(replaced()||held()||isPaused(db,e.repo)||coord.liveTasks(e.repo,e.number).length||(e.draft&&coord.liveTasks(e.repo,e.draft.issue).length)||!open(e)||(e.kind==='pr'&&drafted(e.repo,e.number)))continue;
+   let refused=false,unwatch:(()=>void)|undefined;
    const why=`Auto-fill from the backlog: ${e.why}`.slice(0,500);
    try{
     let given:{repo:string,role:string,task:number,created:boolean};
     if(e.step==='round'&&e.draft&&e.round?.from==='checks'){
      // A red pipeline on a draft's pull request: draft_round from checks, with the failed jobs.
-     const r=await o.rounds!()!.give(e.repo,e.round.pull,'checks',{why,held,who:{lead:false,operator:false,name:'hub'},by:hub});
+     const r=await o.rounds!()!.give(e.repo,e.round.pull,'checks',{why,held,autofill:true,who:{lead:false,operator:false,name:'hub'},by:hub});
      given={repo:r.repo,role:r.role,task:Number(r.task),created:true};
     }else if(e.step==='round'&&e.draft&&e.round?.from==='conflict'){
      // A draft in conflict: the pipeline's own round, on the base as it is now (pipeline.ts, refresh).
@@ -120,20 +141,98 @@ export function autofill(store:Store,coord:Pick<Coordinator,'pendWhy'|'dropPendi
     }else{
      // A round on a draft continues its issue (its next revision); before drafts, it is on the pull request.
      const at=e.step==='round'&&e.draft?e.draft.issue:e.number;
-     const context=e.step==='round'&&e.round?.from==='findings'&&e.round.tasks?.length
-      ?await resolveContext(db,null,e.round.tasks.map(t=>({kind:'task' as const,task:Number(t),note:'a Kinetic review that asked for changes'})) as any).catch(()=>undefined):undefined;
+     let text=e.step==='round'&&e.round?roundText(e):null;
+     const tasks=text&&e.round?.from==='findings'?e.round.tasks:undefined;
+     const sources=tasks?.map(id=>db.get<Task>('task',{id:Number(id)}));
+     if(sources?.some(t=>!t||t.state!=='done'||(t.verdict??verdictOf(t.output))!=='changes'))continue;
+     let context=(tasks??[]).map(t=>taskEntry(db,Number(t),'a Kinetic review that asked for changes'));
+     const draft=e.draft;
+     let report:((task:number)=>void)|undefined,moved:(()=>boolean)|undefined;
+     if(text&&(draft||context.length>contextLimits.entries)){
+      const d=draft?liveDraft(db,e.repo,at):null,n=draft?.revision??null;
+      // What the round is built from, checked again at the handoff: a writer given during the awaits below (and
+      // finished already) leaves another brief and evidence for the draft's next writer.
+      const reviews=context,basis=()=>d&&n!==null?{brief:draftBrief(db,d.id),evidence:roundEvidence(db,d,n,reviews)}:null;
+      const was=basis(),seen=JSON.stringify(was);
+      moved=()=>JSON.stringify(basis())!==seen;
+      if(draft&&d?.id!==draft.id)throw new Error('The draft changed');
+      const tell=(about:string,text:string)=>store.write(emit=>{
+       if(d&&n!==null)return tellOnce(db,store,emit,d,n,about,text);
+       const room=itemRoom(e.repo,at);
+       createRoom(emit,store,room,false);
+       emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',text,mentions:['lead'],for:LEAD_WIRE,about},false);
+      });
+      if(d&&context.length>contextLimits.entries){
+       const text=`@lead: Draft ${d.id} revision ${n} has ${context.length} review tasks, but a task takes only ${contextLimits.entries} entries of related work. No writer opened. Give a fix with the reviews consolidated.`;
+       tell('round-findings-count',text);
+       throw new Error(text);
+      }
+      const remaining=(was?roundBudget(was.brief):limits.instructions)-Buffer.byteLength(text);
+      const related=was?was.evidence.related:context;
+      const kept=roundContext(related,n,text=>Buffer.byteLength(text)+2<=remaining);
+      if(remaining<0||kept.lead&&!kept.notice){
+       const text=`@lead: The review findings and writer instructions for ${d?`draft ${d.id} revision ${n}`:`pull request #${at}`} do not fit in ${limits.instructions} bytes. No writer opened. Give a fix with shorter instructions.`;
+       tell('round-findings-size',text);
+       throw new Error(text);
+      }
+      context=kept.context;
+      if(kept.notice)text+='\n\n'+kept.notice;
+      const lead=kept.lead;
+      if(lead)report=task=>tell('round-evidence',lead(`task ${task}`));
+     }
+     // Unresolved reports can be older than the head at which they were selected.
+     // A push calls for a new selection, without the cooldown for a failed opening.
+     const checkHead=(head:string|null|undefined)=>{
+      if(tasks&&head!==e.round?.head){refused=true;throw new Error('The pull request changed since the reviews were selected')}
+     };
+     const round=e.kinetic?.legacy&&e.step==='round'?e.round:undefined;
+     const duplicate=round&&sources?.length?duplicateReview(sources):null;
+     // Keep the final pull read and handoff synchronous. A webhook during the earlier
+     // verification or give invalidates that decision until the next pass.
+     let changed=false;
+     if(duplicate||round?.from==='checks'||round?.from==='conflict')unwatch=store.listen(({type,data})=>{
+      if(type.startsWith('item.')&&data?.repo?.toLowerCase()===e.repo.toLowerCase()&&
+       (data.number===e.number||duplicate&&data.number===duplicate.replacement))changed=true;
+     });
+     if(round?.from==='checks'&&(!round.head||!(await o.items!.gate(e.repo,round.head,round.base??'')).failing.length))continue;
+     const merged=duplicate&&await mergedReplacement(o.items!,e.repo,duplicate);
+     const checkSelection=(pr?:Record<string,any>)=>{
+      if(!sources||!e.round)return;
+      const now=selection(e.repo,e.round.pull,e.round.head??null);
+      // A reopened task can finish again with the same verdict. A separate task
+      // can add findings or supersede an earlier result without changing its row.
+      if(!now||now.attempts.size!==sources.length||sources.some(t=>!t||now.attempts.get(t.id)!==t.attempts)){
+       refused=true;throw new Error('Review findings changed during dispatch');
+      }
+      const evidence=pr&&!now.other&&duplicateReview(now.against);
+      if(pr&&evidence&&matchesReview(evidence,pr.head?.sha,pr.base?.ref,pr.base?.sha)&&(merged||evidence.line!==duplicate?.line)){
+       refused=true;throw new Error('Review findings need lead verification');
+      }
+     };
      coord.pendWhy(e.repo,at,e.next_role,why);
-     given=await o.items!.give(e.repo,at,e.next_role,undefined,{origin:'hub',pull:pr=>{
+     given=await o.items!.give(e.repo,at,e.next_role,undefined,{origin:'hub',round:text??undefined,pull:(pr,head)=>{
+      checkHead(head);
+      if(changed||round?.from==='checks'&&(round.head!==pr.head?.sha||round.base!==pr.base?.ref)
+       ||round?.from==='conflict'&&pr.mergeable!==false&&pr.mergeable_state?.toLowerCase()!=='dirty'){
+       refused=true;throw new Error('The round needs a fresh pull status');
+      }
+      checkSelection(pr);
       if(e.kind==='pr'&&drafted(e.repo,e.number,pr)){refused=true;throw new Error('A draft on GitHub')}
      },handoff:open=>{
+      if(replaced()){refused=true;throw new Error('A replacement merged')}
       if(held())throw new Error('Backlog item now held by dependencies or a plan');
+      if(text&&draft&&(liveDraft(db,e.repo,at)?.id!==draft.id||latestRevision(db,draft.id)?.n!==draft.revision))throw new Error('The draft changed');
+      // A fresh selection then, without the cooldown for a failed opening.
+      if(moved?.()){refused=true;throw new Error('The draft\'s brief or evidence changed during dispatch')}
+      if(tasks&&draft&&e.round){
+       const head=coord.currentHead(e.repo,e.round.pull);
+       if(head)checkHead(head);
+       checkSelection();
+      }
       return open();
-     },...context?.length?{context}:{}});
+     },...context.length?{context}:{}});
      coord.dropPendingWhy(e.repo,at,e.next_role);
-     if(given.created&&e.step==='round'&&e.round){
-      const text=roundText(e);
-      if(text)try{coord.instruct(given.task,text,{by:hub})}catch(err){log({level:'warn',job:'autofill',task:given.task,instruct:String((err as Error)?.message??err).slice(0,200)})}
-     }
+     if(given.created)report?.(given.task);
     }
     if(!given.created)continue;
     opened.push({repo:given.repo,number:e.number,role:given.role,step:e.step,task:given.task});
@@ -146,7 +245,7 @@ export function autofill(store:Store,coord:Pick<Coordinator,'pendWhy'|'dropPendi
     failed.set(key(e),{at:store.now(),why:msg});
     log({level:'warn',job:'autofill',repo:e.repo,number:e.number,role:e.next_role,error:msg});
     left.push({...e,not_autofilled:'failed',detail:msg});
-   }
+   }finally{unwatch?.()}
   }
   return {opened,left};
  }
@@ -158,8 +257,16 @@ export function autofill(store:Store,coord:Pick<Coordinator,'pendWhy'|'dropPendi
    `resolve the conflicts keeping what the change does, and run the tests. Change nothing else: this round only brings it up to its base. ${push}`;
   if(r.from==='checks')return `## Make its checks pass\n\nThe checks of ${where} fail at its head: ${e.why}. Reproduce the failures, fix what the change broke `+
    `(or say in your report why the failure is not in the code), and run the tests. ${push}`;
-  if(r.from==='findings')return `## Address the review findings\n\nKinetic's reviews of ${where} asked for changes that stand at its head${r.tasks?.length?` (tasks ${r.tasks.join(', ')}, in this task's related work)`:''}. `+
-   `Address each finding, or say in your report why it does not apply; keep the change's earlier fixes. ${push}`;
+  if(r.from==='findings'){
+   const tasks=r.tasks??[],room=itemRoom(e.repo,e.draft?.issue??e.number);
+   let text=(e.draft?`Draft revision ${e.draft.revision}\n\n`:'')+`## Address the review findings\n\nPR ${pr}, tasks ${tasks.join(', ')}. Read the full reports. Fix each finding or explain why it does not apply. Keep earlier fixes. Ask @lead for missing reports. `+
+    (e.draft?'Submit the next revision.':push);
+   for(const task of tasks){
+    const at=reportFor(db,Number(task),Number(task));
+    if(at?.room===room)text+='\nTask '+task+': room_read '+JSON.stringify({room,since:at.seq-1,limit:1});
+   }
+   return text;
+  }
   return null;
  }
  return {fill,reason,routine,finishing,enabled};

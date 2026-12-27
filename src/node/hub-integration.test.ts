@@ -7,6 +7,7 @@ import {Rdb} from './rdb';
 import {writeSettings,pause,resume} from './settings';
 import {QUOTA_FALLBACK} from './agents';
 import {fixtureRepo,fakeClaude} from './fixtures';
+import {isResources} from '../shared/resources';
 
 // The node against the real hub (src/hub/testing.ts). Skipped where that helper is not there yet.
 const helper=join(import.meta.dir,'..','hub','testing.ts');
@@ -29,11 +30,14 @@ async function setup(mode:string,o:{now?:()=>Date,env?:Record<string,string>,git
  const db=new Rdb({dir:join(dir,'node.rdb')});
  db.insert('device',{id:1,account:'a',publicKey:n.publicKey,approved:1,login:'contributor',hub:h.url});
  writeSettings(db,{enabled:true,agents:1});
- const node=startNode({db,origin:h.url,publicKey:n.publicKey,key:n.privateKey,bins:{claude:fakeClaude(root)},state:root,work:join(root,'work'),gitBase,env:Object.assign(o.env??{},{FAKE_MODE:mode}),tools:async()=>({}),...o.now?{now:o.now}:{}});
+ const env=Object.assign(o.env??{},{FAKE_MODE:mode});
+ // start again after node.stop: the same node, restarted.
+ const start=()=>startNode({db,origin:h.url,publicKey:n.publicKey,key:n.privateKey,bins:{claude:fakeClaude(root)},state:root,work:join(root,'work'),gitBase,env,tools:async()=>({}),...o.now?{now:o.now}:{}});
+ const node=start();
  const events=(type:string):any[]=>h.db.find('event',{type},{order:'seq',cols:['subject','data']}).map((e:any)=>({subject:e.subject,...JSON.parse(e.data)}));
  const until=async(f:()=>boolean,ms=15000)=>{const end=Date.now()+ms;while(!f()){if(Date.now()>end)throw Error('timed out');await Bun.sleep(25)}};
  const open=()=>String(h.hub.coord.open({repo:'octo/demo',kind:'issue',number:3,ref:'main',role:'fix',title:'Fix the readme',authorId:1}).id);
- return {h,fake,head,db,node,root,pin:n.pin,events,until,open,async close(){await node.stop(3000);db.close();await h.stop();rmSync(root,{recursive:true,force:true})}};
+ return {h,fake,head,db,node,start,root,pin:n.pin,events,until,open,async close(){await node.stop(3000);db.close();await h.stop();rmSync(root,{recursive:true,force:true})}};
 }
 
 maybe('a hub assigns a task to the node, which runs it and reports it done with its patch and usage',async()=>{
@@ -58,6 +62,36 @@ maybe('a pause hands the task back to the hub with its work',async()=>{
   expect(t.events('task.released').find(e=>e.subject===id).reason).toBe('yield');
  }finally{await t.close()}
 },30000);
+
+// Issue #346: work a stopped node handed back waited for another contributor's full node, whoever was free.
+maybe('a node that stopped cleanly gets its task back when it returns while the other account is full, with its journal and patch in the workspace',async()=>{
+ const t=await setup('slow');
+ let back:ReturnType<typeof t.start>|null=null;
+ try{
+  await t.until(()=>t.node.bus.online());
+  const id=t.open();
+  await t.until(()=>t.events('task.checkpoint').some(e=>e.subject===id));
+  const other=await t.h.connect(t.h.pairNode({login:'other',id:78}));
+  await other.request('ready',{agents:1,projects:'all'});
+  const busy=t.h.hub.coord.open({repo:'octo/demo',kind:'issue',number:4,ref:'main',role:'fix',title:'Another',authorId:1}).id;
+  expect((await other.next('task.assign')).task).toBe(String(busy));
+  await t.node.stop(10_000);
+  expect(t.h.db.get('attempt',{task:Number(id),n:1},{cols:['outcome','reason']})).toEqual({outcome:'yield',reason:'stopped'});
+  expect(t.h.hub.coord.task(Number(id))!.patch).toContain('+edited by fake claude');
+  back=t.start();
+  await t.until(()=>back!.snapshot().running.some(r=>r.task===id&&r.phase==='running'));
+  expect(t.h.db.get('attempt',{task:Number(id),n:2},{cols:['node','outcome']})).toEqual({node:t.pin,outcome:null});
+  const journal=[...new Bun.Glob('**/.kinetic/journal.jsonl').scanSync({cwd:join(t.root,'work'),dot:true,absolute:true})];
+  expect(journal).toHaveLength(1);
+  const sent=t.events('task.journal').filter(e=>e.subject===id&&e.attempt===1).flatMap(e=>e.entries);
+  expect(sent.length).toBeGreaterThan(0);
+  expect(readFileSync(journal[0]!,'utf8').trim().split('\n').map(l=>JSON.parse(l))).toEqual(expect.arrayContaining(sent));
+  // The agent adds one line each time it runs: the stopped attempt's is there, and its own after it.
+  const readme=join(journal[0]!,'..','..','README.md');
+  await t.until(()=>readFileSync(readme,'utf8')==='# demo\nedited by fake claude\nedited by fake claude\n');
+  expect(other.seen('task.assign')).toEqual([]);
+ }finally{await back?.stop(3000);await t.close()}
+},60000);
 
 maybe('a message in the task thread reaches the running agent through its hook; the hub hears delivered and read',async()=>{
  const t=await setup('inbox');
@@ -301,6 +335,12 @@ maybe('node_resources samples the authenticated node before its workspace exists
   const legacy=await t.h.hub.bus.requestNode(pin,'node.resources',{});
   expect(legacy.ok).toBe(true);
   expect(Object.keys(legacy.result).sort()).toEqual(['cpu','disk','memory','timestamp']);
+  // Each optional field comes back only under its own flag: managed_temp alone never brings cgroup_memory.
+  const temp=await t.h.hub.bus.requestNode(pin,'node.resources',{},{managed_temp:true});
+  expect(temp.ok&&temp.result).not.toHaveProperty('cgroup_memory');
+  const cg=await t.h.hub.bus.requestNode(pin,'node.resources',{},{cgroup_memory:true});
+  expect(cg.ok&&cg.result).not.toHaveProperty('managed_temp');
+  expect(isResources(cg.ok&&cg.result)&&isResources(temp.ok&&temp.result)).toBe(true);
   expect(sample).toMatchObject({available:true,pin});
   const plan=await t.h.tool(op,'node_cleanup',{pin});
   expect(plan).toMatchObject({available:true,count:0,estimatedBytes:0});

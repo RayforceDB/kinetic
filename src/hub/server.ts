@@ -1,6 +1,6 @@
 import {leadActions} from './lead-actions';
 import type {UpdateControl} from './update-control';
-import {hostUpdater} from './updater';
+import {hostUpdater,watchDrain} from './updater';
 import type {Rdb} from './rdb';
 import type {Server} from 'bun';
 import {pairing} from './device-pair';
@@ -35,6 +35,7 @@ import {createHash} from 'node:crypto';
 import {brotliCompressSync,constants as zlibConstants,gzipSync} from 'node:zlib';
 import {attachments,AttachmentError,fileLimit} from './attachments';
 import {capacity as makeCapacity} from './capacity';
+import {answers as makeAnswers} from './answers';
 import {nudges as makeNudges} from './nudges';
 import {staleDrafts} from './stale-drafts';
 import {backlog as makeBacklog} from './backlog';
@@ -45,7 +46,9 @@ import {prStatus,type Later} from './prs';
 import {metrics as makeMetrics} from './metrics';
 import {retention} from './retention';
 import {drafts as makeDrafts,defaultRounds} from './drafts';
+import {repairOutcomes} from './outcome-repair';
 import {liveText} from './scope-conflict';
+import {peers as makePeers} from './peers';
 import {findings as makeFindings} from './findings';
 import {retro as makeRetro} from './retro';
 import {GITHUB_LATEST,releases as makeReleases} from './releases';
@@ -75,11 +78,15 @@ export type Options={
  githubApp?:{appId:number,privateKey:string,fetch?:typeof fetch}|GitHubApp,
  webhookSecret?:string,
  pingMs?:number,
+ // Runs fn after ms, returning what cancels it (bus-server.ts, BusOptions.after): tests drive the checkout retry wakeup with it (#380).
+ after?:(ms:number,fn:()=>void)=>()=>void,
  // hub.idle and hub.busy: one check delayMs after a change, a second hub.idle no sooner than quietMs after the last;
  // hub.low and hub.underused no sooner than lowMs after the last.
  // The lead's turn on the backlog: leadWaitMs before auto-fill takes what it left unanswered (KINETIC_HUB_LEAD_WAIT), askMs
  // between two questions, graceMs until a lead that went away counts as gone, minuteMs the unit of asking again (capacity.ts).
- idle?:{delayMs?:number,quietMs?:number,lowMs?:number,leadWaitMs?:number,askMs?:number,graceMs?:number,minuteMs?:number},
+ idle?:{delayMs?:number,quietMs?:number,lowMs?:number,leadWaitMs?:number,fillWaitMs?:number,askMs?:number,graceMs?:number,minuteMs?:number},
+ // How soon after a change the hub reads its lead actions again by itself, and how often at most (lead-actions.ts).
+ leadActions?:{settleMs?:number,everyMs?:number},
  // What waits on someone while agents are free, asked about (nudges.ts): tests make the times short.
  nudges?:{holdMs?:number,waitMs?:number,everyMs?:number,mergeWaitMs?:number},
  // The backlog reads a project's open items from GitHub again at most every refreshMs, and no sooner
@@ -162,6 +169,9 @@ export function createHub(options:Options){
  const log=options.log??(line=>console.log(JSON.stringify(line)));
  const shutdown=new AbortController();
  const app:GitHubApp|null=!options.githubApp?null:'jwt' in options.githubApp?options.githubApp:makeApp({...options.githubApp,signal:shutdown.signal});
+ // Checked before anything below arms a timer: a caller this throws at gets no hub to stop.
+ const operator=operatorAccess(options.verifier);
+ const signIn=options.github?githubPairing(options.db,{...options.github,now}):null;
  const store=makeStore(options.db,now,log);
  // Room messages by column (messages.ts): copied once from the events of a hub from before the table.
  backfillMessages(options.db,log);
@@ -202,19 +212,22 @@ export function createHub(options:Options){
   ...app?{pullText:(repo:string,number:number)=>items.scopeRead.pull(repo,number).then(pr=>({...liveText(pr),state:String(pr.state)}))}:{}});
  const release=makeReleases({current:options.releases?.current??pkg.version,url:options.releases?(options.releases.url??GITHUB_LATEST):null,
   fetch:options.releases?.fetch,refreshMs:options.releases?.refreshMs,settleMs:options.releases?.settleMs,now,log,onChange:latest=>bus.announce(latest)});
- const items=projectItems(options.db,app,{now,log,coord,write:f=>store.write(()=>f()),push:rooms.push,seen:(repo,pr)=>github.seen(repo,pr)});
+ const items=projectItems(options.db,app,{now,log,coord,write:f=>store.write(()=>f()),push:rooms.push,seen:(repo,pr)=>github.seen(repo,pr),
+  mergeBlocker:(repo,number,head,base)=>publish.mergeBlocker(repo,number,head,base)});
  const prs=prStatus(store,coord,app?items:null,pipeline,{delayMs:options.prStatus?.delayMs,recheckMs:options.prStatus?.recheckMs,later:options.prStatus?.later,log});
  // The real backlog (backlog.ts): what free agents could take, read from the hub, the projects' cached item
  // lists and, for Kinetic's own pull requests, pr_status.
- const work=makeBacklog(store,coord,{items:app?items:null,drafts:draftsApi,prs:app?prs:null,rounds,log,...options.backlog});
+ const work=makeBacklog(store,coord,{items:app?items:null,drafts:draftsApi,prs:app?prs:null,publishing:task=>publish.publishing(task),roundPending:id=>githubRounds.pending(id),rounds,log,moved:(repo,pull,head)=>githubRounds.moved(repo,pull,head),...options.backlog});
  // Auto-fill (autofill.ts): the backlog's triage and fix-after-triage steps opened by the hub itself.
  const filler=makeAutofill(store,coord,{items:app?items:null,enabled:options.autofill!==false,rounds:()=>githubRounds,refresh:(repo,number,held)=>flow.refresh(repo,number,held),log});
  // What waits on the lead or on a hold while agents are free, asked about (nudges.ts).
  const nudger=makeNudges(store,{leadFirst:leadWait,access:acl,release:(repo,number,who,o)=>prs.release(repo,number,who,o),undecided:()=>draftsApi.askUndecided(),log,...options.nudges});
  // A merge into the default branch that changes what an open draft changes too, told to the lead (stale-drafts.ts).
  const behind=staleDrafts(store,{app,log});
+ // Writers at work whose paths touch, introduced to each other once per pair (peers.ts, #412): after an assignment's frame (the bus) and on checkpoints.
+ const peerNotes=makePeers(store,rooms,log);
  // Unresolved lead decisions and blockers (lead-actions.ts); capacity reconciles them when the queue drains.
- const actions=leadActions(store,coord,work,log);
+ const actions=leadActions(store,coord,work,log,options.leadActions);
  const capacity=makeCapacity(store,coord,()=>release.latest(),{backlog:work,autofill:filler,lead:()=>bus.leadListens(),nudges:nudger,actions});
  const boardData=makeBoard(store,rooms,acl,{rules:pipeline,capacity});
  // Web Push: what is for a person, to their browsers, with no board open (push.ts).
@@ -230,27 +243,29 @@ export function createHub(options:Options){
  const found=makeFindings(store,{items:app?items:null});
  const retros=makeRetro(store,coord,{enabled:options.retro===true,log});
  const roleProposals=proposals(store,coord,rooms,acl,switcher,found);
- const bus=makeBus(store,coord,rooms,{onLead:()=>idleWatch.look(),proposals:roleProposals,projects:switcher,pingMs:options.pingMs,log,access:acl,board:boardData,push,sessions:web,items,releases:release,prs,updates,metrics:measure,findings:found,retro:retros,settings:projectSettings,rules:pipeline,backlog:work,capacity,
+ const bus=makeBus(store,coord,rooms,{onLead:()=>idleWatch.look(),onAssigned:a=>peerNotes.started(Number(a.task)),proposals:roleProposals,projects:switcher,pingMs:options.pingMs,after:options.after,log,access:acl,board:boardData,push,sessions:web,items,releases:release,prs,updates,metrics:measure,findings:found,retro:retros,settings:projectSettings,rules:pipeline,backlog:work,capacity,
   migration:{view:(repo,number)=>publish.migrationView(repo,number),preview:(repo,number,r)=>publish.previewRetire(repo,number,r),
    retire:(repo,number,r,fingerprint,why,by)=>publish.retireLines(repo,number,r,fingerprint,why,by)},
   successor:{preview:(repo,number)=>publish.successorPreview(repo,number),acknowledge:(repo,number,pins,why,by)=>publish.acknowledgeSuccessor(repo,number,pins,why,by)}});
+ const stopDrain=options.updates&&'dir' in options.updates
+  ?watchDrain(options.updates.dir,now,coord.drain,()=>store.db.exists('attempt',{outcome:null}),bus.pump):null;
  const publish=publisher(store,coord,app,log,{...options.publish,drafts:draftsApi});
  // The built-in pipeline: rounds on drafts, auto-publish, reviews delivered, auto-merge (pipeline.ts).
  const flow=makePipeline(store,coord,{rules:pipeline,drafts:draftsApi,publish,prs,items:app?items:null,autopublish:options.autopublish!==false,delivery:options.reviewDelivery!==false,
-  checksSettled:(repo,number)=>githubRounds.settled(repo,number),log});
+  checksSettled:(repo,number)=>githubRounds.settled(repo,number),log,push:rooms.push});
  // Reviews and checks on a draft's pull request come back as fix rounds (pull-rounds.ts).
  const githubRounds=pullRounds(store,coord,{app,items:app?items:null,rules:pipeline,drafts:draftsApi,leadFirst:leadWait,log,
   retryMs:options.pullRounds?.retryMs,recheckMs:options.pullRounds?.recheckMs});
- const github=githubEvents(store,coord,app,options.webhookSecret,log,(repo,listed)=>{if(listed)items.invalidate(repo);bus.itemsChanged(repo)},pipeline,options.projects?.default??'active',work.decidedOn);
+ const github=githubEvents(store,coord,app,options.webhookSecret,log,(repo,listed)=>{if(listed)items.invalidate(repo);bus.itemsChanged(repo)},pipeline,options.projects?.default??'active',work.decidedOn,work.bodyEdited);
  const deliver=(pin:string,assign:TaskAssign)=>{
   if(!bus.send(pin,assign))coord.lost(pin);
  };
  const idleWatch=capacity.watch(options.idle);
+ // What answered an exact step of hub.underused, proven by the log (answers.ts): hub.answered.
+ const answered=makeAnswers(store,work);
  const agentMcp=makeMcp(store,coord,rooms,{actions,origin,deliver,onLead:bus.leadActed,startOf:flow.startOf,settings:projectSettings,requestNode:bus.requestNode,items,capacity,backlog:work,rules:pipeline,publish,prs,updates,metrics:measure,drafts:draftsApi,proposals:roleProposals,projects:switcher,pullRounds:githubRounds,findings:found,retro:retros,...bus.views?{nodes:bus.views}:{}});
- const operator=operatorAccess(options.verifier);
  const pair=pairing(options.db);
  const rest=api(options.db);
- const signIn=options.github?githubPairing(options.db,{...options.github,now}):null;
  const limited=rateLimiter(now);
  const plain=(status:number,headers:Record<string,string>={})=>new Response(null,{status,headers:{'cache-control':'no-store',...headers}});
  // The board's script and style, compressed as the hub starts rather than on the first page asked for.
@@ -336,9 +351,11 @@ export function createHub(options:Options){
  };
  return Object.assign(handle,{
   websocket:bus.websocket,
-  store,coord,rooms,bus,publish,prs,pipeline:flow,settings:projectSettings,metrics:measure,drafts:draftsApi,releases:release,github,app,access:acl,web,board:boardData,items,capacity,backlog:work,idleWatch,actions,nudges:nudger,push,behind,rules:pipeline,projects:switcher,pullRounds:githubRounds,findings:found,retro:retros,
-  // Once the listener is up: reconcile with GitHub, then publish what was left unpublished.
+  store,coord,rooms,bus,publish,prs,pipeline:flow,settings:projectSettings,metrics:measure,drafts:draftsApi,releases:release,github,app,access:acl,web,board:boardData,items,capacity,backlog:work,idleWatch,answered,actions,nudges:nudger,push,behind,rules:pipeline,projects:switcher,pullRounds:githubRounds,findings:found,retro:retros,
+  // Once the listener is up: repair what an older hub's records say of its pull requests (outcome-repair.ts, no GitHub), reconcile
+  // with GitHub, then publish what was left unpublished.
   async start(){
+   repairOutcomes(store,draftsApi,log);
    void release.check();
    try{const r=await github.reconcile();if(r)log({level:'info',job:'reconcile',...r})}
    catch(e){log({level:'error',job:'reconcile',error:String((e as Error)?.message??e).slice(0,500)})}
@@ -351,7 +368,7 @@ export function createHub(options:Options){
    if(!shutdown.signal.aborted)githubRounds.recheckAll();
   },
   async stop(){
-   bus.stop();push.stop();actions.stop();idleWatch.stop();nudger.stop();behind.stop();stopRetention();release.stop();publish.stop();prs.stop();githubRounds.stop();shutdown.abort();
+   stopDrain?.();peerNotes.stop();bus.stop();push.stop();actions.stop();idleWatch.stop();answered.stop();nudger.stop();behind.stop();stopRetention();release.stop();publish.stop();prs.stop();githubRounds.stop();shutdown.abort();
    await publish.idle().catch(()=>{});
   },
  });

@@ -132,7 +132,7 @@ export function carriedFor(db:Rdb,repo:string,number:number,role?:string,at?:{he
 // The message with a source task's report (publish.ts, report) that the agent of this task may read: the one of its last
 // attempt, in the room of this task's own item (rooms.ts, canRead). None in another item's room, in a thread of its own or
 // not posted (yet).
-function reportFor(db:Rdb,reader:number,source:number):{room:string,seq:number}|null{
+export function reportFor(db:Rdb,reader:number,source:number):{room:string,seq:number}|null{
  const r=taskRef(db,reader),t=db.get<{attempts:number}>('task',{id:source},{cols:['attempts']});
  if(!r||!t)return null;
  const room=itemRoom(r.repo,r.number),seqs=db.find<{seq:number}>('message',{room,task:source,kind:'note'},{cols:['seq']}).map(m=>m.seq);
@@ -183,7 +183,9 @@ export type Given={instructions?:string,context?:ContextEntry[],scope?:'partial'
 // Whether a task has these instructions already, as last given: with what the hub added since (the request, a round's sections).
 function hasInstructions(db:Rdb,id:number,text:string,now:string,rounds:string|null):boolean{
  if(text===now||text===withoutRequest(now))return true;
- return !!rounds&&now===joined(text,...JSON.parse(rounds) as string[])&&eventsData(db,id,'task.instructed').some(e=>e.pending&&e.instructions===text);
+ // A refresh can open with the pending brief and round in the same event, or append the round on older hubs.
+ return !!rounds&&now===joined(text,...JSON.parse(rounds) as string[])&&
+  eventsData(db,id,'task.instructed').some(e=>e.pending&&(e.instructions===text||e.round&&e.instructions===now));
 }
 // Whether the log has it that people gave just this, last (what a draft's next writer carries: coordinator.ts, draftBrief and draftEvidence).
 const gaveInstructions=(db:Rdb,id:number,text:string)=>{

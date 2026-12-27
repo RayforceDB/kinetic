@@ -36,6 +36,28 @@ test('commands parse strictly and print help and the version',()=>{
  expect(existsSync(join(h,'.kinetic'))).toBe(false); // a typo writes nothing
 });
 
+test('limits agents NAME N gives one agent a limit of its own, any takes it away; status, agents and --json show it',()=>{
+ const h=home('own');
+ // A typo, an unknown agent or a number out of range writes nothing.
+ for(const bad of [['limits','agents','codex','0'],['limits','agents','codex','33'],['limits','agents','nope','2'],['limits','agents','codex','two']])expect(cli(h,bad).code).toBe(2);
+ expect(existsSync(join(h,'.kinetic'))).toBe(false);
+ expect(cli(h,['limits','agents','4']).out).toContain('Agents at once: 4');
+ expect(cli(h,['limits','agents','codex','1']).out).toContain('Agents at once: 4 · codex 1');
+ // Above the node's, the node's rises with it.
+ expect(cli(h,['limits','agents','claude','6']).out).toContain('Agents at once: 6 · claude 6, codex 1');
+ // Codex on (as a sign-in would turn it on), so status lists it.
+ const db=new Rdb({dir:join(h,'.kinetic','node.rdb')});
+ try{setAgent(db,'codex',{enabled:true});expect([agentChoice(db,'claude').atOnce,agentChoice(db,'codex').atOnce]).toEqual([6,1])}finally{db.close()}
+ // Together they run 7, the node 6: 6 at once.
+ const st=cli(h,['status']).out;
+ expect(st).toContain('up to 6 at once');expect(st).toMatch(/codex .*· up to 1 at once/);
+ expect(cli(h,['agents']).out).toMatch(/codex .*· up to 1 at once/);
+ const j=JSON.parse(cli(h,['status','--json']).out);
+ expect(j.agents.list.map((a:any)=>[a.name,a.at_once,a.limit])).toEqual([['claude',6,6],['codex',1,1]]);
+ expect(cli(h,['limits','agents','codex','any']).out).toContain('Agents at once: 6 · claude 6');
+ expect(JSON.parse(cli(h,['status','--json']).out).agents.list.map((a:any)=>[a.name,a.at_once,a.limit])).toEqual([['claude',6,6],['codex',null,6]]);
+});
+
 test('settings commands write the database, and a running node is told',async()=>{
  const h=home('b');
  let told=0;const socket=join(h,'node.sock');
@@ -59,7 +81,7 @@ test('settings commands write the database, and a running node is told',async()=
  const json=cli(h,['status','--json']);
  expect(json.code).toBe(0);
  expect(JSON.parse(json.out)).toEqual({paired:false,login:null,hub:expect.any(String),key:true,enabled:false,paused:true,reason:'not enabled',
-  agents:{limit:3,enabled:['claude'],usable:['claude'],list:[{name:'claude',label:HARNESSES.claude.label,model:null,effort:null,efforts:['low','medium','high','xhigh','max'],max_tier:null,max_effort:null,quota:null}]},
+  agents:{limit:3,enabled:['claude'],usable:['claude'],list:[{name:'claude',label:HARNESSES.claude.label,model:null,effort:null,efforts:['low','medium','high','xhigh','max'],max_tier:null,max_effort:null,at_once:null,limit:3,quota:null}]},
   capacity:{limit:3,offered:0,running:0,free:0,wake:null},contribution:{today:0,week:0,total:0},projects:['octo/demo'],
   network:{mode:'default',chosen:'default',pending:false},updates:'auto',hours:null,inside_hours:true,daily:{cap:null,today:0,reached:false},
   usage:{today:{input_tokens:0,output_tokens:0},total:{input_tokens:0,output_tokens:0}},node:{running:false}});
@@ -391,7 +413,7 @@ const STATUS:Spec={paired:'boolean',login:'string|null',hub:'string',key:'boolea
  contribution:{today:'number',week:'number',total:'number'},projects:'string|array',
  network:{mode:'string',chosen:'string',pending:'boolean'},updates:'string',hours:'string|null',inside_hours:'boolean',
  daily:{cap:'number|null',today:'number',reached:'boolean'},usage:{today:TOKENS,total:TOKENS},node:{running:'boolean'}};
-const AGENT:Spec={name:'string',label:'string',model:'string|null',effort:'string|null',efforts:'array',max_tier:'string|null',max_effort:'string|null',quota:'object|null'};
+const AGENT:Spec={name:'string',label:'string',model:'string|null',effort:'string|null',efforts:'array',max_tier:'string|null',max_effort:'string|null',at_once:'number|null',limit:'number',quota:'object|null'};
 const NODE:Spec={running:'boolean',version:'string',online:'boolean',connection:'string',tasks:'number',outbox:'number',update:'object|null',runs:'array'};
 const RUN:Spec={task:'string',attempt:'number',parent:'string|null',repo:'string',kind:'string',number:'number',role:'string',title:'string',
  agent:'string',phase:'string',waiting:'boolean',events:'number',started:'string',continued:'boolean',usage:TOKENS,checkpoints:'number',handoff:'string|null'};
@@ -465,9 +487,9 @@ test('status --json contract: paired, with a running node snapshot (no update vi
  expect(j).toMatchObject({paired:true,login:'hubot',key:true,enabled:true,paused:false,reason:'outside active hours',
   hours,inside_hours:false,daily:{cap:9,today:0,reached:false},projects:['octo/one','octo/two'],updates:'auto'});
  expect(j.agents).toEqual({limit:4,enabled:['claude','codex','gemini'],usable:['codex'],list:[
-  {name:'claude',label:HARNESSES.claude.label,model:'opus-x',effort:null,efforts:['low','medium','high','xhigh','max'],max_tier:null,max_effort:null,quota:{until:'2098-06-07T08:09:10.000Z'}},
-  {name:'codex',label:HARNESSES.codex.label,model:null,effort:'xhigh',efforts:['low','medium','high','xhigh','max'],max_tier:null,max_effort:null,quota:null},
-  {name:'gemini',label:HARNESSES.gemini.label,model:null,effort:null,efforts:[],max_tier:null,max_effort:null,quota:{until:null}}]});
+  {name:'claude',label:HARNESSES.claude.label,model:'opus-x',effort:null,efforts:['low','medium','high','xhigh','max'],max_tier:null,max_effort:null,at_once:null,limit:4,quota:{until:'2098-06-07T08:09:10.000Z'}},
+  {name:'codex',label:HARNESSES.codex.label,model:null,effort:'xhigh',efforts:['low','medium','high','xhigh','max'],max_tier:null,max_effort:null,at_once:null,limit:4,quota:null},
+  {name:'gemini',label:HARNESSES.gemini.label,model:null,effort:null,efforts:[],max_tier:null,max_effort:null,at_once:null,limit:4,quota:{until:null}}]});
  expect(j.capacity).toEqual({limit:4,offered:0,running:1,free:0,wake:'2098-06-07T08:09:10.000Z'});
  expect(j.contribution).toEqual({today:0,week:3,total:11});
  expect(j.node).toEqual({running:true,version:pkg.version,online:false,connection:'reconnecting in 5s',tasks:1,outbox:0,update:null,

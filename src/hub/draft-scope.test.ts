@@ -267,10 +267,10 @@ run('a writer an older hub opened without the scope is passed over: the one give
  w.h.db.update('task',{id:Number(a2.task)},{scope_given:null});
  for(const e of w.given(a2))w.h.db.delete('event',{seq:e.seq});
  const a3=await w.round(a2,'partial');
- // Its revision stays as that hub made it.
- expect(w.stored()).toEqual(['part','fix']);
+ // Its silent revision is not taken for the whole fix either: revision 1 was partial work (#309).
+ expect(w.stored()).toEqual(['part','part']);
  await w.ship(a3);
- expect(w.stored()).toEqual(['part','fix','part']);
+ expect(w.stored()).toEqual(['part','part','part']);
  w.said('Part of');
 });
 

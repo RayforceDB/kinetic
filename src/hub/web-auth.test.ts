@@ -1,12 +1,16 @@
-import {test,expect} from 'bun:test';
+import {test,expect,beforeEach,afterEach} from 'bun:test';
 import {Rdb} from './rdb';
 import {createHash} from 'node:crypto';
-import {createHub} from './server';
+import {testHubs} from './testing';
 import {safeReturn} from './web-auth';
 
 const origin='https://hub.example.test';
 const clientId='Iv23liEXAMPLE';
 const clientSecret='s'.repeat(40);
+
+const hubs=testHubs();
+beforeEach(hubs.begin);
+afterEach(async()=>{expect(await hubs.end()).toEqual([])});
 
 // A fake GitHub for the OAuth web flow: it records what the hub sends and checks PKCE like GitHub does.
 function fakeGitHub(user:Record<string,unknown>={id:42,login:'octo',type:'User',created_at:'2015-01-01T00:00:00Z'}){
@@ -31,7 +35,7 @@ function fakeGitHub(user:Record<string,unknown>={id:42,login:'octo',type:'User',
 function setup(o:{secret?:string|null,user?:Record<string,unknown>,now?:()=>number,operators?:string[]}={}){
  const db=new Rdb();
  const gh=fakeGitHub(o.user);
- const hub=createHub({db,origin,verifier:'0'.repeat(64),log:()=>{},now:o.now,operators:o.operators,
+ const hub=hubs.create({db,origin,verifier:'0'.repeat(64),log:()=>{},now:o.now,operators:o.operators,
   github:{clientId,...o.secret===null?{}:{clientSecret:o.secret??clientSecret},fetch:gh.fetch,policy:{minAgeDays:30}}});
  const send=async(path:string,init:RequestInit={})=>(await hub(new Request('http://127.0.0.1:8080'+path,init),'203.0.113.5'))!;
  return {db,gh,hub,send};
