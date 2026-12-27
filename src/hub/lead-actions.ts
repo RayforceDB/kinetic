@@ -128,13 +128,14 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
   const claimed=new Set(db.find<{task:number}>('review_claim',{completed_at:null},{cols:['task']}).map(c=>c.task));
   // The nodes review_claim reads too (review-claim.ts, countedNodes), so a takeover offered here is one it accepts.
   const counted=countedNodes(db);
-  const nodes=db.find<{pin:string,projects:string,account:number|null,detail:string}>('node',{online:1,hold:0,agents:gt(0)})
+  // Not a node bound to one interrupted review (coordinator, recovery): it takes nothing else.
+  const nodes=db.find<{pin:string,projects:string,account:number|null,detail:string}>('node',{online:1,hold:0,agents:gt(0)}).filter(n=>!db.exists('recovery_node',{pin:n.pin}))
    .map(n=>({pin:n.pin,name:nameOf(n.detail),chosen:JSON.parse(n.projects),account:n.account,tools:toolsOf(n.detail),ready_agents:agentsOf(n.detail),drafts:draftsOf(n.detail),context:contextOf(n.detail)}));
   // Online and not held, with no slot because it drains for an update (update.state draining or updating; not paused
   // by its owner): compatibility is checked as for any node, and the task waits for it (node-updating), never assigned.
   // since: its first node.ready of this drain, ready by ready back to one that did not drain.
   const draining=db.find<{pin:string,projects:string,account:number|null,detail:string}>('node',{online:1,hold:0,agents:0},{cols:['pin','projects','account','detail']})
-   .filter(n=>drainsForUpdate(n.detail))
+   .filter(n=>drainsForUpdate(n.detail)&&!db.exists('recovery_node',{pin:n.pin}))
    .map(n=>{
     const u=updateOf(n.detail)!,d=JSON.parse(n.detail);
     let since:number|null=null,before:number|null=null;

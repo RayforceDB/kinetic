@@ -26,6 +26,7 @@ import {agentLimit,blocked,checkEffort,parseAgentNames,parseAtOnce,readAgents,se
 import {EFFORTS,isEffort,isTier,TIERS} from '../shared/bus';
 import {AGENT_NAMES,HARNESSES,agentBin,agentEnv,agentHome,authStatus,install,isAgentName,listModels,version,type AgentName,type Effort} from './harness';
 import {geminiApiKey} from './harness/gemini';
+import {describeRecover,parseRecover,readRecover,writeRecover} from './recover';
 // Imported, not read at run time, so the version travels with the code.
 import pkg from '../../package.json';
 
@@ -41,6 +42,7 @@ const COMMANDS:[string,string][]=[
  ['resume','Take work again (also after an agent\'s usage limit)'],
  ['agents','Show the agents: agents enable|disable NAME... | login NAME | model NAME MODEL|default | effort NAME LEVEL|default | cap NAME TIER|any [EFFORT|any] | update'],
  ['projects','Show or choose projects: projects all | add OWNER/NAME... | remove OWNER/NAME...'],
+ ['recover','Show or set the one interrupted draft review this node takes, and nothing else: recover TASK ROLE BASE REVISION DIGEST'],
  ['limits',`Show or set limits: limits agents 1-${MAX_AGENTS} | agents NAME 1-${MAX_AGENTS}|any | hours HH:MM-HH:MM|off | daily N|off`],
  ['refresh','Tell the running node to read its settings again'],
  ['reset','Forget this computer\'s key and pairing; keeps history and choices (requires --yes)'],
@@ -76,6 +78,7 @@ const [first='start',...rest]=Bun.argv.slice(2);
 const cmd=({'--help':'help','-h':'help','--version':'version'} as Record<string,string>)[first]??first;
 const argsOk=cmd==='projects'?rest.length===0||(rest[0]==='all'&&rest.length===1)||(['add','remove'].includes(rest[0]!)&&rest.length>1)
  :cmd==='limits'?rest.length===0||(rest.length===2&&['hours','daily','agents'].includes(rest[0]!))||(rest.length===3&&rest[0]==='agents')
+ :cmd==='recover'?rest.length===0||rest.length===5
  :cmd==='reset'?rest.length<=1&&(!rest.length||rest[0]==='--yes')
  :cmd==='first-run'?rest.length<=1&&(!rest.length||rest[0]==='--all')
  :cmd==='status'?new Set(rest).size===rest.length&&rest.every(a=>a==='--check'||a==='--json')
@@ -181,6 +184,14 @@ try{
  else if(cmd==='projects'){
   say(describeScope(rest.length?changeScope(db,rest[0] as 'all'|'add'|'remove',rest.slice(1)):projectScope(db)));
   if(rest.length)await changed();
+ }
+ else if(cmd==='recover'){
+  if(rest.length){
+   const r=parseRecover(rest);
+   if(writeRecover(dir,r)==='written'){say(describeRecover(r));await changed()}
+   else say(describeRecover(r));
+  }
+  else say(describeRecover(readRecover(dir)));
  }
  else if(cmd==='reset'){
   using _lock=acquireInstance(join(dir,'instance.lock'));

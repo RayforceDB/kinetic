@@ -118,14 +118,17 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
   // Attempts running on each node.
   const running=new Map<string,number>();
   for(const a of db.find<{node:string}>('attempt',{outcome:null},{cols:['node']}))running.set(a.node,(running.get(a.node)??0)+1);
+  const pins=coord.boundPins();
   const list=db.find<Omit<NodeRow,'running'>>('node',{online:1},{order:'pin',cols:['pin','account','login','agents','projects','hold','detail','seen_at']})
    .map((x):NodeRow=>({...x,running:running.get(x.pin)??0}))
    .map(n=>{
     const detail=JSON.parse(n.detail||'{}') as Record<string,unknown>;
-    const free=n.hold?0:Math.max(0,n.agents-n.running);
+    // A node bound to one interrupted review (coordinator, recovery) is free for nothing else: notes below say how it stands.
+    const bound=pins.has(n.pin);
+    const free=n.hold||bound?0:Math.max(0,n.agents-n.running);
     const ready_agents=(Array.isArray(detail.agents_detail)?detail.agents_detail:[]) as AgentDetail[];
     const version=typeof detail.version==='string'?detail.version:null,update=detail.update as {state?:unknown}|undefined;
-    return {...n,chosen:JSON.parse(n.projects) as 'all'|string[],free,name:typeof detail.name==='string'?detail.name:null,tools:toolsOf(n.detail),drafts:draftsOf(n.detail),context:contextOf(n.detail),
+    return {...n,bound,chosen:JSON.parse(n.projects) as 'all'|string[],free,name:typeof detail.name==='string'?detail.name:null,tools:toolsOf(n.detail),drafts:draftsOf(n.detail),context:contextOf(n.detail),
      version,outdated:newer(latest(),version),updating:update?.state==='draining'||update?.state==='updating',
      agents_detail:ready_agents,ready_agents,last:lastModelsOf(db,n.pin)};
    });
@@ -167,7 +170,7 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
   const jobOf=(t:Task,fit:Fits|undefined=fits.get(t.id))=>({...t,needs:needs.get(t.id),run:runs.get(t.id),reviews:reviewsDraft(t),fits:fit});
   const can=(n:typeof online[number],t:Task,fit:Fits|undefined=fits.get(t.id))=>takes(n,jobOf(t,fit));
   // Who may take each task, busy nodes too, as the pump decides it.
-  const offering=online.filter(n=>!n.hold&&n.agents>0),prior=coord.prior(open);
+  const offering=online.filter(n=>!n.hold&&!n.bound&&n.agents>0),prior=coord.prior(open);
   const who=new Map(open.map(t=>[t.id,eligibility(offering,jobOf(t),coord.reviewWriter(t),prior.get(t.id)??[])]));
   const takeable=open.filter(t=>hasRole(t)&&who.get(t.id)!.may.some(n=>n.free>0&&runsNeedsNow(n.agents_detail,runs.get(t.id))));
   // Each requirement open tasks have: how many need it, how many of those a free node could take now,
@@ -206,6 +209,14 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
    // Compatible nodes, and none that what it must be told fits on.
    const able=takeableIds.has(t.id)||!hasRole(t)?[]:offering.filter(n=>can(n,t,()=>true));
    if(able.length&&!able.some(n=>can(n,t)))notes.push(`${t.role} of ${t.repo}#${t.number} (task ${t.id}) waits: what it must be told does not fit in an assignment (lead_actions, brief-too-large)`);
+  }
+  // Each node bound to one interrupted review, online and not held, that does not run it: why not (HUB.md, A node for one
+  // interrupted review). It takes nothing else, so this is all it waits for.
+  for(const n of online.filter(n=>n.bound&&!n.hold)){
+   const b=coord.recovery(n.pin)!;
+   if(db.exists('attempt',{task:b.task,node:n.pin,outcome:null}))continue;
+   const why=n.agents-n.running<=0?'it has no free agent':coord.recoveryRefusal(n,b);
+   if(why)notes.push(`node ${n.name??n.pin} is bound to ${b.role} task ${b.task} at revision ${b.revision} and takes no other work; it does not take it: ${why}`);
   }
   // Work a free node could take, had its account not failed it or handed it back: it waits for a busy one that did not.
   const waiting=open.filter(t=>hasRole(t)&&!takeableIds.has(t.id)&&who.get(t.id)!.candidates.some(n=>n.free>0)).length;

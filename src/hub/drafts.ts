@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import {ci,gt,like,ne,oneOf,raw,type Rdb,type Where} from './rdb';
 import {isWriter} from './rules';
 import {createRoom,itemRoom,leadFirst,taskOf} from './rooms';
@@ -605,7 +606,7 @@ export type DraftBlocker={kind:'held'|'published'|'running'|'verdict-changes'|'v
 // tasks given (their marker); throws when the timeline cannot be read (publish.ts, timelineFixes).
 export type TimelineFixes=(repo:string,number:number,own:number[])=>Promise<{url:string,state:FixingPull['state']}[]>;
 export type DraftStatus={repo:string,number:number,draft:number,state:Draft['state'],base_ref:string,base:string|null,pull_url:string|null,published_rev:number|null,
- revision:number,revisions:{n:number,task:string,by:string[],files:string[],created_at:number,compacted?:boolean,
+ revision:number,revisions:{n:number,task:string,by:string[],digest?:string,files:string[],created_at:number,compacted?:boolean,
   // Its writer report's BREAKING CHANGE: lines, by their pins (never their text), and what a correction did to each.
   migration?:{index:number,digest:string,length:number,valid:boolean,corrected?:'replaced'|'superseded'}[]}[],
  required_roles:string[],verdicts:{role:string,task:string,state:string,verdict:string|null,by:string|null,current:boolean}[],
@@ -679,7 +680,8 @@ export function drafts(store:Store,o:{rounds?:number,leadFirst?:()=>number,acces
      const fix=fixes.get(`${r.n}:${l.index}`),corrected=fix?.digest===l.digest?fix.text?'replaced' as const:'superseded' as const:undefined;
      return {index:l.index,digest:l.digest,length:l.length,valid:l.text!==null,...corrected?{corrected}:{}};
     });
-    return {n:r.n,task:String(r.task),by:(o.contributors?.(r.task)??[]).map(c=>c.login),files:(JSON.parse(r.files) as string[]).slice(0,100),created_at:r.created_at,...r.compacted?{compacted:true}:{},...lines.length?{migration:lines}:{}};
+    // digest: SHA-256 hex of the revision's patch, which a node bound to one interrupted review names (HUB.md).
+    return {n:r.n,task:String(r.task),by:(o.contributors?.(r.task)??[]).map(c=>c.login),...r.compacted?{}:{digest:createHash('sha256').update(r.patch).digest('hex')},files:(JSON.parse(r.files) as string[]).slice(0,100),created_at:r.created_at,...r.compacted?{compacted:true}:{},...lines.length?{migration:lines}:{}};
    });
   const tasks=db.find<{id:number,role:string,state:string,verdict:string|null,draft_rev:number|null,stale_at:number|null}>(
    'task',{credit_selection:null,draft:d.id,kind:'issue',parent:null},{order:'id',cols:['id','role','state','verdict','draft_rev','stale_at']});

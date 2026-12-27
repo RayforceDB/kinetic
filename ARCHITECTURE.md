@@ -62,6 +62,7 @@ Event types (the `data` field is JSON):
 | `task.abandoned` | task id | `{failures}` |
 | `task.reopened` | task id | `{from, said?}` (`task_reopen`): the state it had, and for a draft's writer the scope its last result's `SCOPE:` line said, `partial` or `fix`, which its next result's message replaces |
 | `node.ready` | node pin | `{agents, projects}` (private) |
+| `node.recovery` | node pin | `{task, role, base, revision, digest, account, login}` (private): the node's key is bound to one interrupted draft review, which is all it is given (HUB.md, A node for one interrupted review) |
 | `node.lost` | node pin | `{}` (private) |
 | `hub.capacity` | `hub` | `{agents, nodes}`: agents the online nodes offer, when it changes |
 | `hub.idle` / `hub.busy` | `hub` | Agents are free and nothing open is theirs to take, or that stopped (private, topic `capacity`; HUB.md, The lead) |

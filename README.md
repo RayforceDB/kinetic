@@ -199,11 +199,12 @@ your terminal's colours at the depth it supports (24-bit with
 | `kinetic pause` / `resume` | Take no new work and hand running tasks back / take work again |
 | `kinetic limits` | Show limits; `limits agents N`, `limits agents NAME N` or `any` (one agent's own limit, within the node's), `limits hours 22:00-07:00` or `off`, `limits daily N` or `off` |
 | `kinetic projects` | Give to all projects (`all`), or `add`/`remove OWNER/NAME` |
+| `kinetic recover` | Show or set the one interrupted draft review this node takes, and nothing else: `recover TASK ROLE BASE REVISION DIGEST`; set it before the node first starts, since the hub binds the key at its next `ready` either way (HUB.md, A node for one interrupted review) |
 | `kinetic agents` | Your agents: signed in, version, quota, usage; `agents enable`/`disable NAME...`, `agents login NAME`, `agents model NAME MODEL` (or `default`), `agents effort NAME LEVEL` (or `default`), `agents cap NAME TIER\|any [EFFORT\|any]`, `agents update` |
 | `kinetic update` | Install the latest release and restart the node on it; running tasks finish first (`--now` hands them back at once). `kinetic update 1.2.3` installs that release; `update auto` / `update off` turn automatic updates on or off |
 | `kinetic version` | Print the version, and whether a newer one is out |
 | `kinetic network` | Show the container's network; `network host` lets agents reach this computer's localhost services too (from the next start), `network default` goes back |
-| `kinetic reset --yes` | Forget this computer's pairing |
+| `kinetic reset --yes` | Forget this computer's pairing, and the review `kinetic recover` bound it to |
 
 ### Updates
 

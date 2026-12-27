@@ -6460,6 +6460,8 @@ of [The lead](#the-lead) and change no project setting.
    This does not guarantee that it takes the review. A free slot reserves no
    task: the node may take other work first (higher priority is assigned
    first, `task_prioritize`), another node may take the review, or none may.
+   To reserve the review for one node, bind it instead ([A node for one
+   interrupted review](#a-node-for-one-interrupted-review)).
 6. **Check what was actually assigned.** In `task_get` on the review, the
    attempt with `outcome: null` is the one running: its `node` and `login` must
    not be a writer's, and the task's `draft_rev` must be the current revision
@@ -6486,6 +6488,98 @@ of [The lead](#the-lead) and change no project setting.
 To stop waiting, cancel the review (`task_cancel`), and give it again later.
 An approval cannot be entered by hand. Holds, publication checks and pull
 request review rules are unchanged.
+
+#### A node for one interrupted review
+
+A node can opt into one interrupted review of a draft's current revision, and
+nothing else. This is for a temporary node brought up after the fleet was lost
+(`src/hub/recovery-node.test.ts`). It runs the review on the normal path,
+with no new approval API: the same task and role, the next attempt, the
+journal, task notes and latest checkpoint of the earlier attempts (for the same
+audience as before), and the same revision number and revision patch. Its
+`task.done` records the verdict, under the usual rules.
+
+**Setup.**
+
+1. Hold the draft first, as in step 2 above, if a reviewer from another
+   account is required before it publishes.
+2. Read the binding. `task_get` on the review gives its `id`, `role` and
+   `ref`, the base it starts from. `draft_status` gives the current revision:
+   the last of `revisions`, its `n` and `digest` (SHA-256 of the revision's
+   patch).
+3. Pair a new node with GitHub (`kinetic` on a new computer, or after
+   `kinetic reset --yes`). Its owner must be an account that wrote no revision
+   of the draft. Bind it before it first starts:
+   `kinetic recover TASK ROLE BASE REVISION DIGEST`. Then start it
+   (`kinetic up`). The node sends this binding in every `ready`
+   (`recover {task, role, base, revision, digest}`).
+4. Its first `ready` with `recover` binds the node's key to that review, for
+   good (`node.recovery`, kept in the `recovery_node` table). A later `ready`
+   with another binding, or with none, changes nothing. The hub does not check
+   that the node is new: a node bound after it has run other work takes nothing
+   else from then on, but work it took before stays as it was. That is why
+   step 3 binds it before it first starts.
+
+**What the hub checks.** It gives a bound node its review only while every
+check below holds. Otherwise the node waits, and the task stays the queue's for
+any other node, as before. Each check is made at every assignment:
+
+- the node was paired with GitHub. A node paired without an account (a
+  `/pair` code an operator approved) has no verified identity and is refused;
+- the task is `open`, a review of a draft revision, with the bound role and
+  base;
+- the bound revision is the task's revision and the draft's current one, and
+  its patch has the bound digest. A newer revision supersedes the review, so a
+  binding to it never runs again;
+- one of the task's attempts was lost (a closed connection or a hub restart).
+  A review never handed out is not interrupted;
+- neither the node nor another node of its account gave this task up before.
+  A `task.yield`, `task.fail` or handoff from either is final, and normal
+  recovery takes the task from there. Its own lost attempt is not: it
+  continues after it reconnects, or after a hub restart;
+- its account is none of the accounts whose attempts wrote a revision of the
+  draft up to the bound one, as `draftContributors` counts them. If any of
+  those attempts had no account, no node can be shown to be another, and every
+  bound node is refused;
+- the usual: the project is not paused, the hub is not draining, the lead did
+  not claim the review, and the node takes the task (project, author,
+  toolchains, model, size).
+
+The account check holds at the verdict too. If a bound node's attempt turns
+out to be of a writer's account, or of no account, when it sends `task.done`,
+or if a writer has no account, its `VERDICT: approve` counts as comment. The
+hub posts a note in the item's room, `task.done` carries `writer: true`, and
+`draft_status` keeps the gate pending.
+
+A newer revision supersedes a bound review as it does any other. The running
+attempt is cancelled (`superseded`), and a late `task.done` is refused ("The
+attempt has ended"). Both attempts' journal stays with the old task
+(`task_get`). The bound node takes nothing more. The fresh review of the new
+revision goes to the next eligible node, and after a hub restart it is
+resumed with its own journal. Nothing moves from the superseded review to it.
+
+**What it never does.** A bound node takes no other task: not before its
+review, nor while it waits, nor after the review ends. This covers
+higher-priority work, handoffs to it (`task_handoff` to its agent goes to the
+queue), and work given after a restart. It is not counted free in `capacity`,
+and no other review waits for it. While it does not run its review,
+`capacity` has one `queue.notes` line for it: "node NAME is bound to ROLE task
+T at revision R and takes no other work; it does not take it: WHY". To put the
+computer back to ordinary work, pair it again (`kinetic reset --yes`) under a
+new key. To undo a binding from the hub, its owner or an operator forgets the
+node while it is offline (`node.forget`, the Nodes view): that removes the
+binding (`node.forgotten` with `unbound`). A node that comes back still
+binds again if its `recover.json` is still there; `kinetic reset --yes` on it
+removes that file.
+
+The binding changes nothing for other nodes. Holds, normal scheduling,
+publication checks, journal audience and pull request reviews are unchanged.
+The account checks above apply to the bound node only. The ordinary path
+still checks independence by machine: an ordinary node, including one of a
+writer's account on another machine, may still take the review first, and a
+writer-account approve there counts as before. So the manual checks above
+still apply on that path. Choosing reviewers by account for every draft would
+change the paired-node policy, and is a separate decision.
 
 ### Findings
 

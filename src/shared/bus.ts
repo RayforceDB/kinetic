@@ -111,7 +111,14 @@ export const claim = (agents: readonly Offer[] | null | undefined, need: RunNeed
 // given no task that reviews a draft, since it would take the draft's changes for its own.
 // context: the node renders TaskAssign.context and scope itself (1.5.0); for a node that does not say,
 // the hub appends them to the instructions as text.
-export type Ready = { agents: number; projects: 'all' | string[]; name?: string; version?: string; limit?: number; paused?: boolean; reason?: string; agents_detail?: AgentDetail[]; tools?: Tools; update?: UpdateState; machine?: string; drafts?: boolean; context?: boolean };
+// recover: the node opts into one interrupted review of a draft's current revision and nothing else (HUB.md, A node for
+// one interrupted review; #413). The hub binds the node's key to it at the first ready that says it, for good: it gives
+// this node that task only, and only while task, role, base (the ref the review starts from), revision and digest
+// (SHA-256 hex of the revision's patch) all hold and its GitHub account is none of the draft's writers'.
+export type Recover = { task: string; role: string; base: string; revision: number; digest: string };
+export type Ready = { agents: number; projects: 'all' | string[]; name?: string; version?: string; limit?: number; paused?: boolean; reason?: string; agents_detail?: AgentDetail[]; tools?: Tools; update?: UpdateState; machine?: string; drafts?: boolean; context?: boolean; recover?: Recover };
+export const isRecover = (v: unknown): v is Recover => isObj(v) && Object.keys(v).length === 5 && typeof v.task === 'string' && /^[1-9][0-9]{0,14}$/.test(v.task)
+  && isRoleName(v.role) && typeof v.base === 'string' && /^[0-9A-Za-z._\/-]{1,256}$/.test(v.base) && pos(v.revision) && typeof v.digest === 'string' && /^[0-9a-f]{64}$/.test(v.digest);
 export const isMachine = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v);
 export type Tools = Record<string, string>;
 // The commands a node looks for and reports in ready's tools.
@@ -391,7 +398,8 @@ export const check = {
     && (p.reason === undefined || (typeof p.reason === 'string' && p.reason.length <= 120))
     && (p.agents_detail === undefined || (Array.isArray(p.agents_detail) && p.agents_detail.length <= 8 && p.agents_detail.every(isAgentDetail)))
     && (p.tools === undefined || isTools(p.tools)) && (p.update === undefined || isUpdate(p.update))
-    && (p.machine === undefined || isMachine(p.machine)) && (p.drafts === undefined || typeof p.drafts === 'boolean') && (p.context === undefined || typeof p.context === 'boolean') ? p as Ready : null,
+    && (p.machine === undefined || isMachine(p.machine)) && (p.drafts === undefined || typeof p.drafts === 'boolean') && (p.context === undefined || typeof p.context === 'boolean')
+    && (p.recover === undefined || isRecover(p.recover)) ? p as Ready : null,
   'nodes.list': (p: unknown): NodesList | null => p === undefined || p === null ? {} : isObj(p) && (p.replaced === undefined || typeof p.replaced === 'boolean') ? p as NodesList : null,
   'node.forget': (p: unknown): NodeRef | null => isObj(p) && typeof p.pin === 'string' && /^[0-9a-f]{64}$/.test(p.pin) ? p as NodeRef : null,
   'node.get': (p: unknown): NodeRef | null => isObj(p) && typeof p.pin === 'string' && /^[0-9a-f]{64}$/.test(p.pin) ? p as NodeRef : null,

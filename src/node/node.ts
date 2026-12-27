@@ -20,6 +20,7 @@ import {serve} from './control';
 import {agentChoice,agentLimit,blocked,boundQuotas,hasRoom,QUOTA_MAX,quotaBlock,usableReset,readAgents,setAgent} from './agents';
 import {offers,plan,type Plan} from './run-plan';
 import {agentBin,harness,stateDir,type AgentName,type Effort} from './harness';
+import {readRecover} from './recover';
 import {detectTools} from './toolchain';
 import {network,type NetworkMode} from './network';
 import {retryFile,updateMode,updates,type UpdateView} from './update';
@@ -117,12 +118,12 @@ export function startNode(o:NodeOptions){
   return Math.max(0,Math.min(w.agents,most)-lingering());
  };
  const ready=():Ready=>{
-  const w=want(db,held().length,now()),st=readSettings(db),t=now(),machine=machineOf(login(db),host);
+  const w=want(db,held().length,now()),st=readSettings(db),t=now(),machine=machineOf(login(db),host),recover=readRecover(state);
   return {agents:offer(w),projects:w.projects,
    name:hostname().slice(0,64),version,limit:Math.min(ceiling(st.agents,readAgents(db).filter(x=>x.enabled)),32),paused:st.paused||stopped,
    ...w.reason?{reason:REASON[w.reason]}:stopped?{reason:'stopping'}:upd.reason()?{reason:upd.reason()!}:{},
    update:upd.ready(),
-   ...tools?{tools}:{},...machine?{machine}:{},drafts:true,context:true,
+   ...tools?{tools}:{},...machine?{machine}:{},drafts:true,context:true,...recover?{recover}:{},
    agents_detail:readAgents(db).slice(0,8).map(x=>({name:x.name,state:!x.enabled?'disabled' as const:!bin(x.name)?'missing' as const:blocked(x,t)?'quota' as const:'ready' as const,
     ...blocked(x,t)?{until:x.quotaUntil??0}:{},running:running(x.name),
     // Its own limit of tasks at once, when below the node's: a hub sends a task only it can run only while it has room.
