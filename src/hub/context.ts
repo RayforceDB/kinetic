@@ -1,7 +1,10 @@
 import {ci,ne,oneOf,raw,type Rdb} from './rdb';
 import {isRepo} from '../shared/bus';
 import {contextLimits,type ContextEntry} from '../shared/context';
-import {clip} from './coordinator';
+import {clip,parseContext} from './coordinator';
+import {createHash} from 'node:crypto';
+import {kindOf} from './catalog';
+import {verdictLine,verdictOf} from '../shared/verdict';
 import type {ProjectItems} from './project-items';
 
 // Instructions and context (HUB.md, Instructions and context): an agent sees only its own item's room,
@@ -55,7 +58,44 @@ export const sameExcerpt=(a:ContextEntry,b:ContextEntry)=>{
  return of(a)===of(b);
 };
 
-// A task of this hub as a context entry: its role, state, verdict and the end of its final report.
+// A review's report as related work (#425): its findings first. The lines that say what it ran or checked (RAN:, CHECKED:)
+// repeat, so they give way first, then the middle of the findings (their last lines keep up to a quarter of the room); its
+// verdict line stays last. A report that is cut says so,
+// and names the read that returns it whole (context_report) to the task it is selected for: that attempt's report, by digest.
+const logLine=/^[\s>*_`-]*(?:RAN|CHECKED)[*_`]*[ \t]*:/;
+const reviewOf=(role:string,report:string)=>kindOf(role)==='reads'&&verdictOf(report)!==null;
+export const reportDigest=(output:string)=>createHash('sha256').update(output).digest('hex');
+function findingsFirst(report:string,max:number):string{
+ const lines=report.split('\n'),v=lines.findLastIndex(l=>verdictLine.test(l));
+ const logs=lines.filter((l,i)=>i!==v&&logLine.test(l)).length;
+ const body=lines.filter((l,i)=>i!==v&&!logLine.test(l)).join('\n').replace(/\n{3,}/g,'\n\n').trim();
+ const end=[logs?`[… ${logs} RAN:/CHECKED: line${logs===1?'':'s'} left out]`:'',v<0?'':clip(lines[v]!.trim(),200)].filter(Boolean).join('\n');
+ const whole=[body,end].filter(Boolean).join('\n');
+ if(Buffer.byteLength(whole)<=max)return whole;
+ const room=max-Buffer.byteLength(end)-Buffer.byteLength(end?'\n':'')-Buffer.byteLength(' […]');
+ if(room<=0)return clip(end,max);
+ const rest=body.split('\n');
+ let k=rest.length;
+ while(k>1&&Buffer.byteLength(rest.slice(k-1).join('\n'))+1<=room/4)k--;
+ const last=rest.slice(k).join('\n').trim(),first=rest.slice(0,k).join('\n');
+ return [clip(first,room-(last?Buffer.byteLength(last)+1:0)).trimEnd()+' […]',last,end].filter(Boolean).join('\n');
+}
+// The read that returns a cut report whole, as the excerpt names it: the source task, its attempt and the report's digest.
+type Pointer={task:string,attempt:number,sha256:string};
+const pointerLine=(p:Pointer,bytes:number)=>`Cut to fit: the whole report is ${bytes} bytes${p.attempt>0?`; read it with context_report ${JSON.stringify(p)}`:'.'}`;
+export function reportPointer(e:ContextEntry):Pointer|null{
+ if(e.kind!=='task')return null;
+ const m=/^Cut to fit: the whole report is \d+ bytes; read it with context_report (\{[^\n]*\})$/m.exec(e.text);
+ try{
+  const p=m&&JSON.parse(m[1]!);
+  return p&&e.ref===`task ${p.task}`&&Number.isSafeInteger(p.attempt)&&p.attempt>0&&/^[0-9a-f]{64}$/.test(p.sha256)?{task:p.task,attempt:p.attempt,sha256:p.sha256}:null;
+ }catch{return null}
+}
+// Whether a task's excerpt holds less than its final report: cut here, or only the end of it as saved before #425.
+export const reportCut=(e:ContextEntry)=>e.kind==='task'&&(/^Cut to fit: the whole report is \d+ bytes/m.test(e.text)||e.text.includes('The end of its final report:\n[…] '));
+
+// A task of this hub as a context entry: its role, state, verdict and its final report: a review's findings first, the end of
+// any other's.
 export function taskEntry(db:Rdb,id:number,note?:string):ContextEntry{
  const t=db.get<{id:number,repo:string,number:number,kind:string,ref:string,base:string|null,draft:number|null,draft_rev:number|null,attempts:number,stale_at:number|null,role:string,state:string,title:string,why:string|null,output:string|null,pull_url:string|null,comment_url:string|null,verdict:string|null}>(
   'task',{id},{cols:['id','repo','number','kind','ref','base','draft','draft_rev','attempts','stale_at','role','state','title','why','output','pull_url','comment_url','verdict']});
@@ -77,12 +117,43 @@ export function taskEntry(db:Rdb,id:number,note?:string):ContextEntry{
   if(made)source.push(`produced draft revision ${made.n}`);
  }
  const report=done?t.output?.trim():null;
- const prefix=[`${t.role} on ${t.repo}#${t.number}, ${t.state}${verdict?`, verdict ${verdict}`:''}.`,source.join(' '),
-  t.why?`Why it was given: ${head(t.why,300)}`:'',report?'The end of its final report:\n':'No final report.'].filter(Boolean).join('\n');
- // Reserve the report's end even with long refs and why.
- const text=prefix+(report?tail(report,Math.min(excerpt,contextLimits.text-Buffer.byteLength(prefix))):'');
+ const lead=[`${t.role} on ${t.repo}#${t.number}, ${t.state}${verdict?`, verdict ${verdict}`:''}.`,source.join(' '),
+  t.why?`Why it was given: ${head(t.why,300)}`:''].filter(Boolean).join('\n');
  const url=[t.pull_url,t.comment_url].find(u=>typeof u==='string'&&u.startsWith('https://'));
- return {kind:'task',ref:`task ${t.id}`,title:head(t.title,200),text:clip(text,contextLimits.text),...url?{url}:{},...note?{note}:{}};
+ const entry=(text:string):ContextEntry=>({kind:'task',ref:`task ${t.id}`,title:head(t.title,200),text:clip(text,contextLimits.text),...url?{url}:{},...note?{note}:{}});
+ const ended=(text:string,label:string)=>`${lead}\n${label}\n${text}`;
+ if(!report)return entry(`${lead}\nNo final report.`);
+ // A review's findings fill what its entry has room for; the end of another report keeps to the excerpt, as before.
+ if(reviewOf(t.role,report)){
+  const whole=ended(report,'The end of its final report:');
+  if(Buffer.byteLength(whole)<=contextLimits.text)return entry(whole);
+  const at=`${lead}\n${pointerLine({task:String(t.id),attempt:t.attempts,sha256:reportDigest(t.output!)},Buffer.byteLength(t.output!))}\nIts final report, findings first:\n`;
+  return entry(at+findingsFirst(report,contextLimits.text-Buffer.byteLength(at)));
+ }
+ const prefix=`${lead}\nThe end of its final report:\n`;
+ // Reserve the report's end even with long refs and why.
+ return entry(prefix+tail(report,Math.min(excerpt,contextLimits.text-Buffer.byteLength(prefix))));
+}
+
+// A page of a report cut in the excerpt of the task's related work, for the agent of that task (context_report; #425). Only
+// what its related work holds now, and only the attempt that excerpt was taken from: a report that changed since (the task
+// was reopened, ran again) is refused, never another attempt's given in its place.
+export const reportPageBytes=8192;
+export function reportPage(db:Rdb,reader:number,ask:{task:number,attempt:number,sha256:string,from:number}){
+ const r=db.get<{context:string|null}>('task',{id:reader},{cols:['context']});
+ const selected=parseContext(r?.context).filter(e=>e.ref===`task ${ask.task}`);
+ const p=selected.map(reportPointer).find(x=>x!==null);
+ if(!p)throw new ContextError(selected.length?`The excerpt of task ${ask.task} in your related work is not cut, or names no whole report: there is nothing more of it to read here.`
+  :`Task ${ask.task} is not in the related work your task has now: context_report reads only reports selected for your task. Ask @lead if you need it.`);
+ if(p.attempt!==ask.attempt||p.sha256!==ask.sha256)throw new ContextError(`Your related work has the report of attempt ${p.attempt} of task ${ask.task}, sha256 ${p.sha256}: give those, as its excerpt names them.`);
+ const t=db.get<{state:string,attempts:number,output:string|null}>('task',{id:ask.task},{cols:['state','attempts','output']});
+ if(!t||t.state!=='done'||t.attempts!==p.attempt||t.output==null||reportDigest(t.output)!==p.sha256)
+  throw new ContextError(`The report of attempt ${p.attempt} of task ${ask.task} selected for you is no longer on this hub: that task ${!t?'is gone':t.state!=='done'?`is ${t.state} again`:t.attempts!==p.attempt?`has a report of attempt ${t.attempts} since`:'has another report since'}. The hub gives no other attempt's in its place: ask @lead for that report, or to select the current one.`);
+ const all=Buffer.from(t.output),from=ask.from;
+ if(!Number.isSafeInteger(from)||from<0||from>all.length||(from<all.length&&(all[from]!&0xc0)===0x80))throw new ContextError('from is next of the page before, or 0');
+ let to=Math.min(all.length,from+reportPageBytes);
+ while(to<all.length&&(all[to]!&0xc0)===0x80)to--;
+ return {task:String(ask.task),attempt:p.attempt,sha256:p.sha256,bytes:all.length,from,next:to<all.length?to:null,text:all.subarray(from,to).toString('utf8')};
 }
 
 // Resolves what was asked into excerpts. Everything is on this hub (a task, a message of any room: the

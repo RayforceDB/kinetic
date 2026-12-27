@@ -8,10 +8,10 @@ import {createToken} from './tokens';
 const repo='octo/a',other='octo/b';
 const task={repo,number:6,role:'review',state:'done',title:'Review',created_at:1};
 
-test('PR evidence pins the recorded pair and preserves the report end within the byte limit',()=>{
+test('PR evidence pins the recorded pair and keeps a review\'s start and verdict within the byte limit',()=>{
  const db=new Rdb();
  const ref='a'.repeat(40),base='release/'+ 'b'.repeat(200);
- const {id}=db.insert('task',{...task,kind:'pr',ref,base,stale_at:2,why:'界'.repeat(160),instructions:'private brief',
+ const {id}=db.insert('task',{...task,kind:'pr',ref,base,stale_at:2,attempts:1,why:'界'.repeat(160),instructions:'private brief',
   output:'😀'.repeat(600)+'Final finding.\nVERDICT: changes'});
  const e=taskEntry(db,id);
  expect(isContext([e])).toBe(true);
@@ -19,7 +19,10 @@ test('PR evidence pins the recorded pair and preserves the report end within the
  expect(e.text).toContain(`PR head ${ref} base branch ${base}`);
  expect(e.text).toContain('marked stale');
  expect(e.text).not.toContain('done, verdict');
- expect(e.text).toEndWith('Final finding.\nVERDICT: changes');
+ // A review cut to fit: its findings from the start, its verdict line last, and the read of the whole report (#425).
+ expect(e.text).toContain('Its final report, findings first:\n😀😀');
+ expect(e.text).toEndWith(' […]\nVERDICT: changes');
+ expect(e.text).toContain(`context_report {"task":"${id}","attempt":1,`);
  expect(e.text).not.toMatch(/private brief|�/);
 });
 

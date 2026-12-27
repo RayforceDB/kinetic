@@ -2275,13 +2275,13 @@ for(const large of [false,true])test(`all 100 markerless conflicts are mandatory
  }finally{await h.stop()}
 });
 
-test('a correction can recover a blocker outside the review excerpt from its own room',async()=>{
+test('a correction can recover a blocker cut from the review excerpt from its own room',async()=>{
  const {h,c}=await world();
  try{
   await give(h,repo,6,'fix');
   await finish(h,c,'Bounded the input.',rev1,'fix');
   const example='For negative one expected zero, got 42.';
-  const review=await finish(h,c,example+'\n'+'界'.repeat(900)+'\nRAN: bun test (1 failing)\nVERDICT: changes','','review');
+  const review=await finish(h,c,'界'.repeat(900)+'\n'+example+'\n'+'界'.repeat(900)+'\nRAN: bun test (1 failing)\nVERDICT: changes','','review');
   const receipt=events(h,'room.message').find(e=>e.report===Number(review.task)&&e.attempt===review.attempt);
   expect(receipt?.text).toContain(example);
   const a=await c.next('task.assign');
@@ -2301,7 +2301,7 @@ test('two clipped reviews keep the first complete recovery pointer and the lead 
   const reads:string[]=[];
   for(const role of ['review','verify']){
    const example=`Missing case from ${role}.`;
-   const review=await finish(h,c,example+'\n'+'界'.repeat(900)+'\nRAN: bun test (1 failing)\nVERDICT: changes','',role);
+   const review=await finish(h,c,'界'.repeat(900)+'\n'+example+'\n'+'界'.repeat(900)+'\nRAN: bun test (1 failing)\nVERDICT: changes','',role);
    const receipt=events(h,'room.message').find(e=>e.report===Number(review.task)&&e.attempt===review.attempt);
    expect(receipt?.text).toContain(example);
    reads.push(`room_read ${JSON.stringify({room:receipt.subject,since:receipt.seq-1,limit:1})}`);
