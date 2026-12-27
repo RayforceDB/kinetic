@@ -1,6 +1,7 @@
 import {buildPrompt} from '../node/agent-run';
 import {test,expect} from 'bun:test';
 import {createToken} from './tokens';
+import {checkoutLog,ipcLog,ipcPatch,merge} from './fixtures/ipc';
 import {fakeGitHub,give,startHub,type BusClient,type FakeThread,type StartedHub} from './testing';
 import {logTail,outcomes,render,type Findings} from './pull-rounds';
 
@@ -1831,6 +1832,102 @@ test('outcomes, log tails and the findings within their budget',()=>{
  expect(render('review',f,bytes-1,'nonce1234').items).toHaveLength(r.items.length-1);
  // The quote's marker cannot be closed from inside the quoted text.
  expect(r.text.match(/nonce1234/g)!.length).toBe(r.items.length*2);
+});
+
+test('spent CI rounds link the failing IPC job and the intervening fixture change once',async()=>{
+ const {gh,h,lead,c}=await world({hub:{drafts:{rounds:0}}});
+ try{
+  h.hub.rules.define('ci',{on:'checks.failed',roles:[{role:'fix'}]});
+  const {pull,head}=await published(gh,h,lead,c);
+  const tested='23c58e3e9b004c0f137d947ff670fd235312cbb1',target='be01ed8a5cda537d297a9918cb6e5d2bc425a055';
+  const id=160247428190,run=51833472711,path='test/test_ipc.c';
+  // Both PR snapshots still report the same base after the branch moves.
+  gh.items.get(repo)!.find(i=>i.number===pull.number)!.pr!.baseSha=tested;
+  const branch=`${repo} ${pull.base}`,original=gh.refs.get(branch)!;
+  gh.commits.set(tested,{...gh.commits.get(original)!,parents:[original]});
+  gh.commits.set(target,{...gh.commits.get(original)!,parents:[tested]});
+  gh.refs.set(branch,target);
+  gh.commits.set(merge,{tree:'',parents:[tested,head()],message:'Merge'});
+  gh.statuses.set(target,[{context:'macOS',state:'success'}]);
+  gh.checkRuns.set(head(),[{id,name:'macOS',status:'completed',conclusion:'failure',app:{slug:'github-actions'},
+   output:{summary:ipcLog.split('\n')[1]!}},
+   {id:id+1,name:'Linux',status:'completed',conclusion:'failure',app:{slug:'github-actions'}}]);
+  gh.jobLogs.set(id+1,'  ipc/other/crashes      FAIL\n          timed out after 30s\n'+ipcLog);
+  gh.statuses.set(head(),[{context:'lint',state:'failure'}]);
+  const writes=gh.writes.length;
+  gh.files.set(`${repo}#${pull.number}`,[{filename:'src/query.c',status:'modified',additions:2,deletions:1}]);
+  gh.jobLogs.set(id,checkoutLog+'building\n'.repeat(9000)+ipcLog+'\n=== 999 of 1000 passed (0 skipped, 1 failed) in 61.2 s ===\n');
+  gh.evidence.set(`/actions/jobs/${id}`,{id,run_id:run,run_attempt:1,head_sha:head(),status:'completed',conclusion:'failure',steps:[{name:'Run actions/checkout@v4',conclusion:'success'}],runner_name:'macOS'});
+  gh.evidence.set(`/actions/runs/${run}/attempts/1`,{id:run,run_attempt:1,head_sha:head(),event:'pull_request',
+   pull_requests:[{number:pull.number,head:{sha:head()},base:{ref:pull.base,sha:tested,repo:{id:100}}}]});
+  gh.evidence.set(`/compare/${tested}...${target}`,{status:'ahead',merge_base_commit:{sha:tested},base_commit:{sha:tested},total_commits:1,
+   commits:[{sha:target,parents:[{sha:tested}]}],files:[{filename:path,status:'modified',patch:ipcPatch}]});
+  for(let i=0;i<2;i++)await h.webhook('check_suite',suite(gh,pull.number,head(),'failure'));
+  await settle(h);
+  expect(questions(h)).toHaveLength(1);
+  const q=questions(h)[0];
+  expect(q.text).toContain(`https://github.com/${repo}/actions/runs/${run}/job/${id}`);
+  for(const s of [`Tested target ${tested}`,`Observed target ${target}`,`/commit/${target}`,'test/test_ipc.c:12563','expired_unsent_queued','integration first','macOS','Linux (ipc/other/crashes, ipc/send_cb/expired_unsent_queued)','lint'])expect(q.text).toContain(s);
+  expect(q.mentions).toEqual(['operators','maintainers']);
+  expect(q.options.map((o:any)=>o.label)).toEqual(['One more round','No more rounds']);
+  expect(events(h,'draft.asked')).toHaveLength(1);
+  expect(gh.writes.slice(writes)).toEqual([]);
+  expect(q.text).toContain('CI remains red. Integration is unverified.');
+  expect(events(h,'draft.round')).toHaveLength(0);
+  expect(h.hub.coord.liveTasks(repo,6)).toHaveLength(0);
+  expect(gh.reruns).toEqual([]);
+  const calls=gh.calls.length;
+  const status=await h.tool(lead,'draft_status',{repo,number:6});
+  expect(status.ci.state).toBe('failing');
+  expect(status.rounds).toMatchObject({left:0,granted:0,question:q.seq});
+  await h.tool(lead,'pr_status',{repo,number:pull.number});
+  // One initial snapshot and one recheck across both deliveries and both status reads.
+  expect(gh.checkTargets).toEqual([merge,merge]);
+  expect(gh.calls.slice(calls).filter(x=>x.includes('/compare/')||x.includes('/attempts/')||
+   x.includes('/actions/jobs/')||x.endsWith('/commits/'+tested)||x.endsWith('/commits/'+merge))).toEqual([]);
+  expect(gh.calls.filter(x=>x.includes('/attempts/'))).toHaveLength(1);
+  expect(gh.calls.filter(x=>x.endsWith(`/compare/${tested}...${target}`))).toHaveLength(1);
+ }finally{await h.stop()}
+});
+
+test('spent CI rounds respect a held draft and ignore another head without looking up history',async()=>{
+ const {gh,h,lead,c}=await world({hub:{drafts:{rounds:0}}});
+ try{
+  h.hub.rules.define('ci',{on:'checks.failed',roles:[{role:'fix'}]});
+  const {pull,head}=await published(gh,h,lead,c);
+  await h.tool(lead,'draft_hold',{repo,number:6,why:'Wait for the maintainer.'});
+  gh.checkRuns.set(head(),[{id:77,name:'test',status:'completed',conclusion:'failure',app:{slug:'github-actions'}}]);
+  gh.jobLogs.set(77,ipcLog);
+  await h.webhook('check_suite',suite(gh,pull.number,'f'.repeat(40),'failure'));
+  await settle(h);
+  expect((await h.tool(lead,'draft_status',{repo,number:6})).ci).toBeNull();
+  for(let i=0;i<2;i++)await h.webhook('check_suite',suite(gh,pull.number,head(),'failure'));
+  await settle(h);
+  const status=await h.tool(lead,'draft_status',{repo,number:6});
+  expect(status.blockers.some((b:any)=>b.kind==='held')).toBe(true);
+  expect(status.ci.state).toBe('failing');
+  expect(questions(h)).toEqual([]);
+  expect(gh.calls.filter(x=>x.includes('/compare/')||x.includes('/attempts/'))).toEqual([]);
+  expect(h.hub.coord.liveTasks(repo,6)).toHaveLength(0);
+ }finally{await h.stop()}
+});
+
+test('spent CI rounds do not claim a correction when an earlier failure fell out of the log tail',async()=>{
+ const {gh,h,lead,c}=await world({hub:{drafts:{rounds:0}}});
+ try{
+  h.hub.rules.define('ci',{on:'checks.failed',roles:[{role:'fix'}]});
+  const {pull,head}=await published(gh,h,lead,c);
+  gh.checkRuns.set(head(),[{id:78,name:'macOS',status:'completed',conclusion:'failure',app:{slug:'github-actions'}}]);
+  gh.jobLogs.set(78,checkoutLog+'  ipc/connect/refused      FAIL\n          test/test_ipc.c:100: refused\n'+
+   '  ipc/basic/case      PASS\n'.repeat(100)+ipcLog+'\n=== 98 of 100 passed (0 skipped, 2 failed) in 9.1 s ===\n');
+  await h.webhook('check_suite',suite(gh,pull.number,head(),'failure'));
+  await settle(h);
+  const [q]=questions(h);
+  for(const s of ['macOS (ipc/connect/refused, ipc/send_cb/expired_unsent_queued)','unknown','CI remains red. Integration is unverified.'])expect(q.text).toContain(s);
+  expect(q.text).not.toContain('correction');
+  expect(gh.checkTargets).toEqual([]);
+  expect(gh.calls.filter(x=>x.includes('/compare/')||x.includes('/attempts/'))).toEqual([]);
+ }finally{await h.stop()}
 });
 
 for(const action of ['closed','synchronize'])test(`a PR changed during a review read cannot open an unrelated docs writer (${action})`,async()=>{

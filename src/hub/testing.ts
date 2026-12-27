@@ -191,7 +191,7 @@ export function busClient(address:string,headers?:Record<string,string>):BusClie
 // commit, issues and pull requests with labels, comments, and the git data API.
 // allow: the merge methods the repository allows (all by default); required: its default branch's required checks.
 export type FakeRepo={id:number,full_name:string,private?:boolean,default_branch?:string,files?:Record<string,string>,head?:string,allow?:{merge?:boolean,squash?:boolean,rebase?:boolean},required?:string[]};
-export type FakeItem={number:number,title:string,body?:string,created?:string,updated?:string,labels:string[],user:{id:number,login:string,type?:string},pr?:{head:string,base?:string,headRef?:string,draft?:boolean,merged?:boolean,mergeable?:boolean|null,mergeableState?:string,block?:string,mergeSha?:string,updatedAt?:string,commits?:number},state?:'open'|'closed'};
+export type FakeItem={number:number,title:string,body?:string,created?:string,updated?:string,labels:string[],user:{id:number,login:string,type?:string},pr?:{head:string,base?:string,baseSha?:string,headRef?:string,draft?:boolean,merged?:boolean,mergeable?:boolean|null,mergeableState?:string,block?:string,mergeSha?:string,updatedAt?:string,commits?:number},state?:'open'|'closed'};
 export type FakeFile={filename:string,status:string,additions:number,deletions:number};
 export type FakeThread={id:string,isResolved:boolean,isOutdated:boolean,path:string|null,line:number|null,comments:{databaseId:number,body:string,url:string,author:{login:string,__typename:string}|null}[]};
 export type FakeGitHub=ReturnType<typeof fakeGitHub>;
@@ -230,6 +230,7 @@ export function fakeGitHub(){
  }
  // A pull request's changed files and reviews ('owner/repo#N'); check runs and commit statuses per commit sha.
  const files=new Map<string,FakeFile[]>(),reviews=new Map<string,{id:number,user:{login:string,type?:string},state:string,body:string,submitted_at:string,commit_id?:string,html_url?:string}[]>();
+ const evidence=new Map<string,unknown>(),checkTargets:string[]=[];
  const checkRuns=new Map<string,{head_sha?:string,name:string,status:string,conclusion:string|null,id?:number,app?:{slug:string},check_suite?:{id:number},output?:{title?:string,summary?:string,text?:string}}[]>(),statuses=new Map<string,{context:string,state:string,description?:string}[]>();
  // The check suites per commit sha (a workflow that failed to start: a suite with conclusion startup_failure and no check run).
  const checkSuites=new Map<string,{id:number,status:string,conclusion:string|null,app?:{slug:string}}[]>();
@@ -304,6 +305,15 @@ export function fakeGitHub(){
    const v=body?.variables??{},all=threads.get(`${v.owner}/${v.name}#${v.number}`)??[];
    return json({data:{repository:{pullRequest:{reviewThreads:{nodes:all.map(t=>({...t,comments:{nodes:t.comments}}))}}}}});
   }
+  if(path==='/graphql'&&method==='POST'&&String(body?.query).includes('query ChecksTarget')){
+   const v=body.variables,name=`${v.owner}/${v.name}`,repo=repoOf(name),pr=items.get(name)?.find(i=>i.number===v.number)?.pr;
+   checkTargets.push(v.merge);
+   if(!repo||!pr)return json({message:'Not Found'},404);
+   const base=pr.base??repo.default_branch??'main',commit=commits.get(v.merge);
+   return json({data:{repository:{databaseId:repo.id,
+    pullRequest:{headRefOid:pr.head,baseRefName:base,baseRef:{target:{oid:refs.get(`${name} ${base}`)}},changedFiles:files.get(`${name}#${v.number}`)?.length??0},
+    object:commit?{oid:v.merge,parents:{nodes:commit.parents.map(oid=>({oid}))}}:null}}});
+  }
   if(path==='/graphql'&&method==='POST'){
    const v=body?.variables??{},pr=graphql.get(`${v.owner}/${v.name}#${v.number}`);
    const at=pr?.headRefOid??items.get(`${v.owner}/${v.name}`)?.find(i=>i.number===v.number)?.pr?.head;
@@ -313,6 +323,7 @@ export function fakeGitHub(){
   const repo=repoOf(m[1]!),rest=m[2]??'';
   if(!repo)return json({message:'Not Found'},404);
   const name=repo.full_name,list=items.get(name)!;
+  if(method==='GET'&&evidence.has(rest))return json(evidence.get(rest));
   if(rest==='')return json({id:repo.id,full_name:name,private:!!repo.private,default_branch:repo.default_branch??'main',
    allow_merge_commit:repo.allow?.merge!==false,allow_squash_merge:repo.allow?.squash!==false,allow_rebase_merge:repo.allow?.rebase!==false});
   if((m=/^\/branches\/(.+)$/.exec(rest))&&method==='GET'){
@@ -567,9 +578,9 @@ export function fakeGitHub(){
  function pullJson(repo:FakeRepo,i:FakeItem){
   return {number:i.number,state:i.state??'open',...i.pr!.updatedAt?{updated_at:i.pr!.updatedAt}:{},draft:!!i.pr!.draft,merged:!!i.pr!.merged,title:i.title,body:i.body??null,user:i.user,labels:i.labels.map(n=>({name:n})),
    html_url:`https://github.com/${repo.full_name}/pull/${i.number}`,mergeable:i.pr!.mergeable===undefined?true:i.pr!.mergeable,mergeable_state:i.pr!.mergeableState??(i.pr!.mergeable===false?'dirty':'clean'),additions:3,deletions:1,changed_files:(files.get(`${repo.full_name}#${i.number}`)??[]).length,commits:i.pr!.commits??(commits.has(i.pr!.head)?pullCommits(repo,i).length:1),
-   head:{sha:i.pr!.head,ref:i.pr!.headRef??'feature',repo:{id:repo.id,full_name:repo.full_name}},base:{sha:repo.head,ref:i.pr!.base??repo.default_branch??'main',repo:{id:repo.id,full_name:repo.full_name,private:!!repo.private,default_branch:repo.default_branch??'main'}}};
+   head:{sha:i.pr!.head,ref:i.pr!.headRef??'feature',repo:{id:repo.id,full_name:repo.full_name}},base:{sha:i.pr!.baseSha??repo.head,ref:i.pr!.base??repo.default_branch??'main',repo:{id:repo.id,full_name:repo.full_name,private:!!repo.private,default_branch:repo.default_branch??'main'}}};
  }
- return {key,fetch:fetcher,calls,limits,hold,permissions,accounts,installations,items,labels,comments,pulls,refs,blobs,trees,commits,addRepo,files,reviews,inlineComments,checkRuns,checkSuites,statuses,timelines,graphql,threads,jobLogs,actions,annotations,jobs,actionRuns,reruns,runReruns,
+ return {key,fetch:fetcher,calls,evidence,checkTargets,limits,hold,permissions,accounts,installations,items,labels,comments,pulls,refs,blobs,trees,commits,addRepo,files,reviews,inlineComments,checkRuns,checkSuites,statuses,timelines,graphql,threads,jobLogs,actions,annotations,jobs,actionRuns,reruns,runReruns,
   // A push to a branch: a new commit on it with these files changed (null: deleted). Returns its sha.
   push(repoName:string,branch:string,changed:Record<string,string|Buffer|null>){
    const parent=refs.get(`${repoName} ${branch}`)!,base=new Map(trees.get(commits.get(parent)!.tree)!.map(e=>[e.path,e]));
