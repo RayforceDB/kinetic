@@ -26,6 +26,7 @@ async function world(gh=fakeGitHub(),db?:StartedHub['db']){
  if(!db){
   gh.addRepo(9,{id:100,full_name:repo,files:{'src/a.ts':'export const a=1;\n','README.md':'# Project\n'}});
   gh.items.get(repo)!.push({number:6,title:'Crash on empty input',labels:[],user});
+  for(const number of [8,9,10])gh.items.get(repo)!.push({number,title:`Other bug ${number}`,labels:[],user});
  }
  const h=await startHub({fake:gh,operators:['boss'],...db?{db}:{}});
  h.hub.rules.define('gate',{on:'draft.revised',roles:[{role:'review'}]});
@@ -167,5 +168,133 @@ test('a newer revision supersedes an interrupted review: its resumed attempt is 
   expect(JSON.stringify((await h.tool(lead,'task_get',{id:review.task})).journal)).toContain(step.text);
   expect(a2.seen('task.assign').filter(x=>x.role?.name==='review')).toEqual([]);
   expect(await h.tool(lead,'draft_status',{repo,number:6})).toMatchObject({revision:2,ready:false,verdicts:[]});
+  // carol's node is lost too, and alice's held: capacity notes the interrupted review of revision 2 once, and the
+  // stale one not at all.
+  await h.tool(lead,'node_hold',{pin:A.pin,hold:true});
+  await c.close();
+  await until(()=>openAttempts(h,fresh.task).length===0,'the fresh review\'s attempt to end');
+  const notes=h.hub.capacity.report().queue.notes as string[];
+  expect(notes.filter(x=>x.includes(`(task ${review.task})`))).toEqual([]);
+  expect(notes.filter(x=>x.includes(`(task ${fresh.task})`))).toEqual([`review of ${repo}#6 (task ${fresh.task}) at revision 2, interrupted, waits: no node online and not held may take it`]);
+ }finally{await h.stop()}
+});
+
+// capacity's note for an interrupted review of the current revision (HUB.md, Recovering an interrupted draft review): it
+// tells apart no node online, nodes only of the writers' account or of none, and a busy node of another account. Reporting
+// only: who is given the review is unchanged.
+test('capacity says why an interrupted review waits: no node online, only the writer\'s account or none, a busy node of another account; one note each time, through disconnect and reconnect',async()=>{
+ const {h}=await world();
+ const lead=createToken(h.db,'morsel',Date.now(),'brain');
+ try{
+  const {A,B,a,b,review}=await interrupted(h);
+  const what=`review of ${repo}#6 (task ${review.task}) at revision 1, interrupted,`;
+  const mine=()=>h.hub.capacity.report().queue.notes.filter((x:string)=>x.includes(`(task ${review.task})`));
+  // While its attempt runs there is nothing to say.
+  expect(mine()).toEqual([]);
+  await a.close();await b.close();
+  await until(()=>openAttempts(h,review.task).length===0,'the lost attempt to end');
+  expect(mine()).toEqual([`${what} waits: no node online and not held may take it`]);
+  // Asked again, and through the lead's tool, the same single note.
+  expect((await h.tool(lead,'capacity',{})).queue.notes.filter((x:string)=>x.includes(`(task ${review.task})`))).toEqual(mine());
+  // Three other tasks go first, so the nodes that come back are busy.
+  const others=[];
+  for(const n of [8,9,10]){await give(h,repo,n,'fix');const t=h.hub.coord.liveTasks(repo,n).find(t=>t.role==='fix')!;await h.tool(lead,'task_prioritize',{id:t.id,priority:10});others.push(t.id)}
+  // The writer's own node is held; held nodes count as none.
+  await h.tool(lead,'node_hold',{pin:A.pin,hold:true});
+  await up(h,A);
+  expect(mine()).toEqual([`${what} waits: no node online and not held may take it`]);
+  // The writer's account on a second machine, and a node paired without an account: both busy with other work.
+  const A2=h.pairNode({login:'alice',id:7}),N=h.pairNode({login:null,id:null});
+  const a2=await up(h,A2);
+  expect(others).toContain(Number((await a2.next('task.assign')).task));
+  const n=await up(h,N);
+  expect(others).toContain(Number((await n.next('task.assign')).task));
+  expect(mine()).toEqual([`${what} has no node of an account other than its writers' online, only of theirs or without an account; the hub does not compare accounts and gives it to one of those once it is free`]);
+  // The lost reviewer's account comes back, busy too.
+  const b2=await up(h,B);
+  const busy=await b2.next('task.assign');
+  expect(others).toContain(Number(busy.task));
+  expect(mine()).toEqual([`${what} waits for a busy node of an account other than its writers'`]);
+  expect(openAttempts(h,review.task)).toEqual([]);
+  // bob's node frees up and resumes the review, same task and revision, with the journal: the note goes.
+  await b2.request('task.done',{task:busy.task,attempt:busy.attempt,output:'Nothing to change.',patch:''});
+  await until(()=>openAttempts(h,review.task).length>0,'the review to be reassigned');
+  await settle();
+  expect(openAttempts(h,review.task)).toEqual([{n:2,node:B.pin}]);
+  const resumed=b2.seen('task.assign').filter(x=>x.task===review.task);
+  expect(resumed).toHaveLength(1);
+  expect(resumed[0]).toMatchObject({task:review.task,attempt:2,role:{name:'review'},patch:checkpoint,draft:{revision:1,patch:rev1}});
+  expect(resumed[0].journal).toContainEqual(step);
+  expect(mine()).toEqual([]);
+  // Lost again: the same single note is back, and no other.
+  await b2.close();
+  await until(()=>openAttempts(h,review.task).length===0,'the second attempt to end');
+  expect(mine()).toEqual([`${what} has no node of an account other than its writers' online, only of theirs or without an account; the hub does not compare accounts and gives it to one of those once it is free`]);
+  expect(h.hub.coord.task(Number(review.task))).toMatchObject({state:'open',draft_rev:1});
+ }finally{await h.stop()}
+});
+
+// The same note for a review that never started (criterion 6 of #413): the writer's node is held before it is handed out,
+// then goes offline. The line has no "interrupted,"; the first other node takes the review as its attempt 1.
+test('capacity notes a draft review that never started while no node online may take it, and drops the note once one does',async()=>{
+ const {h}=await world();
+ const lead=createToken(h.db,'morsel',Date.now(),'brain');
+ try{
+  await give(h,repo,6,'fix');
+  const A=h.pairNode({login:'alice',id:7}),B=h.pairNode({login:'bob',id:8});
+  const a=await up(h,A);
+  const fix=await a.next('task.assign');
+  await h.tool(lead,'node_hold',{pin:A.pin,hold:true});
+  await a.request('task.done',{task:fix.task,attempt:fix.attempt,output:'Fixed the bound.',patch:rev1});
+  await h.hub.publish.idle();await settle();
+  const review=await until(()=>h.hub.coord.liveTasks(repo,6).find(t=>t.role==='review'),'the review to open');
+  const mine=()=>h.hub.capacity.report().queue.notes.filter((x:string)=>x.includes(`(task ${review.id})`));
+  const note=`review of ${repo}#6 (task ${review.id}) at revision 1, waits: no node online and not held may take it`;
+  expect(h.db.exists('attempt',{task:review.id})).toBe(false);
+  expect(mine()).toEqual([note]);
+  await a.close();
+  await until(()=>h.db.find('node',{pin:A.pin,online:0}).length>0,'the writer\'s node to go offline');
+  expect(h.hub.capacity.report().queue).toMatchObject({open:1,takeable:0});
+  expect(mine()).toEqual([note]);
+  // The writer's node reconnects, still held: the same single note, and the review is still not handed out.
+  await up(h,A);
+  await settle();
+  expect(h.db.exists('attempt',{task:review.id})).toBe(false);
+  expect(mine()).toEqual([note]);
+  const b=await up(h,B);
+  const assign=await b.next('task.assign');
+  expect(assign).toMatchObject({task:String(review.id),attempt:1,role:{name:'review'},draft:{revision:1,patch:rev1}});
+  expect(mine()).toEqual([]);
+  await h.tool(lead,'node_hold',{pin:A.pin,hold:false});
+ }finally{await h.stop()}
+});
+
+// A free node held back because its account's attempt was lost is explained by the count note ("wait for a busy node of
+// another account"); the review's own note is not added beside it, so the task is not reported twice.
+test('a review waiting only on a held-back free node gets the count note, not a second line of its own',async()=>{
+ const {h}=await world();
+ const lead=createToken(h.db,'morsel',Date.now(),'brain');
+ try{
+  const {A,C,a,b,review}=await interrupted(h);
+  await a.close();await b.close();
+  await until(()=>openAttempts(h,review.task).length===0,'the lost attempt to end');
+  await h.tool(lead,'node_hold',{pin:A.pin,hold:true});
+  // The writer's account on a second machine takes the review (no other node online).
+  const A2=h.pairNode({login:'alice',id:7});
+  const a2=await up(h,A2);
+  const second=await a2.next('task.assign');
+  expect(second).toMatchObject({task:review.task,attempt:2});
+  // carol's node comes up and takes other work; then alice's attempt fails, so her free node is held back from it.
+  await give(h,repo,8,'fix');
+  const other=h.hub.coord.liveTasks(repo,8).find(t=>t.role==='fix')!;
+  const c=await up(h,C);
+  expect(Number((await c.next('task.assign')).task)).toBe(other.id);
+  await a2.request('task.fail',{task:second.task,attempt:second.attempt,reason:'crashed'});
+  await settle();
+  expect(h.hub.coord.task(Number(review.task))!.state).toBe('open');
+  expect(openAttempts(h,review.task)).toEqual([]);
+  const notes=h.hub.capacity.report().queue.notes as string[];
+  expect(notes).toContain('1 open task waits for a busy node of another account: the accounts with free agents failed it or handed it back');
+  expect(notes.filter(x=>x.includes(`(task ${review.task})`))).toEqual([]);
  }finally{await h.stop()}
 });

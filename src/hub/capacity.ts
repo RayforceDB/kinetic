@@ -1,5 +1,5 @@
 import {contextOf,draftsOf,eligibility,takes,toolsOf,type Coordinator,type Task} from './coordinator';
-import {reviewsDraft} from './drafts';
+import {latestRevision,reviewsDraft} from './drafts';
 import type {Nudges} from './nudges';
 import {provides,runsNeeds,runsNeedsNow,unmet} from '../shared/bus';
 import type {HubEvent,Store} from './store';
@@ -133,6 +133,23 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
   coord.claimSent(list);
   return list;
  }
+ // Why a review of a draft's current revision waits, as far as accounts go (HUB.md, Recovering an interrupted draft
+ // review; #413): no node online (not held) may take it; those that may are all of its writers' accounts or of none; or
+ // those of another account are busy. Its writers are the accounts draft_status lists in the revision's by
+ // (contributors). A review that had an attempt is called interrupted. Reporting only: the pump compares nodes, not
+ // accounts, and gives the review to a node of the writers' account or of none once one is free. null: not such a review,
+ // or none of these.
+ function waitingReview(t:Task,takers:{pin:string,account:number|null,free:number}[]):string|null{
+  const r=latestRevision(db,t.draft!);
+  if(!r||r.n!==t.draft_rev)return null;
+  const writers=new Set(coord.contributors(r.task).map(c=>c.account));
+  const what=`review of ${t.repo}#${t.number} (task ${t.id}) at revision ${r.n},${db.exists('attempt',{task:t.id})?' interrupted,':''}`;
+  if(!takers.length)return `${what} waits: no node online and not held may take it`;
+  const others=takers.filter(n=>n.account!==null&&!writers.has(n.account));
+  if(!others.length)return `${what} has no node of an account other than its writers' online, only of theirs or without an account; the hub does not compare accounts and gives it to one of those once it is free`;
+  if(others.every(n=>n.free===0))return `${what} waits for a busy node of an account other than its writers'`;
+  return null;
+ }
  function report(){
   const online=nodes(),free=online.filter(n=>n.free>0);
   // A paused project's queued tasks are not for anyone until it is on again (coordinator.pump).
@@ -181,6 +198,11 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
    const writer=coord.reviewWriter(t);
    if(writer&&!takeableIds.has(t.id)&&!who.get(t.id)!.candidates.some(n=>n.pin===writer)&&free.some(n=>n.pin===writer&&can(n,t)))
     notes.push(`review of ${t.repo}#${t.number} (task ${t.id}) waits for a node other than its writer's`);
+   // A free node held back by its account's failure is in the count note below instead.
+   else if(writer&&!takeableIds.has(t.id)&&hasRole(t)&&!who.get(t.id)!.candidates.some(n=>n.free>0)){
+    const n=waitingReview(t,offering.filter(n=>can(n,t)));
+    if(n)notes.push(n);
+   }
    // Compatible nodes, and none that what it must be told fits on.
    const able=takeableIds.has(t.id)||!hasRole(t)?[]:offering.filter(n=>can(n,t,()=>true));
    if(able.length&&!able.some(n=>can(n,t)))notes.push(`${t.role} of ${t.repo}#${t.number} (task ${t.id}) waits: what it must be told does not fit in an assignment (lead_actions, brief-too-large)`);
