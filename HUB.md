@@ -3770,26 +3770,85 @@ them on a live task (blank clears them) or, with `append`, adds to them. A
 pull request's task superseded by a new push passes them on. A draft's
 automatic round (`draft.changes`, `draft.conflict`) opens its writer with
 everything it is told already set, so its first `task.assign` and every
-retry carry it and no note follows: the draft's brief (the instructions its
-latest writer had, as the lead's replacement or `append` left them), then
-the rule role's instructions and the round's own section (the findings to
-address, or the conflict to resolve), and as context the reviews that asked
-for changes on the current revision, then the evidence last selected for the
+retry carry it and no note follows. The current revision comes first, with
+the checkout and every conflicting path when the base moved, including
+conflicts without markers. When reviews requested changes, the instructions
+name the review tasks whose findings the writer must address. A conflict
+alone limits the work to bringing the draft up to its base. When both apply,
+address the findings on the new base too. The rule role's instructions
+follow, then the inherited brief labelled with the previous writer's task.
+The current correction takes precedence over conflicting earlier task
+instructions. For example, a restriction to editing the changelog during a
+refresh does not block a later correction to the harness. Keep compatible
+constraints and earlier fixes. Check the draft itself for what remains.
+The brief includes the lead's replacements and additions verbatim.
+Related work starts with the reviews that asked for changes on the
+current revision, then the evidence last selected for the
 draft's writer (see *Carrying evidence forward* below). The next round's
 writer carries the brief and that evidence again, never an earlier round's
-section, rule text or reviews; a review opened by the same rule gets none of
-them. A round whose instructions
-would be over 16 KiB is not opened rather than cut: the hub tells the lead
-in the item's room, once per revision, as it does when it cannot attach the
-reviews. A replacement is all of the brief, except the round's own blocks
-as the hub wrote them: a lead who edits a round writer's instructions as shown
-(the round's section kept word for word, text added or changed around it)
-changes that writer's instructions to exactly that, and the next round carries
-only the text around the blocks. A block the replacement changes or leaves out
-is no longer told apart: what is left is all of the brief. Any
-other writer on the draft opens with the brief too: one the lead gives with
-`item_give` (left out, `instructions` keep the brief; given, they replace it,
-and blank clears it), a pull request's round (`draft_round`, or a rule's),
+section, rule text or reviews. A review opened by the same rule gets none of
+them. Only defined writer roles in rules whose filters match the revision count
+toward the size.
+If the instructions, including the generated headings and guidance, would
+exceed 16 KiB, the hub opens no round and tells the lead in the item's room
+once per revision, as it does when it cannot attach the reviews.
+For a shorter brief, use `item_give fix` with replacement instructions.
+The manual opening includes the entire refresh in the same transaction.
+If the refresh alone exceeds the limit, even an empty brief cannot help.
+The hub tells the lead to ask a maintainer to resolve the conflicts.
+
+A replacement gives the live writer exactly the new instructions. For the
+next writer, the hub removes unchanged multiline sections even if the lead
+indents the first line or adds prose beside the section. A single-line block
+must still occupy a line of its own. A rule word inside a sentence stays
+in the brief. The hub checks the round section, the rule text, the
+inherited brief heading and its guidance separately. For example, replacing
+the heading and brief while keeping the round section passes only the new
+brief to the next writer, whether the lead kept the rule text or dropped it.
+The hub looks for each block only where it wrote it: the round section and
+rule text above the inherited heading, a section added later at the end.
+Text below the heading stays in the brief even when it repeats a block.
+For example, a rule `Keep the public API.` that the brief also states on its
+own line: removing the rule's copy above the heading keeps the brief's line
+for the next writer.
+
+Automatic rounds for GitHub reviews and failed checks give the writer the
+draft revision and the selected findings before the rule and inherited brief,
+starting on the first assignment. The hub counts the omission notice only
+when it leaves findings out. If no whole finding fits, the hub opens no
+writer and tells the lead. Auto-fill follows the same order on a draft,
+giving the failed checks or the references to Kinetic's reviews before the
+inherited brief. Both routes carry the writer's selected evidence, after
+any current review reports. If the combined list exceeds ten entries,
+auto-fill names the omitted evidence to the lead and lists it for the
+writer, down to a count if space is tight. If even the count cannot fit,
+or if a draft's reviews alone exceed ten entries, auto-fill opens no writer
+and tells the lead why. On pull requests from before drafts, auto-fill keeps
+the first ten review reports and tells both the writer and the lead which
+reports were left out. A change of draft, revision or pull request head
+during a GitHub read prevents a rule from opening a stale round. A writer
+opened by one matching rule still allows another matching rule to open
+an independent role such as verification. For `draft.changes` and
+`draft.conflict`, the pipeline stops checking further rules once a task
+is live. Put roles that should open together in the same rule.
+
+Auto-fill checks the pull request head against the one where the backlog
+selected the findings. Before opening a writer it checks that the same
+review tasks and attempts still request changes. A superseding approval,
+additional findings, a reopened review or a push leave the choice to a
+fresh backlog read without a retry delay. That read can still select
+unresolved findings from earlier heads. The same applies when the draft's
+brief or selected evidence changed during the GitHub read, for example
+because a writer the lead gave meanwhile cleared the evidence and finished:
+the round built before it does not open.
+Before the inherited brief, auto-fill gives `room_read` pointers to review
+reports in the writer's item room and directs the writer to ask `@lead`
+for missing reports. This guidance counts toward the instruction limit
+even when an older node has no room for an excerpt.
+
+Other writers on the draft open with the brief too, including one the lead
+gives with `item_give` (omitting `instructions` keeps the brief, giving them
+replaces it and blank clears it), a pull request's manual round (`draft_round`),
 whose findings are its round and are not carried, and one a rule opens on
 another trigger, whose rule text is its round. A writer opened before a hub
 kept briefs (an upgrade in the middle of a draft's rounds) has its brief

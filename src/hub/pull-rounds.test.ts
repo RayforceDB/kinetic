@@ -1,3 +1,4 @@
+import {buildPrompt} from '../node/agent-run';
 import {test,expect} from 'bun:test';
 import {createToken} from './tokens';
 import {fakeGitHub,give,startHub,type BusClient,type FakeThread,type StartedHub} from './testing';
@@ -46,6 +47,74 @@ const comment=(id:number,login:string,body:string,bot=false)=>({databaseId:id,bo
 const thread=(id:string,path:string,comments:FakeThread['comments'],o:Partial<FakeThread>={}):FakeThread=>({id,isResolved:false,isOutdated:false,path,line:1,comments,...o});
 const suite=(gh:ReturnType<typeof fakeGitHub>,number:number,sha:string,conclusion:string)=>gh.payload('completed',repo,number,
  {check_suite:{head_sha:sha,conclusion,app:{slug:'github-actions'},head_branch:'kinetic/x',pull_requests:[{number,base:{repo:{full_name:repo}}}]}});
+
+async function automaticRound(kind:'review'|'checks',length:number,context?:boolean,over=false){
+ const {gh,h,lead,c}=await world();
+ try{
+  await c.request('ready',{agents:1,projects:'all',drafts:true,context});
+  const brief='Goal: old work.'.padEnd(length,'x'),rule='Keep the public API.';
+  h.hub.rules.define('correct',{on:kind==='review'?'pull_request.reviewed':'checks.failed',roles:[{role:'fix',instructions:rule}]});
+  const writer=h.hub.coord.liveTasks(repo,6)[0]!;
+  const source=context===undefined?undefined:h.db.insert('task',{repo,number:7,role:'triage',state:'done',title:'Cases',created_at:1,kind:'issue',ref:'main',output:'Retained evidence.'}).id;
+  await h.tool(lead,'task_instruct',{task:String(writer.id),instructions:brief,...context!==undefined?{context:[{task:source}]}:{}});
+  const {pull,head}=await published(gh,h,lead,c);
+  if(kind==='review'){
+   gh.threads.set(`${repo}#${pull.number}`,[thread('T_neg','src/a.ts',[comment(11,'carol','Negative input overflows.')])]);
+   await h.webhook('pull_request_review',gh.payload('submitted',repo,pull.number,{review:{id:5,user,state:'changes_requested',commit_id:head()}}));
+  }else{
+   gh.checkRuns.set(head(),[{id:77,name:'test',status:'completed',conclusion:'failure',output:{summary:'Negative input overflows.'}}]);
+   await h.webhook('check_suite',suite(gh,pull.number,head(),'failure'));
+  }
+  await settle(h);
+  if(over){
+   expect(h.hub.coord.liveTasks(repo,6)).toEqual([]);
+   expect(events(h,'draft.round')).toEqual([]);
+   expect(events(h,'room.message').filter(e=>e.mentions.includes('lead')&&e.text.includes('do not fit'))).toHaveLength(1);
+   return 0;
+  }
+  expect(events(h,'draft.round')).toHaveLength(1);
+  const a=await c.next('task.assign'),prompt=buildPrompt(a);
+  const stored=h.hub.coord.task(Number(a.task))!.instructions!;
+  if(context!==false)expect(a.instructions).toBe(stored);
+  if(context!==undefined)expect(prompt).toContain('Retained evidence.');
+  expect(stored).toStartWith('Draft revision 1');
+  expect(prompt).toContain(brief);
+  expect(prompt).toContain('Negative input overflows.');
+  expect(prompt.indexOf('Negative input overflows.')).toBeLessThan(prompt.indexOf(brief));
+  expect(prompt.slice(0,prompt.indexOf(brief))).toContain(`${rule}\n\n## Inherited brief from task ${writer.id}`);
+  expect(Buffer.byteLength(a.instructions)).toBeLessThanOrEqual(16*1024);
+  return Buffer.byteLength(stored);
+ }finally{await h.stop()}
+}
+for(const kind of ['review','checks'] as const){
+ for(const context of [true,false])
+ test(`automatic GitHub ${kind} findings precede a long inherited brief and selected evidence (context: ${context})`,async()=>{
+  await automaticRound(kind,12000,context);
+ });
+ test(`automatic GitHub ${kind} counts the exact bytes of a complete round`,async()=>{
+  const framing=await automaticRound(kind,12000)-12000;
+  for(const size of [16284,16384])expect(await automaticRound(kind,size-framing)).toBe(size);
+  await automaticRound(kind,16385-framing,undefined,true);
+ });
+}
+
+test('automatic GitHub review refuses a writer when no finding fits and tells the lead once',async()=>{
+ const {gh,h,lead,c}=await world();
+ try{
+  h.hub.rules.define('correct',{on:'pull_request.reviewed',roles:[{role:'fix'}]});
+  const writer=h.hub.coord.liveTasks(repo,6)[0]!;
+  await h.tool(lead,'task_instruct',{task:String(writer.id),instructions:'界'.repeat(5400)});
+  const {pull,head}=await published(gh,h,lead,c);
+  gh.threads.set(`${repo}#${pull.number}`,[thread('T_neg','src/a.ts',[comment(11,'carol','Negative input overflows.')])]);
+  for(const id of [5,6]){
+   await h.webhook('pull_request_review',gh.payload('submitted',repo,pull.number,{review:{id,user,state:'changes_requested',commit_id:head()}}));
+   await settle(h);
+  }
+  expect(h.hub.coord.liveTasks(repo,6)).toEqual([]);
+  expect(events(h,'draft.round')).toEqual([]);
+  expect(events(h,'room.message').filter(e=>e.mentions.includes('lead')&&e.text.includes('do not fit'))).toHaveLength(1);
+ }finally{await h.stop()}
+});
 
 test('a person\'s review on a draft\'s pull request: a rule gives the waiting threads to a fix round, and the hub replies in exactly those once its revision is pushed',async()=>{
  const {gh,h,lead,c}=await world();
@@ -1756,6 +1825,47 @@ test('outcomes, log tails and the findings within their budget',()=>{
  expect(r.items.length).toBeLessThan(10);
  expect(Buffer.byteLength(r.text)).toBeLessThanOrEqual(4000);
  expect(r.text).toContain(`${10-r.items.length} more findings were left out for size`);
+ // The omission notice itself is part of the budget, down to the last byte.
+ const bytes=Buffer.byteLength(r.text);
+ expect(render('review',f,bytes,'nonce1234')).toEqual(r);
+ expect(render('review',f,bytes-1,'nonce1234').items).toHaveLength(r.items.length-1);
  // The quote's marker cannot be closed from inside the quoted text.
  expect(r.text.match(/nonce1234/g)!.length).toBe(r.items.length*2);
+});
+
+for(const action of ['closed','synchronize'])test(`a PR changed during a review read cannot open an unrelated docs writer (${action})`,async()=>{
+ const {gh,h,lead,c}=await world();
+ try{
+  h.hub.coord.defineRole('docs','Write documentation.');
+  h.hub.rules.define('correct',{on:'pull_request.reviewed',roles:[{role:'docs'}]});
+  const {pull,head}=await published(gh,h,lead,c);
+  gh.threads.set(`${repo}#${pull.number}`,[thread('T_neg','src/a.ts',[comment(11,'carol','Document this.')])]);
+  const slow=gh.hold(`GET /repos/${repo}/pulls/${pull.number}/reviews`);
+  try{
+   await h.webhook('pull_request_review',gh.payload('submitted',repo,pull.number,{review:{id:5,user,state:'changes_requested',commit_id:head()}}));
+   await slow.reached;
+   const item=gh.items.get(repo)!.find(i=>i.number===pull.number)!;
+   if(action==='closed')item.state='closed';
+   else item.pr!.head='a'.repeat(40);
+   await h.webhook('pull_request',gh.payload(action,repo,pull.number));
+  }finally{slow.release()}
+  await settle(h);
+  expect(h.hub.coord.liveTasks(repo,6).map(t=>t.role)).toEqual([]);
+  expect(events(h,'draft.round')).toEqual([]);
+ }finally{await h.stop()}
+});
+
+test('a GitHub fix rule leaves a matching verify rule eligible',async()=>{
+ const {gh,h,lead,c}=await world();
+ try{
+  h.hub.coord.defineRole('verify','Verify the change.');
+  h.hub.rules.define('a-fix',{on:'pull_request.reviewed',roles:[{role:'fix'}]});
+  h.hub.rules.define('z-check',{on:'pull_request.reviewed',roles:[{role:'verify'}]});
+  const {pull,head}=await published(gh,h,lead,c);
+  gh.threads.set(`${repo}#${pull.number}`,[thread('T_neg','src/a.ts',[comment(11,'carol','Negative input overflows.')])]);
+  await h.webhook('pull_request_review',gh.payload('submitted',repo,pull.number,{review:{id:5,user,state:'changes_requested',commit_id:head()}}));
+  await settle(h);
+  expect(h.hub.coord.liveTasks(repo,6).map(t=>t.role).sort()).toEqual(['fix','verify']);
+  expect(events(h,'draft.round')).toHaveLength(1);
+ }finally{await h.stop()}
 });

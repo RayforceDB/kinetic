@@ -1,6 +1,6 @@
 import {isPaused} from './registry';
 import {isRepo,isRequires,isRoleName,limits,REQUIREMENTS} from '../shared/bus';
-import {draftBrief,Refused,type Coordinator,type Opening,type Task} from './coordinator';
+import {draftBrief,Refused,roundBudget,writerInstructions,type Coordinator,type Opening,type Task} from './coordinator';
 import type {GitHubApp} from './github-app';
 import {kindOf} from './catalog';
 import type {Emit,Store} from './store';
@@ -58,7 +58,7 @@ export type Rule=RuleSpec&{name:string,project:string|null,version:number,update
 // What a trigger knows about the item it fired for.
 // files: the paths a draft revision changes, for when.paths (an issue with a draft); a pull request's are read from GitHub.
 export type RuleItem={repo:string,kind:'pr'|'issue',number:number,head:string|null,base:string|null,draft:boolean,bot:boolean,labels:string[],url:string|null,
- opening:Omit<Opening,'role'>,files?:string[]};
+ opening:Omit<Opening,'role'>,files?:string[],renderRound?:(role:string,budget:number)=>string|null};
 // An `opened` webhook, in order or late (github-events.ts). decided: the lead put that role off or decided against it,
 // and that stands: it does not open. late: the hub hears of the opening late (missedOpening), so only a role the pull
 // request never had, at any head, is missing.
@@ -204,6 +204,8 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
    // An issue with a draft: once per revision, the one it is at now (drafts.ts). A writer would
    // continue the draft: never past its rounds, unless it only brings the draft up to its base.
    const d=i.kind==='issue'?liveDraft(db,i.repo,i.number):null,rev=d?latestRevision(db,d.id):null;
+   // A correction must never fall through to an ordinary issue opening.
+   if((i.renderRound||i.opening.round!==undefined)&&(!d||!rev)){skipped.push({role:r.role,reason:'stale'});continue}
    if(d&&rev){
     if(isWriter(r.role)&&!i.opening.refresh?.only&&roundsSpent(d)){skipped.push({role:r.role,reason:'rounds'});continue}
     // Bringing it up to its base is once per attempt, which the pipeline counts (pipeline.ts), not once per revision.
@@ -213,15 +215,19 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
     if(at){skipped.push({role:r.role,reason:'exists',task:String(at.id)});continue}
     const key2=`draft:${d.id}:${rev.n}`+(refresh?`:${refresh.ref}:${db.get<{id:number}>('task',{draft:d.id},{order:[['id','desc']],cols:['id']})?.id??0}`:'');
     if(db.exists('rule_task',{repo:i.repo.toLowerCase(),number:i.number,role:r.role,head:key2})){skipped.push({role:r.role,reason:'exists'});continue}
-    // A writer on the draft opens with all it is told: the draft's brief (the pipeline's round gives it, else the
-    // draft's own, draftBrief), then the rule's instructions and the round's own as its round, which the next writer
-    // does not carry, and a round's reviews as context; no other role gets those. Too long for a task: not opened, never cut.
-    const {brief:given,round,context,...plain}=i.opening;
-    const ours=given!==undefined||round!==undefined;
+    // Only the writer gets the brief, round and reviews. Check the whole assignment before opening it.
+    const {brief:given,round:section,context,...plain}=i.opening;
+    let round=section;
+    const ours=given!==undefined||round!==undefined||!!i.renderRound;
     const writer=isWriter(r.role),brief=writer?given??draftBrief(db,d.id):undefined;
-    const own=[r.instructions,round].filter(Boolean).join('\n\n');
-    if(brief&&Buffer.byteLength([brief.text,own].filter(Boolean).join('\n\n'))>limits.instructions){skipped.push({role:r.role,reason:'instructions'});continue}
-    const t=coord.open(writer?{...plain,role:r.role,brief:brief!,round:own,...context?{context}:{}}
+    // GitHub findings are selected per writer. Reserve the framing, brief, rule and separator before selection.
+    if(brief&&i.renderRound){
+     const rendered=i.renderRound(r.role,roundBudget(brief,r.instructions));
+     if(!rendered){skipped.push({role:r.role,reason:'instructions'});continue}
+     round=rendered;
+    }
+    if(brief&&Buffer.byteLength(writerInstructions(brief.text,brief.from,round,r.instructions).instructions)>limits.instructions){skipped.push({role:r.role,reason:'instructions'});continue}
+    const t=coord.open(writer?{...plain,role:r.role,brief:brief!,round,ruleInstructions:r.instructions,...context?{context}:{}}
      :{...plain,role:r.role,...!ours&&context?{context}:{}});
     db.insert('rule_task',{repo:i.repo.toLowerCase(),number:i.number,role:r.role,head:key2,task:t.id,rule:key(rule),created_at:store.now()},{or:'ignore'});
     configure(t,writer?{...r,instructions:undefined}:r,rule,trigger,rev.n);
@@ -296,7 +302,14 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
    });
   },
   // The instructions the rules on these triggers give their writers (the pipeline checks a round's size with them).
-  writerInstructions:(repo:string,triggers:string[])=>applying(repo).filter(r=>r.on.some(t=>triggers.includes(t))).flatMap(r=>r.roles.filter(x=>isWriter(x.role)&&x.instructions).map(x=>x.instructions!)),
+  async writerInstructions(i:Omit<RuleItem,'opening'>,triggers:string[]){
+   const instructions:string[]=[];
+   for(const r of applying(i.repo)){
+    if(!r.on.some(t=>triggers.includes(t))||!await passes(r.when,i,()=>changedFiles(i.repo,i.number)))continue;
+    for(const x of r.roles)if(isWriter(x.role)&&x.instructions&&coord.role(x.role,i.repo))instructions.push(x.instructions);
+   }
+   return instructions;
+  },
   // Whether any rule of the repository listens for one of these triggers (so a caller fetches what an item needs only then).
   wants:(repo:string,triggers:string[])=>applying(repo).some(r=>r.on.some(t=>triggers.includes(t))),
   // The roles the project's rules want done at a pull request's head before it merges: those of every
@@ -329,12 +342,12 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
    return [...out].map(([role,rule])=>({role,rule}));
   },
   // Something happened to an item: every rule of its repository listening for one of the triggers opens its roles.
-  // now: the item as it is at that moment, asked after each await (the changed files), right before a rule opens;
+  // now: given the tasks already opened here, returns the current item after each await, right before a rule opens;
   // null opens nothing more. When what the filters look at changed meanwhile, the rule and those that opened
   // nothing before it are judged again by the item as it is now, and files read for another head or base are read
   // again; what opens is always the latest item. A head or base that changed and changed back within one read is
   // not noticed. told: the trigger is an `opened` webhook (Told); the lead's decisions are asked as each role opens.
-  async fire(triggers:string[],i:RuleItem,now:()=>RuleItem|null=()=>i,told?:Told){
+  async fire(triggers:string[],i:RuleItem,now:(opened:readonly string[])=>RuleItem|null=()=>i,told?:Told){
    // A paused project takes in no work, from rules either (HUB.md, Projects on and off).
    if(isPaused(db,i.repo))return [];
    // A draft's pull request: its reviews run on the draft (draft.revised), not on GitHub's heads.
@@ -344,16 +357,16 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
    const at=(x:RuleItem)=>JSON.stringify([x.head,x.base]),seen=(x:RuleItem)=>JSON.stringify([x.head,x.base,x.draft,x.labels]);
    let read:{at:string,files:Promise<string[]|null>}|null=null;
    const filesOf=(x:RuleItem)=>()=>(read?.at===at(x)?read:read={at:at(x),files:changedFiles(x.repo,x.number)}).files;
-   const out:NonNullable<ReturnType<typeof open>>[]=[];
+   const out:NonNullable<ReturnType<typeof open>>[]=[],opened:string[]=[];
    for(let n=0;n<matching.length;){
-    const {r,on}=matching[n]!,judged=i,pass=await passes(r.when,judged,filesOf(judged)),next=now();
+    const {r,on}=matching[n]!,judged=i,pass=await passes(r.when,judged,filesOf(judged)),next=now(opened);
     if(!next)return out;
     i=next;
     if(seen(i)!==seen(judged)){n=0;continue}
     if(!pass){n++;continue}
     matching.splice(n,1);
     const fired=store.write(emit=>open(emit,r,on,next,told));
-    if(fired)out.push(fired);
+    if(fired){out.push(fired);opened.push(...fired.opened)}
    }
    return out;
   },

@@ -65,7 +65,7 @@ export type BacklogEntry={repo:string,number:number,kind:'issue'|'pr',title:stri
  accept?:number,
  draft?:{id:number,revision:number,issue:number},
  // A round: from checks (a red pipeline), review (a person's change request), conflict (its base moved
- // under it) or findings (Kinetic's reviews asked for changes: tasks names them, for context).
+ // under it) or findings (Kinetic's reviews asked for changes: tasks names them, head is where they stood).
  round?:{from:'checks'|'review'|'conflict'|'findings',pull:number,tasks?:string[],base?:string|null,head?:string|null},
  // A Kinetic pull request (a draft's, or one from before drafts): the blocker its step answers, and for
  // the tip of a chain stacked on other Kinetic pull requests, those below it (nearest first).
@@ -522,7 +522,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
     const w=db.find<{id:number,role:string}>('task',{draft:d.id,draft_rev:last.n,parent:null},{order:'id',cols:['id','role']}).find(t=>isWriter(t.role));
     if(w)return [acc('lead-decides',`a writer, ${w.role} (task ${w.id}), went from revision ${last.n} and #${pull} still: ${shortWhy(step.detail)}`,pull,s)];
     if(!hasRole('fix',repo))return [acc('no-role',`#${pull} wants a round (${step.from}), and the project has no fix role`,pull)];
-    return [{entry:{...base,next_role:'fix',step:'round',people:false,since:headSince(repo,pull,s.head_at)??last.created_at,draft,round:{from:step.from,pull,...step.tasks?.length?{tasks:step.tasks}:{},base:s.base.ref},
+    return [{entry:{...base,next_role:'fix',step:'round',people:false,since:headSince(repo,pull,s.head_at)??last.created_at,draft,round:{from:step.from,pull,...step.tasks?.length?{tasks:step.tasks,head:s.head.sha}:{},base:s.base.ref},
      kinetic:{pull,blocker:step.from==='conflict'?'conflicts':'findings',legacy:false},
      why:`#${pull} (the draft's pull request): ${shortWhy(step.detail)}`}}];
    }
@@ -767,7 +767,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
    if(ran){put(acc('lead-decides',`a round, ${ran.role} (task ${ran.id}), ran at this head ${sha12(s.head.sha)} and it still: ${shortWhy(step.detail)}`));continue}
    if(writers.length>=rounds){put(acc('out-of-rounds',`${writers.length} writer rounds ran on it (the budget is ${rounds}): ${shortWhy(step.detail)}`));continue}
    if(!hasRole('fix',repo)){put(acc('no-role',`it wants a round (${step.from}), and the project has no fix role`));continue}
-   put({entry:{...base,next_role:'fix',step:'round',round:{from:step.from,pull:i.number,...step.from==='checks'?{head:s.head.sha}:{},...step.tasks?.length?{tasks:step.tasks}:{},base:s.base.ref},
+   put({entry:{...base,next_role:'fix',step:'round',round:{from:step.from,pull:i.number,...step.from==='checks'?{head:s.head.sha}:{},...step.tasks?.length?{tasks:step.tasks,head:s.head.sha}:{},base:s.base.ref},
     kinetic:{pull:i.number,blocker:step.from==='conflict'?'conflicts':step.from==='checks'?'checks-failing':'findings',legacy:true,...chain.length?{chain}:{}},
     why:`Kinetic's pull request from before drafts: ${shortWhy(step.detail)}${stacks}`}});
   }
