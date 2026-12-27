@@ -6048,6 +6048,84 @@ few lines in final messages, one per line, plain or in Markdown
   with it when that agent is enabled and ready there, else chooses as usual.
   Older nodes ignore the field.
 
+### Recovering an interrupted draft review
+
+A review of a draft revision whose node is lost (connection closed, ping
+timeout, hub restart) goes back to `open`. Nothing new is needed to resume it,
+even when no node at all is online: the next paired node that may take it
+continues it on the normal path (`src/hub/review-recovery.test.ts`).
+
+- **While no node is online the gate stays pending.** `draft_status` says
+  `ready: false` with the blocker `review (task T) queued at revision N`, and
+  `capacity` counts the task in `queue.open` but not in `takeable`. A writer's
+  or lead's statement, passing local checks or a fresh agent outside the paired
+  fleet does not approve it. Only a `task.done` of one of the review's own
+  attempts records a verdict.
+- **What the next attempt gets.** Its `task.assign` has the same task and role
+  and the next attempt number. It has the journal of the earlier attempts
+  (entries and task notes, for the same audience as before), the latest
+  checkpoint as `patch`, and `draft {revision, patch}` for the same revision.
+- **One executor.** Exactly one attempt is open at a time, even when the lost
+  node and others reconnect together. A lost attempt's late `task.done` is
+  still taken while the task is open and no other attempt has started. After
+  that it is refused with `The attempt has ended`.
+- **A newer revision ends the review; it is not resumed.** Resuming keeps the
+  journal, findings and evidence only for the same revision. When the draft
+  gets a newer revision, the review of the older one is cancelled
+  (`task.cancel`, reason `superseded`), and its result is refused, so no verdict
+  is inherited. The rule opens a fresh review of the new revision. Its
+  `task.assign` has a new journal and no checkpoint, and none of the stale
+  review's entries. The superseded task keeps its journal, which the lead and
+  operators can read with `task_get`. Nothing moves it to the new review
+  automatically.
+- **A hub restart** releases what nodes held, as for a lost node. The review
+  stays `open` with its journal and checkpoint.
+
+**Keeping the review off the writer's node.** [Reviews on another
+node](#independence-and-evidence) is a preference among nodes online, not a
+wait. If the node that wrote the revision is the first, or the only, one to
+come back, it takes the review. To have another node take it:
+
+1. Find the writer's node. In `draft_status`, `revisions[].task` is the writer
+   task. In `task_get` for that task, the `node` of its `done` attempt is the pin.
+2. Hold that node before it reconnects: `node_hold {pin, hold: true}` (or
+   *hold* on the board). A hold works on an offline node, and it does not
+   interrupt tasks already running on it.
+3. Bring up another paired node that may take the review: it chose the
+   project, it applies drafts, and it meets the review's toolchains and model.
+   It takes the review with the journal, checkpoint and revision above.
+4. When the review runs elsewhere (`draft_status` `running`, `task_get`), lift
+   the hold: `node_hold {pin, hold: false}`.
+
+To stop waiting, cancel the review (`task_cancel`), and give it again later.
+An approval cannot be entered by hand.
+
+**What independence the hub checks, and what it does not.** The hub keeps a
+review off the writer's *node* (machine): its pin, while another node online may
+take it. It does not compare GitHub accounts. A second machine paired by the
+writer's own account counts as another node. Its `VERDICT: approve` with a
+`RAN:` or `CHECKED:` line counts as approve, and the hub posts no note.
+Starting a new agent, or using another coding-agent CLI on the same account,
+does not prove that the reviewer is independent. `capacity` notes a review
+waiting for another node only while the writer's node is online and free. With
+no node online, it has no such note. A maintainer who needs a reviewer from
+another account first stops the draft from publishing by itself: with
+[auto-publish](#the-pipeline) on, the hub publishes it as soon as the review
+approves it. Hold it (`draft_hold`) or turn the project's `autopublish` off
+while the review is still pending. Then, before publishing, check:
+
+- `draft_status` `revisions[].by`: the writers of the revision under review;
+- `draft_status` `verdicts[].by`: who ran the review that counts. This must be
+  a different login.
+- `task_get` on the review: the `login` and `node` of every attempt, and which
+  one ended `done`. That node must not be the writer's, and its login must not
+  be one of the writers.
+
+If these show an independent account, release the hold (`draft_release`) or
+publish the draft. If not, keep it held until a review from another account
+approves it. Holds, publication checks and pull request review rules are
+unchanged.
+
 ### Findings
 
 Agents notice problems outside their task: a bug in another module, a
