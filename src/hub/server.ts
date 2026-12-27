@@ -215,7 +215,7 @@ export function createHub(options:Options){
  const prs=prStatus(store,coord,app?items:null,pipeline,{delayMs:options.prStatus?.delayMs,recheckMs:options.prStatus?.recheckMs,later:options.prStatus?.later,log});
  // The real backlog (backlog.ts): what free agents could take, read from the hub, the projects' cached item
  // lists and, for Kinetic's own pull requests, pr_status.
- const work=makeBacklog(store,coord,{items:app?items:null,drafts:draftsApi,prs:app?prs:null,rounds,log,...options.backlog});
+ const work=makeBacklog(store,coord,{items:app?items:null,drafts:draftsApi,prs:app?prs:null,publishing:task=>publish.publishing(task),roundPending:id=>githubRounds.pending(id),rounds,log,...options.backlog});
  // Auto-fill (autofill.ts): the backlog's triage and fix-after-triage steps opened by the hub itself.
  const filler=makeAutofill(store,coord,{items:app?items:null,enabled:options.autofill!==false,rounds:()=>githubRounds,refresh:(repo,number,held)=>flow.refresh(repo,number,held),log});
  // What waits on the lead or on a hold while agents are free, asked about (nudges.ts).

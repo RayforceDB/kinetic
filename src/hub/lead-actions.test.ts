@@ -345,3 +345,32 @@ test('lead_actions ack: only the exact pair of records is an ended episode; the 
   expect(acks(h)).toEqual([active.id]);
  }finally{await h.stop()}
 });
+
+test('backlog: a status read under way when the hub publishes to the pull request is refused, even once the publications are pruned',async()=>{
+ const {gh,h}=await world();
+ try{
+  gh.items.get(repo)!.push({number:1,title:'Change',labels:[],user,pr:{head:'a'.repeat(40),headRef:'feature'}});
+  cancelled(h,1,'a'.repeat(40));
+  await h.hub.start();
+  const {store,coord,items,prs}=h.hub,{db}=h;
+  let open=()=>{};const gate=new Promise<void>(r=>{open=r});
+  const asked:number[]=[];
+  const slow={get:async(r:string,n:number,f?:boolean)=>{asked.push(n);await gate;return prs.get(r,n,f)}};
+  const b=makeBacklog(store,coord,{items,prs:slow,refreshMs:0,minMs:0});
+  const publish=(number:number,pull:number)=>{
+   const at=Date.now(),d=db.insert('draft',{repo,number,base_ref:'main',state:'published',pull_url:`https://github.com/${repo}/pull/${pull}`,created_at:at,updated_at:at}).id;
+   store.write(emit=>emit('draft.publishing',`${repo}#${number}`,{repo,number,draft:d,revision:1,sha:'c'.repeat(40)},false));
+  };
+  const listing=b.list();
+  while(!asked.includes(1))await Bun.sleep(5);
+  // The hub writes its own head on #1 while its status is read, then on so many others that what it remembers is pruned.
+  publish(2,1);
+  for(let n=0;n<2001;n++)publish(10+n,100+n);
+  open();
+  await listing;
+  expect(b.peek(repo,1)).toBeNull();
+  // Read again afterwards: taken.
+  await b.list();
+  expect(b.peek(repo,1)?.s?.number).toBe(1);
+ }finally{await h.stop()}
+});

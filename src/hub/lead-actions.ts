@@ -86,9 +86,10 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
  {settleMs=1500,everyMs=15_000}:{settleMs?:number,everyMs?:number}={}){
  const {db}=store;
  // A cold status cache (read budget or GitHub outage) isn't evidence that a
- // decision cleared. Keep its receipt privately until we can classify again.
- const decision=(a:Source)=>a.reason==='lead-decides'?itemRef(a.repo,a.number):null;
- let active=new Map<string,{episode:Episode,decision:Ref|null,item:Ref}>();
+ // decision cleared. Keep its receipt privately until we can classify again. The same holds for a spent draft's
+ // alert while a rule's read of its findings is under way: unrelated reads must not end and reopen it (#375).
+ const decision=(a:Source)=>a.reason==='lead-decides'||a.reason==='out-of-rounds'?itemRef(a.repo,a.number):null;
+ let active=new Map<string,{episode:Episode,decision:Ref|null,item:Ref,question?:number}>();
  // The latest episode ids opened per key of a stable reason, oldest first, across restarts.
  const opened=new Map<string,number[]>();
  // The opening event's sequence is the episode id. A resolved condition recurring at
@@ -96,7 +97,7 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
  for(const e of eventsOf(db,{type:oneOf(['hub.actionable','hub.action_ack','hub.action_end'])})){
   const {key,id,since}=e.data;
   if(e.type==='hub.actionable'){
-   active.set(key,{episode:{id:e.seq,since,acknowledged:false},decision:decision(e.data),item:itemRef(e.data.repo,e.data.number)});
+   active.set(key,{episode:{id:e.seq,since,acknowledged:false},decision:decision(e.data),question:e.data.question,item:itemRef(e.data.repo,e.data.number)});
    if(stable.has(e.data.reason))opened.set(key,[...opened.get(key)??[],e.seq].slice(-earlierMost-1));
   }
   else if(active.get(key)?.episode.id===id){
@@ -403,17 +404,21 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
   const now=store.now();
   const updated=new Map(active);
   const rows=store.write(emit=>{
-   for(const [key,{episode:{id},decision,item}] of active)if(!pending.has(key)&&!changed.has(item)&&!(decision&&unknown.has(decision))){
+   for(const [key,{episode:{id},decision,item,question}] of active){
+    if(changed.has(item)||decision&&unknown.has(decision))continue;
+    // A rounds question may arrive before a scan retires an older alert on the same revision.
+    const next=pending.get(key);
+    if(next&&!(next.reason==='out-of-rounds'&&next.question&&next.question!==question))continue;
     emit('hub.action_end',String(id),{key,id});updated.delete(key);
    }
    return Array.from(pending).filter(([key,a])=>active.has(key)||!changed.has(itemRef(a.repo,a.number))).map(([key,a])=>{
     const {repo,number,reason}=a,room=itemRoom(repo,number);
     const root=a.plan?planRef(a.plan):itemRef(repo,number);
     const action={...a,owner:'lead',next:a.reason==='lead-decides'&&a.evidence?residual:steps[reason],upstream:upstream(store,root)};
-    let episode=active.get(key)?.episode;
+    let episode=updated.get(key)?.episode;
     if(!episode){
      const e=emit('hub.actionable',root,{key,since:now,...action});
-     episode={id:e.seq,since:now,acknowledged:false};updated.set(key,{episode,decision:decision(a),item:itemRef(repo,number)});
+     episode={id:e.seq,since:now,acknowledged:false};updated.set(key,{episode,decision:decision(a),question:a.question,item:itemRef(repo,number)});
      if(stable.has(reason))opened.set(key,[...opened.get(key)??[],e.seq].slice(-earlierMost-1));
      // plans already directs its refusal; prs directs the transition to only a lead hold.
      const told=reason==='held-green'&&eventsOf(db,{type:'room.message',subject:room}).some(m=>m.data.hold_at===a.stamp&&m.data.head===a.head)
