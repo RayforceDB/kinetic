@@ -2,6 +2,7 @@ import {randomBytes} from 'node:crypto';
 import {limits} from '../shared/bus';
 import {Refused,type Coordinator} from './coordinator';
 import type {GitHubApp} from './github-app';
+import {checksUpstream,checkoutCommit,logScanner,type ActionJob,type LogFacts} from './checks-upstream';
 import {failing} from './item-events';
 import {coordinatorBody,type ProjectItems} from './project-items';
 import {isPaused} from './registry';
@@ -242,6 +243,8 @@ export function pullRounds(store:Store,coord:Coordinator,o:{app:GitHubApp|null,i
   return {items:out,pull,url:d.pull_url!,head};
  }
 
+ // Keep Actions ids and checkout evidence local to question rendering, out of stored findings and writer instructions.
+ const actions=new WeakMap<CheckFinding,ActionJob>();
  // The checks that failed at head: check runs (an Actions job's log tail where the App may read it, else
  // the check's own summary) and commit statuses.
  async function checkFindings(d:Draft,pull:number,head:string):Promise<Findings>{
@@ -253,15 +256,22 @@ export function pullRounds(store:Store,coord:Coordinator,o:{app:GitHubApp|null,i
   for(const c of (await current(d,runs,memo())).filter(c=>failing.has(String(c?.conclusion))).slice(0,maxChecks)){
    const output=record(c.output);
    const summary=clip([output?.title,output?.summary,output?.text].filter(v=>typeof v==='string'&&v.trim()).join('\n\n'),summaryClip);
-   let text:string|null=null;
+   let text:string|null=null,checkout:string|undefined,facts:LogFacts|undefined;
    if(o.app?.installationLog&&record(c.app)?.slug==='github-actions'&&Number.isSafeInteger(c.id)&&logs!=='denied'){
     try{
-     const got=await o.app.installationLog(inst,`/repos/${d.repo}/actions/jobs/${c.id}/logs`,logRead);
+     // Failure counts from the whole read, not only the tail: an earlier failure must not vanish.
+     const scanner=logScanner();
+     const got=await o.app.installationLog(inst,`/repos/${d.repo}/actions/jobs/${c.id}/logs`,logRead,true,chunk=>scanner.scan(chunk));
      if(got.status===403)logs='denied';
-     else if(got.text!==null){text=logTail(got.text);logs='read'}
+     else if(got.text!==null){
+      text=logTail(got.text);logs='read';
+      if(got.start)checkout=checkoutCommit(logTail(got.start,logRead,logRead));
+      facts=scanner.facts(!got.partial,!!got.truncated||text!==logTail(got.text,Infinity,Infinity));
+     }
     }catch(e){log({level:'warn',job:'pull-rounds',repo:d.repo,check:c.id,error:String((e as Error)?.message??e).slice(0,200)})}
    }
    out.push({kind:'check',label:'',name:String(c.name??'check').slice(0,200),conclusion:String(c.conclusion),url:typeof c.html_url==='string'?c.html_url:null,summary,log:text,source:'check_run'});
+   if(c.head_sha===head&&record(c.app)?.slug==='github-actions'&&Number.isSafeInteger(c.id))actions.set(out.at(-1)!,{id:c.id,checkout,facts});
   }
   const s=await items().call(d.repo,'GET',`/commits/${head}/status`);
   for(const st of Array.isArray(record(s.body)?.statuses)?(s.body as any).statuses as any[]:[]){
@@ -731,8 +741,16 @@ export function pullRounds(store:Store,coord:Coordinator,o:{app:GitHubApp|null,i
    const r=attach(d,kind,f,id,{token:`rule ${x.rule}`,scope:'lead'});
    if(r)out.push({task:id,round:r.round});
   }
-  if(!out.length&&fired.some(x=>x.skipped.some(s=>s.reason==='rounds')))
-   drafts.ask(draftById(db,d.id)!,kind==='review'?`People reviewed ${d.pull_url} and a rule wants a fix round for it.`:`The checks of ${d.pull_url} fail at ${f.head.slice(0,12)} and a rule wants a fix round for them.`);
+  if(!out.length&&fired.some(x=>x.skipped.some(s=>s.reason==='rounds'))){
+   if(kind==='review')drafts.ask(draftById(db,d.id)!,`People reviewed ${d.pull_url} and a rule wants a fix round for it.`);
+   else if(draftById(db,d.id)?.question===null){
+    const note=await checksUpstream(d.repo,f.pull,f.head,f.items as CheckFinding[],actions,
+     path=>items().call(d.repo,'GET',path),(query,variables)=>items().graphql(d.repo,query,variables));
+    const now=draftById(db,d.id),head=headOf(d.repo,f.pull);
+    if(note!==null&&now?.state==='published'&&now.pull_url===d.pull_url&&(!head||head===f.head)&&now.granted===d.granted&&!liveWriter(now))
+     drafts.ask(now,`The checks of ${d.pull_url} fail at ${f.head.slice(0,12)} and a rule wants a fix round for them.${note}`);
+   }
+  }
   return out;
  }
 

@@ -47,9 +47,10 @@ export type GitHubApp={
  // may not have it (publish.ts, a refused publication tried again).
  renew?(installationId:number):void,
  // A log as the installation (an Actions job's, /repos/R/actions/jobs/ID/logs): GitHub answers with a
- // redirect to a short-lived download URL, which is fetched without the token. Only the last maxBytes
- // are kept (truncated says so). status is GitHub's own answer: 403 when the App lacks actions: read.
- installationLog?(installationId:number,path:string,maxBytes:number):Promise<{status:number,text:string|null,truncated?:boolean}>,
+ // redirect to a short-lived download URL, which is fetched without the token. The last maxBytes and optionally the first maxBytes
+ // are kept (truncated says so). scan sees every byte read, once, and keeps what it needs; partial says the
+ // read stopped before the log's end. status is GitHub's own answer: 403 when the App lacks actions: read.
+ installationLog?(installationId:number,path:string,maxBytes:number,keepStart?:boolean,scan?:(chunk:Uint8Array)=>void):Promise<{status:number,text:string|null,truncated?:boolean,start?:string,partial?:boolean}>,
 };
 
 // The message GitHub answers a write the App's installation is not granted with (403), whatever the permission.
@@ -201,7 +202,7 @@ export function githubApp(options:AppOptions):GitHubApp{
    if(r.status!==200&&r.status!==201)throw new GitHubError(r.status,path);
    return parse(r.body,path);
   },
-  async installationLog(id,path,maxBytes){
+  async installationLog(id,path,maxBytes,keepStart=false,scan){
    if(!validPath(path))throw Error('Invalid GitHub path');
    const token=await installationToken(id);
    const signal=()=>{const t=AbortSignal.timeout(TIMEOUT_MS*4);return options.signal?AbortSignal.any([t,options.signal]):t};
@@ -217,16 +218,21 @@ export function githubApp(options:AppOptions):GitHubApp{
    }
    if(from.status!==200){await from.body?.cancel().catch(()=>{});return {status:from===r?r.status:from.status,text:null}}
    // Keep the tail: a job's log may be far larger than what is worth reading. At most LOG_READ is read at all.
-   let parts:Buffer[]=[],held=0,size=0,truncated=false;
-   const trim=()=>{const all=Buffer.concat(parts);parts=[all.subarray(Math.max(0,all.length-maxBytes))];if(all.length>maxBytes)truncated=true;held=parts[0]!.length};
+   let parts:Buffer[]=[],held=0,size=0,truncated=false,partial=false;
+   let start:string|undefined;
+   const trim=()=>{
+    const all=Buffer.concat(parts);
+    if(keepStart)start??=all.subarray(0,maxBytes).toString('utf8');
+    parts=[all.subarray(Math.max(0,all.length-maxBytes))];if(all.length>maxBytes)truncated=true;held=parts[0]!.length};
    if(from.body)for await(const part of from.body){
     size+=part.length;
+    scan?.(part);
     parts.push(Buffer.from(part));held+=part.length;
     if(held>2*maxBytes)trim();
-    if(size>LOG_READ){truncated=true;await from.body.cancel().catch(()=>{});break}
+    if(size>LOG_READ){truncated=partial=true;await from.body.cancel().catch(()=>{});break}
    }
    trim();
-   return {status:200,text:new TextDecoder('utf-8').decode(parts[0]),...truncated?{truncated}:{}};
+   return {status:200,text:new TextDecoder('utf-8').decode(parts[0]),...keepStart?{start}:{},...truncated?{truncated}:{},...partial?{partial}:{}};
   },
   async installationCall(id,method,path,body,maxBytes=JSON_LIMIT,options){
    const token=await installationToken(id);

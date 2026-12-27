@@ -5381,6 +5381,47 @@ to GitHub with the next revision.
   `draft.round {logs: "denied"}` say that Actions: read would give the logs.
   The agent reproduces the failure and fixes it, or changes nothing and says
   the failure is not in the code.
+
+  When a checks rule has spent the writer rounds, the existing question
+  lists failed checks. For one identifiable Actions failure the hub can
+  link the job and a possible upstream correction. It looks for the
+  commit printed by actions/checkout in the first 64 KiB of the job log.
+  The checkout must be a two-parent merge with the failing PR head as
+  its second parent. The first parent is the tested target. The hub
+  verifies the job and run attempt against the PR and reads the target
+  branch tip directly through its Git ref. It rechecks both the PR head
+  and target tip before asking. Neither the PR base SHA nor the run's
+  current PR association proves which commit ran. The evidence stays
+  unknown for runs without a PR association (including some fork PRs),
+  multiple checkouts or unrecognized checkout output such as a Windows
+  Git path containing spaces.
+
+  The hub checks the log tail and summary for distinct failing tests,
+  including a test that printed `FAIL` without a source location.
+  Repeated reports of one assertion count once. Conflicting test names
+  or locations rule out a correction for that job. The hub investigates
+  only the first unambiguous job and lists the other failed checks.
+  While it streams the log, the hub also notes each runner `FAIL` line,
+  the location after it and the runner's `(N skipped, M failed)` count,
+  without keeping more of the log. When the tail is not the whole log,
+  the whole log must report exactly one failure, so a failure that fell
+  out of the tail is not missed. A log read only in part, or without that
+  count, leaves the result unknown.
+
+  The net change since the tested target must cover the named function
+  and assertion line. A setup change can count even when the assertion
+  stayed the same. The hub checks that the PR did not touch or rename
+  that file, since edits can shift line numbers. Missing checkout or run
+  evidence or an incomplete page of PR files rules out a correction
+  claim. The hub never substitutes the draft's parent or a reviewer's
+  test result. Check the affected test on integration first and
+  investigate other failures separately.
+
+  This advice uses at most nine GitHub reads within a five-second wait
+  when forming the question. Missing or stale evidence leaves the result
+  unknown. Status reads do no additional lookup. CI stays red and the
+  same people decide whether to grant a round. The hub neither retries
+  the failed job nor updates the branch on this evidence.
 - **Jobs GitHub never ran.** When every failed check at the head is an
   Actions job that no runner took (its annotation says it was not acquired
   by a runner, the runner lost communication or shut down, or the job has no
