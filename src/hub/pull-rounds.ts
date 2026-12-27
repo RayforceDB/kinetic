@@ -57,7 +57,7 @@ export type ReviewFinding={kind:'review',label:string,id:number,author:string,st
 export type CheckFinding={kind:'check',label:string,name:string,conclusion:string,url:string|null,summary:string,log:string|null,source:'check_run'|'status'};
 export type Finding=ThreadFinding|ReviewFinding|CheckFinding;
 // logs: whether the failed jobs' logs were read (read), the App may not read them (denied), or none were Actions jobs (none).
-export type Findings={items:Finding[],pull:number,url:string,head:string,logs?:'read'|'denied'|'none',omitted?:number};
+export type Findings={items:Finding[],runs?:number[],pull:number,url:string,head:string,logs?:'read'|'denied'|'none',omitted?:number};
 // rerun: GitHub never ran the failed jobs (no runner took them) and the hub re-ran them at head; prev is the state it came from,
 // not_run and jobs name the jobs it re-ran (not those cancelled beside them: they wait for its result).
 // not-run: GitHub never ran them and nothing is done about it: the required checks pass without them (reason no runner), or they
@@ -257,7 +257,8 @@ export function pullRounds(store:Store,coord:Coordinator,o:{app:GitHubApp|null,i
   const r=await items().call(d.repo,'GET',`/commits/${head}/check-runs?per_page=100`);
   const runs=Array.isArray(record(r.body)?.check_runs)?(r.body as any).check_runs as any[]:[];
   const inst=items().project(d.repo).installation_id;
-  for(const c of (await current(d,runs,memo())).filter(c=>failing.has(String(c?.conclusion))).slice(0,maxChecks)){
+  const failed=(await current(d,runs,memo())).filter(c=>failing.has(String(c?.conclusion)));
+  for(const c of failed.slice(0,maxChecks)){
    const output=record(c.output);
    const summary=clip([output?.title,output?.summary,output?.text].filter(v=>typeof v==='string'&&v.trim()).join('\n\n'),summaryClip);
    let text:string|null=null,checkout:string|undefined,facts:LogFacts|undefined;
@@ -285,7 +286,13 @@ export function pullRounds(store:Store,coord:Coordinator,o:{app:GitHubApp|null,i
     summary:clip(String(st.description??''),summaryClip),log:null,source:'status'});
   }
   out.forEach((x,i)=>{x.label=`C${i+1}`});
-  return {items:out,pull,url:d.pull_url!,head,logs};
+  // Keep the run IDs with the attached findings, off the prompt and the draft.round event.
+  const status=record(s.body);
+  const complete=r.status===200&&record(r.body)?.total_count===runs.length&&failed.length===out.length&&
+   failed.every(c=>c.head_sha===head&&c.status==='completed'&&Number.isSafeInteger(c.id)&&c.id>0)&&
+   s.status===200&&status?.sha===head&&Array.isArray(status.statuses)&&status.total_count===status.statuses.length&&
+   status.statuses.every(st=>['success','pending'].includes(st?.state));
+  return {items:out,pull,url:d.pull_url!,head,logs,...complete?{runs:failed.map(c=>c.id).sort((a,b)=>a-b)}:{}};
  }
  type NotRun={id:number,name:string,url:string|null,why:string,kind:'runner'|'cancelled',run:number|null,suite:number|null,workflow:number|null};
  // GitHub's records read once per judgement: Actions jobs and workflow runs by id (null when GitHub does not give them).
