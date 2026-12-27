@@ -7,6 +7,7 @@ import type {Access} from './access';
 import {draftEvents} from './kept-events';
 import {overlapsWith,triageOf} from './quality';
 import {describeFixing,fixingPulls,reopenWaiver,type FixingPull,type ReopenWaiver} from './fixed-elsewhere';
+import {parsePatch,PatchError} from './patch';
 import {markerOurs} from './merge3';
 import {carriedFor,unasked} from './carried';
 import {migrationLines,type MigrationFix} from './squash';
@@ -14,6 +15,7 @@ import {proposalsShown,supersessionRefusal,type Proposal} from './supersession';
 import {scopeKey,scopeOf,scopeSaid,scopeStored,type Scope} from './scope';
 import {decisionHolds,scopeConflict,draftScope,type LiveText,type ScopeConflict,type ScopeDecision} from './scope-conflict';
 import {grantsTo} from './coordinator';
+import {comparisonOf,type Comparison} from './revision-compare';
 import {integrationOf,type Integration} from './integration-evidence';
 
 // Drafts (HUB.md, Drafts): work on an issue is iterated inside Kinetic before GitHub sees it. A
@@ -506,14 +508,31 @@ export function publishedWriter(db:Rdb,o:{repo:string,kind:string,number:number,
 // latest revision (its patch, on the draft's base commit); any other role reviews that revision.
 // refresh (pipeline.ts): a newer commit of the base branch with that revision merged into it, where a writer
 // starts instead; only for the revision it was made from.
-export type Refresh={revision:number,ref:string,patch:string,only:boolean};
+export type Refresh={revision:number,ref:string,patch:string,marked:string[],only:boolean,round?:string};
 export function startFrom(db:Rdb,o:{repo:string,kind:string,number:number,role:string,refresh?:Refresh}){
  if(o.kind!=='issue')return null;
  const d=liveDraft(db,o.repo,o.number);
  const last=d&&latestRevision(db,d.id);
  if(!d||!last)return null;
  const writer=isWriter(o.role),r=writer&&o.refresh?.revision===last.n?o.refresh:null;
- return {draft:d.id,rev:last.n,ref:r?.ref??d.base_ref,writer,patch:r?.patch??last.patch,refresh:r?.only===true};
+ return {draft:d.id,rev:last.n,ref:r?.ref??d.base_ref,writer,patch:r?.patch??last.patch,marked:r?.marked,round:r?.round,refresh:r?.only===true};
+}
+
+// The initial patch is replaced by checkpoints. Keep the merge's marked paths separately, including
+// an empty list for a clean refresh. Older tasks have only the generated labels to go by.
+function unresolved(db:Rdb,task:number,patch:string,revision:number,base:string|null){
+ const marked=eventsOf(db,{type:'draft.refresh_paths',subject:String(task)})[0]?.data.marked as string[]|undefined;
+ const ours=markerOurs(oursLabel(revision)),theirs=`>>>>>>> ${base}`;
+ if(!marked)return patch.split('\n').some(l=>l.startsWith('+')&&[ours,theirs].includes(l.slice(1).trim()));
+ if(!marked.length)return false;
+ const paths=new Set(marked);
+ try{
+  return parsePatch(patch).some(f=>((f.to&&paths.has(f.to))||(f.from&&paths.has(f.from)))&&
+   f.hunks.some(h=>h.lines.some(l=>l.startsWith('+')&&[ours,'=======',theirs].includes(l.slice(1).trim()))));
+ }catch(e){
+  if(e instanceof PatchError)return true;
+  throw e;
+ }
 }
 
 // A top-level task on an issue finished with a patch (coordinator.done, in the same write): its patch
@@ -536,7 +555,7 @@ export function revise(emit:Emit,db:Rdb,now:number,t:{id:number,repo:string,kind
   if(last&&t.draft_rev!==last.n)return kept(`It started from revision ${t.draft_rev}, and the draft is at revision ${last.n} now: the result is kept on this task, not made a revision.`,d.id);
   if(last&&last.patch===t.patch&&t.ref===d.base_ref)return kept(`It changed nothing past revision ${last.n}.`,d.id);
   // Conflict markers the hub put into the files for this round (merge3.ts), still there: not a result.
-  if(t.ref!==d.base_ref&&t.patch.split('\n').some(l=>l==='+'+markerOurs(oursLabel(last?.n??0))||l===`+>>>>>>> ${d!.base}`))return kept('It left merge conflicts unresolved: the result is kept on this task, not made a revision.',d.id);
+  if(t.ref!==d.base_ref&&unresolved(db,t.id,t.patch,last?.n??0,d.base))return kept('It left merge conflicts unresolved: the result is kept on this task, not made a revision.',d.id);
  }else{
   if(t.draft!=null)return kept(`The draft it started from is closed: the result is kept on this task.`);
   const id=db.insert('draft',{repo:t.repo,number:t.number,base_ref:t.ref,base:t.target??t.base,state:'open',created_at:now,updated_at:now}).id;
@@ -579,7 +598,7 @@ export type GateRefusal='duplicate'|'triage'|'rounds';
 // clears it by itself, a correction recorded since included.
 // supersession-invalid (#343): a proposal of the current revision to retire an earlier migration line does not hold, so its
 // first publication is refused before anything is written, whoever asks: a lead's correction or a new revision settles it.
-export type DraftBlocker={kind:'held'|'published'|'running'|'verdict-changes'|'verdict-unclear'|'verdict-missing'|'missing-role'|'closed'|'approval-before-reopen'|'timeline-unread'|'consolidation-unreviewed'|'publish-refused'|'supersession-invalid',detail:string}
+export type DraftBlocker={kind:'held'|'published'|'running'|'verdict-changes'|'verdict-unclear'|'verdict-missing'|'missing-role'|'closed'|'approval-before-reopen'|'timeline-unread'|'consolidation-unreviewed'|'refresh-unreviewed'|'publish-refused'|'supersession-invalid',detail:string}
  |{kind:'fixed-elsewhere',detail:string,task:string,pull_url:string,pull_state:FixingPull['state'],scope:FixingPull['scope'],moved?:string}
  |{kind:'fixed-elsewhere-github',detail:string,pull_url:string,pull_state:FixingPull['state']};
 // Pull requests by anyone that GitHub's timeline of an issue names as fixing it, open or merged, but those of the
@@ -614,6 +633,9 @@ export type DraftStatus={repo:string,number:number,draft:number,state:Draft['sta
  integration:Integration,
  // Its pull request's checks (pull-rounds.ts), and the rounds given from GitHub: people's review threads, failed checks.
  ci:Record<string,unknown>|null,
+ // The current revision compared with the last approved one replayed onto its base (revision-compare.ts, #364), once recorded:
+ // evidence for the reviewer, never an approval, and no blocker.
+ comparison?:Comparison,
  github_rounds:{round:number,kind:string,task:string,state:string,head:string,revision:number|null,sha:string|null,findings:number}[]};
 type Required=(d:Draft,last:Revision)=>Promise<string[]>;
 
@@ -700,6 +722,11 @@ export function drafts(store:Store,o:{rounds?:number,leadFirst?:()=>number,acces
   if(unclear.length)blockers.push({kind:'verdict-unclear',detail:`${unclear.join(', ')} could not tell at revision ${last.n} (VERDICT: comment)`});
   if(unread.length)blockers.push({kind:'verdict-missing',detail:`${unread.join(', ')} finished at revision ${last.n} without a VERDICT line`});
   if(missing.length)blockers.push({kind:'missing-role',detail:`the project's rules want ${missing.join(', ')} at revision ${last.n}, not done yet`});
+  // Explicit refreshes need approval even if no review role is required. Keep automatic policy unchanged.
+  // An unpublished refreshed revision is carried by every later one: only an approval of the current revision clears it.
+  const refreshed=revisions.filter(r=>r.n>(d.published_rev??0)&&eventsOf(db,{type:'draft.refresh_requested',subject:r.task}).length).at(-1);
+  if(!required.length&&refreshed&&!verdicts.some(v=>v.current&&v.verdict==='approve'))
+   blockers.push({kind:'refresh-unreviewed',detail:`the requested refresh of revision ${refreshed.n} needs a review approval at revision ${last.n}`});
   // A consolidation goes out after a review that saw its sources approved the revision, whatever the rules require.
   if(mark&&!tasks.some(t=>!isWriter(t.role)&&counts(t)&&t.draft_rev===last.n&&t.state==='done'&&t.stale_at===null&&t.verdict==='approve'))
    blockers.push({kind:'consolidation-unreviewed',detail:`the draft is marked as a consolidation of ${sourceList(mark)} (task ${mark.after_task} was the newest then): no review given since approved revision ${last.n}`});
@@ -724,7 +751,7 @@ export function drafts(store:Store,o:{rounds?:number,leadFirst?:()=>number,acces
       blockers.push({kind:'fixed-elsewhere-github',detail:`${p.url} (${p.state}) already fixes ${d.repo}#${d.number}, as GitHub's timeline shows`,pull_url:p.url,pull_state:p.state});
    }catch(e){blockers.push({kind:'timeline-unread',detail:`GitHub's timeline of ${d.repo}#${d.number} could not be read to check for another pull request fixing it: ${String((e as Error)?.message??e).slice(0,200)}`})}
   }
-  const u=used(d),proposed=proposalsShown(db,d,last.n);
+  const u=used(d),proposed=proposalsShown(db,d,last.n),compared=comparisonOf(db,d.id,last.n);
   return {repo:d.repo,number:d.number,draft:d.id,state:d.state,base_ref:d.base_ref,base:d.base,pull_url:d.pull_url,published_rev:d.published_rev,
    revision:last.n,revisions,required_roles:required,verdicts,running,blockers,ready:blockers.length===0,
    ...mark?{consolidation:{sources:mark.sources,revision:mark.revision,after_task:mark.after_task,why:mark.why,by:mark.by}}:{},
@@ -735,7 +762,7 @@ export function drafts(store:Store,o:{rounds?:number,leadFirst?:()=>number,acces
    rounds:{budget:rounds,granted:d.granted,used:u,left:Math.max(0,rounds+d.granted-u),question:d.question},
    overlaps:d.state==='closed'?[]:overlapsWith(db,d.repo,d.number,JSON.parse(last.files) as string[]),
    integration:integrationOf(db,d,last),
-   ci:parseCi(d.ci),github_rounds:githubRounds(d.id)};
+   ci:parseCi(d.ci),...compared?{comparison:compared}:{},github_rounds:githubRounds(d.id)};
  }
 
  // The rounds a lead may grant a draft by itself, as many as its budget; past them people decide.
@@ -812,9 +839,10 @@ export function drafts(store:Store,o:{rounds?:number,leadFirst?:()=>number,acces
  // of a retired role carried to it wait there that no result of it there was asked about (carried.ts);
  // refuse says why nothing may open. lead: the caller is a lead token (the round budget, already and triage
  // first apply to it); operator: an operator token, whose writer past the budget grants one more round.
+ // grant: the caller commits an authorized extra round with the opening.
  // trivial: the lead says the issue needs no triage before a writer (item_give trivial, with its why).
  function gate(repo:string,number:number,kind:'pr'|'issue',role:string,who:{lead:boolean,operator:boolean,name:string,trivial?:boolean}):
-  {already:{task:string,verdict:string|null,revision?:number,head?:string}}|{refuse:string,kind:GateRefusal}|null{
+  {already:{task:string,verdict:string|null,revision?:number,head?:string}}|{refuse:string,kind:GateRefusal}|{grant:()=>void}|null{
   const writer=isWriter(role);
   if(kind==='pr'){
    const d=draftOfPull(db,repo,number);
@@ -844,9 +872,9 @@ export function drafts(store:Store,o:{rounds?:number,leadFirst?:()=>number,acces
      `If the issue is trivial (a typo, a one-line change everyone agrees on), give ${role} with trivial: true and say why.`};
    }
    if(!d||!spent(d)||again)return null;
-   if(who.operator){grant(d,{token:who.name});return null}
+   if(who.operator)return {grant:()=>grant(d,{token:who.name})};
    if(!who.lead)return null;
-   if(leadMay(d)){grant(d,{token:who.name,scope:'lead'});return null}
+   if(leadMay(d))return {grant:()=>grant(d,{token:who.name,scope:'lead'})};
    const q=ask(d,`The lead asked for another ${role}.`);
    return {kind:'rounds',refuse:`The draft of ${repo}#${number} has used its writer rounds (${used(d)} after the first revision; the budget is ${rounds+d.granted}). `+
     (q&&replied(q)?`The answer to question ${q} in ${draftRoom(db,d)} was no more rounds; an operator's give, or a maintainer's on the board, still opens one. Publish what is approved (draft_status, draft_publish), or leave it.`:

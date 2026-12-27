@@ -1,5 +1,5 @@
 import {isPaused} from './registry';
-import {isRepo,isRequires,isRoleName,limits,REQUIREMENTS} from '../shared/bus';
+import {isRepo,isRequires,isRoleName,LEAD_WIRE,limits,REQUIREMENTS} from '../shared/bus';
 import {draftBrief,Refused,roundBudget,writerInstructions,type Coordinator,type Opening,type Task} from './coordinator';
 import type {GitHubApp} from './github-app';
 import {kindOf} from './catalog';
@@ -10,6 +10,7 @@ import {catalogRule} from './rule-catalog';
 import {ci,ne,oneOf} from './rdb';
 import {carriedFor,handCarried,type Carried} from './carried';
 import {currentPull} from './item-events';
+import {createRoom,itemRoom} from './rooms';
 
 // Only a writer can satisfy a rule with its own correction. Whether a role writes is its kind in
 // the catalog (catalog.ts), and for roles outside it the names that meant a writer before (revise,
@@ -190,6 +191,8 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
  function open(emit:Emit,rule:Rule,trigger:string,i:RuleItem,told?:Told){
   const head=i.kind==='pr'?i.head??i.opening.ref:'';
   const opened:string[]=[],skipped:{role:string,reason:string,task?:string}[]=[];
+  // One writer on an issue across roles (coord.open refuses another): only that role is skipped, the rule's others open.
+  const rival=(role:string)=>{const w=coord.otherWriter({repo:i.repo,number:i.number,kind:i.kind,role});if(w!==null)skipped.push({role,reason:'writer',task:String(w)});return w!==null};
   for(const r of rule.roles){
    if(!coord.role(r.role,i.repo)){skipped.push({role:r.role,reason:'no-role'});continue}
    // A held draft (draft_hold): no writer opens on it by itself until a person releases it.
@@ -220,6 +223,7 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
     let round=section;
     const ours=given!==undefined||round!==undefined||!!i.renderRound;
     const writer=isWriter(r.role),brief=writer?given??draftBrief(db,d.id):undefined;
+    if(rival(r.role))continue;
     // GitHub findings are selected per writer. Reserve the framing, brief, rule and separator before selection.
     if(brief&&i.renderRound){
      const rendered=i.renderRound(r.role,roundBudget(brief,r.instructions));
@@ -243,6 +247,7 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
     :db.get<{id:number}>('task',{repo:ci(i.repo),number:i.number,role:r.role,parent:null,state:oneOf(['open','assigned','waiting','done'])},{order:[['id','desc']],cols:['id']});
    if(had){skipped.push({role:r.role,reason:'exists',task:String(had.id)});continue}
    if(db.exists('rule_task',{repo:i.repo.toLowerCase(),number:i.number,role:r.role,head})){skipped.push({role:r.role,reason:'exists'});continue}
+   if(rival(r.role))continue;
    if(told?.decided(r.role)){skipped.push({role:r.role,reason:'decided'});continue}
    const t=coord.open({...i.opening,role:r.role});
    db.insert('rule_task',{repo:i.repo.toLowerCase(),number:i.number,role:r.role,head,task:t.id,rule:key(rule),created_at:store.now()},{or:'ignore'});
@@ -251,7 +256,8 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
    if(!isWriter(r.role))carry(t.id,carriedFor(db,i.repo,i.number,r.role,i.kind==='pr'&&head?{head}:undefined));
    opened.push(String(t.id));
   }
-  if(!opened.length&&!skipped.some(s=>s.reason!=='exists'))return null;
+  // Another writer at work is told as the work there is: once, when something opens, not again on each delivery.
+  if(!opened.length&&!skipped.some(s=>s.reason!=='exists'&&s.reason!=='writer'))return null;
   const rev=i.kind==='issue'?(()=>{const d=liveDraft(db,i.repo,i.number);return d?latestRevision(db,d.id)?.n??null:null})():null;
   const data={rule:rule.name,...rule.project?{project:rule.project}:{},on:trigger,repo:i.repo,number:i.number,kind:i.kind,head:i.kind==='pr'?head:null,...rev!==null?{revision:rev}:{},url:i.url,opened,skipped};
   emit('rule.fired',rule.name,data,false);
@@ -382,6 +388,16 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
     for(const t of rows){
      db.update('task',{id:t.id},{stale_at:store.now()});
      emit('task.stale',String(t.id),{repo,number,ref:t.ref,head},true);
+    }
+    // A lead's claim of a review at an older head (review-claim.ts) ends, as no review of it can be completed: the task is
+    // the nodes' again (stale when done, or superseded by a review the new head's rules open), and the lead is told so.
+    for(const c of db.find<{task:number,role:string,head:string,token:string}>('review_claim',{repo:ci(repo),number,completed_at:null,head:ne(head)},{cols:['task','role','head','token']})){
+     db.delete('review_claim',{task:c.task,completed_at:null});
+     emit('review.released',String(c.task),{task:String(c.task),repo,number,role:c.role,head:c.head,now:head,by:c.token,reason:'head-moved'});
+     const room=itemRoom(repo,number);
+     createRoom(emit,store,room,false);
+     emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',mentions:['lead'],for:LEAD_WIRE,task:c.task,
+      text:`@lead ${repo}#${number} moved to ${head.slice(0,12)}: your claim of the ${c.role} of task ${c.task} at ${c.head.slice(0,12)} is released and its task is open for nodes again. To take over a review of the new head, give the role at it (item_give) and claim that task.`},false);
     }
     // Publication and synchronize can arrive in either order. If the receipt
     // came first, the corrected head is now current and can accept its chains.

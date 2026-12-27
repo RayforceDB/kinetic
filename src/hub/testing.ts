@@ -469,6 +469,10 @@ export function fakeGitHub(){
    const all=inlineComments.get(`${name}#${m[1]}`)??[];
    return json(page(url.searchParams.get('direction')==='desc'?[...all].reverse():all,url));
   }
+  if((m=/^\/pulls\/(\d+)\/reviews\/(\d+)$/.exec(rest))&&method==='GET'){
+   const r=(reviews.get(`${name}#${m[1]}`)??[]).find(r=>r.id===Number(m![2]));
+   return r?json(r):json({message:'Not Found'},404);
+  }
   if((m=/^\/pulls\/(\d+)\/(files|reviews)$/.exec(rest))){
    const all=(m[2]==='files'?files:reviews).get(`${name}#${m[1]}`)??[];
    return json(page(all,url));

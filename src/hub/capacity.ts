@@ -154,7 +154,9 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
   const online=nodes(),free=online.filter(n=>n.free>0);
   // A paused project's queued tasks are not for anyone until it is on again (coordinator.pump).
   const paused=pausedRepos(db);
-  const open=db.find<Task>('task',{state:'open'},{order:[['priority','desc'],['id','asc']]}).filter(t=>t.parent!==null||!paused.has(t.repo.toLowerCase()));
+  // Nor is a review the lead claimed (review-claim.ts): the pump never gives it.
+  const claimed=new Set(db.find<{task:number}>('review_claim',{},{cols:['task']}).map(c=>c.task));
+  const open=db.find<Task>('task',{state:'open'},{order:[['priority','desc'],['id','asc']]}).filter(t=>(t.parent!==null||!paused.has(t.repo.toLowerCase()))&&!claimed.has(t.id));
   const roles=new Map<string,boolean>();
   const hasRole=(t:Task)=>{const k=t.role+'\n'+t.repo.toLowerCase();if(!roles.has(k))roles.set(k,!!coord.role(t.role,t.repo));return roles.get(k)!};
   // Takeable: a free node may take it now (the pump hands it out at once, so after it this is 0 unless agents are short).

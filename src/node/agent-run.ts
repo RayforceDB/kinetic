@@ -408,6 +408,9 @@ export function launchInput(a:TaskAssign,delivery:'hook'|'file'='hook',tools?:To
  else if(a.draft&&!a.journal.length&&a.attempt===1)lines.push('',`This task continues Kinetic's draft for this issue from revision ${a.draft.revision}: its changes are already applied to this checkout (not committed). `+
   'Build on them, and leave the whole result in the working tree: it becomes the next revision, which is reviewed inside Kinetic before anything goes to GitHub.');
  else if(a.draft)lines.push('',`Writer continuing draft revision ${a.draft.revision}. Verify its state in the working tree and leave the whole result there for the next revision.`);
+ if(kind==='writes')lines.push('',`Checkpoints and the final patch include local commits and working tree edits against the pinned assignment (${a.ref}). Keep this workspace on that history. `+
+  'Test integration with newer upstream in a separate scratch clone or worktree under $TMPDIR. Do not check out a newer base here, merge or rebase onto it, or copy its files into this workspace. '+
+  'If the change needs a newer base, save your work here against the assigned parent and ask the lead for a fresh writer assignment on the saved draft revision.');
  const recovery:Recovery|null=a.attempt>1||a.journal.length||(a.patch&&(!a.draft||reviewsRevision))?{events:a.journal.length,patch:!!a.patch}:null;
  if(recovery)lines.push('',continuation(a,kind!=='writes',recovery));
  const held=a.patch?gitlinkChanges(a.patch):[];

@@ -31,8 +31,9 @@ import {historyNotes} from './context';
 import type {Nodes} from './nodes';
 import type {PrStatusApi} from './prs';
 import type {MetricsApi} from './metrics';
-import {draftById,reviewsDraft,type Drafts,type GateRefusal} from './drafts';
+import {draftById,latestRevision,liveDraft,reviewsDraft,type Drafts,type GateRefusal} from './drafts';
 import {migrationPage} from './supersession';
+import {approvedBefore,comparedFor,comparisonOf,comparisonText} from './revision-compare';
 import {isWriter} from './rules';
 import {expectedPaths,overlapsWith} from './quality';
 import {builtinRefusal} from './catalog';
@@ -46,6 +47,7 @@ import type {RecState,Retro} from './retro';
 import {RETRO} from './catalog';
 import type {Pipeline} from './pipeline';
 import type {PullRounds} from './pull-rounds';
+import {reviewClaims} from './review-claim';
 
 // MCP at /mcp: Streamable HTTP, answered as plain JSON (no server-initiated
 // stream), stateless, bearer token. Operator and lead tokens steer the hub,
@@ -147,6 +149,8 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
  const items=()=>{if(!options.items)throw new ToolError('This hub does not act as a GitHub App');return options.items};
  const rules=()=>{if(!options.rules)throw new ToolError('Not available');return options.rules};
  const prs=()=>{if(!options.prs)throw new ToolError('Not available');return options.prs};
+ const claimsApi=reviewClaims(store,coord,{items});
+ const claims=()=>{items();return claimsApi};
  // Return the linked login only for a self-merge: item_merge must then enforce the stricter gates.
  const leadGuard=async(c:Caller,repo:string,number:number,verb:'merge'|'approve'|'close')=>{
   if(c.kind!=='brain'||c.scope!=='lead')return;
@@ -452,6 +456,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
    inputSchema:obj({repo:S,number:I,role:S,why:{type:'string',maxLength:whyLimit,description:'Why this work is given: the request, event or draft revision it answers (required from the lead)'},priority:I,requires:requiresSchema,
     instructions:{type:'string',description:'Private, for the agent: what this task needs past its role. '+instructionsHelp},context:contextSchema,
     scope:{type:'string',enum:['partial','fix'],description:'A writer on an issue: partial (known up front to do part of the issue; its pull request will not close it) or fix'},
+    refresh_revision:{...I,minimum:1,description:'Open a fresh issue writer on this current draft revision merged onto the newer target, even when clean. The hub chooses the commit. Refused with a live writer.'},
     note:{type:'string',description:'Public comment on the item'},
     trivial:{...B,description:'A writer on an issue without triage: the lead says the issue is trivial, and why says why'}},['repo','number','role']),
    run:async(a,c)=>{
@@ -468,6 +473,21 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     if(a.note!==undefined&&(typeof a.note!=='string'||!a.note.trim()||a.note.length>4096))throw new ToolError('note is 1 to 4096 characters');
     const text=a.instructions===undefined?undefined:instructionsArg(a.instructions);
     const needs=a.requires===undefined?undefined:requiresArg(a.requires);
+    const revision=a.refresh_revision;
+    const draft=revision===undefined?null:liveDraft(db,repo,number);
+    const checkRefresh=()=>{
+     if(revision===undefined)return;
+     const now=liveDraft(db,repo,number);
+     if(!draft?.base||!/^[0-9a-f]{40}$/.test(draft.base_ref)||!now||now.id!==draft.id||now.base!==draft.base||now.base_ref!==draft.base_ref||latestRevision(db,now.id)?.n!==revision)
+      throw new ToolError('Refresh needs the current draft revision on the issue');
+     if(coord.liveTasks(repo,number).some(t=>isWriter(t.role)))throw new ToolError('Cannot refresh with a live writer');
+    };
+    if(revision!==undefined){
+     if(!Number.isSafeInteger(revision)||revision<1||!isWriter(role)||!options.drafts)throw new ToolError('refresh_revision needs a positive revision and an issue writer');
+     const schema=operatorTools.item_give!.inputSchema.properties as Record<string,unknown>;
+     if(Object.keys(a).some(k=>!Object.hasOwn(schema,k)))throw new ToolError('Unknown refresh argument: only the hub selects the parent');
+     checkRefresh();
+    }
     const context=a.context===undefined?undefined:await contextOf(a.context);
     const scope=a.scope as 'partial'|'fix'|undefined;
     let priority:{task:string}|{pending:true}|undefined;
@@ -480,15 +500,21 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     // What a live task is given (or the next one, pending): in one write with the opening, so a refusal changes nothing.
     // Its instructions, context and scope are answered, for the opening to hand over with the findings carried to it.
     let apply=():Given|undefined=>undefined;
+    let grant:(()=>void)|undefined;
     let refused:GateRefusal|undefined;
     const origin=c.kind==='brain'&&c.scope==='operator'?'operator':'lead';
-    // A writer on a draft in conflict starts on the newer base with the draft merged into it, told what conflicts.
-    const start=isWriter(role)?await options.startOf?.(repo,number)??null:null;
+    // An explicit refresh also takes a clean merge. Its round text must fit before the writer opens.
+    const start=isWriter(role)?await options.startOf?.(repo,number,revision)??null:null;
+    if(revision!==undefined&&!start)throw new ToolError('No newer draft target available for refresh');
+    const refresh=start&&draft?.base?{...start,requested:{base:draft.base,from:draft.base_ref}}:start??undefined;
     const given=await github(()=>items().give(repo,number,role,(kind,name,unordered)=>{
      if(c.kind==='brain'&&c.plan)plansApi.check(c.plan);
+     // After all GitHub reads, before the gate or a give can change an existing task.
+     checkRefresh();
      // The draft's word first (drafts.ts): one writer per item, its rounds, one result per revision.
      if(options.drafts&&c.kind==='brain'){
       const g=options.drafts.gate(repo,number,kind,name,{lead:c.scope==='lead',operator:c.scope==='operator',name:c.name,trivial});
+      if(g&&'grant' in g)grant=g.grant;
       if(g&&'refuse' in g){refused=g.kind;throw new ToolError(g.refuse)}
       if(g&&'already' in g&&unordered)throw new ToolError(`${unordered}. The ${name} result there (task ${g.already.task}) is not given as the answer, and nothing opened. Once the push's webhook has come, a give works at its head`);
       if(g&&'already' in g)throw new Already(g.already);
@@ -519,13 +545,14 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
       if(t&&(text!==undefined||context!==undefined||scope!==undefined))
        return {...text!==undefined?{instructions:text}:{},...context!==undefined?{context}:{},...scope!==undefined?{scope}:{},by:by(c)};
      };
-    },{origin,noted,handoff:open=>store.write(()=>{
+    },{origin,noted,handoff:open=>store.write(emit=>{
      const given=apply();
+     // The refresh's round opens with the task (startFrom); an authorized extra round and the request commit with it.
      const t=c.kind==='brain'&&c.plan?plansApi.handoff(c.plan,()=>open(given)):open(given);
-     // A refused refresh must roll back the opening and any plan handoff with it.
-     if(start&&t.created&&coord.task(t.id)?.ref===start.refresh.ref)coord.instruct(t.id,start.text,{append:!!coord.task(t.id)?.instructions,by:by(c),round:true});
+     grant?.();
+     if(draft&&refresh&&t.created)emit('draft.refresh_requested',String(t.id),{draft:draft.id,revision,ref:refresh.ref},false);
      return t;
-    }),...context!==undefined?{context}:{},...scope?{scope}:{},...start?{refresh:start.refresh}:{}})).catch(e=>{
+    }),...context!==undefined?{context}:{},...scope?{scope}:{},...refresh?{refresh}:{}})).catch(e=>{
      if(e instanceof Already)return {already:e.value};
      // What the hub refused, in the audit trail: duplicates refused count as discarded work (metrics).
      if(refused)audit('action.item_give',`${repo}#${number}`,{repo,number,role,refused,...why?{why}:{}},c);
@@ -555,7 +582,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     const touching=expected?overlapsWith(db,given.repo,number,expected.paths):[];
     const overlaps=touching.length?{paths:expected!.paths.slice(0,50),source:expected!.source,with:touching,
      note:`${given.role} on ${given.repo}#${number} is expected to touch paths that live work on ${touching.map(w=>`#${w.number}`).join(', ')} touches too. The hub does not block it: merge the items, or order them (withdraw this writer until the other is merged).`}:undefined;
-    audit('action.item_give',`${given.repo}#${number}`,{repo:given.repo,number,role,task:String(opened),opened:given.created,origin,...why?{why}:{},...trivial?{trivial}:{},...overlaps?{overlaps:touching.map(w=>w.number)}:{},...a.priority!==undefined?{priority:a.priority}:{},
+    audit('action.item_give',`${given.repo}#${number}`,{repo:given.repo,number,role,task:String(opened),opened:given.created,origin,...draft&&refresh?{refresh_revision:revision,ref:refresh.ref}:{},...why?{why}:{},...trivial?{trivial}:{},...overlaps?{overlaps:touching.map(w=>w.number)}:{},...a.priority!==undefined?{priority:a.priority}:{},
      ...text!==undefined?{instructions:Buffer.byteLength(text.trim())}:{},...context?.length?{context:context.map(x=>x.ref)}:{},...scope?{scope}:{},...needs!==undefined?{requires:needs}:{},...note?{comment:note.url}:{}},c);
     return {repo:given.repo,number,kind:given.kind,role:given.role,task:String(opened),opened:given.created,...whyAt?{why:{value:why,...settled(whyAt)}}:{},...priority?{priority:{value:a.priority,...settled(priority)}}:{},
      ...instructions?{instructions:'pending' in instructions?{task:String(opened),delivered:false}:instructions}:{},...requires?{requires:{value:needs,...settled(requires)}}:{},
@@ -623,6 +650,27 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
    run:(a,c)=>{
     if(c.kind!=='brain')throw new ToolError('Only the lead and operators hold merges');
     return github(async()=>prs().hold(repoArg(a.repo),numberArg(a.number),String(a.why??''),{by:c.name,by_kind:c.scope==='operator'?'operator':'lead'}));
+   }},
+  'review_claim':{description:'Take over a pull request\'s open review that only its author\'s nodes would run (lead_actions author-excluded), at its head. Needs a lead token with a linked GitHub login that is not the author\'s. Refused while a node of another account would take it (busy or draining), when the task is not open (a cancelled review that never ran and nothing replaced is resumed), or when head is not the task\'s and GitHub\'s current head. While claimed, no node is given it (across restarts); it is done only with review_complete. Answers the prior findings of the role, which the review must dispose of.',
+   inputSchema:obj({task:taskId,head:{type:'string',description:'The pull request head the review is for: the task\'s ref and GitHub\'s current head'}},['task','head']),
+   run:(a,c)=>{
+    if(c.kind!=='brain'||c.scope!=='lead')throw new ToolError('Only the lead claims a review');
+    if(typeof a.head!=='string'||!/^[0-9a-f]{40}$/.test(a.head))throw new ToolError('head is the full commit sha');
+    return github(()=>claims().claim({task:id(a.task),head:a.head,token:c.name}));
+   }},
+  'review_complete':{description:'Complete a review you claimed (review_claim) with a review submitted on GitHub: review_id of an APPROVED or CHANGES_REQUESTED review whose commit is the live head, by your linked GitHub account or a maintainer of the repository, never the pull request\'s author. Its state is the verdict, never its text. An approval says what was checked and disposes of each prior finding of the role (DISPOSITION: <task> addressed|obsolete — why, in the review, or in dispositions); one left outstanding or without a disposition is refused. The same task is marked done: no task is opened, nothing is posted to GitHub, and holds, required roles and checks are read as before.',
+   inputSchema:obj({task:taskId,review_id:{type:'integer',description:'The GitHub review\'s id (pullrequestreview-ID in its URL)'},
+    dispositions:{type:'array',maxItems:50,description:'Dispositions of prior findings the review does not state itself: {task, outcome: addressed|obsolete|outstanding, why}. Outstanding in either keeps it outstanding.',
+     items:{type:'object',properties:{task:{type:['integer','string']},outcome:{type:'string',enum:['addressed','obsolete','outstanding']},why:{type:'string'}},required:['task','outcome','why'],additionalProperties:false}}},['task','review_id']),
+   run:(a,c)=>{
+    if(c.kind!=='brain'||c.scope!=='lead')throw new ToolError('Only the lead completes a claimed review');
+    if(!Number.isSafeInteger(a.review_id)||a.review_id<1)throw new ToolError('review_id is the GitHub review\'s id');
+    const dispositions=(Array.isArray(a.dispositions)?a.dispositions:[]).map((d:any)=>{
+     if(typeof d?.why!=='string'||!d.why.trim()||d.why.length>300)throw new ToolError('Each disposition says why, in at most 300 characters');
+     if(!['addressed','obsolete','outstanding'].includes(d.outcome))throw new ToolError('outcome is addressed, obsolete or outstanding');
+     return {task:String(id(d.task)),outcome:d.outcome,why:d.why.trim()};
+    });
+    return github(()=>claims().complete({task:id(a.task),review_id:a.review_id,token:c.name,dispositions}));
    }},
   'pr_release':{description:'Release a hold on a pull request\'s merge (pr_hold) once what it waited for is settled. A lead token releases only holds a lead gave; an operator or a maintainer of the repository releases any (maintainers on the board).',
    inputSchema:obj({repo:S,number:I},['repo','number']),
@@ -767,7 +815,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
    inputSchema:obj({repo:S,number:I},['repo','number']),run:a=>github(()=>prs().get(repoArg(a.repo),numberArg(a.number)))},
   'prs_status':{description:'pr_status for every pull request Kinetic has a part in (it opened it, or works or worked on it lately), in one project or all: ready ones first. state open (default) or all (also merged and closed ones Kinetic opened).',
    inputSchema:obj({repo:S,state:{type:'string',enum:['open','all']}}),run:a=>github(()=>prs().list(a.repo===undefined?null:repoArg(a.repo),a.state==='all'?'all':'open'))},
-  'draft_status':{description:'An issue\'s draft (scope_mismatch: the scope given or reported since its pull request was opened does not agree with it, which stops its merge and no publication; recovery says how to settle it, draft_scope): work on an issue is iterated inside Kinetic before GitHub sees it. Its revisions (each a writer\'s result, with who wrote it and the files it changes), the current revision, the roles the project\'s rules require on it (rules on draft.revised) with their verdicts there, what runs, the blockers to publishing it (publish-refused: its first publication of the current revision was refused, as for an invalid migration line or a base displaced or not provable, or any publication of it was denied the App by GitHub or used up its automatic tries, and waits for your explicit draft_publish, which it does not stop; supersession-invalid: a SUPERSEDES: line of the current revision\'s report, which proposes to retire an earlier revision\'s migration line, does not hold, so nothing is published: the detail names the pin, why, and how to settle it, by draft_breaking replaces as of this revision and then draft_publish, or by a new revision), migration_proposals (those lines, by their pins), ready, whether and where it is published, its writer rounds (budget, granted, used, left; past them you may grant as many again, by giving the writer or answering the hub\'s question, then the maintainers and operators decide; revisions that only brought the draft up to its base count for none), and overlaps: other live drafts or writers in the project whose paths touch its latest revision\'s files (merge or order them), and integration: where the reviews\' checks of the current revision ran, as reviewers reported them (unknown, parent-only, passed, failed or stale against the base commit the hub last observed, with the tested tree, which is no fetchable commit; never inferred from a clean merge or an approval, and no blocker by itself). Read it before draft_publish and before giving another writer.',
+  'draft_status':{description:'An issue\'s draft (scope_mismatch: the scope given or reported since its pull request was opened does not agree with it, which stops its merge and no publication; recovery says how to settle it, draft_scope): work on an issue is iterated inside Kinetic before GitHub sees it. Its revisions (each a writer\'s result, with who wrote it and the files it changes), the current revision, the roles the project\'s rules require on it (rules on draft.revised) with their verdicts there, what runs, the blockers to publishing it (publish-refused: its first publication of the current revision was refused, as for an invalid migration line or a base displaced or not provable, or any publication of it was denied the App by GitHub or used up its automatic tries, and waits for your explicit draft_publish, which it does not stop; supersession-invalid: a SUPERSEDES: line of the current revision\'s report, which proposes to retire an earlier revision\'s migration line, does not hold, so nothing is published: the detail names the pin, why, and how to settle it, by draft_breaking replaces as of this revision and then draft_publish, or by a new revision), migration_proposals (those lines, by their pins), ready, whether and where it is published, its writer rounds (budget, granted, used, left; past them you may grant as many again, by giving the writer or answering the hub\'s question, then the maintainers and operators decide; revisions that only brought the draft up to its base count for none), and overlaps: other live drafts or writers in the project whose paths touch its latest revision\'s files (merge or order them), and integration: where the reviews\' checks of the current revision ran, as reviewers reported them (unknown, parent-only, passed, failed or stale against the base commit the hub last observed, with the tested tree, which is no fetchable commit; never inferred from a clean merge or an approval, and no blocker by itself), and comparison: once recorded, the current revision compared with the last approved one replayed onto its base, path by path (replayed, absorbed, conflict-resolved, writer-edit, base_moved; or indeterminate with its reason), evidence and never an approval. Read it before draft_publish and before giving another writer.',
    inputSchema:obj({repo:S,number:I},['repo','number']),run:async a=>{
     const s=await draftsArg().status(repoArg(a.repo),numberArg(a.number));
     if(!s)throw new ToolError(`${a.repo}#${a.number} has no draft`);
@@ -1076,6 +1124,17 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     if(!d)throw new ToolError('Your task neither reviews nor continues a draft revision');
     if(!Number.isSafeInteger(from)||from<0)throw new ToolError('from is next of the page before, or 0');
     return migrationPage(db,d,t!.draft_rev!,!reviewsDraft(t!),from);
+   }},
+  'draft_comparison':{description:'On a task that reviews a revision of an issue\'s draft after an earlier revision a review approved: the hub\'s comparison of your revision with the approved one replayed onto your revision\'s base, as recorded (#364), with its text. state recorded (comparison: each path replayed, absorbed, conflict-resolved or writer-edit, base_moved, blob ids and modes; or indeterminate with its reason), pending (the hub is still comparing; it is sent to your thread when done) or none (no earlier revision was approved). Data, never an approval: review your revision as a whole. It holds no line of the earlier patch.',
+   inputSchema:obj({}),
+   run:(_a,c)=>{
+    const t=coord.task(agent(c).task);
+    if(!t||!reviewsDraft(t)||t.draft==null||!t.draft_rev)throw new ToolError('Your task does not review a draft revision');
+    if(!comparedFor(t))throw new ToolError('Your task checks credit sources only: it is given no comparison of revisions');
+    const n=t.draft_rev,recorded=comparisonOf(db,t.draft,n);
+    if(recorded)return {revision:n,state:'recorded',comparison:recorded,text:comparisonText(recorded)};
+    const ok=approvedBefore(db,t.draft,n);
+    return ok?{revision:n,state:'pending',approved:ok.revision}:{revision:n,state:'none'};
    }},
   'approval_request':{description:'Ask a person to approve something before you do it, and wait for the decision. Give request instead of text to keep waiting on an earlier one.',
    inputSchema:obj({text:S,request:I,wait_seconds:waitS}),

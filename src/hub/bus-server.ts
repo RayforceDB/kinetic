@@ -47,6 +47,9 @@ export type BusOptions={pingMs?:number,
  after?:(ms:number,fn:()=>void)=>()=>void,
  // A lead token began or stopped listening for what the hub asks it (capacity.ts).
  onLead?:(listens:boolean)=>void,
+ // An assignment went to its node: called after its task.assign frame (in a pump, after every frame of the batch), so what
+ // it pushes to any of them reaches the node after their assign (peers.ts).
+ onAssigned?:(assign:TaskAssign)=>void,
  proposals?:Proposals,projects?:ProjectSwitch,log?:(line:Record<string,unknown>)=>void,
  // The newest Kinetic release (releases.ts): told to every node in hello; asked again when a node connects.
  releases?:{latest():string|null,touch():void},
@@ -78,8 +81,8 @@ const topicOf:Record<string,string>={task:'tasks',node:'nodes',room:'rooms',role
 // Roles and their prompts are not secret: their events reach every client that subscribes to roles.
 const roleEvents=new Set(['role.defined','role.removed']);
 // Events after which an assignment may have become possible. task.instructed, task.context and draft.consolidation: what the
-// task must be told may fit now (coordinator.ts, oversize).
-const triggers=new Set(['task.opened','task.released','task.reopened','task.prioritized','task.required','task.done','task.cancelled','task.superseded','node.ready','role.defined','project.resumed','task.instructed','task.context','draft.consolidation']);
+// task must be told may fit now (coordinator.ts, oversize). review.released: a lead's claim of a review ended (review-claim.ts).
+const triggers=new Set(['task.opened','task.released','task.reopened','task.prioritized','task.required','task.done','task.cancelled','task.superseded','node.ready','role.defined','project.resumed','task.instructed','task.context','draft.consolidation','review.released']);
 
 export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions={}){
  const {db}=store,log=options.log??(()=>{});
@@ -96,6 +99,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
  };
 
  const queries=nodeRequests(nodes,send);
+ const assigned=(assign:TaskAssign)=>{try{options.onAssigned?.(assign)}catch(e){log({level:'error',job:'assigned',error:String((e as Error)?.message??e).slice(0,500)})}};
 
  function pump(){
   if(scheduled)return;
@@ -104,10 +108,15 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
    scheduled=false;
    // The time this pass starts: a deadline after it may have kept a task back, even one the clock passed meanwhile (wake).
    const since=store.now();
+   // onAssigned runs only once the whole batch is sent: every attempt of it is live from the start, so a push to another of
+   // them made at the first frame would reach its node before its own task.assign, which drops it (#412).
+   const sent:TaskAssign[]=[];
    for(const {pin,assign} of coord.pump()){
     const ws=nodes.get(pin);
     if(!ws||!send(ws,notify('task.assign',assign)))coord.lost(pin);
+    else sent.push(assign);
    }
+   for(const assign of sent)assigned(assign);
    wake(since);
   });
  }
@@ -939,7 +948,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   // A newer release: every node hears it at once (hub.latest).
   leadListens,leadHears,
   announce(latest:string){for(const ws of nodes.values())send(ws,notify('hub.latest',{latest}))},
-  send:(pin:string,assign:TaskAssign)=>{const ws=nodes.get(pin);return !!ws&&send(ws,notify('task.assign',assign))},
+  send:(pin:string,assign:TaskAssign)=>{const ws=nodes.get(pin),sent=!!ws&&send(ws,notify('task.assign',assign));if(sent)assigned(assign);return sent},
   stop(){
    if(activityTimer){clearTimeout(activityTimer);activityTimer=null}
    clearInterval(timer);

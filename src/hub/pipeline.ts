@@ -12,11 +12,12 @@ import {ItemsError,type ProjectItems} from './project-items';
 import type {PrStatusApi} from './prs';
 import {isPaused} from './registry';
 import {createRoom,itemRoom,type Noted} from './rooms';
+import {approvedBefore,comparedFor,comparisonOf,noteComparison,type Comparison} from './revision-compare';
 import {isWriter,type RuleItem,type Rules} from './rules';
 import {changelog,type Conflict,type Merged} from './merge3';
 import {settingsOf} from './settings';
 import type {Emit,Store} from './store';
-import {ci,ne,notNull,type Rdb} from './rdb';
+import {ci,ne,notNull,oneOf,type Rdb} from './rdb';
 import {integrationReported,integrationRequest,lastObservation,maxOverlap,observed,sameUpstream} from './integration-evidence';
 
 // The built-in pipeline (HUB.md, The pipeline): the mechanical steps between a result and the next one do
@@ -62,6 +63,8 @@ const isBot=(u:any)=>u?.type==='Bot'||typeof u?.login!=='string'||u.login.endsWi
 
 type Publisher={publishDraft:(repo:string,number:number,why:string,by:Record<string,unknown>,supersedes?:number[],o?:{own?:boolean})=>Promise<Record<string,unknown>>,
  refreshed:(d:Draft)=>Promise<({base_sha:string,overlap?:string[],upstream?:string}&Merged)|null>,
+ // publish.ts: a revision compared with the one approved before it (revision-compare.ts), or null when none was.
+ compared?:(d:Draft,n:number)=>Promise<Comparison|null>,
  // publish.ts: a publication whose answer was lost recorded, nothing written, or the lead told of tries spent with no one told;
  // refused for the App's permissions and other ones granted since (both known).
  recover?:(draft:number)=>Promise<{recorded:boolean,head?:string}>,regranted?:(d:Draft,n:number)=>Promise<boolean>};
@@ -77,7 +80,7 @@ export function willAutopublish(db:Rdb,repo:string,s:{ready:boolean,state?:strin
 }
 
 // What a round that brings a draft up to its base is told: where it starts, and each place both sides changed.
-export function refreshText(revision:number,base:string,m:{base_sha:string,conflicts:Conflict[]},more:boolean){
+export function refreshText(revision:number,base:string,m:{base_sha:string,conflicts:Conflict[],marked?:string[]},more:boolean){
  const what:Record<Conflict['what'],string>={content:'both changed the same lines: marked in the file',
   sections:`the draft's lines, marked in the file, would land under another heading than the draft put them under, or both added the same section`,
   'deleted-in-base':`${base} no longer has it: the draft's version is in your checkout; move its change to where the code went, or delete it`,
@@ -93,13 +96,14 @@ export function refreshText(revision:number,base:string,m:{base_sha:string,confl
   ...m.conflicts.some(c=>c.path===changelog&&(c.what==='content'||c.what==='sections'))?['',`In ${changelog}, keep ${base}'s text as it is at ${m.base_sha}, byte for byte: every section, heading and line of it. `+
    `Put only the draft's own lines back, under the heading the draft had them under; where ${base} has renamed that heading or no longer has it, add the heading again where new entries go, above the section it became. `+
    `Drop the draft's edits to lines that are in another section of ${base} now. Then \`git diff ${m.base_sha} -- ${changelog}\` shows the draft's own lines added, and nothing else.`]:[],
-  ...at.length?['',`Where present, conflict markers are \`<<<<<<< ${oursLabel(revision)}\`, \`=======\`, \`>>>>>>> ${base}\`; leave no marker behind.`]:[],
+  ...(m.marked?m.marked.length:at.length)?['',`Where present, conflict markers are \`<<<<<<< ${oursLabel(revision)}\`, \`=======\`, \`>>>>>>> ${base}\`; leave no marker behind.`]:[],
   '',`Then run the tests.${more?'':' Change nothing else: this round only brings the draft up to the current base.'}`].join('\n');
 }
 
 export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Drafts,publish:Publisher,prs:PrStatusApi|null,items:ProjectItems|null,
  autopublish?:boolean,delivery?:boolean,checksSettled?:(repo:string,number:number)=>Promise<void>,log?:(line:Record<string,unknown>)=>void,
- // Pushes the hub's notes to the running attempts they are for, once committed (rooms.ts, push): the integration requests.
+ // Pushes the hub's notes to the running attempts they are for, once committed (rooms.ts, push): the integration requests
+ // and the comparisons of refreshed revisions.
  push?:(notes:Noted[])=>boolean}){
  const kg=graph(store);
  const {db}=store,{rules,drafts}=o,log=o.log??(()=>{});
@@ -300,7 +304,7 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
   const {context,notice,lead}=roundContext(related,rev.n,text=>sizeWith(text)<=limits.instructions);
   if(notice)parts.push(notice);
   if(recovered.unattributed.length)tell(d,rev.n,`The round for revision ${rev.n} of this draft carries the draft's brief without the instructions of task${recovered.unattributed.length===1?'':'s'} ${recovered.unattributed.join(', ')}: ${recovered.unattributed.length===1?'it was':'they were'} opened before the hub kept a draft's brief, and the hub cannot tell which of ${recovered.unattributed.length===1?'its':'their'} instructions are the lead's and which an earlier round's, so it carries none of them (they stay on ${recovered.unattributed.length===1?'that task':'those tasks'}). @lead: if the round's writer needs any of them, give them to it (task_instruct); its later rounds carry them.`,'round-brief-unattributed');
-  const round:RuleItem={...item,opening:{...item.opening,brief,round:parts.join('\n\n'),...context.length?{context}:{},...refresh?{refresh:{revision:rev.n,ref:refresh.base_sha,patch:refresh.patch,only:!changes}}:{}}};
+  const round:RuleItem={...item,opening:{...item.opening,brief,round:parts.join('\n\n'),...context.length?{context}:{},...refresh?{refresh:{revision:rev.n,ref:refresh.base_sha,patch:refresh.patch,marked:refresh.marked??[],only:!changes}}:{}}};
   const fired=await rules.fire(triggers,round,()=>still()?round:null);
   const opened=fired.flatMap(x=>x.opened.map(Number)).map(t=>coord.task(t)).filter((t):t is Task=>!!t&&isWriter(t.role));
   if(opened.length){
@@ -429,12 +433,17 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
   });
   return t;
  }
- // Where a writer someone gives on a draft in conflict starts: on the newer base too, so that its result can be published.
- async function startOf(repo:string,number:number):Promise<{refresh:Refresh,text:string}|null>{
+ // A manual writer starts on the newer base for a known conflict, or by explicit request.
+ async function startOf(repo:string,number:number,revision?:number):Promise<Refresh|null>{
   const d=liveDraft(db,repo,number)??draftOfPull(db,repo,number),rev=d&&latestRevision(db,d.id);
-  if(!d?.base||!rev||!conflictAt(d))return null;
+  if(!d?.base||!rev)return null;
+  if(revision===undefined?!conflictAt(d):rev.n!==revision)return null;
   const m=await o.publish.refreshed(d);
-  return m?.conflicts.length?{refresh:{revision:rev.n,ref:m.base_sha,patch:m.patch,only:false},text:refreshText(rev.n,d.base,m,true)}:null;
+  if(!m||revision===undefined&&!m.conflicts.length)return null;
+  if(revision!==undefined&&(m.base_sha===d.base_ref||!/^[0-9a-f]{40}$/.test(m.base_sha)||Buffer.byteLength(m.patch)>limits.patch))return null;
+  const text=m.conflicts.length?refreshText(rev.n,d.base,m,true):
+   `Your checkout is ${d.base} at ${m.base_sha} with draft revision ${rev.n} merged cleanly into it. Check the result and run the tests.`;
+  return {revision:rev.n,ref:m.base_sha,patch:m.patch,marked:m.marked??[],only:false,round:text};
  }
 
  // ---- Auto-publish ----
@@ -527,6 +536,8 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
   const mode=settingsOf(db,t.repo).review_delivery;
   if(mode==='off')return;
   if(draftOfPull(db,t.repo,t.number)||coord.tasksForPull(t.repo,t.number).length)return;
+  // A review the lead attached from GitHub (review-claim.ts) is on the pull request already: none is posted for it.
+  if(db.exists('review_claim',{task:t.id,completed_at:notNull}))return;
   const got=await o.items.call(t.repo,'GET',`/pulls/${t.number}`);
   const pr=got.status===200?record(got.body):null;
   if(!pr||pr.state!=='open'||pr.merged===true)return;
@@ -620,6 +631,42 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
   }
  }
 
+ // What changed since the approved revision (#364, revision-compare.ts), recorded privately for revision n of a draft:
+ // draft_status shows it, a review of n assigned later gets it after its sections, and one already at work gets it as a note
+ // in its thread now. Bounded (maxListed paths, maxTextBytes of text); no line of an earlier patch is in it.
+ async function compare(d:Draft,n:number){
+  // Recorded once: a second draft.revised or the sweep at start finds it there.
+  if(comparisonOf(db,d.id,n))return;
+  const c=await o.publish.compared!(d,n);
+  if(!c)return;
+  const notes=store.write(emit=>{
+   const out:Noted[]=[];
+   if(comparisonOf(db,d.id,n))return out;
+   emit('draft.compared',`${d.repo}#${d.number}`,{repo:d.repo,number:d.number,draft:d.id,revision:n,comparison:c},false);
+   for(const t of db.find<{id:number,role:string,credit_selection:number|null}>('task',{draft:d.id,draft_rev:n,kind:'issue',parent:null,state:oneOf(['assigned','waiting'])},{order:'id',cols:['id','role','credit_selection']})){
+    const running=isWriter(t.role)||!comparedFor(t)?null:db.get<{n:number,node:string}>('attempt',{task:t.id,outcome:null},{cols:['n','node']});
+    if(!running)continue;
+    const message=noteComparison(emit,db,t.id,c);
+    if(message)out.push({to:{task:t.id,attempt:running.n,node:running.node},message});
+   }
+   return out;
+  });
+  // Live, to the agent at work: the note alone would wait for its next attempt's journal.
+  o.push?.(notes);
+ }
+
+ // The revisions of a draft whose comparison is owed and not recorded: those an earlier revision's approval is the baseline of
+ // (approvedBefore), the latest one and any a review is at work on. The sweep at start takes the latest; an approval that came
+ // after a later revision was made (a review that finished late) takes those past the revision it approved, now.
+ function owed(draft:number,after:number):number[]{
+  const last=latestRevision(db,draft);
+  if(!last||last.n<=after)return [];
+  const live=new Set(db.find<{draft_rev:number,role:string,credit_selection:number|null}>('task',{draft,kind:'issue',parent:null,state:oneOf(['open','assigned','waiting'])},{cols:['draft_rev','role','credit_selection']})
+   .filter(t=>!isWriter(t.role)&&comparedFor(t)).map(t=>t.draft_rev));
+  return [...new Set([...[...live].filter(n=>n>after&&n<last.n),last.n])].sort((a,b)=>a-b)
+   .filter(n=>!comparisonOf(db,draft,n)&&approvedBefore(db,draft,n)?.revision===after);
+ }
+
  store.listen(e=>{
   const data=e.data??{};
   if(e.type==='rule.defined'||e.type==='rule.removed')ruleUpdates.set((data.project??'').toLowerCase(),e.seq);
@@ -636,6 +683,8 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
    // The base may have moved while it was written; what was asked about the revision before is over.
    const d=draftById(db,Number(data.draft));
    if(d){drafts.withdraw(d,`No answer is needed any more: the draft is at revision ${data.revision}.`,'refresh');void serial(`draft:${d.id}`,()=>checkBase(d.id))}
+   // Beside it, never before it: its reviews are given and dispatched whether or not this is done, or fails.
+   if(d&&o.publish.compared)void serial(`compare:${d.id}`,()=>compare(d,Number(data.revision)));
   }
   else if(e.type==='room.message'&&['answer','message'].includes(data.kind??'message')&&!data.undecided&&typeof data.reply_to==='number'){
    const e=db.get<{data:string}>('event',{seq:data.reply_to,type:'room.message'},{cols:['data']}),m=e&&JSON.parse(e.data);
@@ -665,6 +714,12 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
    if(last&&!(e.type==='task.done'&&last.task===t.id&&last.attempt===t.attempts)&&db.exists('projects',{full_name:ci(t.repo),active:1}))
     void serial(`publish:${k(t.repo,t.number)}`,()=>autopublish(t.repo,t.number));
    if(e.type==='task.done'&&t.kind==='pr')void serial(`review:${k(t.repo,t.number)}`,()=>deliver(t.id));
+   // A review that approved an earlier revision and finished after a later one was made: that later one's comparison, owed now
+   // (draft_comparison says pending from here on), is made now, not at the next start.
+   if(e.type==='task.done'&&data.verdict==='approve'&&t.draft!=null&&t.kind==='issue'&&t.draft_rev&&o.publish.compared){
+    const d=draftById(db,t.draft);
+    if(d)for(const n of owed(d.id,t.draft_rev))void serial(`compare:${d.id}`,()=>compare(d,n));
+   }
   }
   else if(e.type==='pr.status'&&typeof data.repo==='string'){
    const d=draftOfPull(db,data.repo,data.number);
@@ -711,6 +766,11 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
    // said to the lead, whatever the hub may publish by itself.
    for(const d of db.find<{id:number,repo:string,number:number}>('draft',{state:ne('closed')},{order:'id',cols:['id','repo','number']}))
     void serial(`publish:${k(d.repo,d.number)}`,async()=>{const r=await o.publish.recover?.(d.id);await autopublish(d.repo,d.number,true,r?.head)});
+   // A comparison the hub was making when it stopped (#364): made now, and sent to the reviews at work on that revision.
+   if(o.publish.compared)for(const d of db.find<Draft>('draft',{state:ne('closed')},{order:'id'})){
+    const last=latestRevision(db,d.id);
+    if(last&&!comparisonOf(db,d.id,last.n)&&approvedBefore(db,d.id,last.n))void serial(`compare:${d.id}`,()=>compare(d,last.n));
+   }
    // So is a commit pushed for a draft closed since (#261).
    for(const d of db.find<{id:number,repo:string,number:number}>('draft',{state:'closed',pending_sha:notNull},{order:'id',cols:['id','repo','number']}))
     void serial(`publish:${k(d.repo,d.number)}`,async()=>{await o.publish.recover?.(d.id)});
