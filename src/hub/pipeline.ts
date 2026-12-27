@@ -12,11 +12,12 @@ import {ItemsError,type ProjectItems} from './project-items';
 import type {PrStatusApi} from './prs';
 import {isPaused} from './registry';
 import {createRoom,itemRoom,type Noted} from './rooms';
+import {approvedBefore,comparedFor,comparisonOf,noteComparison,type Comparison} from './revision-compare';
 import {isWriter,type RuleItem,type Rules} from './rules';
 import {changelog,type Conflict,type Merged} from './merge3';
 import {settingsOf} from './settings';
 import type {Emit,Store} from './store';
-import {ci,ne,notNull,type Rdb} from './rdb';
+import {ci,ne,notNull,oneOf,type Rdb} from './rdb';
 import {integrationReported,integrationRequest,lastObservation,maxOverlap,observed,sameUpstream} from './integration-evidence';
 
 // The built-in pipeline (HUB.md, The pipeline): the mechanical steps between a result and the next one do
@@ -62,6 +63,8 @@ const isBot=(u:any)=>u?.type==='Bot'||typeof u?.login!=='string'||u.login.endsWi
 
 type Publisher={publishDraft:(repo:string,number:number,why:string,by:Record<string,unknown>,supersedes?:number[],o?:{own?:boolean})=>Promise<Record<string,unknown>>,
  refreshed:(d:Draft)=>Promise<({base_sha:string,overlap?:string[],upstream?:string}&Merged)|null>,
+ // publish.ts: a revision compared with the one approved before it (revision-compare.ts), or null when none was.
+ compared?:(d:Draft,n:number)=>Promise<Comparison|null>,
  // publish.ts: a publication whose answer was lost recorded, nothing written, or the lead told of tries spent with no one told;
  // refused for the App's permissions and other ones granted since (both known).
  recover?:(draft:number)=>Promise<{recorded:boolean,head?:string}>,regranted?:(d:Draft,n:number)=>Promise<boolean>};
@@ -99,7 +102,8 @@ export function refreshText(revision:number,base:string,m:{base_sha:string,confl
 
 export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Drafts,publish:Publisher,prs:PrStatusApi|null,items:ProjectItems|null,
  autopublish?:boolean,delivery?:boolean,checksSettled?:(repo:string,number:number)=>Promise<void>,log?:(line:Record<string,unknown>)=>void,
- // Pushes the hub's notes to the running attempts they are for, once committed (rooms.ts, push): the integration requests.
+ // Pushes the hub's notes to the running attempts they are for, once committed (rooms.ts, push): the integration requests
+ // and the comparisons of refreshed revisions.
  push?:(notes:Noted[])=>boolean}){
  const kg=graph(store);
  const {db}=store,{rules,drafts}=o,log=o.log??(()=>{});
@@ -620,6 +624,42 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
   }
  }
 
+ // What changed since the approved revision (#364, revision-compare.ts), recorded privately for revision n of a draft:
+ // draft_status shows it, a review of n assigned later gets it after its sections, and one already at work gets it as a note
+ // in its thread now. Bounded (maxListed paths, maxTextBytes of text); no line of an earlier patch is in it.
+ async function compare(d:Draft,n:number){
+  // Recorded once: a second draft.revised or the sweep at start finds it there.
+  if(comparisonOf(db,d.id,n))return;
+  const c=await o.publish.compared!(d,n);
+  if(!c)return;
+  const notes=store.write(emit=>{
+   const out:Noted[]=[];
+   if(comparisonOf(db,d.id,n))return out;
+   emit('draft.compared',`${d.repo}#${d.number}`,{repo:d.repo,number:d.number,draft:d.id,revision:n,comparison:c},false);
+   for(const t of db.find<{id:number,role:string,credit_selection:number|null}>('task',{draft:d.id,draft_rev:n,kind:'issue',parent:null,state:oneOf(['assigned','waiting'])},{order:'id',cols:['id','role','credit_selection']})){
+    const running=isWriter(t.role)||!comparedFor(t)?null:db.get<{n:number,node:string}>('attempt',{task:t.id,outcome:null},{cols:['n','node']});
+    if(!running)continue;
+    const message=noteComparison(emit,db,t.id,c);
+    if(message)out.push({to:{task:t.id,attempt:running.n,node:running.node},message});
+   }
+   return out;
+  });
+  // Live, to the agent at work: the note alone would wait for its next attempt's journal.
+  o.push?.(notes);
+ }
+
+ // The revisions of a draft whose comparison is owed and not recorded: those an earlier revision's approval is the baseline of
+ // (approvedBefore), the latest one and any a review is at work on. The sweep at start takes the latest; an approval that came
+ // after a later revision was made (a review that finished late) takes those past the revision it approved, now.
+ function owed(draft:number,after:number):number[]{
+  const last=latestRevision(db,draft);
+  if(!last||last.n<=after)return [];
+  const live=new Set(db.find<{draft_rev:number,role:string,credit_selection:number|null}>('task',{draft,kind:'issue',parent:null,state:oneOf(['open','assigned','waiting'])},{cols:['draft_rev','role','credit_selection']})
+   .filter(t=>!isWriter(t.role)&&comparedFor(t)).map(t=>t.draft_rev));
+  return [...new Set([...[...live].filter(n=>n>after&&n<last.n),last.n])].sort((a,b)=>a-b)
+   .filter(n=>!comparisonOf(db,draft,n)&&approvedBefore(db,draft,n)?.revision===after);
+ }
+
  store.listen(e=>{
   const data=e.data??{};
   if(e.type==='rule.defined'||e.type==='rule.removed')ruleUpdates.set((data.project??'').toLowerCase(),e.seq);
@@ -636,6 +676,8 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
    // The base may have moved while it was written; what was asked about the revision before is over.
    const d=draftById(db,Number(data.draft));
    if(d){drafts.withdraw(d,`No answer is needed any more: the draft is at revision ${data.revision}.`,'refresh');void serial(`draft:${d.id}`,()=>checkBase(d.id))}
+   // Beside it, never before it: its reviews are given and dispatched whether or not this is done, or fails.
+   if(d&&o.publish.compared)void serial(`compare:${d.id}`,()=>compare(d,Number(data.revision)));
   }
   else if(e.type==='room.message'&&['answer','message'].includes(data.kind??'message')&&!data.undecided&&typeof data.reply_to==='number'){
    const e=db.get<{data:string}>('event',{seq:data.reply_to,type:'room.message'},{cols:['data']}),m=e&&JSON.parse(e.data);
@@ -665,6 +707,12 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
    if(last&&!(e.type==='task.done'&&last.task===t.id&&last.attempt===t.attempts)&&db.exists('projects',{full_name:ci(t.repo),active:1}))
     void serial(`publish:${k(t.repo,t.number)}`,()=>autopublish(t.repo,t.number));
    if(e.type==='task.done'&&t.kind==='pr')void serial(`review:${k(t.repo,t.number)}`,()=>deliver(t.id));
+   // A review that approved an earlier revision and finished after a later one was made: that later one's comparison, owed now
+   // (draft_comparison says pending from here on), is made now, not at the next start.
+   if(e.type==='task.done'&&data.verdict==='approve'&&t.draft!=null&&t.kind==='issue'&&t.draft_rev&&o.publish.compared){
+    const d=draftById(db,t.draft);
+    if(d)for(const n of owed(d.id,t.draft_rev))void serial(`compare:${d.id}`,()=>compare(d,n));
+   }
   }
   else if(e.type==='pr.status'&&typeof data.repo==='string'){
    const d=draftOfPull(db,data.repo,data.number);
@@ -711,6 +759,11 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
    // said to the lead, whatever the hub may publish by itself.
    for(const d of db.find<{id:number,repo:string,number:number}>('draft',{state:ne('closed')},{order:'id',cols:['id','repo','number']}))
     void serial(`publish:${k(d.repo,d.number)}`,async()=>{const r=await o.publish.recover?.(d.id);await autopublish(d.repo,d.number,true,r?.head)});
+   // A comparison the hub was making when it stopped (#364): made now, and sent to the reviews at work on that revision.
+   if(o.publish.compared)for(const d of db.find<Draft>('draft',{state:ne('closed')},{order:'id'})){
+    const last=latestRevision(db,d.id);
+    if(last&&!comparisonOf(db,d.id,last.n)&&approvedBefore(db,d.id,last.n))void serial(`compare:${d.id}`,()=>compare(d,last.n));
+   }
    // So is a commit pushed for a draft closed since (#261).
    for(const d of db.find<{id:number,repo:string,number:number}>('draft',{state:'closed',pending_sha:notNull},{order:'id',cols:['id','repo','number']}))
     void serial(`publish:${k(d.repo,d.number)}`,async()=>{await o.publish.recover?.(d.id)});

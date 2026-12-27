@@ -18,6 +18,7 @@ import type {Emit,Store} from './store';
 import {baseAbout,baseRefusal,breakingCorrections,deniedAbout,deniedAt,deniedNotice,deniedPrefix,forbiddenAbout,forbiddenNotice,maxTries,rejectedPrefix,retriedPrefix,stuckAbout,stuckNotice,taskFailure,tellOnce as tellLead,leftOpenAbout,leftOpenNotice,mergedBesideAbout,mergedBesideNotice,severalAbout,severalNotice,unreadAbout,unreadNotice,unlookedAbout,unlookedNotice,unsettledAbout,unsettledNotice,unsettledClosedAbout,unsettledClosedNotice,tellSpent,usedUp,type Failure,refusedPublication,consolidationOf,covers,migrationFixes,coverageFormat,creditedFor,creditSourcesOf,draftById,eventsOf,latestRevision,liveDraft,oursLabel,pinned,revisionAt,sourceList,overtaken,outputOf,scopeAt,unsafeFix,writersOn,type Consolidation,type CreditSources,type Draft,type Drafts,type DraftStatus,type Revision} from './drafts';
 import {changelog,changelogWrong,mergePatch,type Merged} from './merge3';
 import {proposalsOf,refusalOf,supersessionRefusal,type Proposals} from './supersession';
+import {approvedBefore,compareRevisions,type Comparison} from './revision-compare';
 import {Ancestry,draftBases,onTarget,parentIs,startsOn,type Get} from './ancestry';
 
 // Publishing a finished task, as soon as task.done is in the log. An issue's
@@ -314,7 +315,9 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
     catch{throw new NotText(path,bytes)}
    })();blobs.set(e.sha,b)}
    return {content:await b,mode:e.mode};
-  },{changed});
+  },{changed,
+   // What the tree has at a path as git names it, read from the tree alone: its blob id and mode, or null (revision-compare.ts).
+   entry:(root:string)=>async(path:string)=>{const e=await lookup(root,path);return e?{blob:e.sha,mode:e.mode}:null}});
  }
  // The commit and its tree; the commit alone (git/commits), not /commits/REF: that one also carries the commit's whole diff.
  async function commitAt(inst:number,repo:string,ref:string){
@@ -3048,6 +3051,27 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   }catch(e){log({level:'warn',job:'publish',draft:d.id,refreshed:String((e as Error)?.message??e).slice(0,200)});return null}
  }
 
+ // Revision n of a draft compared with the last revision a review approved before it, replayed onto n's base (#364,
+ // revision-compare.ts): null when no earlier revision was approved. Whatever fails is said in it (indeterminate), never thrown.
+ async function compared(d:Draft,n:number):Promise<Comparison|null>{
+  const now=revisionAt(db,d.id,n),ok=now&&approvedBefore(db,d.id,n),was=ok&&revisionAt(db,d.id,ok.revision);
+  if(!now||!ok||!was)return null;
+  const inst=app?installation(d.repo):null;
+  const sides={approved:{revision:was.n,base:was.base_ref??'',tasks:ok.tasks,...ok.more_tasks?{more_tasks:ok.more_tasks}:{},patch:was.patch,compacted:!!was.compacted},current:{revision:now.n,base:now.base_ref??'',patch:now.patch}};
+  if(inst===null)return compareRevisions({...sides,trees:()=>Promise.reject(Error(app?'the project is not registered':'this hub does not act as a GitHub App')),descends:async()=>true});
+  const read=reader(inst,d.repo);
+  return compareRevisions({...sides,labels:{ours:oursLabel(was.n),theirs:d.base??'the base branch'},
+   trees:async sha=>{const {tree}=await commitAt(inst,d.repo,sha);return {read:read(tree),entry:read.entry(tree)}},
+   // GitHub's comparison of the two (its second page: no list of files, ancestry.ts): ahead or identical, the new base has the old.
+   descends:async(old,next)=>{
+    const r=await app!.installationCall(inst,'GET',`/repos/${d.repo}/compare/${old}...${next}?per_page=1&page=2`);
+    const status=record(r.body)?.status;
+    if(r.status===404&&/no common ancestor/i.test(messageOf(r.body)??''))return false;
+    if(r.status!==200||typeof status!=='string')throw Error(`GitHub answered ${r.status} for the comparison of the bases`);
+    return status==='ahead'||status==='identical';
+   }});
+ }
+
  // Whether a draft's pull request would merge into its base branch as that is now, by the hub's own merge (#332): what blocks it,
  // or null. GitHub's word is of lines alone, and draft.conflict of the draft's latest revision, which may not be published. This
  // is of what is published, at head: the revision Kinetic wrote there, whole; at a head someone else wrote (or of a revision whose
@@ -3136,7 +3160,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   if(at)void released(at.repo,at.number).catch(x=>log({level:'error',job:'publish',released:String((x as Error)?.message??x).slice(0,300)}));
  });
  const api={
-  publish,publishDraft,recover,regranted,creditDraft,breakingDraft,migrationView,previewRetire,retireLines,successorPreview,acknowledgeSuccessor,recordCreditSources,markConsolidation,refreshed,mergeBlocker,
+  publish,publishDraft,recover,regranted,creditDraft,breakingDraft,migrationView,previewRetire,retireLines,successorPreview,acknowledgeSuccessor,recordCreditSources,markConsolidation,refreshed,compared,mergeBlocker,
   // drafts.ts (a waived draft's status): the timeline's fixing pull requests, or why they cannot be read.
   async timelineFixes(repo:string,number:number,own:number[]){
    if(!app)throw Error('This hub does not act as a GitHub App');

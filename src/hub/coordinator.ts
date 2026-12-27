@@ -17,6 +17,7 @@ import {contextLimits,contextNames,fitContextDetails,isContext,renderContext,typ
 import {omittedPaths,omittedText,withoutGitlinks} from '../shared/omitted';
 import {verdictOf,type Verdict} from '../shared/verdict';
 import {joined,oversizeOf,pack,type Oversize,type Packed,type Section,type Subtask} from './assignment-sections';
+import {approvedBefore,comparedFor,comparisonOf,comparisonPointer,comparisonText,noteComparison,type Comparison} from './revision-compare';
 import {migrationTexts} from './supersession';
 
 // The coordinator: tasks, attempts, roles and nodes as one state machine over
@@ -578,8 +579,14 @@ export function coordinator(store:Store,origin?:string){
    // The reviews that asked for changes and still stand, first in a round's context: no notice of what is left out displaces them.
    ({text:related,included,notice}=fitContextDetails(ctx,null,Math.max(0,limits.instructions-Buffer.byteLength(text(initial))-2),standing(t,ctx)));
   }
+  // A review of a draft revision past an approved one: what changed since (revision-compare.ts), last, in what room the
+  // sections and the related work left, never in place of any of them; context_fit is of the related work alone.
+  // The same text goes with or without the criterion references below, which leave room for it first.
+  const base=text(initial);
+  const since=assign.draft&&reviewsDraft(t)&&comparedFor(t)?sinceApproved(t.draft!,t.draft_rev!,limits.instructions-Buffer.byteLength(base)-(base?2:0)):null;
+  const withSince=(s:string)=>since?.text?joined([s,since.text]):s;
   // The key is optional. Repack the criteria whole, keeping even the room already used by
-  // reviews on older nodes. Never record refs for a key that didn't go out.
+  // reviews on older nodes and by the comparison. Never record refs for a key that didn't go out.
   const context_fit={selected:ctx.length,included,omitted:ctx.length-included,notice};
   let optional:{prompt:string,instructions:string,acceptance:AcceptancePin}|undefined;
   if(plan){
@@ -588,12 +595,25 @@ export function coordinator(store:Store,origin?:string){
     (assign.role.kind==='writes'?'\nFor partial work, put CLAIM lines first, before the report. Use consecutive plain lines of the form CLAIM: <reference> <covered|partial|remaining> "evidence". Copy a reference above, choose one disposition and give specific evidence as a JSON string. Keep the usual scope line at the end.':'');
    const migration=[...initial.instructions,...initial.moved].filter(s=>s.name==='migration');
    const keyed=sections.map(s=>s.name==='criteria'?{...s,text:joined([s.text,key])}:s);
-   const fit=pack([...keyed,...migration],promptOf(t,r),related?Buffer.byteLength(related)+2:0);
-   if(fit)optional={prompt:fit.prompt,instructions:text(fit),acceptance:{task:tr.id,attempt:tr.attempts,refs,left_out:over}};
+   const fit=pack([...keyed,...migration],promptOf(t,r),(related?Buffer.byteLength(related)+2:0)+(since?.text?Buffer.byteLength(since.text)+2:0));
+   if(fit)optional={prompt:fit.prompt,instructions:withSince(text(fit)),acceptance:{task:tr.id,attempt:tr.attempts,refs,left_out:over}};
   }
-  const instructions=text(initial);
+  const instructions=withSince(base);
   if(instructions)assign.instructions=instructions;
-  return {assign,optional,context_fit};
+  return {assign,optional,context_fit,unsaid:since?.unsaid??null};
+ }
+ // The comparison recorded for revision n of a draft, in at most room bytes; while none is recorded, that it is to come
+ // (as a note), when an earlier revision was approved. text '' when there is none to tell or no room for it. A comparison
+ // that does not fit whole is pointed to where there is room for that, and is unsaid: assignTo puts it in the thread.
+ function sinceApproved(draft:number,n:number,room:number):{text:string,unsaid:Comparison|null}{
+  const c=comparisonOf(db,draft,n),ok=c?null:approvedBefore(db,draft,n);
+  const fits=(s:string)=>Buffer.byteLength(s)<=room?s:'';
+  if(c){
+   const whole=comparisonText(c);
+   return Buffer.byteLength(whole)<=room?{text:whole,unsaid:null}:{text:fits(comparisonPointer(c)),unsaid:c};
+  }
+  return {text:ok?fits(`## Since the approved revision\n\nRevision ${ok.revision} of this draft was approved; the hub is still comparing revision ${n} with it, replayed onto its base. `+
+   `If it finishes while you work, it is sent to you as a note in your task's thread, and draft_comparison returns it once it is recorded. Until then nothing is known of what changed since: review revision ${n} as a whole.`):'',unsaid:null};
  }
  function withJournal(id:number,{assign,optional}:ReturnType<typeof prepareAssignment>){
   // task.started listeners can add messages. Size the complete frame now, before giving up
@@ -627,6 +647,9 @@ export function coordinator(store:Store,origin?:string){
    db.update('task',{id},{state:'assigned',attempts:k,...cut.paths.length?{patch:cut.patch,omitted:omittedJson({attempt:k,own:[],before:omittedPaths([...inherited(fresh,k),...cut.paths])})}:{}});
    const prepared=prepareAssignment(id,k,token);
    emit('task.assigned',String(id),{attempt:k,node:n.pin,account:n.account,context_fit:prepared.context_fit});
+   // A comparison the instructions could not hold whole goes to the thread, privately, before the journal is read: once per task.
+   // Both choices of withJournal carry the same comparison text, so the note stands whichever is sent.
+   if(prepared.unsaid)noteComparison(emit,db,id,prepared.unsaid);
    // The public side of an assignment, for the board: whose agent took it, never which node.
    emit('task.started',String(id),{attempt:k,login:n.login},true);
    return {k,prepared};
