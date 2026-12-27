@@ -53,7 +53,8 @@ export const drainsForUpdate=(detail:string|null|undefined)=>{
 };
 export function countedNodes(db:Store['db']):Node[]{
  return db.find<{pin:string,login:string|null,account:number|null,projects:string,detail:string,agents:number}>('node',{online:1,hold:0},{cols:['pin','login','account','projects','detail','agents']})
-  .filter(n=>n.agents>0||drainsForUpdate(n.detail))
+  // A node bound to one interrupted review (coordinator, recovery) takes nothing else, so no other review waits for it.
+  .filter(n=>(n.agents>0||drainsForUpdate(n.detail))&&!db.exists('recovery_node',{pin:n.pin}))
   .map(n=>{let name:string|null=null;try{const d=JSON.parse(n.detail);if(typeof d?.name==='string')name=d.name}catch{}
    return {pin:n.pin,name,login:n.login,account:n.account,slot:n.agents>0,chosen:JSON.parse(n.projects),tools:toolsOf(n.detail),ready_agents:agentsOf(n.detail),drafts:draftsOf(n.detail),context:contextOf(n.detail)}});
 }

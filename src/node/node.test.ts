@@ -18,6 +18,7 @@ import {recent} from './activity';
 import {Dash,dbControl,type AgentOps} from './dashboard';
 import {decode} from './keys';
 import {render} from './terminal-view';
+import {writeRecover} from './recover';
 
 const root=mkdtempSync(join(tmpdir(),'kinetic-node-'));
 afterAll(()=>rmSync(root,{recursive:true,force:true}));
@@ -47,6 +48,21 @@ function node(mode='edit',over:{ack?:(g:Got)=>boolean|{code:number,message:strin
 // The hub must hear that the node has no room before it gets the work back.
 const readyBeforeYield=(t:ReturnType<typeof node>)=>{const g=t.bus.got,y=g.findIndex(x=>x.method==='task.yield');expect(y).toBeGreaterThan(-1);expect(g.findIndex(x=>x.method==='ready'&&x.params.agents===0)).toBeLessThan(y)};
 const idle=(n:ReturnType<typeof node>['n'])=>new Promise<void>(r=>{const f=()=>{if(!n.snapshot().running.length){off();r()}};const off=n.subscribe(f);f()});
+
+// A node for one interrupted review (recover.ts; HUB.md): what kinetic recover wrote goes in every ready after it.
+test('a binding written by kinetic recover goes in the node\'s ready once the node is told',async()=>{
+ const t=node();
+ try{
+  const first=await t.bus.waitFor(g=>g.method==='ready');
+  expect(first.params.recover).toBeUndefined();
+  const r={task:'4321',role:'review',base:'c'.repeat(40),revision:3,digest:'ab'.repeat(32)};
+  writeRecover(t.dir,r);
+  expect(await notify(t.socket)).toBe(true);
+  const next=await t.bus.waitFor(g=>g.method==='ready'&&g.params.recover!==undefined);
+  expect(next.params.recover).toEqual(r);
+  expect(check.ready(next.params)).not.toBeNull();
+ }finally{await t.close()}
+});
 
 test('the node proves its key, says what it is ready for, runs an assignment and drains its outbox',async()=>{
  const t=node();

@@ -72,5 +72,9 @@ export const TABLES:Record<string,TableSpec>={
  // review_id, completed_at: the review attached when it was completed (null until then). recovered: 1 when the claim
  // reopened a cancelled task that never ran.
  review_claim:{name:'review_claim',key:['task'],cols:[{name:'task',type:'int',notNull:true},{name:'repo',type:'text',notNull:true},{name:'number',type:'int',notNull:true},{name:'role',type:'text',notNull:true},{name:'head',type:'text',notNull:true},{name:'token',type:'text',notNull:true},{name:'login',type:'text',notNull:true},{name:'at',type:'int',notNull:true},{name:'recovered',type:'int',notNull:true,default:0},{name:'review_id',type:'int',notNull:false},{name:'completed_at',type:'int',notNull:false}]},
+ // A node bound to one interrupted review of a draft revision (coordinator.ts, recovery; HUB.md, A node for one interrupted
+ // review): the first ready of its key that said recover. The pump gives it that task only, never another, for as long as
+ // the key is paired; at is when it was bound.
+ recovery_node:{name:'recovery_node',key:['pin'],cols:[{name:'pin',type:'text',notNull:true},{name:'task',type:'int',notNull:true},{name:'role',type:'text',notNull:true},{name:'base',type:'text',notNull:true},{name:'revision',type:'int',notNull:true},{name:'digest',type:'text',notNull:true},{name:'at',type:'int',notNull:true}]},
  web_session:{name:'web_session',key:['id'],cols:[{name:'id',type:'text',notNull:true},{name:'account',type:'int',notNull:true},{name:'login',type:'text',notNull:true},{name:'csrf',type:'text',notNull:true},{name:'created_at',type:'int',notNull:true},{name:'expires_at',type:'int',notNull:true}]},
 };

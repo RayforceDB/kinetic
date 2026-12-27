@@ -1,7 +1,7 @@
 import {inTurns,loads} from './share';
 import {createHash,randomBytes} from 'node:crypto';
 import {ci,gt,ne,notNull,oneOf,type Rdb} from './rdb';
-import {effortRank,isAgent,isEffort,isRepo,isRequires,isRoleName,isTier,limits,mainModel,PROTOCOL,runsNeeds,runsNeedsNow,claim,tierRank,unmet,type AgentDetail,type Effort,type Offer,type RunNeeds,type Tier,type Tools,type JournalEntry,type Kind,type TaskAssign,type TaskCheckpoint,type TaskDone,type TaskFail,type TaskJournal,type TaskYield,type TaskUsage,type TaskSpawn,type TaskHandoff,check,spawnLimits} from '../shared/bus';
+import {effortRank,isAgent,isEffort,isRepo,isRequires,isRoleName,isTier,limits,mainModel,PROTOCOL,runsNeeds,runsNeedsNow,claim,tierRank,unmet,type AgentDetail,type Effort,type Offer,type RunNeeds,type Tier,type Tools,type JournalEntry,type Kind,type TaskAssign,type TaskCheckpoint,type TaskDone,type TaskFail,type TaskJournal,type TaskYield,type TaskUsage,type TaskSpawn,type TaskHandoff,type Recover,check,spawnLimits} from '../shared/bus';
 import {createRoom,ensureRoom,itemOf,itemRoom,projectRoom,roomOfTask,taskRoom,textLimit} from './rooms';
 import {consolidationText,coverageFor,eventsOf,type CreditSources,creditSourcesText,type Draft,draftById,latestRevision,partialReported,pinned,publishedWriter,revise,reviewsDraft,revisionAt,startFrom,type Refresh} from './drafts';
 import {acceptanceLeftOut,acceptanceSaid,acceptanceSnapshot,type AcceptancePin,evidenceSaid,maxAccept,triageOf} from './quality';
@@ -791,8 +791,57 @@ export function coordinator(store:Store,origin?:string){
  function checkWriter(t:{repo:string,number:number,kind:string,role:string}){
   if(otherWriter(t)!==null)throw new Refused('invalid',`${t.repo}#${t.number} already has a live writer`);
  }
+ // A node bound to one interrupted review (HUB.md, A node for one interrupted review; #413): what the first ready of its key
+ // that said recover named, kept in recovery_node. It is given that task and nothing else, by the normal path (assignTo:
+ // the journal, checkpoint and revision of the earlier attempts, the same audience), and only while every check below
+ // holds. Otherwise it waits, and the task stays the queue's.
+ // The accounts of every attempt that worked on a revision of the draft up to n (as draftContributors counts them), and
+ // whether one of them had none: a writer whose account is unknown.
+ function draftWriters(draft:number,n:number):{accounts:Set<number>,unknown:boolean}{
+  const accounts=new Set<number>();let unknown=false;
+  for(const r of db.find<{n:number,task:number,attempt:number,created_at:number}>('draft_revision',{draft},{cols:['n','task','attempt','created_at']})){
+   if(r.n>n)continue;
+   for(const a of db.find<Attempt>('attempt',{task:oneOf(subtree(db,r.task))}))
+    if(worked(a)&&(a.task===r.task?a.n<=r.attempt:a.assigned_at<=r.created_at)){if(a.account===null)unknown=true;else accounts.add(a.account)}
+  }
+  return {accounts,unknown};
+ }
+ type Bound={pin:string,task:number,role:string,base:string,revision:number,digest:string,at:number};
+ type BoundNode=Parameters<typeof takes>[0]&{pin:string};
+ // Why a bound node may not take its review now, or null when it may. Fail closed: an unknown identity, a task that is not
+ // that review any more, or a revision, base or digest that differs, refuses it.
+ function recoveryRefusal(n:BoundNode,b:Bound):string|null{
+  const t=task(b.task);
+  if(!t)return `task ${b.task} does not exist`;
+  if(n.account===null)return 'the node was not paired with a GitHub account, so who runs it cannot be verified';
+  if(t.state!=='open')return `task ${t.id} is ${t.state}`;
+  if(!reviewsDraft(t))return `task ${t.id} is not a review of a draft revision`;
+  if(t.role!==b.role)return `task ${t.id} is ${t.role}, not ${b.role}`;
+  if(t.ref!==b.base)return `task ${t.id} starts from ${t.ref}, not ${b.base}`;
+  if(t.draft_rev!==b.revision)return `task ${t.id} reviews revision ${t.draft_rev}, not ${b.revision}`;
+  const last=latestRevision(db,t.draft!),rev=revisionAt(db,t.draft!,b.revision);
+  if(!last||!rev||last.n!==b.revision)return `revision ${b.revision} is not the draft's current revision${last?` (${last.n})`:''}`;
+  if(rev.compacted||sha(rev.patch)!==b.digest)return `the patch of revision ${b.revision} does not have digest ${b.digest}`;
+  if(!db.exists('attempt',{task:t.id,outcome:'lost'}))return `task ${t.id} was not interrupted: none of its attempts was lost`;
+  // It, or another node of its account, gave the review up (handed it back, failed it or passed it on): that is final, and
+  // the queue's normal recovery has it. Only a lost connection, or a hub restart, lets it continue.
+  if(db.exists('attempt',{task:t.id,node:n.pin,outcome:oneOf(['yield','failed','handoff'])}))return `the node gave task ${t.id} up, which is final: the queue resumes it`;
+  if(db.exists('attempt',{task:t.id,account:n.account,outcome:oneOf(['yield','failed','handoff'])}))return `another node of its account gave task ${t.id} up, which is final: the queue resumes it`;
+  const w=draftWriters(t.draft!,b.revision);
+  if(w.unknown)return `a writer of the draft has no GitHub account, so the node cannot be shown to be another`;
+  if(w.accounts.has(n.account))return `the node's account wrote the draft`;
+  if(!admits(t)||isPaused(db,t.repo)&&t.parent===null||db.exists('review_claim',{task:t.id}))return `task ${t.id} is not given to nodes now`;
+  const r=role(t.role,t.repo);
+  if(!r)return `role ${t.role} is not defined`;
+  if(!takes(n,{...t,needs:api.needs(t),run:api.runNeeds(t,r),reviews:true,fits:api.fits(t)}))return `the node does not meet task ${t.id}'s project, author, toolchains, model or size`;
+  return null;
+ }
  const api={
   task,attempt,role,roleIn,contributors,draftContributors,
+  // The review a node is bound to (recovery_node), or null; and every bound node's key.
+  recovery:(pin:string)=>db.get<Bound>('recovery_node',{pin})??null,
+  boundPins:()=>new Set(db.find<{pin:string}>('recovery_node',{},{cols:['pin']}).map(r=>r.pin)),
+  recoveryRefusal,
   drain(until:number|null){drainUntil=until},
   // A rule skips a writer this would refuse (rules.ts), rather than lose the rest of its write.
   otherWriter:(o:{repo:string,number:number,kind:string,role:string})=>{const on=publishedWriter(db,o);return otherWriter(on?{...on,role:o.role}:o)},
@@ -1165,6 +1214,13 @@ export function coordinator(store:Store,origin?:string){
     // Back after it was replaced or forgotten: it shows again.
     db.update('node',{pin},r=>r.replaced_by!==null||r.forgotten_at!==null?{replaced_by:null,replaced_at:null,forgotten_at:null}:null);
     emit('node.ready',pin,{agents,projects,...detail,...!was?.online?{connected:true}:{}});
+    // Its first recover binds the key to that review for good (recovery_node): a later one, or none, changes nothing.
+    const recover=detail.recover as Recover|undefined;
+    if(recover&&!db.exists('recovery_node',{pin})){
+     const b={task:Number(recover.task),role:recover.role,base:recover.base,revision:recover.revision,digest:recover.digest};
+     db.insert('recovery_node',{pin,...b,at:now});
+     emit('node.recovery',pin,{...b,account:who.account,login:who.login});
+    }
     // The same owner's offline nodes on the same machine are this one under an older key (a
     // reinstall): replaced by it, hidden from the Nodes view; their attempts and credit stay.
     const machine=typeof detail.machine==='string'?detail.machine:null;
@@ -1188,9 +1244,13 @@ export function coordinator(store:Store,origin?:string){
     if(n.online)throw new Refused('invalid','The node is online: only an offline node can be forgotten');
     const running=db.find<Attempt>('attempt',{node:pin,outcome:null});
     for(const a of running)end(emit,task(a.task)!,a,'lost','node forgotten');
-    if(n.forgotten_at===null){
-     db.update('node',{pin},{forgotten_at:store.now()});
-     emit('node.forgotten',pin,{by,released:running.map(a=>({task:a.task,attempt:a.n}))});
+    // Its binding to one interrupted review (recovery_node) goes too: the hub's way to undo it. A node that comes back
+    // still saying recover binds again; kinetic reset --yes on it clears that.
+    const bound=db.get<Bound>('recovery_node',{pin});
+    db.delete('recovery_node',{pin});
+    if(n.forgotten_at===null||bound){
+     if(n.forgotten_at===null)db.update('node',{pin},{forgotten_at:store.now()});
+     emit('node.forgotten',pin,{by,released:running.map(a=>({task:a.task,attempt:a.n})),...bound?{unbound:{task:bound.task,role:bound.role,revision:bound.revision}}:{}});
     }
     return running.map(a=>({task:a.task,attempt:a.n}));
    });
@@ -1264,10 +1324,24 @@ export function coordinator(store:Store,origin?:string){
    const out:{pin:string,assign:TaskAssign}[]=[];
    const busy=new Map<string,number>();
    for(const a of db.find<{node:string}>('attempt',{outcome:null},{cols:['node']}))busy.set(a.node,(busy.get(a.node)??0)+1);
-   const nodes=db.find<{pin:string,account:number|null,login:string|null,agents:number,projects:string,seen_at:number,detail:string}>('node',{online:1,agents:gt(0),hold:0})
+   const all=db.find<{pin:string,account:number|null,login:string|null,agents:number,projects:string,seen_at:number,detail:string}>('node',{online:1,agents:gt(0),hold:0})
     .map(n=>({...n,running:busy.get(n.pin)??0,chosen:JSON.parse(n.projects) as 'all'|string[],tools:toolsOf(n.detail),ready_agents:agentsOf(n.detail),drafts:draftsOf(n.detail),context:contextOf(n.detail)}));
+   if(!all.some(n=>n.running<n.agents))return out;
+   api.claimSent(all);
+   // A node bound to one interrupted review (recovery_node) is given that review, with one free slot, and nothing else;
+   // the others never see it. Its task is handed out the usual way (assignTo), so only one attempt is ever open.
+   const bound=api.boundPins(),nodes=all.filter(n=>!bound.has(n.pin));
+   for(const n of all.filter(n=>bound.has(n.pin)&&n.running<n.agents)){
+    const b=api.recovery(n.pin)!;
+    if(recoveryRefusal(n,b)!==null)continue;
+    const t=task(b.task)!,run=api.runNeeds(t);
+    if(!runsNeedsNow(n.ready_agents,run))continue;
+    const assign=assignTo(t.id,n);
+    if(!assign)continue;
+    n.running++;n.seen_at=store.now();claim(n.ready_agents,run);
+    out.push({pin:n.pin,assign});
+   }
    if(!nodes.some(n=>n.running<n.agents))return out;
-   api.claimSent(nodes);
    // A paused project's queued tasks wait until it is on again; subtasks serve live work, which finishes.
    const paused=pausedRepos(db);
    const open=db.find<Task>('task',{state:'open'},{order:[['priority','desc'],['id','asc']]}).filter(t=>t.parent!==null||!paused.has(t.repo.toLowerCase()));
@@ -1387,6 +1461,13 @@ export function coordinator(store:Store,origin?:string){
     // An approval of a draft revision says what it ran or checked (RAN:, CHECKED:), or it counts as comment.
     const unproven=verdict==='approve'&&reviewsDraft(t)&&!evidenceSaid(p.output);
     if(unproven)verdict='comment';
+    // Run by a node bound to one interrupted review (recovery_node; HUB.md, A node for one interrupted review), the approval
+    // of a writer's account, or of one not known, counts as comment: the binding never lets a writer approve its own draft.
+    // The assignment refuses such a node already (recoveryRefusal); this holds at the verdict too, whatever changed since.
+    const own=verdict==='approve'&&reviewsDraft(t)&&db.exists('recovery_node',{pin:a.node})&&(()=>{
+     const w=draftWriters(t.draft!,t.draft_rev!);return a.account===null||w.unknown||w.accounts.has(a.account);
+    })();
+    if(own)verdict='comment';
     // Its structured RAN lines (integration-evidence.ts, #372): where it says its checks ran, as reported. A report that
     // says an integration check failed asks for changes, whatever its verdict (approve, comment, none): a pass elsewhere does
     // not outweigh it, and it goes the usual changes round.
@@ -1397,7 +1478,8 @@ export function coordinator(store:Store,origin?:string){
     if(was)db.update('draft_revision',{task:t.id,attempt:was.n,output:null},{output:JSON.stringify(t.output??'')});
     // changed outlives the patch, which retention.ts compacts away (prs.ts reads it).
     db.update('task',{id:t.id},{state:'done',output:p.output,patch:p.patch,omitted:null,ended_at:store.now(),verdict,changed:p.patch.trim()?1:0});
-    emit('task.done',String(t.id),{attempt:a.n,contributors:contributors(t.id).map(c=>c.login),...verdict?{verdict}:{},...unproven?{unproven:true}:{}},true);
+    emit('task.done',String(t.id),{attempt:a.n,contributors:contributors(t.id).map(c=>c.login),...verdict?{verdict}:{},...unproven?{unproven:true}:{},...own?{writer:true}:{}},true);
+    if(own)hubNote(emit,roomOfTask(db,t.id),'VERDICT: approve from a node bound to this interrupted review counts as comment: its account wrote the draft, or it or a writer has no GitHub account, so the review is not independent and the approval is not counted.',t.id);
     if(unproven)hubNote(emit,roomOfTask(db,t.id),'VERDICT: approve without a line saying what was run or checked (RAN: or CHECKED:) counts as comment: the approval is not counted.',t.id);
     if(said&&(said.runs.length||said.rejected)){
      // Under the draft's own repository and number, however the task spells them (the status reads it there).
@@ -1515,7 +1597,7 @@ export function coordinator(store:Store,origin?:string){
    if(p.to!=='queue'&&admits(t0)){
     const other=Number(p.to.slice('agent:'.length));
     const run=Number.isSafeInteger(other)?db.get<{node:string}>('attempt',{task:other,outcome:null},{cols:['node']}):null;
-    const n=run&&nodeRow(run.node);
+    const n=run&&!db.exists('recovery_node',{pin:run.node})?nodeRow(run.node):null;
     const busy=n?db.count('attempt',{node:n.pin,outcome:null}):0;
     const chosen:'all'|string[]=n?JSON.parse(n.projects):[];
     // Nor one that waits to retry this task after a checkout failure there (#380): the queue gives it to another meanwhile.
