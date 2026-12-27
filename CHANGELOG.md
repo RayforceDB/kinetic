@@ -5,6 +5,134 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+## 1.11.30
+
+- **After *No more rounds* a draft keeps an owner and an open decision (#321).** The
+  answer stopped the automatic corrections and nothing else: nobody was asked what
+  becomes of the draft, and the backlog left it out as `out-of-rounds`. Now the hub asks
+  once about the revision it is at, the lead first and then people: *Take it over*,
+  *Publish it as it is* or *Close it*. The backlog keeps the item accounted as
+  `out-of-rounds` with `undecided` (since when, its age, the question) until one is recorded, a newer revision comes or the draft closes. The
+  lead gives a reason (`Take it over: REASON`), and may take over with every round
+  spent. Recording one starts, publishes, merges and closes nothing by itself. Events:
+  `draft.undecided` and `draft.decided`; `draft_status` has `disposition`. **The hub no
+  longer publishes or merges such a draft by itself** (autopublish, automerge) unless
+  the decision is *Publish it as it is*, and opens no writer on it: a round for a
+  conflict with the base only after that decision, and no rule on its pull request
+  (`pull_request.labeled:LABEL`) opens one either. **A larger
+  `KINETIC_HUB_DRAFT_ROUNDS` takes back no *No more rounds*:** a writer a person
+  starts after it is that one round, and when a review or the checks want another
+  the hub asks about the new revision instead of starting one. **What a person or an
+  operator says holds against the lead.** After their *No more rounds* or decision, the lead's
+  `item_give` and `draft_round` of a writer, *One more round* and `task_reopen` of a
+  writer are refused; after their *Take it over* or *Close it*, so are its
+  `draft_publish`, `task_republish` and `item_merge`. An operator token and a maintainer
+  on the board or GitHub still can. Holds, required reviews and who may merge are
+  unchanged. **On upgrade,** drafts already answered *No more rounds* become undecided
+  at the first start, with no notice, and are asked about one per project every 15
+  minutes. A person who picks an option of a question about a draft that the lead passed
+  on is now heard also after the lead answered it, and a reply by somebody who does
+  not decide such a question no longer takes the item off the backlog's `asked`. Once
+  *No more rounds* was said, only *One more round* under the question grants a round:
+  a later "Thanks" there no longer starts a writer or ends the decision, and the lead's
+  *No more rounds* on a question that was not its own first is no longer read as a grant,
+  nor, given as advice, read as a refusal after a restart with a larger budget. A round
+  granted there after a smaller budget since is one round, and starts. An answer that
+  takes the option back at once (`Close it: not yet please`, `One more round: no
+  thanks`) or a question in reply decides nothing. Taken over, a commit pushed outside
+  Kinetic counts once a read of the pull request finds it, also when its webhook was
+  missed, and the hub's question about checks at the old head is then answered as no
+  longer needed. A give past the budget (an operator's `item_give` or `draft_round`)
+  grants its round, and ends a take over, only with the writer it opens: one refused
+  (`No check failed`, nothing waiting) or failing changes nothing. A label rule on the
+  draft's pull request respects its holds and rounds, also after a writer given by
+  hand. A reply that asks back (`Publish it as it is, even though tests fail?`, `One
+  more round?`) decides nothing; a `?` in a link, a word or an aside of the reason
+  (`Take it over: CI fails, see https://github.com/o/p/actions/runs/1?pr=3`, `Close it:
+  duplicate of #12 (why keep it?)`) asks nothing, also under the rounds question. The
+  lead's answer that picks none of the three is refused (`Nothing was recorded`), and a
+  person who answers and picks none gets a note under their word that nothing was recorded. A person's plain decision under the hub's question
+  ends what the lead passed on of it, and the two are one entry on their "Needs you",
+  also after a day. A person's *One more round* or *No more rounds* written (not clicked) under
+  a question the lead passed on is their answer as a click is, also after the lead's own,
+  and the same written under the hub's question ends what was passed on; a question
+  answered so is not passed on any more. A writer given by `draft_round` is decided
+  once GitHub was read for it: a person's decision or *No more rounds* meanwhile refuses
+  it, a round granted meanwhile is not granted a second time, and a writer given
+  meanwhile refuses it. *Give another round* to the hub's question about checks counts
+  in so many words, not asked back, and only while that question still asks about the
+  pull request's head. The question about checks at a head the pull request moved from
+  is looked at again on later backlog passes, also after GitHub could not confirm the
+  new head once. A rule on the draft's pull request that wants a writer past its rounds
+  asks about them as the hub's own rounds do, once, and so does a rule on its issue
+  (`issue.labeled:LABEL`, a chain `task.done:ROLE`) at the revision it saw. A
+  written reply that sets two options side by side or says it is undecided
+  ("Publish it as it is, or close it. I haven't decided.", "One more round, or no
+  more rounds") picks none: it publishes nothing and grants no round. *Give another
+  round* about checks reads the pull request's head from GitHub before and after its
+  checks, and a push meanwhile, with its webhook or without, gives and grants
+  nothing. An answer and what it records are one write: one that fails keeps neither,
+  the question stays open, and the same answer said again is recorded once.
+  `backlog` with `accounted: true` lists the undecided drafts in `undecided`, also
+  past the 200 of `accounted`, with `undecided_total`.
+  See HUB.md, *After No more rounds*.
+- **Reviews GitHub does not give are no approval (#321).** `pr_status` took a failed
+  read of a pull request's reviews (403, 500, a malformed answer) for no reviews, and
+  read only the first hundred, so with `automerge kinetic` the hub merged over a
+  standing change request it had not seen. Now it reads every page, and neither a short
+  one that names a next page nor an empty one that the page before it named is taken
+  for the end. Until it has them all the pull request is not `ready_to_merge`
+  (`mergeability-unknown`, and `reviews.unread`), nothing is merged by itself, and the
+  check is made once more a minute later. Even an explicitly enabled lead merge of its own pull request is
+  refused when a review has a non-string state.
+- **Delayed backlog notices can omit answered steps (#384).** A notice could
+  reach the lead after work had already started. Backlog entries now identify
+  the exact step. Consumers can use private answer receipts and the delivery
+  filter to omit that step while keeping later results and replacement runs.
+- **`capacity` says why a draft review waits (#413).** Before, `capacity`
+  had no note for a review of a draft that waited while no node was online.
+  Now a review of a draft's current revision that no free node may take gets
+  one `queue.notes` line, both for an interrupted review and for one never
+  handed out: no node online may take it, only nodes of the writers' account
+  or without an account are online, or a node of another account is busy.
+  A review of an older revision gets none. The note only reports: who gets
+  the review, approvals and publication are unchanged, and the hub still
+  keeps a review off the writer's node, not off the writer's account.
+  HUB.md's runbook for an interrupted draft review now lists the manual steps
+  in order where a reviewer from another account is required. Hold the draft
+  (`draft_hold`) before any node comes back, unless it is already held. Hold
+  the writers' nodes with `node_hold`. Confirm in `task_get` which node and
+  revision the review was actually given, since a free slot does not reserve
+  it. Release only the holds you set, and release the draft only after
+  `draft_status` and `task_get` show an approve from a login that is not a
+  writer's. Keep the hold if the reviewer's login is missing, cannot be
+  verified or is a writer's.
+- **A temporary node can take exactly one interrupted draft review (#413).**
+  Before, a node brought up after every node was lost had no way to reserve
+  the interrupted review. A free slot took higher-priority work first, and the
+  hub could not tell that the reviewer was a different account from the
+  writers. Now `kinetic recover TASK ROLE BASE REVISION DIGEST`, set on a node
+  paired with GitHub before it starts, binds its key to that review for good.
+  The hub gives it that review on the normal path, with the earlier attempts'
+  journal and checkpoint and the same revision. It never gives the node other
+  work, also after the review ends.
+  The hub gives the review only while the task is that interrupted review and
+  the binding matches its role, its base, the draft's current revision and the
+  digest of that revision's patch. The node's GitHub account must also be none
+  of the draft writers' accounts. A node without a GitHub account is refused.
+  So is any node when a writer has no account. A refused node waits, and
+  `capacity` says why. If the bound node hands the review back or fails it,
+  the task returns to normal recovery, and no other node of its account can
+  bind to it. An approve that a bound node sends from a writer's account, or
+  from an unknown one, counts as comment, with a note in the item's room.
+  Forgetting a bound node (offline) removes its binding.
+  `draft_status` now shows each revision's `digest`. Other nodes, holds,
+  publication checks, journal audience and pull request reviews are
+  unchanged. To use the computer for ordinary work again, pair it again with
+  `kinetic reset --yes`.
+  The ordinary path still checks review independence by machine, not by
+  account.
+
 ## 1.11.29
 
 - **Free agents spread over projects by themselves.** Before, the backlog was served by project name and each routine step waited 30 minutes for the lead, so one project with many steps could take every node while another stood still. Now each free slot takes work from the project with the fewest running tasks for its importance, and routine steps do not wait for the lead.
