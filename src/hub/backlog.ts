@@ -7,7 +7,8 @@ import {defaultRole} from './github-events';
 import {defaultRounds,draftOfPull,eventsOf,latestRevision,liveDraft,parseCi,roundsUsed,type Draft,type Drafts} from './drafts';
 import {keptEvents} from './kept-events';
 import type {Item,ProjectItems} from './project-items';
-import type {PrStatus,PrStatusApi} from './prs';
+import {liveText,replacementIssues} from './scope-conflict';
+import {closingIssues,type PrStatus,type PrStatusApi} from './prs';
 import {acceptanceLeftOut,acceptanceSaid,acceptanceSnapshot,assignedCriteria,claimsSaid,maxAccept,overlap,overlapsWith,pathsSaid,shownCriterion,triageOf} from './quality';
 import {itemRoom} from './room-names';
 import {isWriter} from './rules';
@@ -178,11 +179,24 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
  // tasks: the hub's ended tasks on the pull request when its read began (tasksMark). A read begun before one of
  // them ended (a review done meanwhile) is not gone by, and is read again on the next pass whatever minMs says:
  // once per task that ends, ahead of the others within the budget.
- const pulls=new Map<string,{at:number,s:PrStatus|null,error?:string,tasks:string}>();
+ const pulls=new Map<string,{read:number,at:number,s:PrStatus|null,error?:string,tasks:string}>();
  // Marked changed, with the mark's generation: a mark made while a read was under way outlives that read.
  const pullsDirty=new Map<string,number>();
  let generation=0;
  const pk=(repo:string,n:number)=>`${repo.toLowerCase()}#${n}`;
+ // Replacement evidence outlives individual status reads. A list can move ahead
+ // while status is cached, and neither source can undo a newer observation.
+ const latest=new Map<string,{at:number,draft?:boolean,links?:Set<number>}>();
+ function observe(k:string,at:number|null,draft=false,links?:Set<number>){
+  if(at===null)return;
+  const old=latest.get(k);
+  if(old&&old.at>at)return;
+  const next=old?.at===at?old:{at};
+  if(draft)next.draft=true;
+  // Edits in the same GitHub second are unordered. Only links common to all survive.
+  if(links)next.links=next.links?next.links.intersection(links):links;
+  latest.set(k,next);
+ }
  const mark=(k:string)=>{pullsDirty.set(k,++generation)};
  store.listen(e=>{
   const d=e.data??{};
@@ -247,26 +261,33 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
  // A pull request's pr_status is read again when it is older than pullRefreshMs, when its tasks changed since
  // it was read (a failed read waits its minMs), or when something said it changed and the read is minMs old.
  const due=(k:string,now:number,tasks:string)=>{const c=pulls.get(k);return !c||now-c.at>=pullRefreshMs||(!c.error&&!fresh(c,tasks))||(pullsDirty.has(k)&&now-c.at>=minMs)};
+ // Concurrent passes can finish out of order. An older response must not restore a link
+ // after the newer read invalidated it, even when that newer read failed.
+ let started=0;
  async function fetchPull(repo:string,number:number){
   const k=pk(repo,number),c=pulls.get(k),now=store.now(),gen=pullsDirty.get(k),tasks=tasksMark(repo,[number]).get(number)??'';
+  const read=++started;
   try{
    const s=await o.prs!.get(repo,number,true);
+   observe(k,s.updated_at);
+   if((pulls.get(k)?.read??0)>read)return;
    if(pulls.size>2000)pulls.clear();
-   pulls.set(k,{at:now,s,tasks});
+   pulls.set(k,{read,at:now,s,tasks});
    // Something said it changed while it was read: read again after minMs.
    if(pullsDirty.get(k)===gen)pullsDirty.delete(k);
   }catch(e){
+   if((pulls.get(k)?.read??0)>read)return;
    const error=String((e as Error)?.message??e).slice(0,200);
    log({level:'warn',job:'backlog',repo,number,error});
    // Tried again after minMs; a status read before stays what the backlog goes by meanwhile, with the tasks it saw.
-   pulls.set(k,{at:now-pullRefreshMs+minMs,s:c?.s??null,error,tasks:c?c.tasks:tasks});
+   pulls.set(k,{read,at:now-pullRefreshMs+minMs,s:c?.s??null,error,tasks:c?c.tasks:tasks});
   }
  }
  // Reads the pr_status of the pull requests asked for that are due, at most budget.left of them (those whose
  // tasks changed since their read first, then never read, then the oldest), four at a time. The rest keep the
  // status read before, or are pending.
  async function readPulls(repo:string,numbers:number[],budget:{left:number}){
-  if(!o.prs)return;
+  if(!o.prs)return new Set<number>();
   const now=store.now(),marks=tasksMark(repo,[...new Set(numbers)]);
   const tasks=(n:number)=>marks.get(n)??'';
   const changed=(n:number)=>{const c=pulls.get(pk(repo,n));return c&&!fresh(c,tasks(n))?0:1};
@@ -275,6 +296,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   const take=want.slice(0,Math.max(0,budget.left));
   budget.left-=take.length;
   for(let i=0;i<take.length;i+=4)await Promise.all(take.slice(i,i+4).map(n=>fetchPull(repo,n)));
+  return new Set(want.slice(take.length));
  }
  // What the backlog knows of a pull request's status: null when it was never read.
  const peek=(repo:string,number:number)=>pulls.get(pk(repo,number))??null;
@@ -284,6 +306,10 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   if(o.items&&(!s||now-s.at>refreshMs||(dirty.has(k)&&now-s.at>minMs))){
    try{
     const r=await o.items.list(repo);
+    for(const i of r.items)if(i.kind==='pr'){
+     const key=pk(repo,i.number),at=dated(i.updated_at);
+     observe(key,at,i.draft&&at!==null&&at>(pulls.get(key)?.s?.updated_at??0));
+    }
     snaps.set(k,{items:r.items,at:now,truncated:r.truncated});dirty.delete(k);
    }catch(e){
     log({level:'warn',job:'backlog',repo,error:String((e as Error)?.message??e).slice(0,200)});
@@ -297,12 +323,12 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
  // ---- what the hub's records say about an item
  // What a pass asks of each item is read for all of them at once, and again only once its table changed (rdb.ts, memo):
  // a query goes over its whole table and holds the hub meanwhile, so one for each item stops everyone who waits on it.
- type T={id:number,attempts:number,repo:string,number:number,kind:string,role:string,state:string,ended_at:number|null,created_at:number,requires:string|null,
+ type T={id:number,attempts:number,repo:string,target:string|null,base:string|null,number:number,kind:string,role:string,state:string,ended_at:number|null,created_at:number,requires:string|null,
   stale_at:number|null,parent:number|null,credit_selection:number|null,pull_url:string|null};
  const live=new Set(['open','assigned','waiting']);
  const taskIndex=()=>db.memo('backlog.tasks',['task'],()=>{
   const item=new Map<string,T[]>(),pull=new Set<string>(),needs=new Map<string,string>();
-  for(const t of db.find<T>('task',{},{order:'id',cols:['id','attempts','repo','number','kind','role','state','ended_at','created_at','requires','stale_at','parent','credit_selection','pull_url']})){
+  for(const t of db.find<T>('task',{},{order:'id',cols:['id','attempts','repo','target','base','number','kind','role','state','ended_at','created_at','requires','stale_at','parent','credit_selection','pull_url']})){
    const k=pk(t.repo,t.number),of=item.get(k);
    if(of)of.push(t);else item.set(k,[t]);
    if(t.pull_url)pull.add(t.pull_url.toLowerCase());
@@ -382,9 +408,9 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   // A pull request Kinetic may have opened: classified with the project's others once their pr_status is read (chains).
   kinetic?:Known};
  const acc=(reason:AccountReason,detail:string,ref?:number,status?:PrStatus):Out=>({account:{reason,detail,...status&&reason==='lead-decides'?{head:status.head.sha}:{},...ref!==undefined?{ref}:{}}});
- // What one pass knows of a project besides its items: its open pull requests, which issue each of Kinetic's
- // open pull requests fixes, and how many pull requests wait for their pr_status to be read.
- type Pass={openPulls:Set<number>,fixers:Map<number,number>,pending:number,read:Set<number>};
+ // The project's open pull requests, Kinetic fixes and possible lead replacements by issue,
+ // and the pull requests whose status this pass needs or is still waiting for.
+ type Pass={leadLogins:Set<string>,openPulls:Set<number>,fixers:Map<number,number>,replacements:Map<number,PrStatus[]>,pending:number,read:Set<number>};
  const sha12=(s:string|null|undefined)=>(s??'').slice(0,12)||'unknown';
  const liveOf=(tasks:T[])=>tasks.filter(t=>live.has(t.state));
  const inFlight=(tasks:T[])=>acc('in-flight',`${liveOf(tasks).slice(0,3).map(t=>`${t.role} (task ${t.id}, ${t.state==='open'?'queued':t.state})`).join(', ')} on it now`);
@@ -450,6 +476,33 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
  }
  const shortWhy=(detail:string)=>detail.length>240?detail.slice(0,239)+'…':detail;
 
+ // Compare GitHub times, never the local delivery time. At equal dates a different
+ // head or base, or conflicting webhooks, leaves the replacement unconfirmed.
+ function currentReplacement(s:PrStatus){
+  const at=s.updated_at;
+  if(at===null)return false;
+  const row=db.get<{head:string|null,head_at:number|null,meta_at:number|null,meta_state:string|null,merged:number,pr_observation:string|null}>(
+   'item',{repo:ci(s.repo),number:s.number},{cols:['head','head_at','meta_at','meta_state','merged','pr_observation']});
+  if(!row)return true;
+  const obs=row.pr_observation?JSON.parse(row.pr_observation):null;
+  if(row.merged||at<Math.max(row.head_at??0,row.meta_at??0,obs?.at??0))return false;
+  if(row.head&&row.head!==s.head.sha&&(row.head_at===null||row.head_at===at))return false;
+  if(row.meta_at===at&&row.meta_state==='closed')return false;
+  if(!obs||obs.at!==null&&obs.at<at)return true;
+  return obs.at===at&&!obs.conflict&&obs.state==='open'&&!obs.merged&&obs.base===s.base.ref;
+ }
+ // A lead's replacement accounts only for the cancellation. Its own work stays on the pull request.
+ function replacement(repo:string,t:T,pass:Pass):Out|null{
+  const target=t.target??t.base;
+  for(const s of pass.replacements.get(t.number)??[]){
+   if(target!==null&&target!==s.base.ref)continue;
+   const k=pk(repo,s.number),p=pulls.get(k),seen=latest.get(k);
+   if(!seen||seen.at!==s.updated_at||seen.draft||seen.links&&!seen.links.has(t.number))continue;
+   if(!p||p.s!==s||p.error!==undefined||pullsDirty.has(k)||!fresh(p,tasksMark(repo,[s.number]).get(s.number)??''))continue;
+   return acc('fixed-by',`The lead's open pull request #${s.number} takes over from cancelled task ${t.id}: follow its review there`,s.number);
+  }
+  return null;
+ }
  async function classifyIssue(repo:string,i:Known,pass:Pass):Promise<Out[]>{
   const base={repo,number:i.number,kind:'issue' as const,title:i.title,url:i.url,author:i.author};
   const d=liveDraft(db,repo,i.number);
@@ -557,6 +610,12 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   }
   const tr=triageOf(db,repo,i.number);
   const writer=tr?tasks.filter(t=>isWriter(t.role)&&t.id>tr.id).at(-1):undefined;
+  // The latest triage or writer was cancelled without a pull request, and a lead's replacement covers it now
+  // (#383): accounted there while it does. Without that coverage, the issue goes on as it would have.
+  const tried=tasks.findLast(t=>t.role==='triage');
+  const newest=writer&&writer.id>(tried?.id??0)?writer:tried;
+  const takeover=newest?.state==='cancelled'&&newest.pull_url===null?replacement(repo,newest,pass):null;
+  if(takeover)return [takeover];
   if(tr&&!writer){
    const output=db.get<{output:string|null,ended_at:number|null}>('task',{id:tr.id},{cols:['output','ended_at']})!;
    const paths=pathsSaid(output.output)??[],accept=acceptanceSaid(output.output),over=acceptanceLeftOut(output.output);
@@ -580,7 +639,6 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   }
   if(tr)return [acc('lead-decides',`its triage (task ${tr.id}) finished without PATHS or ACCEPT lines: the lead decides (a person's answer, another triage, or closing it)`)];
   // A triage that did not finish (failed, cancelled): not opened again by itself.
-  const tried=tasks.filter(t=>t.role==='triage').at(-1);
   if(tried)return [acc('lead-decides',`its triage (task ${tried.id}) ended ${tried.state}${tried.ended_at?` on ${day(tried.ended_at)}`:''} without a result: the lead decides whether to try again`)];
   // Worked only before the catalog's triage (review, audit, benchmark, revise...): no plan with acceptance criteria to fix by.
   if(!hasRole('triage',repo))return [acc('no-role','worked before, never triaged, and the project has no triage role')];
@@ -643,7 +701,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   if(asked(repo,i.number))return [acc('asked',askedWhy)];
   const people=!isBot(i.author);
   if(!people)return [acc('bot',`a pull request by ${i.author??'an app'}: Kinetic reviews people's pull requests, not bots'`)];
-  const own=!!i.author&&leadLogins().has(i.author.toLowerCase());
+  const own=!!i.author&&pass.leadLogins.has(i.author.toLowerCase());
   const exception=own&&leadMergeRepo(repo)&&settingsOf(db,repo).lead_merges_own_prs;
   const by=`a pull request by ${i.author}${own?` (the lead's account: ${exception?'see item_merge restrictions':'people merge it'})`:''}`;
   const role=defaultRole.pr;
@@ -880,11 +938,21 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
    const k=await known(repo);
    const items=k.items.sort((a,b)=>a.number-b.number);
    const toRead=pullsToRead(repo,items);
-   await readPulls(repo,toRead,budget);
-   const pass:Pass={openPulls:new Set(items.filter(i=>i.kind==='pr').map(i=>i.number)),fixers:new Map(),pending:new Set(toRead.filter(n=>!peek(repo,n))).size,read:new Set(toRead)};
+   const overdue=await readPulls(repo,toRead,budget);
+   const pass:Pass={leadLogins:leadLogins(),openPulls:new Set(items.filter(i=>i.kind==='pr').map(i=>i.number)),fixers:new Map(),replacements:new Map(),pending:new Set(toRead.filter(n=>!peek(repo,n))).size,read:new Set(toRead)};
    const outs=new Map<number,Out[]>(),ours:Known[]=[];
-   // Pull requests first: Kinetic's say which issues they fix.
+   // Pull requests first. A review in flight counts too, independently of how classifyPull
+   // accounts for the pull request. Never borrow a status due but left for another pass.
    for(const i of items)if(i.kind==='pr'){
+    const s=peek(repo,i.number)?.s;
+    if(!i.draft&&pass.read.has(i.number)&&!overdue.has(i.number)&&s?.[closingIssues]&&s.state==='open'&&!s.draft&&s.head.sha&&
+     s.author&&pass.leadLogins.has(s.author.toLowerCase())&&s.author.toLowerCase()===i.author?.toLowerCase()&&currentReplacement(s)&&
+     s.roles.some(r=>r.current&&!r.stale&&!isWriter(r.role)&&r.role!==RETRO&&(r.state==='done'||live.has(r.state)))){
+     for(const n of s[closingIssues]){
+      const of=pass.replacements.get(n)??[];
+      of.push(s);pass.replacements.set(n,of);
+     }
+    }
     const x=classifyPull(repo,i,pass);
     if(x.length===1&&x[0]!.kinetic)ours.push(i);else outs.set(i.number,x);
    }
@@ -1062,6 +1130,10 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   return {decisions:out};
  }
  return {list,match,still,stillWaits,drafted,report,decide,turns,peek,
+  // The next status may still show the old description at the very same GitHub second.
+  bodyEdited(repo:string,pr:Record<string,any>){
+   observe(pk(repo,pr.number),dated(pr.updated_at),false,new Set(replacementIssues(repo,liveText(pr))));
+  },
   // Whether the lead's skip or defer of this role on a pull request stands (turns.ts), as for its entry in the list.
   decidedOn:(repo:string,number:number,role:string)=>{
    const s=peek(repo,number)?.s,ours=s?.kinetic||taskPull(repo,number);

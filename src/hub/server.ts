@@ -252,7 +252,7 @@ export function createHub(options:Options){
  // Reviews and checks on a draft's pull request come back as fix rounds (pull-rounds.ts).
  const githubRounds=pullRounds(store,coord,{app,items:app?items:null,rules:pipeline,drafts:draftsApi,leadFirst:leadWait,log,
   retryMs:options.pullRounds?.retryMs,recheckMs:options.pullRounds?.recheckMs});
- const github=githubEvents(store,coord,app,options.webhookSecret,log,(repo,listed)=>{if(listed)items.invalidate(repo);bus.itemsChanged(repo)},pipeline,options.projects?.default??'active',work.decidedOn);
+ const github=githubEvents(store,coord,app,options.webhookSecret,log,(repo,listed)=>{if(listed)items.invalidate(repo);bus.itemsChanged(repo)},pipeline,options.projects?.default??'active',work.decidedOn,work.bodyEdited);
  const deliver=(pin:string,assign:TaskAssign)=>{
   if(!bus.send(pin,assign))coord.lost(pin);
  };

@@ -342,6 +342,283 @@ test('lead_actions: cross-project prerequisites use explicit merge evidence; sta
  }finally{await h.stop()}
 });
 
+// #383: no task opened the replacement. Its review and both cancellations are independent.
+async function replacement(){
+ const gh=fakeGitHub();
+ gh.addRepo(9,{id:100,full_name:repo,default_branch:'trunk'});
+ let now=Date.now();
+ const backlog={minMs:30_000,reads:1};
+ const h=await startHub({fake:gh,autofill:false,now:()=>now,backlog});
+ for(const role of ['triage','fix','review'])h.hub.coord.defineRole(role,role);
+ createToken(h.db,'lead',now,'lead',lead0.login);
+ issue(gh,1,'Cancelled triage');issue(gh,2,'Cancelled writer');
+ done(h,1,'triage');done(h,2,'triage',{output:'ACCEPT: it works'});done(h,2,'fix');
+ for(const number of [1,2])h.db.update('task',{number,role:number===1?'triage':'fix'},{state:'cancelled',target:'trunk'});
+ person(gh,10,lead0,sha('a'));
+ const pull=list(gh).at(-1)!;
+ pull.pr!.updatedAt='2026-12-02T00:00:00Z';
+ pull.body='Fixes #1, fixes #2';
+ done(h,10,'review',{kind:'pr',ref:sha('a'),output:'VERDICT: changes'});
+ await h.hub.start();
+ async function pass(covered:boolean,advance=1900_000){
+  now+=advance;
+  const r=await h.hub.backlog.list({repo});
+  expect(r.entries.filter(e=>e.kind==='issue')).toEqual([]);
+  expect(r.accounted.filter(a=>a.kind==='issue').map(a=>[a.number,a.reason,a.ref])).toEqual(
+   [1,2].map(n=>[n,covered?'fixed-by':'lead-decides',covered?10:undefined]));
+  expect(r.leads.filter(l=>l.kind==='issue')).toHaveLength(covered?0:2);
+  return r;
+ }
+ return {gh,h,pull,pr:pull.pr!,pass,advance:()=>{now+=1900_000}};
+}
+
+test('lead replacement covers cancelled triage and writer only while open, linked, ready and reviewed at head',async()=>{
+ const {gh,h,pull,pr,pass,advance}=await replacement();
+ try{
+  gh.calls.length=0;
+  expect((await pass(true)).accounted.find(a=>a.number===10)?.reason).toBe('own');
+  expect(gh.calls.filter(c=>c===`GET /repos/${repo}/pulls/10`)).toHaveLength(1);
+  expect(gh.calls.filter(c=>/\/issues\/[12]\b/.test(c))).toEqual([]);
+  pr.draft=true;
+  expect((await pass(false)).accounted.find(a=>a.number===10)?.reason).toBe('github-draft');
+  pr.draft=false;await pass(true);
+  pull.title='Fixes #1, fixes #2';pull.body='Part of #1, see #2';await pass(false);
+  pull.body='Fixes #3';await pass(false);
+  pull.body='Fixes #1, fixes #2';await pass(true);
+  pr.base='feature';await pass(false);
+  pr.base='trunk';await pass(true);
+  pull.state='closed';await pass(false);
+  pull.state='open';await pass(true);
+  pr.head=sha('b');
+  expect((await pass(false)).entries).toMatchObject([{number:10,step:'review'}]);
+  h.db.update('task',{number:10},{ref:pr.head,state:'open',ended_at:null});
+  expect((await pass(true)).accounted.find(a=>a.number===10)?.reason).toBe('in-flight');
+  h.db.update('task',{number:10},{state:'failed',ended_at:Date.now()});
+  expect((await pass(false)).accounted.find(a=>a.number===10)?.reason).toBe('lead-decides');
+  h.db.update('task',{number:10},{state:'cancelled'});await pass(false);
+  h.db.update('task',{number:10},{state:'done'});
+  await pass(true);
+  pr.merged=true;pull.state='closed';await pass(false);
+  list(gh)[0]!.state='closed';advance();
+  expect((await h.hub.backlog.list({repo})).accounted.map(a=>a.number)).toEqual([2]);
+ }finally{await h.stop()}
+});
+
+test('lead replacement needs a verified closing link, author and current review, independent of findings and holds',async()=>{
+ const {gh,h,pull,pass}=await replacement();
+ try{
+  pull.title='Fixes #1, fixes #2';
+  for(const body of ['See #1 and #2','Partial work on #1, #2','`Fixes #1, fixes #2`','<!-- Fixes #1, fixes #2 -->','Fixes #1, fixes #2\nSCOPE: partial']){
+   pull.body=body;await pass(false);
+  }
+  pull.body='Fixes #1, fixes #2';
+  const get=h.hub.prs.get;
+  h.hub.prs.get=async(...args)=>({...await get(...args),author:null});
+  await pass(false);
+  h.hub.prs.get=get;
+  pull.user=frank;await pass(false);
+  pull.user=lead0;
+  pull.updated='2026-12-03T00:00:00Z';pull.pr!.updatedAt='2026-12-02T00:00:00Z';
+  await pass(false);
+  pull.pr!.updatedAt=pull.updated;
+  h.db.update('task',{kind:'issue'},{target:'release'});await pass(false);
+  h.db.update('task',{kind:'issue'},{target:'trunk'});
+  h.db.update('task',{number:10},{stale_at:Date.now()});await pass(false);
+  h.db.update('task',{number:10},{stale_at:null,role:'fix'});await pass(false);
+  h.db.update('task',{number:10},{role:'review'});
+  h.db.insert('pr_hold',{repo,number:10,by:'lead',by_kind:'lead',why:'wait',at:Date.now()});
+  await pass(true);
+  const status=h.hub.backlog.peek(repo,10)!.s!;
+  expect(status.blockers.map(b=>b.kind)).toEqual(expect.arrayContaining(['held','verdict-changes']));
+  expect(status.roles[0]).toMatchObject({verdict:'changes',current:true});
+  h.db.update('token',{name:'lead'},{revoked_at:Date.now()});await pass(false,0);
+  expect(writes(gh)).toEqual([]);
+ }finally{await h.stop()}
+});
+
+test('lead replacement cannot use a failed refresh, an invalidated read or a status past the read budget',async()=>{
+ const {gh,h,pass}=await replacement();
+ try{
+  await pass(true);
+  gh.limits.fail={call:`GET /repos/${repo}/pulls/10`,status:502,times:1};
+  await pass(false);
+  expect(h.hub.backlog.peek(repo,10)?.error).toContain('502');
+  await pass(false,0);
+  await pass(true);
+  const invalidate=()=>h.hub.store.write(emit=>emit('item.updated',`${repo}#10`,{repo,number:10,kind:'pr'}));
+  invalidate();await pass(false,0);
+  const get=h.hub.prs.get;
+  h.hub.prs.get=async(...args)=>{const s=await get(...args);invalidate();return s};
+  await pass(false);
+  h.hub.prs.get=get;
+  await pass(true);
+  person(gh,9,frank,sha('b'));done(h,9,'review',{kind:'pr',ref:sha('b')});
+  gh.calls.length=0;
+  await pass(false);
+  expect(gh.calls.filter(c=>/\/pulls\/\d+$/.test(c))).toEqual([`GET /repos/${repo}/pulls/9`]);
+  await pass(true,0);
+ }finally{await h.stop()}
+});
+
+test('lead replacement read overtaken by an unlink cannot restore coverage',async()=>{
+ const {h,pull,pass}=await replacement();
+ try{
+  await pass(true);
+  const get=h.hub.prs.get;
+  h.hub.prs.get=async(...args)=>{
+   const s=await get(...args);
+   h.hub.prs.get=get;
+   pull.body='See #1 and #2';
+   await pass(false);
+   return s;
+  };
+  await pass(false);
+  await pass(false,0);
+ }finally{await h.stop()}
+});
+
+for(const [what,body,covered] of [
+ ['adjacent mention','Fixes #1\n#2 is still outstanding',[1]],
+ ['shared keyword','Fixes #1, #2',[1]],
+ ['inline boundary','Fixes `parser()` #1',[]],
+ ['fence boundary','Fixes\n```\nexample\n```\n#1',[]],
+ ['indented code','    Fixes #1',[]],
+ ['HTML code','<code>Fixes #1</code>',[]],
+ ['HTML pre','<pre>Fixes #1</pre>',[]],
+ ['partial declaration','Partial work on #1\nFixes #1, fixes #2',[2]],
+ ['tilde fence','~~~md\nFixes #1, fixes #2\n~~~',[]],
+ ['same repository','Fixes Octo/Project#1, fixes octo/project#2',[1,2]],
+ ['other repository','Fixes other/project#1, closes #2',[2]],
+] as const)test(`lead replacement requires a visible closing keyword per issue: ${what}`,async()=>{
+ const {h,pull,advance}=await replacement();
+ try{
+  pull.body=body;advance();
+  const r=await h.hub.backlog.list({repo});
+  expect(r.accounted.filter(a=>a.reason==='fixed-by').map(a=>a.number)).toEqual([...covered]);
+  expect(r.leads.filter(l=>l.kind==='issue')).toHaveLength(2-covered.length);
+  const status=h.hub.backlog.peek(repo,10)!.s!;
+  if(what==='same repository')expect(status.linked_issues).toEqual([]);
+  if(what==='shared keyword')expect(status.linked_issues).toEqual([1,2]);
+ }finally{await h.stop()}
+});
+
+for(const what of ['missing date','newer retarget','same date retarget','same date push','conflict'])test(`lead replacement rejects stale status: ${what}`,async()=>{
+ const {h,gh,pull,pr,pass}=await replacement();
+ try{
+  pull.updated=pr.updatedAt;
+  await pass(true);
+  if(what==='missing date')delete pr.updatedAt;
+  else{
+   const original={...pr};
+   if(what==='newer retarget')pr.updatedAt='2026-12-03T00:00:00Z';
+   const send=()=>h.webhook('pull_request',gh.payload('edited',repo,10,{sender:lead0}));
+   if(what==='conflict')await send();
+   if(what==='same date push')pr.head=sha('b');else pr.base='feature';
+   await send();
+   pull.pr={...original};
+  }
+  await pass(false);
+  pull.pr!.updatedAt='2026-12-04T00:00:00Z';
+  await pass(true);
+ }finally{await h.stop()}
+});
+
+// Coverage only adds fixed-by: without it, a cancellation leaves the issue as it was before #383,
+// whether no pull request ever linked it or the link went away.
+test('lead replacement only replaces the decision while it covers: a plan or a comment stands without it',async()=>{
+ const {h,pull,advance}=await replacement();
+ try{
+  h.db.update('task',{number:1},{state:'done',output:'ACCEPT: old plan'});
+  done(h,1,'triage');
+  h.db.update('task',{number:1,output:'Done.'},{state:'cancelled',target:'trunk'});
+  h.hub.store.write(emit=>emit('item.commented',repo+'#2',{repo,number:2,kind:'issue',comment:{author:erin.login}}));
+  const uncovered=async()=>{
+   advance();
+   const r=await h.hub.backlog.list({repo});
+   expect(r.entries.filter(e=>e.kind==='issue').map(e=>[e.number,e.step,e.people])).toEqual([[1,'fix',true],[2,'relook',true]]);
+   expect(r.accounted.filter(a=>a.kind==='issue')).toEqual([]);
+  };
+  pull.body='No closing link';
+  await uncovered();
+  pull.body='Fixes #1, fixes #2';
+  advance();
+  const r=await h.hub.backlog.list({repo});
+  expect(r.entries.filter(e=>e.kind==='issue')).toEqual([]);
+  expect(r.accounted.filter(a=>a.kind==='issue').map(a=>[a.number,a.reason,a.ref])).toEqual([[1,'fixed-by',10],[2,'fixed-by',10]]);
+  pull.body='Unlinked';
+  await uncovered();
+ }finally{await h.stop()}
+});
+
+test('lead replacement cannot return on an older snapshot after a dated unlink',async()=>{
+ const {h,pull,pr,pass}=await replacement();
+ try{
+  await pass(true);
+  pr.updatedAt='2026-12-03T00:00:00Z';pull.body='No longer linked';
+  await pass(false);
+  pr.updatedAt='2026-12-02T00:00:00Z';pull.body='Fixes #1, fixes #2';
+  await pass(false);
+  await pass(false);
+  pr.updatedAt='2026-12-04T00:00:00Z';
+  await pass(true);
+ }finally{await h.stop()}
+});
+
+for(const what of ['newer list','newer draft','newer draft then ready at same date','body edit','GraphQL head','GraphQL draft'])test(`lead replacement waits for consistent evidence: ${what}`,async()=>{
+ const {h,gh,pull,pr,pass}=await replacement();
+ try{
+  const a='2026-12-02T00:00:00Z',b='2026-12-03T00:00:00Z';
+  pull.updated=pr.updatedAt=a;
+  const verdict={headRefOid:sha('a'),mergeStateStatus:'CLEAN'};
+  gh.graphql.set(repo+'#10',verdict);
+  let retry='2026-12-02T00:00:01Z';
+  if(what==='GraphQL head')verdict.headRefOid=sha('b');
+  else if(what==='GraphQL draft')verdict.mergeStateStatus='DRAFT';
+  else{
+   await pass(true);
+   if(what==='body edit'){
+    const links=pull.body;
+    pull.body='No longer linked';
+    await h.webhook('pull_request',gh.payload('edited',repo,10,{sender:lead0,changes:{body:{from:links}}}));
+    pull.body=links;
+   }else{
+    pull.updated=b;pr.draft=what!=='newer list';
+    gh.calls.length=0;
+    await pass(false,310_000);
+    expect(gh.calls).not.toContain(`GET /repos/${repo}/pulls/10`);
+    retry=pr.draft?'2026-12-03T00:00:01Z':b;
+    pull.updated=a;pr.draft=false;
+   }
+  }
+  if(what.startsWith('GraphQL'))h.db.insert('pr_hold',{repo,number:10,by:'lead',by_kind:'lead',why:'wait',at:Date.now()});
+  await pass(false);
+  if(what.startsWith('GraphQL')){
+   const status=h.hub.backlog.peek(repo,10)!.s!;
+   expect(status.blockers.map(b=>b.kind)).toEqual(expect.arrayContaining(['held','verdict-changes','mergeability-unknown']));
+  }
+  verdict.headRefOid=sha('a');verdict.mergeStateStatus='CLEAN';
+  if(what==='newer draft then ready at same date'){pull.updated=pr.updatedAt=b;await pass(false)}
+  pull.updated=pr.updatedAt=retry;
+  await pass(true);
+ }finally{await h.stop()}
+});
+
+test('lead replacement keeps only closing links confirmed by the full edited body',async()=>{
+ const {h,gh,pull,pass,advance}=await replacement();
+ try{
+  await pass(true);
+  const links=pull.body;
+  pull.body='Description. '.repeat(100)+'\nFixes #2';
+  await h.webhook('pull_request',gh.payload('edited',repo,10,{sender:lead0,changes:{body:{from:links}}}));
+  const edited=pull.body;
+  pull.body=links;
+  await h.webhook('pull_request',gh.payload('edited',repo,10,{sender:lead0,changes:{body:{from:edited}}}));
+  advance();
+  const r=await h.hub.backlog.list({repo});
+  expect(r.accounted.filter(a=>a.kind==='issue').map(a=>[a.number,a.reason])).toEqual([[1,'lead-decides'],[2,'fixed-by']]);
+ }finally{await h.stop()}
+});
+
 test('merged parts report only delivered claims, keeping residuals, unknowns and conflicting reports',async()=>{
  const {gh,h,lead}=await world();
  try{

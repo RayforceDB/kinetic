@@ -2857,7 +2857,7 @@ each `{repo, number, kind, title, url, author, reason, detail, ref?}`:
 | `github-draft` | A draft pull request on GitHub, by what GitHub dated last: the project's list, a webhook, or auto-fill's own read of it |
 | `draft-pull` | A draft's pull request: its steps are listed on the issue (`ref`) |
 | `chain-link` | An inner link of a chain of Kinetic pull requests stacked on each other: it waits for the tip (`ref`) |
-| `fixed-by` | An issue one of Kinetic's open pull requests fixes (a task's result on it, or one that closes it): `ref`, accounted there |
+| `fixed-by` | The issue is accounted for under an open pull request (`ref`) that Kinetic opened or that the lead opened to take over cancelled work (below) |
 | `ready-to-merge` | A Kinetic pull request ready to merge: a person's or the lead's call (or auto-merge's) |
 | `ready-to-publish` | A draft ready to publish, or a published one whose pull request conflicts with its base and whose newer, approved revision is not there yet (`lead-decides` when someone else pushed to it): auto-publish or the lead publishes it |
 | `waits` | A Kinetic pull request whose blockers are not agents' work: checks pending, an approval the base branch requires, a dependency, behind its base, jobs the hub re-ran because GitHub never ran them; `detail` names them |
@@ -2873,6 +2873,25 @@ each `{repo, number, kind, title, url, author, reason, detail, ref?}`:
 | `fixed-elsewhere` | An approved draft that waits only on another pull request recorded as fixing the issue: people decide (see [Nudges](#nudges)) |
 | `blocked` | An unsatisfied `blocks` edge of [the work graph](#the-work-graph) holds it back. See `outcomes` for the evidence |
 | `superseded` | A draft whose pull request conflicts with its base and that a `supersedes` edge names another pull request as replacing (`ref` its pull request; `detail` names each replacement and its state): no conflict round by itself. Also a pull request from before drafts whose missing review is skipped because its explicit replacement merged (see *Superseded drafts* in [The pipeline](#the-pipeline)) |
+
+A cancelled triage or a cancelled writer after triage with no pull request
+of its own can be `fixed-by` a lead's pull request. Each issue needs its
+own closing keyword in the visible description, as in `Fixes #1, fixes #2`.
+A same-repository `owner/repo#N` also counts. The pull request must be open
+and ready for review against the default branch matching the task's target,
+with a live or completed Kinetic review at its current head. Its dated
+status must agree with the latest GitHub evidence, including webhooks.
+A newer list entry rules out an older status even if the list later
+regresses. A draft or a body edit removing a link rules out stale links
+from the same second. Conflicting heads or draft status from GitHub's
+REST and GraphQL APIs also rule the pull request out.
+While it covers the issue, the issue's entry is `fixed-by`; without it the
+issue is listed as it would be otherwise (a fix after an earlier plan, a
+relook after a person's comment, or the lead's decision).
+The pull request keeps its own review work, findings and merge holds.
+The issue stays open. If a refresh fails, the evidence goes stale or the
+pull request closes (even by merging), that entry returns while the issue
+remains open.
 
 `excluded {in_flight, held, asked, out_of_rounds, decided}` keeps the counts
 of the first five, as before 1.8. Paused projects are not listed. Each pass
