@@ -2696,7 +2696,7 @@ does not wait (**Assignment** in
 | `nodes_online`, `nodes_held`, `nodes_free` | Nodes connected, held by an operator, with a free agent |
 | `agents_total`, `running`, `free` | Agents the online nodes offer now (past pauses, hours and caps), attempts running, agents free |
 | `waiting_for_person` | Tasks whose agent waits on an approval (they keep their agent) |
-| `queue {open, takeable, by_project, by_role, requirements, notes}` | Open tasks; those a free agent may take now (the hub hands them out at once, so this stays 0 unless it is between two steps); `requirements [{requires, open, takeable, nodes, free_nodes}]`, each requirement open tasks have with the unheld online and the free nodes that meet it; `notes`, one line for each that no free node meets: "2 open tasks need python; no free node has it" (or "no node online has it"); `run_needs [{needs, open, takeable, nodes, free_nodes}]` likewise for the model tier and effort open tasks need (`needs`: "model strong, effort high"), with a note when no free node runs it. A task whose instructions do not fit in an assignment (`brief-too-large` in `lead_actions`) is open, never takeable, with a note. So are tasks that wait for another account's busy node, one note for all: "3 open tasks wait for a busy node of another account: the accounts with free agents failed them or handed them back" |
+| `queue {open, takeable, by_project, by_role, requirements, notes}` | Open tasks; those a free agent may take now (the hub hands them out at once, so this stays 0 unless it is between two steps); `requirements [{requires, open, takeable, nodes, free_nodes}]`, each requirement open tasks have with the unheld online and the free nodes that meet it; `notes`, one line for each that no free node meets: "2 open tasks need python; no free node has it" (or "no node online has it"); `run_needs [{needs, open, takeable, nodes, free_nodes}]` likewise for the model tier and effort open tasks need (`needs`: "model strong, effort high"), with a note when no free node runs it. A task whose instructions do not fit in an assignment (`brief-too-large` in `lead_actions`) is open, never takeable, with a note. So are tasks that wait for another account's busy node, one note for all: "3 open tasks wait for a busy node of another account: the accounts with free agents failed them or handed them back". A review of a draft's current revision that waits, interrupted or never handed out, gets a note that says whether no node online may take it, only nodes of its writers' account or without one are online, or a node of another account is busy ([Recovering an interrupted draft review](#recovering-an-interrupted-draft-review)) |
 | `by_agent {NAME: {enabled_on, ready_on, quota_on, running, free, quota_until?}}` | Each coding-agent CLI as the nodes report it: nodes it is enabled and ready on, nodes out of its quota and the earliest end of one (epoch ms, 0: until resumed), tasks it runs, and the free agents of the nodes it is ready on (a node's free slots count for every CLI ready there) |
 | `projects [{repo, nodes, free, open, takeable}]` | Each project (registered, with open tasks, or chosen by a node): unheld online nodes that chose it, their free agents, its open and takeable tasks |
 | `nodes [{pin, name, login, version, outdated, updating, agents, running, free, hold, projects, agents_ready, tools, provides}]` | Each online node, briefly, with its kinetic version (outdated: older than `latest`; updating: draining for an update), its toolchains (`null`: it did not say) and the requirements they meet |
@@ -6055,12 +6055,38 @@ timeout, hub restart) goes back to `open`. Nothing new is needed to resume it,
 even when no node at all is online: the next paired node that may take it
 continues it on the normal path (`src/hub/review-recovery.test.ts`).
 
+**What the hub does by itself.** These are automatic gates; no one runs them:
+
 - **While no node is online the gate stays pending.** `draft_status` says
   `ready: false` with the blocker `review (task T) queued at revision N`, and
   `capacity` counts the task in `queue.open` but not in `takeable`. A writer's
   or lead's statement, passing local checks or a fresh agent outside the paired
   fleet does not approve it. Only a `task.done` of one of the review's own
   attempts records a verdict.
+- **`capacity` says why a review of the current revision waits.** For an
+  open review of the draft's current revision that no free node may take now,
+  `queue.notes` has one line, "review of OWNER/REPO#N (task T) at revision
+  R, interrupted," then one of the endings below. "interrupted," is there
+  when the review has had an attempt; a review that was never handed out (its
+  writer's node was held or went offline first) gets the same line without
+  it:
+  - "waits: no node online and not held may take it": no node online, or
+    only held nodes or nodes that do not meet the review's needs;
+  - "has no node of an account other than its writers' online, only of
+    theirs or without an account; the hub does not compare accounts and gives
+    it to one of those once it is free": those nodes are busy. This is not a
+    wait for another account: the first of them to be free takes the review;
+  - "waits for a busy node of an account other than its writers'".
+
+  The line is there only while the review is open and no free node may take
+  it, and goes when a node takes it. When the writer's own node is free and
+  only kept off the review, the note "waits for a node other than its
+  writer's" ([Independence and evidence](#independence-and-evidence)) is
+  given instead, and a review that a free node would take but for its
+  account's earlier failure is counted in "N open tasks wait for a busy node
+  of another account" instead. The writers are the accounts `draft_status`
+  lists in the revision's `by`. A review of an older revision gets no note.
+  The note only reports; it changes no assignment, approval or publication.
 - **What the next attempt gets.** Its `task.assign` has the same task and role
   and the next attempt number. It has the journal of the earlier attempts
   (entries and task notes, for the same audience as before), the latest
@@ -6078,53 +6104,84 @@ continues it on the normal path (`src/hub/review-recovery.test.ts`).
   review's entries. The superseded task keeps its journal, which the lead and
   operators can read with `task_get`. Nothing moves it to the new review
   automatically.
-- **A hub restart** releases what nodes held, as for a lost node. The review
-  stays `open` with its journal and checkpoint.
+- **A hub restart** ends the attempts that nodes were running, as for a lost
+  node. The review stays `open` with its journal and checkpoint.
+- **Review on another node** ([Independence and
+  evidence](#independence-and-evidence)) compares node pins only, among the
+  nodes online that may take the review. The writer's node takes it when no
+  other such node is online, for example when it is the first, or the only,
+  one to come back.
 
-**Keeping the review off the writer's node.** [Reviews on another
-node](#independence-and-evidence) is a preference among nodes online, not a
-wait. If the node that wrote the revision is the first, or the only, one to
-come back, it takes the review. To have another node take it:
+**What the hub does not check.** The hub does not compare GitHub accounts.
+A second machine paired by the writer's own account counts as another node, and
+its `VERDICT: approve` with a `RAN:` or `CHECKED:` line counts as approve. The
+hub posts no note. A node paired without a GitHub account records no login, so
+`verdicts[].by` in `draft_status` is `null`. Starting a new agent, or using
+another coding-agent CLI on the same account, does not prove that the reviewer
+is independent. `capacity` names it when only nodes of the writers' account
+or without an account are online (above), but that note reports; it does not
+keep the review from those nodes. Where a reviewer from another account is
+required, an operator or the lead checks this by hand, as below. Nothing in
+the hub enforces it.
 
-1. Find the writer's node. In `draft_status`, `revisions[].task` is the writer
-   task. In `task_get` for that task, the `node` of its `done` attempt is the pin.
-2. Hold that node before it reconnects: `node_hold {pin, hold: true}` (or
-   *hold* on the board). A hold works on an offline node, and it does not
-   interrupt tasks already running on it.
-3. Bring up another paired node that may take the review: it chose the
+**Recovering a review that must be independent of the writers.** These are
+manual steps for an operator or the lead, in this order. They use the tools
+of [The lead](#the-lead) and change no project setting.
+
+1. **Look at the holds already there.** In `draft_status`, a blocker of kind
+   `held` names who holds the draft. In `nodes_list`, `hold` says which nodes
+   are held. Write these down: the steps below keep them as they are.
+2. **Hold the draft before any node comes back:**
+   `draft_hold {repo, number, why}`. With [auto-publish](#the-pipeline) on,
+   the hub publishes a draft as soon as its required reviews approve it,
+   before anyone can compare accounts. A draft hold stops publication and the
+   hub's own fix rounds; reviews still run. If the draft is already held, do
+   not hold it again: holding again replaces the reason and the holder, so an
+   operator's hold given again from a lead token becomes a lead's hold, which
+   any lead token can release. The existing hold is enough.
+3. **Find the writers.** In `draft_status`, the current revision is the last
+   of `revisions`. Its `task` is the writer task and its `by` lists the
+   writers' logins. In `task_get` on that task, the `node` of the attempt
+   whose `outcome` is `done` is the writer's pin. `nodes_list` shows the
+   other nodes of the same logins: other machines, and a node reinstalled on
+   the same machine, which comes back under a new pin.
+4. **Hold the writers' nodes** that are not held yet:
+   `node_hold {pin, hold: true}` (or *hold* on the board). A hold works on an
+   offline node, and it does not interrupt tasks already running on it. The
+   hub keeps the review off the writer's pin only, so hold every node of the
+   writers' logins that might take the review. This also stops their other
+   new work until you lift it.
+5. **Bring up another paired node that may take the review:** it chose the
    project, it applies drafts, and it meets the review's toolchains and model.
-   It takes the review with the journal, checkpoint and revision above.
-4. When the review runs elsewhere (`draft_status` `running`, `task_get`), lift
-   the hold: `node_hold {pin, hold: false}`.
+   This does not guarantee that it takes the review. A free slot reserves no
+   task: the node may take other work first (higher priority is assigned
+   first, `task_prioritize`), another node may take the review, or none may.
+6. **Check what was actually assigned.** In `task_get` on the review, the
+   attempt with `outcome: null` is the one running: its `node` and `login` must
+   not be a writer's, and the task's `draft_rev` must be the current revision
+   in `draft_status`. If a newer revision came meanwhile, the review was
+   superseded; check the fresh review instead, from step 3.
+7. **Lift only the node holds you set** in step 4, once the review runs
+   elsewhere: `node_hold {pin, hold: false}`. Leave the holds from step 1.
+8. **When the review ends, check its result before the draft goes out:**
+   - `draft_status` `verdicts[]` for the review's role: `current: true` and
+     `verdict: "approve"` at the current revision;
+   - `verdicts[].by` is a login, and not one in the revision's `by`;
+   - `task_get` on the review: the attempt whose `outcome` is `done` has a
+     `login` that is not one of the writers, and a `node` that is none of
+     theirs.
+9. **Release the draft hold only if every check holds,** and only a hold you
+   set in step 2: `draft_release {repo, number}`. If the draft is ready then,
+   the hub publishes it unless the project turned autopublish off. Keep the
+   hold when the reviewer's login is `null` (a node without an account),
+   cannot be verified, or is a writer's: a fresh agent on the writer's
+   account is not an independent review. The draft then waits until a review
+   from another account approves the current revision. A hold that was there
+   before you started stays with whoever set it.
 
 To stop waiting, cancel the review (`task_cancel`), and give it again later.
-An approval cannot be entered by hand.
-
-**What independence the hub checks, and what it does not.** The hub keeps a
-review off the writer's *node* (machine): its pin, while another node online may
-take it. It does not compare GitHub accounts. A second machine paired by the
-writer's own account counts as another node. Its `VERDICT: approve` with a
-`RAN:` or `CHECKED:` line counts as approve, and the hub posts no note.
-Starting a new agent, or using another coding-agent CLI on the same account,
-does not prove that the reviewer is independent. `capacity` notes a review
-waiting for another node only while the writer's node is online and free. With
-no node online, it has no such note. A maintainer who needs a reviewer from
-another account first stops the draft from publishing by itself: with
-[auto-publish](#the-pipeline) on, the hub publishes it as soon as the review
-approves it. Hold it (`draft_hold`) or turn the project's `autopublish` off
-while the review is still pending. Then, before publishing, check:
-
-- `draft_status` `revisions[].by`: the writers of the revision under review;
-- `draft_status` `verdicts[].by`: who ran the review that counts. This must be
-  a different login.
-- `task_get` on the review: the `login` and `node` of every attempt, and which
-  one ended `done`. That node must not be the writer's, and its login must not
-  be one of the writers.
-
-If these show an independent account, release the hold (`draft_release`) or
-publish the draft. If not, keep it held until a review from another account
-approves it. Holds, publication checks and pull request review rules are
-unchanged.
+An approval cannot be entered by hand. Holds, publication checks and pull
+request review rules are unchanged.
 
 ### Findings
 
