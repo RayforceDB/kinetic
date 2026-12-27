@@ -9,6 +9,8 @@ import {fakeGitHub,startHub,type StartedHub} from './testing';
 
 const repo='octo/project',erin={id:5,login:'erin'};
 const patch='diff --git a/x b/x\nnew file mode 100644\n--- /dev/null\n+++ b/x\n@@ -0,0 +1 @@\n+half\n';
+// Each task its own file: writers whose patches touch the same path are introduced to each other (peers.ts), a note in their journal.
+const own=(task:string|number,text:string)=>patch.replaceAll('/x',`/x${task}`).replace('half',text);
 const events=(h:StartedHub,type:string)=>h.db.find<{data:string}>('event',{type},{order:'seq',cols:['data']}).map(e=>JSON.parse(e.data));
 async function until(f:()=>boolean,ms=3000){const end=Date.now()+ms;while(!f()){if(Date.now()>end)throw Error('timed out');await Bun.sleep(10)}}
 const open=(h:StartedHub,number:number)=>h.hub.coord.open({repo,kind:'issue',number,ref:'a'.repeat(40),base:'main',role:'fix',title:`Fix ${number}`,authorId:42}).id;
@@ -55,8 +57,8 @@ test('three tasks a stopped node handed back start on it again with four free sl
    const {task,attempt}=await a.next('task.assign');
    expect(task).toBe(String(id));
    await a.request('task.journal',{task,attempt,n:0,entries:[{type:'assistant',text:`step of ${task}`}]});
-   await a.request('task.checkpoint',{task,attempt,n:0,patch:patch.replace('half','old')});
-   await a.request('task.checkpoint',{task,attempt,n:1,patch:patch.replace('half','work '+task)});
+   await a.request('task.checkpoint',{task,attempt,n:0,patch:own(task,'old')});
+   await a.request('task.checkpoint',{task,attempt,n:1,patch:own(task,'work '+task)});
   }
   const b=await h.connect(B);
   await b.request('ready',{agents:1,projects:'all'});
@@ -74,7 +76,7 @@ test('three tasks a stopped node handed back start on it again with four free sl
   // Back with four slots, B still full: all three at once, each from where it stopped.
   const again=await h.connect(A);
   await again.request('ready',{agents:4,projects:'all'});
-  for(const id of ids)expect(await again.next('task.assign')).toMatchObject({task:String(id),attempt:2,patch:patch.replace('half','work '+id),journal:[{type:'assistant',text:`step of ${id}`}]});
+  for(const id of ids)expect(await again.next('task.assign')).toMatchObject({task:String(id),attempt:2,patch:own(id,'work '+id),journal:[{type:'assistant',text:`step of ${id}`}]});
   expect(h.hub.capacity.report()).toMatchObject({free:1,running:4,idle:true,queue:{open:0,takeable:0,notes:[]}});
   expect(b.seen('task.assign')).toEqual([]);
  }finally{await h.stop()}

@@ -5872,6 +5872,34 @@ few lines in final messages, one per line, plain or in Markdown
   orders them, and [auto-fill](#auto-fill) skips only live overlaps. Refusals
   of the lead's `item_give` are audited (`action.item_give {refused:
   duplicate | triage | rounds}`), the kind carried with the refusal.
+- **Peer writers.** Two writers at work at once (top-level writer tasks on
+  different issues of one project, each with a running attempt) whose paths
+  touch are introduced to each other once per pair. A writer's paths here are
+  its expected paths (above) and the files its latest checkpoint's patch
+  changes. Each gets a private hub note in its own room, pushed to its node as a
+  `room.message`, that names the other's `@agent:TASK`, its issue number and
+  only the shared paths (at most 20; a note with 20 says they are the first 20).
+  It says nothing else of the other task: no instructions, context, why or
+  patch. The hub looks when an assignment has gone to its node and at each
+  checkpoint, so an overlap that emerges during work is told then. Writers
+  assigned in one dispatch are looked at once all their `task.assign` frames are
+  sent, so each note follows its own writer's `task.assign` (a node drops a
+  message for a run it does not have yet). Nothing blocks and nothing is routed
+  differently: each writes to the other with `room_post` from its own room,
+  mentioning `@agent:TASK`, as any agent may, and the lead is not in between.
+  Each note keeps a `peer` record (`{of, task, note, paths}`), so a reconnect (a
+  new attempt of the same task, whose journal has the note), a hub restart or a
+  later checkpoint does not introduce the same pair again, even over more paths.
+  When an introduced writer ends (done, cancelled, abandoned) or is superseded,
+  each live peer it was introduced to gets one more note: `ended`, or `replaced`
+  naming the new task. The replacement is introduced like any writer once it
+  runs and its paths touch. A pair once introduced is not introduced again: a
+  writer reopened after it ended stays ended for its peer, and a writer handed
+  back to the queue (open, no attempt) sends its peer no note; when it runs
+  again its new attempt finds the note in its journal. Tasks without a running
+  attempt, other projects, roles that do not write, pull-request tasks and
+  writers whose paths do not touch get nothing. A push that cannot reach its
+  node is not repeated, and no room message starts anything.
 - **Reviews on another node.** A task that reviews a draft revision is not
   assigned to the node whose attempt wrote that revision while any other
   node online may take it, even a busy one: the review waits for it rather
