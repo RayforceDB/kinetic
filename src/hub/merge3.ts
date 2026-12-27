@@ -18,7 +18,7 @@ export type Conflict={path:string,what:'content'|'sections'|'deleted-in-base'|'c
 // sections: only the check of the changelog's headings found it.
 // The merged work as a patch against the newer commit. Files in conflict carry git's markers (ours: the
 // draft's revision, theirs: the base branch), so it applies there as it is.
-export type Merged={patch:string,conflicts:Conflict[]};
+export type Merged={patch:string,conflicts:Conflict[],marked?:string[]};
 
 // Lines with their line ends, so a missing one at the end of a file is a difference like any other.
 const linesOf=(s:string)=>s===''?[]:s.split(/(?<=\n)/);
@@ -231,7 +231,7 @@ const piecesOf=(patch:string)=>patch.split(/(?<=\n)(?=diff --git )/).filter(p=>p
 export async function mergePatch(patch:string,base:Read,next:Read,labels:{ours:string,theirs:string},overlap?:Map<string,string>):Promise<Merged>{
  // Each file's own piece of the patch, for those the base did not touch: kept to the byte (binaries, modes, renames).
  const pieces=piecesOf(patch),files=parsePatch(patch);
- const out:string[]=[],conflicts:Conflict[]=[];
+ const out:string[]=[],conflicts:Conflict[]=[],marked:string[]=[];
  // What the base has at a path, also where it is no text: never merged then, only known to be there.
  const look=async(path:string)=>next(path).catch(e=>{if(e instanceof PatchError)return 'binary' as const;throw e});
  const same=(x:{content:string,mode:string}|null,y:{content:string,mode:string}|null)=>x?.content===y?.content&&x?.mode===y?.mode;
@@ -263,6 +263,7 @@ export async function mergePatch(patch:string,base:Read,next:Read,labels:{ours:s
   if(from===null||target){
    if(target?.content===ours.content){out.push(filePatch(to,target,{...ours}));if(from!==null&&there)out.push(filePatch(from,there,null));continue}
    const m=merge3('',ours.content,target!.content,labels);
+   if(m.conflicts)marked.push(path);
    conflicts.push({path,what:'both-added'});
    out.push(filePatch(to,target,{content:m.text,mode:ours.mode}));
    if(from!==null&&there)out.push(filePatch(from,there,null));
@@ -274,12 +275,13 @@ export async function mergePatch(patch:string,base:Read,next:Read,labels:{ours:s
    continue;
   }
   const m=merge3(was!.content,ours.content,there.content,labels,from===changelog&&to===changelog);
+  if(m.conflicts)marked.push(path);
   if(m.conflicts)conflicts.push({path,what:m.moved===m.conflicts?'sections':'content'});
   const now={content:m.text,mode:ours.mode!==was!.mode?ours.mode:there.mode};
   if(to===from)out.push(filePatch(to,there,now));
   else out.push(filePatch(from,there,null),filePatch(to,null,now));
  }
- return {patch:out.join(''),conflicts};
+ return {patch:out.join(''),conflicts,...marked.length?{marked}:{}};
 }
 
 /** Whether the changelog at a pull request's head, which has its base branch merged into it up to merged, would leave a section

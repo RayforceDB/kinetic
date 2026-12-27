@@ -51,7 +51,8 @@ export const coordinatorBody=(text:string)=>`${quiet(text.trim())}\n\n<sub>Poste
 // noted: the notes that write makes for a working agent; those of the carried findings are added, and the caller pushes them all
 // once it is committed. Without it, give pushes its own.
 // pull: told GitHub's answer and the head selected for opening, with nothing awaited in between. It may throw to stop.
-export type Giving={pull?:(pr:Record<string,any>,head:string|undefined)=>void,handoff?:<T extends {id:number,created:boolean}>(open:(given?:Given)=>T)=>T,noted?:Noted[],origin:Origin,round?:string,context?:ContextEntry[],scope?:'partial'|'fix',refresh?:Opening['refresh']};
+export type Giving={pull?:(pr:Record<string,any>,head:string|undefined)=>void,handoff?:<T extends {id:number,created:boolean}>(open:(given?:Given)=>T)=>T,noted?:Noted[],origin:Origin,round?:string,context?:ContextEntry[],scope?:'partial'|'fix',
+ refresh?:Opening['refresh']&{requested?:{base:string,from:string}}};
 export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,log?:(line:Record<string,unknown>)=>void,
  // Opens and ends tasks (the coordinator); without it, give and withdraw are not available.
  coord?:Pick<Coordinator,'open'|'cancelItem'|'instruct'|'setContext'>,
@@ -246,6 +247,7 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
    const name=role??defaultRole[kind];
    if(role===undefined&&!roleExists(name,p.full_name))throw new ItemsError('invalid',`The default role for a ${kind==='pr'?'pull request':'issue'}, ${name}, is not defined`);
    let o:Omit<Opening,'role'>|null,unordered:string|undefined;
+   if(how.refresh?.requested&&kind!=='issue')throw new ItemsError('invalid','Refresh needs a draft on an issue');
    if(kind==='pr'){
     const pr=await call(p.installation_id,'GET',`/repos/${p.full_name}/pulls/${number}`);
     if(pr.status!==200)throw new ItemsError('unavailable',`Could not read ${p.full_name}#${number}: GitHub answered ${pr.status}`);
@@ -259,11 +261,23 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
     unordered=at?.unordered;
     how.pull?.(pr.body as Record<string,any>,o?.ref);
    }else{
-    // The commit to start from: the default branch as it is now, so the final patch applies to a known commit.
-    const r=await call(p.installation_id,'GET',`/repos/${p.full_name}`);
-    const branch=r.status===200&&typeof (r.body as any)?.default_branch==='string'?(r.body as any).default_branch as string:'main';
-    const c=await call(p.installation_id,'GET',`/repos/${p.full_name}/commits/${branch}`);
-    const sha=c.status===200&&typeof (c.body as any)?.sha==='string'&&/^[0-9a-f]{40}$/.test((c.body as any).sha)?(c.body as any).sha as string:branch;
+    let branch:string,sha:string;
+    if(how.refresh?.requested){
+     // Verify ancestry and read the actual target again last. Never substitute the default branch.
+     const {base,from}=how.refresh.requested;
+     branch=base;
+     sha=how.refresh.ref;
+     const cmp=await call(p.installation_id,'GET',`/repos/${p.full_name}/compare/${from}...${sha}?per_page=1&page=2`);
+     if(cmp.status!==200||(cmp.body as any)?.status!=='ahead')throw new ItemsError('invalid','Cannot verify a newer draft target');
+     const tip=await call(p.installation_id,'GET',`/repos/${p.full_name}/git/ref/heads/${branch}`);
+     if(tip.status!==200||(tip.body as any)?.object?.sha!==sha)throw new ItemsError('invalid','Draft target moved or is unavailable; retry the refresh');
+    }else{
+     // The commit to start from: the default branch as it is now, so the final patch applies to a known commit.
+     const r=await call(p.installation_id,'GET',`/repos/${p.full_name}`);
+     branch=r.status===200&&typeof (r.body as any)?.default_branch==='string'?(r.body as any).default_branch as string:'main';
+     const c=await call(p.installation_id,'GET',`/repos/${p.full_name}/commits/${branch}`);
+     sha=c.status===200&&typeof (c.body as any)?.sha==='string'&&/^[0-9a-f]{40}$/.test((c.body as any).sha)?(c.body as any).sha as string:branch;
+    }
     o={repo:p.full_name,kind:'issue',number,ref:sha,base:branch,target:branch,title:String(i.title??'').slice(0,1024)||`${p.full_name}#${number}`,
      body:typeof i.body==='string'?i.body:null,authorId:Number.isSafeInteger(i.user?.id)&&i.user.id>0?i.user.id:null};
    }

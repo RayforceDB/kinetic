@@ -77,7 +77,7 @@ export function willAutopublish(db:Rdb,repo:string,s:{ready:boolean,state?:strin
 }
 
 // What a round that brings a draft up to its base is told: where it starts, and each place both sides changed.
-export function refreshText(revision:number,base:string,m:{base_sha:string,conflicts:Conflict[]},more:boolean){
+export function refreshText(revision:number,base:string,m:{base_sha:string,conflicts:Conflict[],marked?:string[]},more:boolean){
  const what:Record<Conflict['what'],string>={content:'both changed the same lines: marked in the file',
   sections:`the draft's lines, marked in the file, would land under another heading than the draft put them under, or both added the same section`,
   'deleted-in-base':`${base} no longer has it: the draft's version is in your checkout; move its change to where the code went, or delete it`,
@@ -93,7 +93,7 @@ export function refreshText(revision:number,base:string,m:{base_sha:string,confl
   ...m.conflicts.some(c=>c.path===changelog&&(c.what==='content'||c.what==='sections'))?['',`In ${changelog}, keep ${base}'s text as it is at ${m.base_sha}, byte for byte: every section, heading and line of it. `+
    `Put only the draft's own lines back, under the heading the draft had them under; where ${base} has renamed that heading or no longer has it, add the heading again where new entries go, above the section it became. `+
    `Drop the draft's edits to lines that are in another section of ${base} now. Then \`git diff ${m.base_sha} -- ${changelog}\` shows the draft's own lines added, and nothing else.`]:[],
-  ...at.length?['',`Where present, conflict markers are \`<<<<<<< ${oursLabel(revision)}\`, \`=======\`, \`>>>>>>> ${base}\`; leave no marker behind.`]:[],
+  ...(m.marked?m.marked.length:at.length)?['',`Where present, conflict markers are \`<<<<<<< ${oursLabel(revision)}\`, \`=======\`, \`>>>>>>> ${base}\`; leave no marker behind.`]:[],
   '',`Then run the tests.${more?'':' Change nothing else: this round only brings the draft up to the current base.'}`].join('\n');
 }
 
@@ -300,7 +300,7 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
   const {context,notice,lead}=roundContext(related,rev.n,text=>sizeWith(text)<=limits.instructions);
   if(notice)parts.push(notice);
   if(recovered.unattributed.length)tell(d,rev.n,`The round for revision ${rev.n} of this draft carries the draft's brief without the instructions of task${recovered.unattributed.length===1?'':'s'} ${recovered.unattributed.join(', ')}: ${recovered.unattributed.length===1?'it was':'they were'} opened before the hub kept a draft's brief, and the hub cannot tell which of ${recovered.unattributed.length===1?'its':'their'} instructions are the lead's and which an earlier round's, so it carries none of them (they stay on ${recovered.unattributed.length===1?'that task':'those tasks'}). @lead: if the round's writer needs any of them, give them to it (task_instruct); its later rounds carry them.`,'round-brief-unattributed');
-  const round:RuleItem={...item,opening:{...item.opening,brief,round:parts.join('\n\n'),...context.length?{context}:{},...refresh?{refresh:{revision:rev.n,ref:refresh.base_sha,patch:refresh.patch,only:!changes}}:{}}};
+  const round:RuleItem={...item,opening:{...item.opening,brief,round:parts.join('\n\n'),...context.length?{context}:{},...refresh?{refresh:{revision:rev.n,ref:refresh.base_sha,patch:refresh.patch,marked:refresh.marked??[],only:!changes}}:{}}};
   const fired=await rules.fire(triggers,round,()=>still()?round:null);
   const opened=fired.flatMap(x=>x.opened.map(Number)).map(t=>coord.task(t)).filter((t):t is Task=>!!t&&isWriter(t.role));
   if(opened.length){
@@ -429,12 +429,17 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
   });
   return t;
  }
- // Where a writer someone gives on a draft in conflict starts: on the newer base too, so that its result can be published.
- async function startOf(repo:string,number:number):Promise<{refresh:Refresh,text:string}|null>{
+ // A manual writer starts on the newer base for a known conflict, or by explicit request.
+ async function startOf(repo:string,number:number,revision?:number):Promise<Refresh|null>{
   const d=liveDraft(db,repo,number)??draftOfPull(db,repo,number),rev=d&&latestRevision(db,d.id);
-  if(!d?.base||!rev||!conflictAt(d))return null;
+  if(!d?.base||!rev)return null;
+  if(revision===undefined?!conflictAt(d):rev.n!==revision)return null;
   const m=await o.publish.refreshed(d);
-  return m?.conflicts.length?{refresh:{revision:rev.n,ref:m.base_sha,patch:m.patch,only:false},text:refreshText(rev.n,d.base,m,true)}:null;
+  if(!m||revision===undefined&&!m.conflicts.length)return null;
+  if(revision!==undefined&&(m.base_sha===d.base_ref||!/^[0-9a-f]{40}$/.test(m.base_sha)||Buffer.byteLength(m.patch)>limits.patch))return null;
+  const text=m.conflicts.length?refreshText(rev.n,d.base,m,true):
+   `Your checkout is ${d.base} at ${m.base_sha} with draft revision ${rev.n} merged cleanly into it. Check the result and run the tests.`;
+  return {revision:rev.n,ref:m.base_sha,patch:m.patch,marked:m.marked??[],only:false,round:text};
  }
 
  // ---- Auto-publish ----

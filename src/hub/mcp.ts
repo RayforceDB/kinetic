@@ -31,7 +31,7 @@ import {historyNotes} from './context';
 import type {Nodes} from './nodes';
 import type {PrStatusApi} from './prs';
 import type {MetricsApi} from './metrics';
-import {draftById,reviewsDraft,type Drafts,type GateRefusal} from './drafts';
+import {draftById,latestRevision,liveDraft,reviewsDraft,type Drafts,type GateRefusal} from './drafts';
 import {migrationPage} from './supersession';
 import {isWriter} from './rules';
 import {expectedPaths,overlapsWith} from './quality';
@@ -452,6 +452,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
    inputSchema:obj({repo:S,number:I,role:S,why:{type:'string',maxLength:whyLimit,description:'Why this work is given: the request, event or draft revision it answers (required from the lead)'},priority:I,requires:requiresSchema,
     instructions:{type:'string',description:'Private, for the agent: what this task needs past its role. '+instructionsHelp},context:contextSchema,
     scope:{type:'string',enum:['partial','fix'],description:'A writer on an issue: partial (known up front to do part of the issue; its pull request will not close it) or fix'},
+    refresh_revision:{...I,minimum:1,description:'Open a fresh issue writer on this current draft revision merged onto the newer target, even when clean. The hub chooses the commit. Refused with a live writer.'},
     note:{type:'string',description:'Public comment on the item'},
     trivial:{...B,description:'A writer on an issue without triage: the lead says the issue is trivial, and why says why'}},['repo','number','role']),
    run:async(a,c)=>{
@@ -468,6 +469,21 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     if(a.note!==undefined&&(typeof a.note!=='string'||!a.note.trim()||a.note.length>4096))throw new ToolError('note is 1 to 4096 characters');
     const text=a.instructions===undefined?undefined:instructionsArg(a.instructions);
     const needs=a.requires===undefined?undefined:requiresArg(a.requires);
+    const revision=a.refresh_revision;
+    const draft=revision===undefined?null:liveDraft(db,repo,number);
+    const checkRefresh=()=>{
+     if(revision===undefined)return;
+     const now=liveDraft(db,repo,number);
+     if(!draft?.base||!/^[0-9a-f]{40}$/.test(draft.base_ref)||!now||now.id!==draft.id||now.base!==draft.base||now.base_ref!==draft.base_ref||latestRevision(db,now.id)?.n!==revision)
+      throw new ToolError('Refresh needs the current draft revision on the issue');
+     if(coord.liveTasks(repo,number).some(t=>isWriter(t.role)))throw new ToolError('Cannot refresh with a live writer');
+    };
+    if(revision!==undefined){
+     if(!Number.isSafeInteger(revision)||revision<1||!isWriter(role)||!options.drafts)throw new ToolError('refresh_revision needs a positive revision and an issue writer');
+     const schema=operatorTools.item_give!.inputSchema.properties as Record<string,unknown>;
+     if(Object.keys(a).some(k=>!Object.hasOwn(schema,k)))throw new ToolError('Unknown refresh argument: only the hub selects the parent');
+     checkRefresh();
+    }
     const context=a.context===undefined?undefined:await contextOf(a.context);
     const scope=a.scope as 'partial'|'fix'|undefined;
     let priority:{task:string}|{pending:true}|undefined;
@@ -480,15 +496,21 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     // What a live task is given (or the next one, pending): in one write with the opening, so a refusal changes nothing.
     // Its instructions, context and scope are answered, for the opening to hand over with the findings carried to it.
     let apply=():Given|undefined=>undefined;
+    let grant:(()=>void)|undefined;
     let refused:GateRefusal|undefined;
     const origin=c.kind==='brain'&&c.scope==='operator'?'operator':'lead';
-    // A writer on a draft in conflict starts on the newer base with the draft merged into it, told what conflicts.
-    const start=isWriter(role)?await options.startOf?.(repo,number)??null:null;
+    // An explicit refresh also takes a clean merge. Its round text must fit before the writer opens.
+    const start=isWriter(role)?await options.startOf?.(repo,number,revision)??null:null;
+    if(revision!==undefined&&!start)throw new ToolError('No newer draft target available for refresh');
+    const refresh=start&&draft?.base?{...start,requested:{base:draft.base,from:draft.base_ref}}:start??undefined;
     const given=await github(()=>items().give(repo,number,role,(kind,name,unordered)=>{
      if(c.kind==='brain'&&c.plan)plansApi.check(c.plan);
+     // After all GitHub reads, before the gate or a give can change an existing task.
+     checkRefresh();
      // The draft's word first (drafts.ts): one writer per item, its rounds, one result per revision.
      if(options.drafts&&c.kind==='brain'){
       const g=options.drafts.gate(repo,number,kind,name,{lead:c.scope==='lead',operator:c.scope==='operator',name:c.name,trivial});
+      if(g&&'grant' in g)grant=g.grant;
       if(g&&'refuse' in g){refused=g.kind;throw new ToolError(g.refuse)}
       if(g&&'already' in g&&unordered)throw new ToolError(`${unordered}. The ${name} result there (task ${g.already.task}) is not given as the answer, and nothing opened. Once the push's webhook has come, a give works at its head`);
       if(g&&'already' in g)throw new Already(g.already);
@@ -519,13 +541,14 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
       if(t&&(text!==undefined||context!==undefined||scope!==undefined))
        return {...text!==undefined?{instructions:text}:{},...context!==undefined?{context}:{},...scope!==undefined?{scope}:{},by:by(c)};
      };
-    },{origin,noted,handoff:open=>store.write(()=>{
+    },{origin,noted,handoff:open=>store.write(emit=>{
      const given=apply();
+     // The refresh's round opens with the task (startFrom); an authorized extra round and the request commit with it.
      const t=c.kind==='brain'&&c.plan?plansApi.handoff(c.plan,()=>open(given)):open(given);
-     // A refused refresh must roll back the opening and any plan handoff with it.
-     if(start&&t.created&&coord.task(t.id)?.ref===start.refresh.ref)coord.instruct(t.id,start.text,{append:!!coord.task(t.id)?.instructions,by:by(c),round:true});
+     grant?.();
+     if(draft&&refresh&&t.created)emit('draft.refresh_requested',String(t.id),{draft:draft.id,revision,ref:refresh.ref},false);
      return t;
-    }),...context!==undefined?{context}:{},...scope?{scope}:{},...start?{refresh:start.refresh}:{}})).catch(e=>{
+    }),...context!==undefined?{context}:{},...scope?{scope}:{},...refresh?{refresh}:{}})).catch(e=>{
      if(e instanceof Already)return {already:e.value};
      // What the hub refused, in the audit trail: duplicates refused count as discarded work (metrics).
      if(refused)audit('action.item_give',`${repo}#${number}`,{repo,number,role,refused,...why?{why}:{}},c);
@@ -555,7 +578,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     const touching=expected?overlapsWith(db,given.repo,number,expected.paths):[];
     const overlaps=touching.length?{paths:expected!.paths.slice(0,50),source:expected!.source,with:touching,
      note:`${given.role} on ${given.repo}#${number} is expected to touch paths that live work on ${touching.map(w=>`#${w.number}`).join(', ')} touches too. The hub does not block it: merge the items, or order them (withdraw this writer until the other is merged).`}:undefined;
-    audit('action.item_give',`${given.repo}#${number}`,{repo:given.repo,number,role,task:String(opened),opened:given.created,origin,...why?{why}:{},...trivial?{trivial}:{},...overlaps?{overlaps:touching.map(w=>w.number)}:{},...a.priority!==undefined?{priority:a.priority}:{},
+    audit('action.item_give',`${given.repo}#${number}`,{repo:given.repo,number,role,task:String(opened),opened:given.created,origin,...draft&&refresh?{refresh_revision:revision,ref:refresh.ref}:{},...why?{why}:{},...trivial?{trivial}:{},...overlaps?{overlaps:touching.map(w=>w.number)}:{},...a.priority!==undefined?{priority:a.priority}:{},
      ...text!==undefined?{instructions:Buffer.byteLength(text.trim())}:{},...context?.length?{context:context.map(x=>x.ref)}:{},...scope?{scope}:{},...needs!==undefined?{requires:needs}:{},...note?{comment:note.url}:{}},c);
     return {repo:given.repo,number,kind:given.kind,role:given.role,task:String(opened),opened:given.created,...whyAt?{why:{value:why,...settled(whyAt)}}:{},...priority?{priority:{value:a.priority,...settled(priority)}}:{},
      ...instructions?{instructions:'pending' in instructions?{task:String(opened),delivered:false}:instructions}:{},...requires?{requires:{value:needs,...settled(requires)}}:{},
