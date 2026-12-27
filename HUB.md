@@ -2534,7 +2534,9 @@ tools: `rooms_list`, `room_read`, `room_post`, `room_ask` (returns when the
 question is answered, or after its wait; with `who`, a person's answer, and
 the task waits meanwhile), `task_note`, `migration_notes` (what the first
 commit of the draft it works on would tell users to migrate; see
-Publishing), `approval_request`,
+Publishing), `draft_comparison` (for a review of a draft revision after an
+approved one, the hub's comparison of the two; see Drafts),
+`approval_request`,
 `task_spawn`, `task_await` and `task_handoff`. Waiting tools hold the request
 for at most 10 minutes; a proxy in front of the hub must allow that.
 
@@ -5409,6 +5411,56 @@ pull request when the work is ready, and later only ready revisions of it.
   revision would undo the merge. When the branch was updated on GitHub anyway
   (a merge on top of Kinetic's last commit), `draft_publish` says so and
   pushes nothing; move the branch back to the commit it names.
+- **What changed since the approved revision.** When a draft gets a revision
+  after one a review approved (a round that brought it up to its base or a
+  writer's edit), the hub compares them beside the review, never holding it
+  back: it replays the approved revision onto the new revision's base by the
+  same three-way merge (on the same base, it applies it), then compares each
+  path's blob id and mode, as the hub reads them from GitHub and from the
+  patches it applies, with the new revision. Each path is `replayed`,
+  `absorbed` (the approved revision changed it and the new base already had
+  that result), `conflict-resolved` (the replay conflicted there; the kind of
+  conflict is kept) or `writer-edit` (content, mode, deleted or added);
+  `base_moved` marks a path whose base blob or mode differs between the two
+  bases. It is recorded privately (`draft.compared`), shown in `draft_status`
+  `comparison`, and given to the revision's reviews: last in the
+  instructions, in what room the brief, scope, acceptance criteria,
+  consolidation pins, migration notes and related work leave (none of them
+  is cut for it), or, for a review already at work, as a note in its thread,
+  sent to its node at once. A review that checks credit sources only is
+  given none, and its approval is no baseline.
+  Where the instructions have no room for it whole, they say in a few lines
+  where it is, if even that fits, and the hub puts it whole in the review's
+  thread as a private note, so it is in the journal of that attempt and of
+  any later one: once per task, whatever its attempts, a comparison that
+  arrives late or the sweep at start. A review reads the record itself, with
+  its own token, with `draft_comparison` (`recorded`, `pending` or `none`);
+  no lead's tool is needed. A comparison the hub was making when it stopped
+  is made at start, and sent to the reviews of that revision at work. One
+  owed only because a review of an earlier revision approved it after the
+  later revision was made is made when that review finishes, not at the
+  next start. Which
+  revision was approved counts only reviews of the whole revision: the last
+  five that approved it are named, the others counted.
+  It names the approved revision, its reviews, both bases and the current
+  revision, and holds paths, blob ids and modes only: no line of the earlier
+  patch, and agent tokens still have no `task_patch_read`. It is bounded: at
+  most 300 paths compared; at most 100 paths kept, their entries at most
+  24 KiB as JSON (the whole array, brackets and commas included), with the
+  rest counted as omitted; 3000 bytes of text, the note's line on
+  `draft_comparison` included. Paths are as git names them (its quoted
+  octal bytes read as UTF-8); in the text, one with a control character, a
+  quote or a backslash is quoted with those escaped, so it stays one line. When the hub cannot tell it says so, naming why
+  (`indeterminate`: `prior-patch-compacted`, `base-unreadable`,
+  `base-not-descendant` when the new base does not have the old one in its
+  history, `prior-patch-unapplied` and `current-patch-unapplied`, also for
+  a patch the hub's reader does not take, as a binary modification,
+  `path-unreadable`, `too-large`), and classifies nothing. It is evidence,
+  never a verdict: equal blobs say only that the two trees agree at a path,
+  not that nothing changed upstream, and the approval of the earlier
+  revision does not carry over. Paths where the base moved, conflict
+  resolutions and writer edits still need checks on the new base (a clean
+  replay is no test result), and the new revision is reviewed as a whole.
 - **Rounds.** A draft gets `KINETIC_HUB_DRAFT_ROUNDS` (default 3) writer
   revisions after its first. Then rules open no writer on it, and the hub
   asks once, with a `question` in the draft's room (`draft.asked`), offering

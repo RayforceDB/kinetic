@@ -14,6 +14,7 @@ import {proposalsShown,supersessionRefusal,type Proposal} from './supersession';
 import {scopeKey,scopeOf,scopeSaid,scopeStored,type Scope} from './scope';
 import {decisionHolds,scopeConflict,draftScope,type LiveText,type ScopeConflict,type ScopeDecision} from './scope-conflict';
 import {grantsTo} from './coordinator';
+import {comparisonOf,type Comparison} from './revision-compare';
 import {integrationOf,type Integration} from './integration-evidence';
 
 // Drafts (HUB.md, Drafts): work on an issue is iterated inside Kinetic before GitHub sees it. A
@@ -614,6 +615,9 @@ export type DraftStatus={repo:string,number:number,draft:number,state:Draft['sta
  integration:Integration,
  // Its pull request's checks (pull-rounds.ts), and the rounds given from GitHub: people's review threads, failed checks.
  ci:Record<string,unknown>|null,
+ // The current revision compared with the last approved one replayed onto its base (revision-compare.ts, #364), once recorded:
+ // evidence for the reviewer, never an approval, and no blocker.
+ comparison?:Comparison,
  github_rounds:{round:number,kind:string,task:string,state:string,head:string,revision:number|null,sha:string|null,findings:number}[]};
 type Required=(d:Draft,last:Revision)=>Promise<string[]>;
 
@@ -724,7 +728,7 @@ export function drafts(store:Store,o:{rounds?:number,leadFirst?:()=>number,acces
       blockers.push({kind:'fixed-elsewhere-github',detail:`${p.url} (${p.state}) already fixes ${d.repo}#${d.number}, as GitHub's timeline shows`,pull_url:p.url,pull_state:p.state});
    }catch(e){blockers.push({kind:'timeline-unread',detail:`GitHub's timeline of ${d.repo}#${d.number} could not be read to check for another pull request fixing it: ${String((e as Error)?.message??e).slice(0,200)}`})}
   }
-  const u=used(d),proposed=proposalsShown(db,d,last.n);
+  const u=used(d),proposed=proposalsShown(db,d,last.n),compared=comparisonOf(db,d.id,last.n);
   return {repo:d.repo,number:d.number,draft:d.id,state:d.state,base_ref:d.base_ref,base:d.base,pull_url:d.pull_url,published_rev:d.published_rev,
    revision:last.n,revisions,required_roles:required,verdicts,running,blockers,ready:blockers.length===0,
    ...mark?{consolidation:{sources:mark.sources,revision:mark.revision,after_task:mark.after_task,why:mark.why,by:mark.by}}:{},
@@ -735,7 +739,7 @@ export function drafts(store:Store,o:{rounds?:number,leadFirst?:()=>number,acces
    rounds:{budget:rounds,granted:d.granted,used:u,left:Math.max(0,rounds+d.granted-u),question:d.question},
    overlaps:d.state==='closed'?[]:overlapsWith(db,d.repo,d.number,JSON.parse(last.files) as string[]),
    integration:integrationOf(db,d,last),
-   ci:parseCi(d.ci),github_rounds:githubRounds(d.id)};
+   ci:parseCi(d.ci),...compared?{comparison:compared}:{},github_rounds:githubRounds(d.id)};
  }
 
  // The rounds a lead may grant a draft by itself, as many as its budget; past them people decide.
