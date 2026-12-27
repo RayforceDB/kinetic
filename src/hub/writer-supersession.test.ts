@@ -137,6 +137,14 @@ test('autopublish: the obsolete line is retired, every independent line and cred
   expect((await w.status()).revisions[0].migration.map((l:any)=>l.corrected)).toEqual(['superseded',undefined]);
   // A proposal after the first publication: no effect, said to its review; the retired line stays out.
   w.item();
+  const live=async()=>(await w.h.hub.prs.get(ray,w.gh.pulls[0]!.number,true)).blockers.filter(b=>b.kind.startsWith('squash-'));
+  expect(await live()).toEqual([]);
+  const commit=w.gh.commits.get(w.gh.refs.get(`${ray} ${w.gh.pulls[0]!.head}`)!)!,original=commit.message;
+  for(const note of [sep,now,nul]){
+   commit.message=original.replace(line(note),line('new advice.'));
+   expect(await live()).toMatchObject([{kind:'squash-migration',detail:expect.stringContaining(note)}]);
+  }
+  commit.message=original;
   const third=await w.revision(3,[line('errors name the column.'),`SUPERSEDES: ${pin(1,2,sep)} BY: 1`,'SUPERSEDES: nonsense']);
   expect(third.fix).not.toContain('Migration notes');
   expect(third.review).toContain('have no effect');

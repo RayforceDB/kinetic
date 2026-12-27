@@ -615,6 +615,14 @@ test('Rayforce dev: draft_breaking on a consolidation published with supersedes 
   await h.tool(lead,'draft_breaking',{repo,number:6,text:'errors name the column',why:'Release notes.'});
   const messages=[head,gh.refs.get(key)!].map(sha=>gh.commits.get(sha)!.message);
   previewSquash(h.hub.coord.task(Number(last.task))!,{partial:false},pull.title,pull.body,messages,['migrate vectors.','errors name the column'],[{login:'alice',account:7},{login:'dave',account:10}]);
+  const pr=gh.items.get(repo)!.find(i=>i.number===pull.number)!.pr!;
+  pr.head=gh.refs.get(key)!;
+  const live=async()=>(await h.hub.prs.get(repo,pull.number,true)).blockers.filter(b=>b.kind.startsWith('squash-'));
+  expect(await live()).toEqual([]);
+  const parent=pr.head;
+  pr.head='e'.repeat(40);
+  gh.commits.set(pr.head,{...gh.commits.get(parent)!,parents:[parent],message:messages[1]!.replace(/^Co-authored-by: dave .*$/m,'')});
+  expect(await live()).toMatchObject([{kind:'squash-credit',detail:expect.stringContaining('dave')}]);
  }finally{await h.stop()}
 });
 

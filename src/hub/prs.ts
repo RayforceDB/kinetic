@@ -1,3 +1,5 @@
+import {liveSquash} from './live-squash';
+import {rayforceRepo} from './squash';
 import {duplicateReview,matchesReview,mergedReplacement,type Evidence} from './duplicate-review';
 import {verdictOf,type Coordinator,type Task} from './coordinator';
 import {ItemsError,kineticMain,type ProjectItems} from './project-items';
@@ -38,13 +40,20 @@ import {notRunAt,type Ci} from './pull-rounds';
 // pr.released subject OWNER/REPO#N, data {repo, number, by, by_kind, held: {by, by_kind, why, at}, merged?}
 
 export type Blocker={kind:'closed'|'draft'|'held'|'conflicts'|'base-conflict'|'checks-failing'|'checks-pending'|'changes-requested'|'review-required'|'behind-base'|'blocked-by-protection'|'mergeability-unknown'
- |'verdict-changes'|'findings-unresolved'|'verdict-unclear'|'verdict-missing'|'running'|'missing-role'|'dependency'|'scope-mismatch',detail:string,tasks?:string[]};
+ |'verdict-changes'|'findings-unresolved'|'verdict-unclear'|'verdict-missing'|'running'|'missing-role'|'dependency'|'scope-mismatch'
+ |'squash-unknown'|'squash-subject'|'squash-scope'|'squash-migration'|'squash-credit',detail:string,tasks?:string[]};
 export type Hold={by:string,by_kind:'lead'|'operator'|'maintainer',why:string,at:number};
 // What people said on GitHub since the head (comments, reviews): no blocker by itself, but the lead reads it.
 export type Attention={kind:'comment'|'review',author:string,state?:string,at:number|null,url:string|null,text:string,note?:string};
 export type RoleResult={writer_credit_at?:string,role:string,task:string,state:string,verdict:string|null,by:string|null,ref:string,current:boolean,stale:boolean,url:string|null};
 // Internal evidence for backlog entries, kept off the public pr_status response.
+export const squashCurrent=new WeakMap<PrStatus,()=>boolean>();
 export const failedRuns=new WeakMap<PrStatus,number[]>();
+// List reads and observers may finish after a subsequent read of the same PR.
+function currentStatus(s:PrStatus):PrStatus{
+ if(!s.ready_to_merge||squashCurrent.get(s)?.()!==false)return s;
+ return {...s,ready_to_merge:false,blockers:[...s.blockers,{kind:'squash-unknown',detail:'Rayforce dev squash unknown: stale head observation'}]};
+}
 // Internal evidence for backlog accounting only. linked_issues also includes task origins and
 // references that would not close an issue (e.g. on a stack branch).
 export const closingIssues=Symbol('closingIssues');
@@ -127,7 +136,7 @@ const transient=new Set<Blocker['kind']>(['blocked-by-protection','mergeability-
 export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,rules:Rules|null,
  options:{delayMs?:number,recheckMs?:number,later?:Later,log?:(line:Record<string,unknown>)=>void}={}){
  const {db}=store,log=options.log??(()=>{}),delayMs=options.delayMs??3000,recheckMs=options.recheckMs??60_000,later=options.later??timer;
- const cache=new Map<string,{at:number,value:Promise<PrStatus>}>();
+ const cache=new Map<string,{at:number,value:Promise<PrStatus>,live?:boolean}>();
  const defaults=new Map<string,{at:number,branch:string}>();
  const key=(repo:string,n:number)=>`${repo.toLowerCase()}#${n}`;
  const need=()=>{if(!items)throw new ItemsError('unavailable','This hub does not act as a GitHub App');return items};
@@ -427,6 +436,10 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
    ?duplicateReview(against.map(a=>tasks.find(t=>a.task===String(t.id)))):null;
   const comparison=duplicate&&matchesReview(duplicate,head,baseRef,pr.base?.sha)
    ?{...duplicate,merged:await mergedReplacement(need(),repo,duplicate)}:null;
+  if(draft&&rayforceRepo(repo)&&(!baseRef||baseRef==='dev')){
+   if(!baseRef||otherHead)blockers.push({kind:'squash-unknown',detail:'Rayforce dev squash unknown: missing base or inconsistent head'});
+   else blockers.push(...await liveSquash(db,coord,need(),draft,number,pr));
+  }
   const result:PrStatus={repo,number,url,...comparison?{duplicate_review:comparison}:{},title:String(pr.title??''),state,draft:pr.draft===true,author:typeof pr.user?.login==='string'?pr.user.login:null,kinetic,
    ...origin?{result_of:{task:String(origin.id),number:origin.number,kind:origin.kind,role:origin.role}}:{},
    head:{sha:head,ref:typeof pr.head?.ref==='string'?pr.head.ref:null},base:{ref:baseRef,...unverified?{unverified}:{}},labels,linked_issues:linked,...closing.length?{[closingIssues]:closing}:{},depends_on,
@@ -444,8 +457,26 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
 
  function status(repo:string,number:number,fresh=false):Promise<PrStatus>{
   const k=key(repo,number),c=cache.get(k);
-  if(c&&!fresh&&store.now()-c.at<ttlMs)return c.value;
-  const value=compute(repo,number);
+  // Share an in-flight read, but never offer a settled live squash as a fresh queue check.
+  if(c&&!fresh&&!c.live&&store.now()-c.at<ttlMs)return c.value;
+  const value=compute(repo,number).then(s=>{
+   // Retargeting to dev need not change the head or deliver a webhook.
+   const draft=s.state==='open'&&rayforceRepo(repo)?draftOfPull(db,repo,number):null;
+   if(draft){
+    const entry=cache.get(k);
+    if(entry?.value===value)entry.live=true;
+    // A newer read (including a failed one) or an intervening webhook
+    // invalidates this result, including copies held by the backlog.
+    const current=()=>{
+     if(cache.get(k)?.value!==value||draftOfPull(db,repo,number)?.pushed_sha!==draft.pushed_sha)return false;
+     const row=db.get<{head:string|null,head_at:number|null}>('item',{repo:ci(repo),number,kind:'pr'},{cols:['head','head_at']});
+     return !row?.head||row.head===s.head.sha||row.head_at!==null&&s.updated_at!==null&&row.head_at<s.updated_at;
+    };
+    squashCurrent.set(s,current);
+    return currentStatus(s);
+   }
+   return s;
+  });
   cache.set(k,{at:store.now(),value});
   value.catch(()=>{if(cache.get(k)?.value===value)cache.delete(k)});
   return value;
@@ -482,8 +513,8 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
   const out:PrStatus[]=[],failed:{repo:string,number:number,error:string}[]=[];
   for(let i=0;i<want.length;i+=4)await Promise.all(want.slice(i,i+4).map(w=>status(w.repo,w.number).then(s=>{if(state==='all'||s.state==='open')out.push(s)},
    e=>{failed.push({...w,error:String((e as Error)?.message??e).slice(0,200)})})));
-  out.sort((a,b)=>Number(b.ready_to_merge)-Number(a.ready_to_merge)||b.number-a.number);
-  return {prs:out,...failed.length?{failed}:{}};
+  const prs=out.map(currentStatus).sort((a,b)=>Number(b.ready_to_merge)-Number(a.ready_to_merge)||b.number-a.number);
+  return {prs,...failed.length?{failed}:{}};
  }
 
  // pr.status: told when a pull request Kinetic has a part in changes its readiness, blockers or head.
@@ -530,15 +561,15 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
   const o:Order=order.get(k)??{running:0,settled:0};
   const me={k,merged:new Map<number,(dependent:number)=>void>()};
   o.running++;order.set(k,o);reading.add(me);
-  const run=status(repo,number,true).then(s=>{
-   const told=settle(o,seq,s);
+  const run=status(repo,number,true).then(read=>{
+   const s=currentStatus(read),told=settle(o,seq,s);
    if(o.settled===seq){
     o.newest=s;
     // It may have read a prerequisite before the merge whose webhook came meanwhile: one more check, started after it.
     for(const n of waitsOn(s)??me.merged.keys())me.merged.get(n)?.(number);
     followUp(repo,number,s);
    }
-   return {told,status:o.newest??s};
+   return {told,status:currentStatus(o.newest??s)};
   },e=>{followUp(repo,number,null);throw e});
   const done=()=>{if(--o.running===0)order.delete(k);reading.delete(me);runs.delete(run)};
   runs.add(run);run.then(done,done);
