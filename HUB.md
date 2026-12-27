@@ -2909,7 +2909,9 @@ of the first five, as before 1.8. Paused projects are not listed. Each pass
 reads at most ten pull requests' `pr_status` from GitHub (`reads`): those
 with a task that ended since their last read first (whether or not the
 `pr_status` is older than `minMs`), then those never read, then the oldest; the others keep
-the status read before, or are `status-pending`. A person's pull request
+the status read before, or are `status-pending`. Repeat checks of green
+Rayforce drafts use only the budget left after ordinary reads across all
+projects. A person's pull request
 whose last read predates the end of one of its tasks (a review that just
 finished) gets no step from that read: it is `status-pending` until it is
 read again. On the board, a project's page has a **Backlog**
@@ -2925,7 +2927,7 @@ nothing to do), with why (bus method `hub.backlog {}`, operators only).
 (published from a draft, or from before drafts: a task's result, or a
 `kinetic/task-N` branch), not held, with no live task on it or on its issue
 (the issue it came from and those it closes), gets the next step from its
-[`pr_status`](#pull-request-status), read at most every 30 minutes and
+[`pr_status`](#pull-request-status), normally read every 30 minutes and
 again soon after a `pr.status`, a webhook or a task on it said it changed:
 conflicts → `round` from `conflict` (bring it up to its base); checks
 failing → `round` from `checks`; `verdict-changes` or `findings-unresolved`
@@ -6832,7 +6834,53 @@ orders work), `instructions` (what tasks of this kind should be told) or
 ### Pull request status
 
 `pr_status {repo, number}` gives one pull request's way to a merge, at its
-current head, read through the App and kept for 15 seconds:
+current head, read through the App and normally kept for 15 seconds.
+For open pull requests of Kinetic drafts in RayforceDB/rayforce,
+each request refreshes status because the target can change to `dev`
+without changing the head SHA. Concurrent callers can share an unfinished
+read. Only a `dev` target triggers the live squash check.
+
+**Rayforce dev squash.** GitHub's `COMMIT_OR_PR_TITLE` and `COMMIT_MESSAGES`
+use a single commit's subject and body, or the pull request title and
+the ordered commit messages joined as bullets. A later push can move the
+published footer out of the paragraph Rayforce reads. The hub checks the
+actual messages, ignoring fenced examples and skipping trailing credit-only
+paragraphs and their dash separators as Rayforce's release notes do.
+
+- `squash-subject` flags a nonconventional subject or a single commit
+  whose subject differs from the pull request title.
+- `squash-scope` flags missing linkage or unexpected closing directives.
+  Partial work must leave the issue open throughout the title, description
+  and commits.
+- `squash-migration` flags missing or changed migration lines.
+  Only the existing recorded, pinned corrections before first publication
+  retire declarations. Every surviving published line must appear intact
+  in the effective footer. Later prose or another trailer cannot replace
+  one. There is no post-publication replacement mechanism. If old advice
+  is wrong, keep the merge held for a maintainer decision.
+- `squash-credit` flags missing writer or inherited credit in that footer.
+  GitHub's separate credit block cannot supply it.
+- `squash-unknown` blocks incomplete, inconsistent or stale evidence.
+  Each commit must be reachable from the tip. Every parent must have
+  a valid SHA and precede its child if present in the list.
+  A complete check adds one GitHub GET per 100 commits (rounded up,
+  maximum 250 commits), then one GET of the pull request to confirm
+  the snapshot. That costs two to four extra reads. Over-limit requests
+  block before pagination. No check writes to GitHub.
+
+These blockers apply alongside holds, reviews and CI. The backlog names
+the checked head. Before repeating a green recommendation it refreshes
+the full status using the remainder of the ten-PR budget after ordinary
+reads across all projects. A green result that misses the budget waits as
+`status-pending`. Each refresh costs the usual status reads plus the two
+to four GETs above for `dev`.
+External queues and manual merges can bypass hub advice. Immediately
+before queueing, read `pr_status`, require `ready_to_merge` and match
+`head.sha` to the exact SHA being queued. Pin that SHA and recheck after
+any change. A different squash message or queue configuration needs its
+own verification.
+
+The status fields are listed below.
 
 | Field | |
 | --- | --- |

@@ -1,4 +1,5 @@
-import {breakingOf,breakingTrailer,correctedBreaking,migrationLines,trailer,rayforceDev,previewSquash,raySubject,commitMessage,type MigrationFix} from './squash';
+import {publishedNotes,pullCommitsMax} from './live-squash';
+import {breakingOf,breakingTrailer,migrationLines,trailer,rayforceDev,previewSquash,raySubject,commitMessage,type MigrationFix} from './squash';
 export {breakingOf,breakingTrailer,trailer} from './squash';
 import {createRoom,ensureRoom,itemOf,itemRoom,textLimit} from './rooms';
 import {ci,gt,like,lt,notNull,oneOf} from './rdb';
@@ -131,7 +132,7 @@ const timelinePages=30;
 // A co-author trailer as trailer() writes it: the login, and the account in GitHub's noreply address.
 const coAuthor=/^Co-authored-by:\s*([A-Za-z0-9-]{1,39})\s*<(\d{1,15})\+([A-Za-z0-9-]{1,39})@users\.noreply\.github\.com>\s*$/i;
 // GitHub lists at most this many commits of a pull request (GET /pulls/N/commits).
-export const pullCommitsMax=250;
+export {pullCommitsMax};
 // Adds people to a credit list, once per account, after those already in it.
 const plus=(list:{login:string,account:number}[],more:{login:string,account:number}[])=>{
  const out=[...list],seen=new Set(list.map(p=>p.account));
@@ -526,20 +527,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   }
  }
 
- // A cumulative revision can include several reports. Carry earlier declarations
- // forward: only the last paragraph of the last commit survives as trailers.
- function migrationNotes(d:Draft,n:number,fixes:ReadonlyMap<string,MigrationFix>=migrationFixes(breakingCorrections(db,d.id))){
-  // Lines corrected before the first publication (draft_breaking replaces) read as corrected; every other line as strictly as ever.
-  const notes=new Set<string>();
-  for(let i=1;i<=n;i++){
-   const rev=revisionAt(db,d.id,i),writer=rev&&coord.task(rev.task),output=rev?outputOf(db,rev):undefined;
-   if(!writer||output===undefined)throw new PatchError(`Rayforce dev: cannot verify revision ${i}'s migration report`);
-   const author=coord.attempt(writer.id,rev!.attempt);
-   if(!author?.login||!author.account)throw new PatchError(`Rayforce dev: missing writer credit for revision ${i}`);
-   for(const note of correctedBreaking(output,i,fixes))notes.add(note);
-  }
-  return [...notes];
- }
+ const migrationNotes=(d:Draft,n:number,fixes?:ReadonlyMap<string,MigrationFix>)=>publishedNotes(db,coord,d,n,fixes);
  // What revision n of draft d, by task t, proposed to retire (supersession.ts), applied by the commit of its first publication: the
  // same record as a lead's correction, by its writer, and a note that names the lines by their pins only.
  function recordRetired(emit:Emit,d:Draft,t:Task,p:Proposals){

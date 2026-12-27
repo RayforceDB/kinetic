@@ -10,7 +10,7 @@ import {actsNext,decisionSaid,minute,type Disposition} from './disposition';
 import {keptEvents} from './kept-events';
 import type {Item,ProjectItems} from './project-items';
 import {liveText,replacementIssues} from './scope-conflict';
-import {closingIssues,failedRuns,type PrStatus,type PrStatusApi} from './prs';
+import {closingIssues,failedRuns,squashCurrent,type PrStatus,type PrStatusApi} from './prs';
 import {acceptanceLeftOut,acceptanceSaid,acceptanceSnapshot,assignedCriteria,claimsSaid,maxAccept,overlap,overlapsWith,pathsSaid,shownCriterion,triageOf} from './quality';
 import {itemRoom} from './room-names';
 import {isWriter} from './rules';
@@ -186,7 +186,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
  // Webhooks about an item's list (opened, closed, edited) mark the project's snapshot old.
  store.listen(e=>{if((e.type==='item.opened'||e.type==='item.closed'||e.type==='item.updated')&&typeof e.data?.repo==='string')dirty.add(e.data.repo.toLowerCase())});
 
- // Kinetic's own pull requests, as pr_status has them (several GitHub reads each): read again at most every
+ // Kinetic's own pull requests, as pr_status has them (several GitHub reads each): normally read again every
  // six refreshMs (30 minutes), and no sooner than minMs after something said the pull request changed
  // (pr.status, a webhook, a task on it).
  const pullRefreshMs=refreshMs*6;
@@ -291,9 +291,16 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
  }
  // Whether a read still says what the tasks on the pull request are: none of them changed since it began.
  const fresh=(c:{tasks:string},now:string)=>c.tasks===now;
- // A pull request's pr_status is read again when it is older than pullRefreshMs, when its tasks changed since
- // it was read (a failed read waits its minMs), or when something said it changed and the read is minMs old.
- const due=(k:string,now:number,tasks:string)=>{const c=pulls.get(k);return !c||now-c.at>=pullRefreshMs||(!c.error&&!fresh(c,tasks))||(pullsDirty.has(k)&&now-c.at>=minMs)};
+ const staleSquash=(k:string,s:PrStatus)=>{
+  const current=squashCurrent.get(s);
+  return !!current&&s.ready_to_merge&&(pullsDirty.has(k)||!current()||(latest.get(k)?.at??0)>(s.updated_at??0));
+ };
+ // Ordinary reads take priority across all projects, ahead of repeat green checks.
+ const due=(k:string,now:number,tasks:string)=>{
+  const c=pulls.get(k);
+  return !c||now-c.at>=pullRefreshMs||
+   !c.error&&!fresh(c,tasks)||pullsDirty.has(k)&&now-c.at>=minMs;
+ };
  // Concurrent passes can finish out of order. An older response must not restore a link
  // after the newer read invalidated it, even when that newer read failed.
  let started=0;
@@ -314,24 +321,34 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
    const error=String((e as Error)?.message??e).slice(0,200);
    log({level:'warn',job:'backlog',repo,number,error});
    if(republished(k,pub))return;
-   // Tried again after minMs; a status read before stays what the backlog goes by meanwhile, with the tasks it saw.
-   pulls.set(k,{read,at:now-pullRefreshMs+minMs,s:c?.s??null,began:c?.began,error,tasks:c?c.tasks:tasks});
+   // Never fall back to a green live squash after a failed refresh.
+   const s=c?.s?.ready_to_merge&&squashCurrent.has(c.s)?null:c?.s??null;
+   pulls.set(k,{read,at:now-pullRefreshMs+minMs,s,began:c?.began,error,tasks:c?c.tasks:tasks});
   }
  }
  // Reads the pr_status of the pull requests asked for that are due, at most budget.left of them (those whose
  // tasks changed since their read first, then never read, then the oldest), four at a time. The rest keep the
  // status read before, or are pending.
- async function readPulls(repo:string,numbers:number[],budget:{left:number}){
-  if(!o.prs)return new Set<number>();
-  const now=store.now(),marks=tasksMark(repo,[...new Set(numbers)]);
-  const tasks=(n:number)=>marks.get(n)??'';
-  const changed=(n:number)=>{const c=pulls.get(pk(repo,n));return c&&!fresh(c,tasks(n))?0:1};
-  const want=[...new Set(numbers)].filter(n=>due(pk(repo,n),now,tasks(n)))
-   .sort((a,b)=>changed(a)-changed(b)||(pulls.get(pk(repo,a))?.at??-Infinity)-(pulls.get(pk(repo,b))?.at??-Infinity)||a-b);
+ async function readPulls(repo:string,want:number[],budget:{left:number}){
   const take=want.slice(0,Math.max(0,budget.left));
   budget.left-=take.length;
   for(let i=0;i<take.length;i+=4)await Promise.all(take.slice(i,i+4).map(n=>fetchPull(repo,n)));
   return new Set(want.slice(take.length));
+ }
+ function pendingReads(repo:string,numbers:number[]){
+  const ordinary:number[]=[],repeat:number[]=[];
+  if(!o.prs)return {ordinary,repeat};
+  const unique=[...new Set(numbers)],now=store.now(),marks=tasksMark(repo,unique);
+  const tasks=(n:number)=>marks.get(n)??'';
+  const changed=(n:number)=>{const c=pulls.get(pk(repo,n));return c&&!fresh(c,tasks(n))?0:1};
+  for(const n of unique){
+   const k=pk(repo,n),s=pulls.get(k)?.s;
+   if(due(k,now,tasks(n)))ordinary.push(n);
+   else if(s?.ready_to_merge&&squashCurrent.has(s))repeat.push(n);
+  }
+  ordinary.sort((a,b)=>changed(a)-changed(b)||(pulls.get(pk(repo,a))?.at??-Infinity)-(pulls.get(pk(repo,b))?.at??-Infinity)||a-b);
+  repeat.sort((a,b)=>pulls.get(pk(repo,a))!.read-pulls.get(pk(repo,b))!.read);
+  return {ordinary,repeat};
  }
  // What the backlog knows of a pull request's status: null when it was never read.
  const peek=(repo:string,number:number)=>pulls.get(pk(repo,number))??null;
@@ -483,7 +500,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
  const acc=(reason:AccountReason,detail:string,ref?:number,status?:PrStatus):Out=>({account:{reason,detail,...status&&reason==='lead-decides'?{head:status.head.sha}:{},...ref!==undefined?{ref}:{}}});
  // The project's open pull requests, Kinetic fixes and possible lead replacements by issue,
  // and the pull requests whose status this pass needs or is still waiting for.
- type Pass={leadLogins:Set<string>,openPulls:Set<number>,fixers:Map<number,number>,replacements:Map<number,PrStatus[]>,pending:number,read:Set<number>};
+ type Pass={leadLogins:Set<string>,openPulls:Set<number>,fixers:Map<number,number>,replacements:Map<number,PrStatus[]>,pending:number,read:Set<number>,began:number};
  const sha12=(s:string|null|undefined)=>(s??'').slice(0,12)||'unknown';
  const liveOf=(tasks:T[])=>tasks.filter(t=>live.has(t.state));
  const inFlight=(tasks:T[])=>acc('in-flight',`${liveOf(tasks).slice(0,3).map(t=>`${t.role} (task ${t.id}, ${t.state==='open'?'queued':t.state})`).join(', ')} on it now`);
@@ -547,6 +564,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   // Kinetic's own pull request turned into a draft (a hold from before pr_hold): never someone else's
   // unfinished work, so it is the lead's to decide, not left to wait for ever.
   if(s.draft)return {reason:'lead-decides',detail:'Kinetic\'s own pull request is a draft on GitHub (turned so to hold it): the lead decides: mark it ready for review so the pipeline finishes it, fold it into a consolidation, or close it as superseded'};
+  if(staleSquash(pk(s.repo,s.number),s))return {reason:'status-pending',detail:'Rayforce dev squash unknown: waiting for current head evidence'};
   if(s.ready_to_merge)return {reason:'ready-to-merge',detail:'ready to merge: a person\'s or the lead\'s call (or auto-merge\'s)'};
   const b=s.blockers;
   const asked=b.find(x=>x.kind==='changes-requested');
@@ -738,7 +756,14 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
     // Its pull request superseded by a drawn edge (#351): no conflict round by itself, whatever became of the replacement.
     if(by.length)return [acc('superseded',`#${pull} conflicts with its base, and ${by.map(r=>replacementText(r,repo)).join(', ')} supersede${by.length===1?'s':''} it (graph supersedes): `+
      `the hub gives it no conflict round by itself; the lead may give one (item_give fix) or unlink the edge`,pull)];
-    if(!step||step.step!=='round'){const w=waiting(s);return [acc(w.reason,`its draft's pull request #${pull}: ${w.detail}`,pull,s)]}
+    if(!step||step.step!=='round'){
+     const w=waiting(s);
+     if(w.reason==='ready-to-merge'&&squashCurrent.has(s)){
+      if(p.read<=pass.began)return [acc('status-pending',`#${pull}: Rayforce dev squash awaits a fresh read within the backlog budget`,pull)];
+      return [{account:{...w,ref:pull,head:s.head.sha,detail:`its draft's pull request #${pull} at ${sha12(s.head.sha)}: ${w.detail}`}}];
+     }
+     return [acc(w.reason,`its draft's pull request #${pull}: ${w.detail}`,pull,s)];
+    }
     // Jobs GitHub never ran at its head that the hub does nothing more about (pull-rounds.ts, not-run) while the checks still
     // stand in the way: no round follows by itself.
     if(step.from==='checks'&&ci?.state==='not-run'&&ci.head===s.head.sha)return [acc('lead-decides',`#${pull}: GitHub did not run ${(ci.not_run??[]).slice(0,3).join(', ')||'some checks'} at ${sha12(ci.head)} (${ci.reason==='cancelled'?'cancelled before they started':'no runner took them'}) and the hub neither re-runs them nor gives a round: the lead decides (re-run them on GitHub, or leave it)`,pull,s)];
@@ -1113,14 +1138,19 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   const planned=new Map<string,{id:number,role:string,waits:string[],state:string}[]>();
   for(const p of plannedSteps(db)){const k=`${p.repo.toLowerCase()}#${p.number}`;(planned.get(k)??planned.set(k,[]).get(k)!).push({id:p.id,role:p.role,state:p.state,waits:held.get(planRef(p.id))??[]})}
   // pr_status reads from GitHub in this pass, for every project together.
-  const budget={left:reads};
+  const budget={left:reads},prepared=[];
   for(const p of projects){
    const repo=p.full_name;
    const k=await known(repo);
    const items=k.items.sort((a,b)=>a.number-b.number);
    const toRead=pullsToRead(repo,items);
-   const overdue=await readPulls(repo,toRead,budget);
-   const pass:Pass={leadLogins:leadLogins(),openPulls:new Set(items.filter(i=>i.kind==='pr').map(i=>i.number)),fixers:new Map(),replacements:new Map(),pending:new Set(toRead.filter(n=>!peek(repo,n))).size,read:new Set(toRead)};
+   const {ordinary,repeat}=pendingReads(repo,toRead);
+   const began=started,overdue=await readPulls(repo,ordinary,budget);
+   prepared.push({repo,k,items,toRead,began,overdue,repeat});
+  }
+  for(const {repo,k,items,toRead,began,overdue,repeat} of prepared){
+   if(repeat.length)for(const n of await readPulls(repo,repeat,budget))overdue.add(n);
+   const pass:Pass={began,leadLogins:leadLogins(),openPulls:new Set(items.filter(i=>i.kind==='pr').map(i=>i.number)),fixers:new Map(),replacements:new Map(),pending:new Set(toRead.filter(n=>!peek(repo,n))).size,read:new Set(toRead)};
    const outs=new Map<number,Out[]>(),ours:Known[]=[];
    // Pull requests first. A review in flight counts too, independently of how classifyPull
    // accounts for the pull request. Never borrow a status due but left for another pass.
@@ -1182,7 +1212,18 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   const limit=Math.max(1,Math.min(maxEntries,Math.floor(opt.limit??maxEntries)));
   const counts:Partial<Record<AccountReason,number>>={};
   const excluded:Excluded={in_flight:0,held:0,asked:0,out_of_rounds:0,decided:0};
-  for(const x of accounted){counts[x.reason]=(counts[x.reason]??0)+1;const e=excludedKey[x.reason];if(e)excluded[e]++}
+  for(const x of accounted){
+   // Later issues and projects awaited GitHub. Another pass can have overtaken
+   // the one that classified this issue, even after its status read settled.
+   if(x.reason==='ready-to-merge'&&x.head&&x.ref){
+    const s=peek(x.repo,x.ref)?.s;
+    if(!s?.ready_to_merge||s.head.sha!==x.head||staleSquash(pk(x.repo,x.ref),s)){
+     x.reason='status-pending';x.detail='Rayforce dev squash unknown: status changed during backlog read';
+    }
+   }
+   counts[x.reason]=(counts[x.reason]??0)+1;
+   const e=excludedKey[x.reason];if(e)excluded[e]++;
+  }
   return {entries:all,limit,projects:per,excluded,accounted,leads,counts,decided:decided.sort((a,b)=>b.at-a.at),computed_at:now};
  }
 
@@ -1266,7 +1307,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   if((turns.row({repo,number,next_role:'lead'})?.decided_at??-Infinity)>=since)return false;
   if(u.pull===null)return true;
   const p=peek(repo,u.pull),ready=a.reason==='ready-to-merge';
-  if(ready&&(!p?.s?.ready_to_merge||held(repo,u.pull)))return false;
+  if(ready&&(!p?.s?.ready_to_merge||staleSquash(pk(repo,u.pull),p.s)||held(repo,u.pull)))return false;
   const now=db.get<{head:string|null,draft:number,updated_at:number}>('item',{repo:ci(repo),number:u.pull},{cols:['head','draft','updated_at']});
   // Not gone by its pr_status (head: that it was): one turned into a draft on GitHub keeps an old one. Marked ready
   // for review since, it is the pipeline's again.

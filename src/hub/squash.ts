@@ -85,8 +85,9 @@ export function correctedBreaking(output:string|null|undefined,revision:number,f
 export const breakingTrailer=(text:string)=>`BREAKING CHANGE: ${text}`;
 export const trailer=(p:{login:string,account:number})=>`Co-authored-by: ${p.login} <${p.account}+${p.login}@users.noreply.github.com>`;
 
-export const rayforceDev=(repo:string,base:string|null)=>repo.toLowerCase()==='rayforcedb/rayforce'&&base==='dev';
-const conventional=/^(?:fix|feat|docs|test|refactor|perf|build|ci|chore|style|revert)(?:\([^()]+\))?(!)?: \S/;
+export const rayforceRepo=(repo:string)=>repo.toLowerCase()==='rayforcedb/rayforce';
+export const rayforceDev=(repo:string,base:string|null)=>rayforceRepo(repo)&&base==='dev';
+export const conventional=/^(?:fix|feat|docs|test|refactor|perf|build|ci|chore|style|revert)(?:\([^()]+\))?(!)?: \S/;
 export function raySubject(t:Task,scope:Scope,format:'current'|'legacy'='current'){
  const type=scope.partial&&scope.what==='Tests'?'test':scope.partial&&scope.what.startsWith('Docs')?'docs':'fix';
  const description=neutralTitle(t.title.replace(/\s+/g,' ').trim());
@@ -109,11 +110,16 @@ export function commitMessage(t:Task,subject:string,people:Person[],notes=breaki
 // COMMIT_OR_PR_TITLE / COMMIT_MESSAGES. GitHub adds the PR number and may
 // append a credit-only block, ignored by Rayforce's release_notes.message_end.
 // Validate the exact input strings, not a second rendering of the proposal.
-export function previewSquash(t:Task,scope:Scope,title:string,body:string,messages:string[],notes:string[],people:Person[]){
+export function squashMessage(title:string,messages:string[]){
  const single=messages.length===1;
  const [first,...rest]=messages[0].split('\n');
  const subject=single?first:title;
  const message=single?rest.join('\n').trim():messages.map(m=>`* ${m}`).join('\n\n');
+ return {subject,message};
+}
+
+export function previewSquash(t:Task,scope:Scope,title:string,body:string,messages:string[],notes:string[],people:Person[]){
+ const {subject,message}=squashMessage(title,messages);
  const fail=(why:string)=>{throw new PatchError(`Rayforce dev squash: ${why}`)};
  const match=conventional.exec(subject);
  if(!match||/[\r\n]/.test(subject))fail('use a conventional subject (type: description)');
