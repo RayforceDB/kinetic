@@ -7,7 +7,8 @@ import {LEAD_WIRE,limits} from '../shared/bus';
 import {type ContextEntry} from '../shared/context';
 import {resolveContext} from './context';
 import {nonBlocking} from './nudges';
-import {countsForReview,pinned,baseAbout,baseRefusal,baseRefused,deniedAt,deniedPrefix,draftById,draftOfPull,forbiddenAbout,forbiddenNotice,latestRevision,liveDraft,maxTries,oursLabel,stuckAbout,stuckNotice,tellOnce,triedOut,type Draft,type Drafts,type Refresh} from './drafts';
+import {countsForReview,pinned,baseAbout,baseRefusal,baseRefused,deniedAt,deniedPrefix,dispositionOf,draftById,draftOfPull,forbiddenAbout,forbiddenNotice,handsOff,latestRevision,liveDraft,maxTries,oursLabel,stuckAbout,stuckNotice,tellOnce,triedOut,whereOf,writerStopped,writersOn,type Draft,type Drafts,type Refresh} from './drafts';
+import {actsNext,decisionSaid} from './disposition';
 import {ItemsError,type ProjectItems} from './project-items';
 import type {PrStatusApi} from './prs';
 import {isPaused} from './registry';
@@ -71,11 +72,12 @@ type Publisher={publishDraft:(repo:string,number:number,why:string,by:Record<str
 
 // Whether the hub publishes a ready draft itself (the hub's own switch aside): the project's autopublish on, the
 // project active, every role its rules require approved the current revision, and it is not the first publication of
-// a consolidation (drafts.ts, pinned). draft.ready says it (autopublish), so the lead knows the event needs nothing
+// a consolidation (drafts.ts, pinned), nor a draft refused more rounds that is not to be published as it is (drafts.ts,
+// handsOff). draft.ready says it (autopublish), so the lead knows the event needs nothing
 // from it; otherwise the lead decides.
-export function willAutopublish(db:Rdb,repo:string,s:{ready:boolean,state?:string,consolidation?:unknown,required_roles:string[],verdicts:{role:string,verdict:string|null,current:boolean}[]}){
+export function willAutopublish(db:Rdb,repo:string,s:{ready:boolean,state?:string,consolidation?:unknown,disposition?:{choice?:string},required_roles:string[],verdicts:{role:string,verdict:string|null,current:boolean}[]}){
  if(!s.ready||!s.required_roles.length||isPaused(db,repo)||!settingsOf(db,repo).autopublish)return false;
- if(s.consolidation&&s.state==='open')return false;
+ if(s.consolidation&&s.state==='open'||s.disposition&&s.disposition.choice!=='publish')return false;
  return s.required_roles.every(r=>s.verdicts.some(v=>v.current&&v.verdict==='approve'&&v.role===r));
 }
 
@@ -125,9 +127,10 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
  // only brings it up to its base takes no writer round, and waits for its own question by itself (advance).
  const asked=(repo:string,number:number,except?:number)=>{
   const ms=eventsOf('room.message',itemRoom(repo,number));
-  // Messages with a reply (settle.ts, repliedTo): the lead's own word under a question, not given as its answer, is none.
+  // Messages with a reply (settle.ts, repliedTo): the lead's own word under a question, not given as its answer, is none,
+  // nor that of somebody who does not decide it.
   const replied=new Set<number>();
-  for(const r of ms)if(typeof r.data.reply_to==='number'&&r.seq>r.data.reply_to&&!((r.data.from?.scope??'')==='lead'&&!['answer','approval.reply'].includes(r.data.kind??'message')))replied.add(r.data.reply_to);
+  for(const r of ms)if(typeof r.data.reply_to==='number'&&r.seq>r.data.reply_to&&r.data.undecided!==true&&!((r.data.from?.scope??'')==='lead'&&!['answer','approval.reply'].includes(r.data.kind??'message')))replied.add(r.data.reply_to);
   return ms.some(q=>(except===undefined||(q.seq!==except&&q.data.about==null))&&q.data.kind==='question'&&!nonBlocking.has(q.data.about)
    &&Array.isArray(q.data.mentions)&&q.data.mentions.some((m:unknown)=>m!=null&&m!=='lead'&&m!=='brain')&&!replied.has(q.seq));
  };
@@ -200,8 +203,10 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
   // reviews was given. One that started on a newer base was to bring it up to date (tried: the latest).
   const writers=db.find<{id:number,role:string,ref:string,state:string}>('task',{draft:d.id,draft_rev:rev.n,parent:null},{order:'id',cols:['id','role','ref','state']}).filter(t=>isWriter(t.role));
   const tried=writers.filter(t=>t.ref!==d.base_ref).at(-1);
+  // Refused more rounds: what the reviews ask for is no round's until a newer revision (disposition.ts); one that only
+  // brings the draft up to its base goes on once it is published as it is.
   // A superseded draft's conflict gives no round; a round for its reviews' changes still opens, on its own base.
-  const requested=writers.length?null:await changesAt(d),conflict=supersededBy(d).length?null:conflictAt(d);
+  const requested=writers.length||writerStopped(db,d,false)?null:await changesAt(d),conflict=supersededBy(d).length?null:conflictAt(d);
   // A consolidation can disqualify individual reviews without changing their task rows.
   const eligible=(selection:typeof requested,now:Draft)=>{
    if(!selection||selection.revision!==rev.n||selection.at!==ruleVersion(d))return null;
@@ -224,8 +229,10 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
    // Review completions and conflict retries can both advance outside auto-fill.
    const pull=pullOf(now);
    if(workHeld(db,kg,d.repo,d.number,...pull?[pull]:[]))return false;
+   if(writerStopped(db,now,!changes))return false;
    // Only bringing it up to its base is no writer round: an open question about rounds does not hold it.
-   return changes?now.question===null&&!asked(d.repo,d.number):!asked(d.repo,d.number,now.question??0);
+   // One answered with "No more rounds" for an earlier revision holds nothing either: the round asks what becomes of this one.
+   return changes?!asked(d.repo,d.number):!asked(d.repo,d.number,now.question??0);
   };
   if(!still())return;
   // The revision merged into its base branch as that is now: where the round starts, so its revision is
@@ -234,7 +241,7 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
   const merged=conflict?await o.publish.refreshed(d):null;
   // Required roles may change while reading GitHub. Drop stale reviews, not the independent conflict.
   if(conflict&&!writers.length){
-   const current=await changesAt(d);
+   const current=writerStopped(db,draftById(db,d.id)!,false)?null:await changesAt(d);
    changes=eligible(current,draftById(db,d.id)!);
   }
   refresh=merged&&merged.base_sha!==d.base_ref&&(merged.conflicts.length||merged.patch.trim()&&conflict!.source==='pull')?merged:null;
@@ -319,11 +326,14 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
  function conflicted(d:Draft,base:string,base_sha:string,source:'pull'|'draft',o:{detail?:string,head?:string|null}={}){
   const rev=latestRevision(db,d.id),{detail,head}=o;
   if(!rev||conflictsAt(d,rev.n).some(c=>c.base_sha===base_sha))return;
+  // Refused more rounds and not to be published as it is, it gets no round for it: said so, with who acts next.
+  const x=writerStopped(db,d,true)?dispositionOf(db,d):null;
   const by=supersededBy(d);
   store.write(emit=>{
    emit('draft.conflict',`${d.repo}#${d.number}`,{repo:d.repo,number:d.number,draft:d.id,revision:rev.n,base,base_sha,source,...head?{head}:{},...detail?{detail}:{}},false);
    say(emit,d.repo,d.number,`The draft's revision ${rev.n} conflicts with ${base} at ${base_sha.slice(0,12)}${source==='pull'?` (${d.pull_url})`:''}${detail?`: ${detail}`:''}. `+
     (by.length?`The hub gives it no round by itself while ${by.map(r=>replacementText(r,d.repo)).join(', ')} supersede${by.length===1?'s':''} its pull request #${pullOf(d)} (graph supersedes); a fix given by hand (item_give) starts on the newer base.`
+     :x?`The hub gives no round to bring it up to date${x.choice?'':' unless it is to be published as it is'}: ${x.choice?decisionSaid(x):'what becomes of the draft is undecided'}. Next: ${actsNext(x,whereOf(db,d))}.`
      :'The hub gives a round to bring it up to date as soon as nothing else runs on it; it is not one of the draft\'s writer rounds.'));
   });
  }
@@ -593,8 +603,8 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
   await o.checksSettled?.(repo,number);
   // Read afresh as a status check, so a refusal is recorded: green again is then a change, and pr.status starts this again.
   const s=await o.prs.observed(repo,number);
-  // What people may change while GitHub is read (#174): the setting, the project's pause, a hold.
-  const allowed=()=>on()&&!held(s.repo,number);
+  // What people may change while GitHub is read (#174): the setting, the project's pause, a hold, what becomes of its draft (#321).
+  const allowed=()=>{const d=draftOfPull(db,s.repo,number);return on()&&!held(s.repo,number)&&!(d&&handsOff(db,d))};
   // Only Kinetic's own pull requests (opened by its App from a kinetic/task-N branch), ready, not held (nor since that read).
   if(!s.kinetic||!s.ready_to_merge||s.state!=='open'||s.held||!allowed()||!s.author?.endsWith('[bot]')||!s.head.sha||!s.base.ref)return;
   const subject=`${s.repo}#${number}`,head=s.head.sha;
@@ -630,6 +640,13 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
    });
   }
  }
+
+ // What becomes of draft d keeps the hub from publishing and merging it no more (drafts.ts, handsOff): what waited goes on.
+ const goOn=(d:Draft)=>void serial(`publish:${k(d.repo,d.number)}`,async()=>{
+  await autopublish(d.repo,d.number);
+  const pull=pullOf(draftById(db,d.id)!);
+  if(pull)void serial(`merge:${k(d.repo,pull)}`,()=>automerge(d.repo,pull));
+ });
 
  // What changed since the approved revision (#364, revision-compare.ts), recorded privately for revision n of a draft:
  // draft_status shows it, a review of n assigned later gets it after its sections, and one already at work gets it as a note
@@ -696,9 +713,13 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
    const t=coord.task(Number(e.subject));
    if(t&&t.draft!=null)void serial(`draft:${t.draft}`,async()=>requestIntegration(t.id));
   }
-  else if(e.type==='draft.granted'||e.type==='draft.conflict'){
+  else if(e.type==='draft.granted'||e.type==='draft.conflict'||e.type==='draft.decided'){
    const id=Number(data.draft);
-   if(Number.isSafeInteger(id))void serial(`draft:${id}`,()=>advance(id));
+   if(Number.isSafeInteger(id))void serial(`draft:${id}`,async()=>{
+    await advance(id);
+    const d=e.type==='draft.decided'&&data.choice==='publish'||data.answer===true?draftById(db,id):null;
+    if(d&&d.state!=='closed'&&!writersOn(db,id).length)goOn(d);
+   });
   }
   else if(e.type==='task.done'||e.type==='task.cancelled'||e.type==='task.abandoned'){
    const t=coord.task(Number(e.subject));

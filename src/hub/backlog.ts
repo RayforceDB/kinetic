@@ -5,7 +5,8 @@ import {redone,takes,type Coordinator} from './coordinator';
 import {plannedSteps} from './plans';
 import {graph,itemRef,planRef,replacementText} from './graph';
 import {defaultRole} from './github-events';
-import {defaultRounds,draftOfPull,eventsOf,latestRevision,liveDraft,parseCi,roundsUsed,type Draft,type Drafts} from './drafts';
+import {againstLead,defaultRounds,dispositionOf,draftOfPull,eventsOf,latestRevision,liveDraft,parseCi,repliedTo,roundsMax,roundsSpent,whereOf,type Draft,type Drafts} from './drafts';
+import {actsNext,decisionSaid,minute,type Disposition} from './disposition';
 import {keptEvents} from './kept-events';
 import type {Item,ProjectItems} from './project-items';
 import {liveText,replacementIssues} from './scope-conflict';
@@ -138,7 +139,10 @@ function partEvidence(db:Store['db'],tr:NonNullable<ReturnType<typeof triageOf>>
 
 // ref: the item it is accounted to (the pull request that fixes an issue, the tip of a chain, a draft's issue).
 // blockers: for draft, the kinds of what keeps its latest revision from publication (draft_status blockers).
-export type Accounted={repo:string,number:number,kind:'issue'|'pr',title:string,url:string,author:string|null,reason:AccountReason,detail:string,ref?:number,outcomes?:Outcome[],head?:string|null,evidence?:PartEvidence,blockers?:string[]};
+export type Accounted={repo:string,number:number,kind:'issue'|'pr',title:string,url:string,author:string|null,reason:AccountReason,detail:string,ref?:number,outcomes?:Outcome[],head?:string|null,evidence?:PartEvidence,blockers?:string[],undecided?:Undecided};
+// What becomes of a draft after "No more rounds" is open (disposition.ts): since when, for which revision, and the hub's
+// question about it, null while it is not asked yet.
+export type Undecided={since:number,age_ms:number,revision:number,question:number|null};
 // The counts kept as excluded (before 1.8) for the reasons they named.
 const excludedKey:Partial<Record<AccountReason,keyof Excluded>>={'in-flight':'in_flight',held:'held',asked:'asked','out-of-rounds':'out_of_rounds',decided:'decided'};
 // Entries the lead decided on, left out while the decision stands.
@@ -151,6 +155,9 @@ export type BacklogReport={entries:MatchedEntry[],total:number,takeable:number,f
  projects:{repo:string,entries:number,open:number,accounted:number,source:'github'|'hub',fetched_at:number|null,truncated:boolean}[],excluded:Excluded,
  // Every open item without an entry, with why (only when asked for: at most maxAccounted), and their counts by reason.
  accounted?:Accounted[],accounted_total:number,accounted_counts:Partial<Record<AccountReason,number>>,
+ // The drafts whose decision after "No more rounds" is open (those of accounted with undecided), the oldest first: at most
+ // maxAccounted, whatever else the accounted list holds, and how many there are.
+ undecided?:Accounted[],undecided_total:number,
  decided:Decided[],computed_at:number};
 
 const maxEntries=50,maxAccounted=200;
@@ -161,6 +168,9 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
  publishing?:(task:number)=>boolean,roundPending?:(draft:number)=>boolean,
  // pr_status (prs.ts): where Kinetic's own pull requests stand; without it they are not listed.
  prs?:Pick<PrStatusApi,'get'>|null,
+ // A draft's pull request found at another head than the one the hub asked people about its checks at (a push whose webhook
+ // never came): its question is looked at again (pull-rounds.ts, moved), which reads GitHub to be sure before it retires it.
+ moved?:(repo:string,pull:number,head:string)=>void,
  // At most this many pull requests' pr_status are read from GitHub per backlog pass (the rest on the next passes).
  reads?:number,
  // A project's open items are read again from GitHub at most this often, and no sooner than minMs after a webhook said they changed.
@@ -182,8 +192,9 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
  const pullRefreshMs=refreshMs*6;
  // tasks: the hub's ended tasks on the pull request when its read began (tasksMark). A read begun before one of
  // them ended (a review done meanwhile) is not gone by, and is read again on the next pass whatever minMs says:
- // once per task that ends, ahead of the others within the budget.
- const pulls=new Map<string,{read:number,at:number,s:PrStatus|null,error?:string,tasks:string}>();
+ // once per task that ends, ahead of the others within the budget. read: the order in which the read that gave s (or failed)
+ // was started. began: when the read that gave s began (at: of a failed one too, dated back so that it is tried again).
+ const pulls=new Map<string,{read:number,at:number,s:PrStatus|null,began?:number,error?:string,tasks:string}>();
  // Marked changed, with the mark's generation: a mark made while a read was under way outlives that read.
  const pullsDirty=new Map<string,number>();
  let generation=0;
@@ -295,7 +306,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
    if(republished(k,pub))return;
    if((pulls.get(k)?.read??0)>read)return;
    if(pulls.size>2000)pulls.clear();
-   pulls.set(k,{read,at:now,s,tasks});
+   pulls.set(k,{read,at:now,s,began:now,tasks});
    // Something said it changed while it was read: read again after minMs.
    if(pullsDirty.get(k)===gen)pullsDirty.delete(k);
   }catch(e){
@@ -304,7 +315,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
    log({level:'warn',job:'backlog',repo,number,error});
    if(republished(k,pub))return;
    // Tried again after minMs; a status read before stays what the backlog goes by meanwhile, with the tasks it saw.
-   pulls.set(k,{read,at:now-pullRefreshMs+minMs,s:c?.s??null,error,tasks:c?c.tasks:tasks});
+   pulls.set(k,{read,at:now-pullRefreshMs+minMs,s:c?.s??null,began:c?.began,error,tasks:c?c.tasks:tasks});
   }
  }
  // Reads the pr_status of the pull requests asked for that are due, at most budget.left of them (those whose
@@ -383,13 +394,14 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
  const holds=()=>db.memo('backlog.holds',['pr_hold'],()=>new Set(db.find<{repo:string,number:number}>('pr_hold',{},{cols:['repo','number']}).map(h=>pk(h.repo,h.number))));
  const held=(repo:string,number:number)=>holds().has(pk(repo,number));
  // The rooms with a question to people that nobody answered or dismissed (the lead's ask, the hub's questions about rounds and checks).
- // A reply to a question answers it, apart from the lead's own word under it not given as its answer.
+ // A reply to a question answers it, apart from the lead's own word under it not given as its answer and that of somebody who
+ // does not decide it (undecided, rooms.ts), as in settle.ts.
  const askedRooms=()=>db.memo('backlog.asked',['message','need_dismissed'],()=>{
   type M={seq:number,room:string,about:string|null,mentions:string};
   // A question about a hold (nudges.ts) waits on nobody's work: the item's work goes on meanwhile.
   const open=new Map(db.find<M>('message',{kind:'question'},{cols:['seq','room','about','mentions']})
    .filter(q=>!(q.about!==null&&nonBlocking.has(q.about))&&q.mentions.trim().split(' ').some(m=>m!==''&&m!=='lead'&&m!=='brain')).map(q=>[q.seq,q.room]));
-  if(open.size)for(const r of db.find<{seq:number,room:string,kind:string,from_scope:string|null,reply_to:number}>('message',{reply_to:oneOf([...open.keys()])},{order:'seq',cols:['seq','room','kind','from_scope','reply_to']}))
+  if(open.size)for(const r of db.find<{seq:number,room:string,kind:string,from_scope:string|null,reply_to:number}>('message',{reply_to:oneOf([...open.keys()]),undecided:0},{order:'seq',cols:['seq','room','kind','from_scope','reply_to']}))
    if(r.seq>r.reply_to&&open.get(r.reply_to)===r.room&&!(r.from_scope==='lead'&&!['answer','approval.reply'].includes(r.kind)))open.delete(r.reply_to);
   if(open.size)for(const d of db.find<{seq:number}>('need_dismissed',{seq:oneOf([...open.keys()])},{cols:['seq']}))open.delete(d.seq);
   return new Set(open.values());
@@ -459,12 +471,12 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   const last=taskIndex().needs.get(`${repo.toLowerCase()} ${role}`);
   return last!==undefined?coord.needs({requires:last,role,repo}):[];
  }
- const spent=(d:Draft)=>o.drafts?o.drafts.spent(d):roundsUsed(db,d.id)>=rounds+d.granted;
+ const spent=(d:Draft)=>o.drafts?o.drafts.spent(d):roundsSpent(db,d,rounds);
 
  type Known={number:number,kind:'issue'|'pr',title:string,url:string,author:string|null,created:number|null,draft:boolean};
  // since: for the residual of a part (evidence), when its last part merged; the lead's defer or skip of it
  // (backlog_decide, next_role lead) stands until something newer (turns.ts). Not reported.
- type Account={reason:AccountReason,detail:string,ref?:number,outcomes?:Outcome[],head?:string|null,evidence?:PartEvidence,blockers?:string[],since?:number};
+ type Account={reason:AccountReason,detail:string,ref?:number,outcomes?:Outcome[],head?:string|null,evidence?:PartEvidence,blockers?:string[],since?:number,undecided?:Undecided};
  type Out={entry?:Omit<BacklogEntry,'age_ms'|'requires'|'overlaps'>&{overlaps?:BacklogEntry['overlaps']},account?:Account,
   // A pull request Kinetic may have opened: classified with the project's others once their pr_status is read (chains).
   kinetic?:Known};
@@ -547,6 +559,45 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
  }
  const shortWhy=(detail:string)=>detail.length>240?detail.slice(0,239)+'…':detail;
 
+ // Whether the head that checks were told of (a draft's ci) is behind the pull request: the head the hub keeps of it (webhooks)
+ // or the one a pr_status read begun since they were told gave (a webhook may be missed) moved on. Neither known otherwise: what
+ // was told stands, also while a read fails.
+ const movedTo=(repo:string,pull:number,head:string,told:number)=>{
+  const p=peek(repo,pull),read=p?.s&&(p.began??-Infinity)>=told?p.s.head.sha:null;
+  return [read,db.get<{head:string|null}>('item',{repo:ci(repo),number:pull,kind:'pr'},{cols:['head']})?.head].find(h=>!!h&&h!==head)??null;
+ };
+ const movedFrom=(repo:string,pull:number,head:string,told:number)=>movedTo(repo,pull,head,told)!==null;
+ // The hub's question about a draft's checks at a head its pull request moved from, unanswered: looked at again on every pass,
+ // at most once a minute (whether a read since changed what pr_status tells or not), until it is retired or answered.
+ const retrying=new Map<number,number>();
+ function retireMoved(d:Draft,pull:number){
+  const told=parseCi(d.ci) as {head?:string,since?:number,question?:number}|null;
+  if(!o.moved||d.state!=='published'||!told?.head||typeof told.question!=='number')return;
+  const head=movedTo(d.repo,pull,told.head,told.since??0),q=db.get<{seq:number,subject:string}>('event',{seq:told.question},{cols:['seq','subject']});
+  if(!head||!q||repliedTo(db,q)||store.now()-(retrying.get(q.seq)??-Infinity)<60_000)return;
+  if(retrying.size>1000)retrying.clear();
+  retrying.set(q.seq,store.now());
+  o.moved(d.repo,pull,head);
+ }
+ // Where an issue stands whose draft was refused more rounds and what becomes of it was decided (disposition.ts): closed, in
+ // flight or a reviewer's step as any other, ready to merge unless it is to be closed, ready to publish where that was
+ // decided; else decided, with who does what next. Never a writer's step. What only the lead settles before it can be merged
+ // stays the lead's to decide: where it is to be published, and a scope (draft_scope) also where it was taken over.
+ const asAnyOther=new Set<AccountReason>(['in-flight','held','asked','closed','fixed-elsewhere']);
+ function afterDecision(d:Draft,x:Disposition,outs:Out[]):Out[]{
+  const pull=Number(/\/pull\/(\d+)$/.exec(d.pull_url??'')?.[1])||null,left=pull?peek(d.repo,pull)?.s?.blockers:null;
+  const theirs=x.choice==='publish'||x.choice==='take-over'&&!!left?.length&&left.every(b=>b.kind==='scope-mismatch');
+  const lead=theirs?outs.flatMap(({account:a,entry})=>a?.reason==='lead-decides'?[{account:{...a,detail:`${a.detail}; ${shortWhy(decisionSaid(x))}`}}]
+   :entry?.step==='round'&&entry.round?.from==='review'?[acc('lead-decides',`${entry.why}; ${shortWhy(decisionSaid(x))}, so no round follows by itself: the lead decides`,pull??undefined)]:[]):[];
+  if(lead.length)return lead;
+  const on=outs.filter(({account:a,entry})=>a?asAnyOther.has(a.reason)||a.reason==='ready-to-merge'&&x.choice!=='close'||a.reason==='ready-to-publish'&&x.choice==='publish'
+   :x.choice!=='close'&&!isWriter(entry!.next_role));
+  // Taken over by a person, its merge is not the lead's call (drafts.ts, againstLead).
+  if(on.length)return on.map(o=>o.account?.reason==='ready-to-merge'&&againstLead(db,d)?{account:{...o.account,detail:`${o.account.detail}; ${shortWhy(decisionSaid(x))}: a person's call, not the lead's`}}:o);
+  const now=outs.map(o=>o.account?.detail??o.entry!.why).join('; ');
+  return [acc('decided',`${shortWhy(decisionSaid(x))}; next: ${actsNext(x,whereOf(db,d))}${now?`. Now: ${shortWhy(now)}`:''}`)];
+ }
+ // decided: what becomes of its draft is decided, so its spent rounds say nothing more.
  // Compare GitHub times, never the local delivery time. At equal dates a different
  // head or base, or conflicting webhooks, leaves the replacement unconfirmed.
  function currentReplacement(s:PrStatus){
@@ -574,26 +625,34 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   }
   return null;
  }
- async function classifyIssue(repo:string,i:Known,pass:Pass):Promise<Out[]>{
+ async function classifyIssue(repo:string,i:Known,pass:Pass,decided=false):Promise<Out[]>{
   const base={repo,number:i.number,kind:'issue' as const,title:i.title,url:i.url,author:i.author};
   const d=liveDraft(db,repo,i.number);
   const pull=d?.pull_url?Number(/\/pull\/(\d+)$/.exec(d.pull_url)?.[1]??0)||null:null;
   const tasks=tasksOn(repo,pull?[i.number,pull]:[i.number]);
-  if(liveOf(tasks).length)return [inFlight(tasks)];
+  // Refused more rounds, and nobody said yet what becomes of it: said with every reason, whoever read or put aside the question.
+  const x=d?dispositionOf(db,d):null,open=x&&!x.choice?{since:x.since,age_ms:Math.max(0,store.now()-x.since),revision:x.revision,question:x.question}:null;
+  const undecided=open?`undecided since ${minute(open.since)} (no more rounds at revision ${open.revision}): ${actsNext(x!,whereOf(db,d!))}`:'';
+  const also=(o:Out):Out=>open?{account:{...o.account!,detail:`${o.account!.detail}; ${undecided}`,undecided:open}}:o;
+  if(liveOf(tasks).length)return [also(inFlight(tasks))];
   // A held draft (draft_hold, kept under the issue's number) gets no rounds by itself. A hold on its pull request's
   // merge (pr_hold) stops the merge only: the rounds and reviews that settle what it waits for go on.
-  if(held(repo,i.number))return [acc('held','its draft is held on the hub: released with draft_release')];
+  if(held(repo,i.number))return [also(acc('held','its draft is held on the hub: released with draft_release'))];
+  if(open)return [{account:{reason:'out-of-rounds',detail:undecided,undecided:open}}];
+  if(d&&pull)retireMoved(d,pull);
   if(asked(repo,i.number)||(pull&&asked(repo,pull)))return [acc('asked',askedWhy)];
   // The question about its rounds still open is asked() above; left on the draft, it was answered with no more rounds.
-  if(d?.question!=null)return [acc('out-of-rounds','the draft asked for more writer rounds and got none: it is published, closed or taken over as it is')];
+  if(x?.choice&&!decided)return afterDecision(d!,x,await classifyIssue(repo,i,pass,true));
+  if(d?.question!=null&&!decided)return [acc('out-of-rounds','the draft asked for more writer rounds and got none: it is published, closed or taken over as it is')];
   const people=!isBot(i.author);
   if(d){
-   // Only a step that actually needs a writer spends a round. Reviews and publication can still proceed.
+   // Only a step that actually needs a writer spends a round. Reviews and publication can still proceed. Once what becomes of
+   // the draft is decided (afterDecision), its spent rounds say nothing more.
    const writer=(entry:Parameters<typeof exact>[0],x:Parameters<typeof exact>[1]=null):Out=>{
-    if(!spent(d))return {entry:exact(entry,x)};
+    if(!spent(d)||decided)return {entry:exact(entry,x)};
     // A rule reading GitHub may be about to ask. Let the question open the action.
     if(pull&&o.roundPending?.(d.id))return acc('status-pending',`the hub is checking the findings on #${pull} for a round`,pull);
-    return acc('out-of-rounds',`the draft used its writer rounds (${rounds+d.granted}): people grant more, or it is published or closed as it is`);
+    return acc('out-of-rounds',`the draft used its writer rounds (${roundsMax(d,rounds)}): people grant more, or it is published or closed as it is`);
    };
    const last=latestRevision(db,d.id);
    if(!last)return [acc('draft','its draft has no revision yet')];
@@ -608,7 +667,9 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
    };
    if(last.n!==d.published_rev&&o.publishing?.(last.task))return [acc('in-flight',`publishing its draft's revision ${last.n}`)];
    if(d.state==='published'&&pull){
-    const ci=parseCi(d.ci) as {head?:string,state?:string,since?:number,failing?:string[],question?:number,reason?:string,not_run?:string[]}|null;
+    const told=parseCi(d.ci) as {head?:string,state?:string,since?:number,failing?:string[],question?:number,reason?:string,not_run?:string[]}|null;
+    // Whoever took it over pushes there: what the checks said of Kinetic's own head says nothing of a later one.
+    const ci=decided&&told?.head&&movedFrom(repo,pull,told.head,told.since??0)?null:told;
     if(ci?.state==='fix-failed'){
      // Answered (by the lead or a person who decides it): what it said stands until the head changes.
      const a=typeof ci.question==='number'?answerTo(itemRoom(repo,i.number),ci.question):null;
@@ -648,13 +709,19 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
     const lastRound=db.find<{created_at:number}>('draft_round',{draft:d.id,kind:'review'},{cols:['created_at']}).reduce((m,r)=>Math.max(m,r.created_at),0);
     const after=Math.max(lastRound,last.created_at);
     const seen=new Set<string>();
-    const req=requestsOn().get(key)?.findLast(r=>{
+    // What becomes of the draft decided, a request is not withdrawn by what a webhook says after it: below, only pr_status
+    // read since with all of its reviews settles it, where it was taken over (else it is the lead's to decide).
+    const req=x?.choice?requestsOn().get(key)?.findLast(r=>r.requested&&r.ts>after):requestsOn().get(key)?.findLast(r=>{
      const who=r.author.toLowerCase();
      if(r.ts<=after||seen.has(who))return false;
      seen.add(who);
      return r.requested&&(!s||r.ts>p.at||s.reviews.reviews.some(v=>v.author?.toLowerCase()===who&&v.state==='changes_requested'));
     });
-    if(req)return [writer({...base,next_role:'fix',step:'round',people:true,since:req.ts,draft,round:{from:'review',pull},
+    // Taken over, no round answers it: whoever asked settles it on GitHub, and pr_status, read since with
+    // all of its reviews, says whether it stands.
+    const over=x?.choice==='take-over'?p:null;
+    const settled=!!req&&!!over?.s&&(over.began??-Infinity)>=req.ts&&!over.s.reviews.unread&&!over.s.blockers.some(b=>b.kind==='changes-requested');
+    if(req&&!settled)return [writer({...base,next_role:'fix',step:'round',people:true,since:req.ts,draft,round:{from:'review',pull},
      why:`${req.author} asked for changes on #${pull} on ${day(req.ts)}, after the last round`},
      {head:s?.head.sha??null,pull,draft,trigger:{kind:'change-request',event:req.seq,at:req.ts,by:req.author}})];
     // What pr_status says stands between it and a merge: a conflict with its base or Kinetic's findings
@@ -1213,8 +1280,10 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   const l=await list(opt);
   const free=(opt.free??[]).filter(n=>n.free>0);
   const m=match(l.entries,free);
+  const undecided=l.accounted.filter(a=>a.undecided).sort((a,b)=>a.undecided!.since-b.undecided!.since);
   return {entries:opt.all?m.entries:m.entries.slice(0,l.limit),total:l.entries.length,takeable:m.takeable,fillable:m.fillable,free:free.reduce((s,n)=>s+n.free,0),
-   projects:l.projects,excluded:l.excluded,...opt.accounted?{accounted:l.accounted.slice(0,maxAccounted)}:{},accounted_total:l.accounted.length,accounted_counts:l.counts,
+   projects:l.projects,excluded:l.excluded,...opt.accounted?{accounted:l.accounted.slice(0,maxAccounted),undecided:undecided.slice(0,maxAccounted)}:{},accounted_total:l.accounted.length,accounted_counts:l.counts,
+   undecided_total:undecided.length,
    decided:l.decided.slice(0,l.limit),computed_at:l.computed_at};
  }
  // The lead's answers to entries: each on its own, so that one refused does not lose the others.

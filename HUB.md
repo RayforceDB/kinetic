@@ -2072,7 +2072,7 @@ part of every handoff. Operators and the lead may create more rooms
   a lead, at once. What the lead says under a question that is a person's,
   other than as its answer, leaves the question open.
 - **Who decides.** Whoever reads a room may reply in it. The hub's questions
-  about a draft (rounds, trying again) are decided by the lead, an operator,
+  about a draft (rounds, trying again, what becomes of it) are decided by the lead, an operator,
   or a maintainer of the project, also when the lead passes them on: `ask
   {passes}` refuses to put one to anybody else. An agent's question the lead
   passed on is decided by the person it names too. Anyone else's reply is
@@ -2853,15 +2853,18 @@ doesn't settle the entry. A moved head can instead need a fresh courtesy
 entry for a named reason, so nothing is silently missing. `backlog` gives
 `accounted_total` and `accounted_counts` (by reason; also in `capacity`'s
 `backlog`), and with `accounted: true` the list `accounted` (at most 200),
-each `{repo, number, kind, title, url, author, reason, detail, ref?}`:
+each `{repo, number, kind, title, url, author, reason, detail, ref?}`, and
+`undecided`: those whose decision after *No more rounds* is open, the oldest
+first, at most 200 wherever they fall in `accounted` (`undecided_total`
+counts them, also without `accounted`):
 
 | `reason` | The item |
 | --- | --- |
 | `in-flight` | A live task on the issue, its draft's pull request or a Kinetic pull request's issues, or the hub is publishing a revision of the draft |
 | `held` | Its draft is held on the hub (`draft_hold`): no rounds by itself. A held merge (`pr_hold`) stops the merge only, so its pull request and issue are classified as usual: the rounds and reviews that settle what the hold waits for go on |
 | `asked` | A question to people in its room nobody answered (the lead's `ask`, the hub's questions about rounds and checks) |
-| `out-of-rounds` | The next step needs a writer and the draft has used its rounds, or people refused more rounds. The same budget applies to writer rounds on Kinetic pull requests from before drafts |
-| `decided` | The lead decided on its entry ([The lead's turn](#the-leads-turn)): `decided` lists them; or the hub's question about a draft's checks was answered (the answer in `detail`), until its head changes |
+| `out-of-rounds` | The next step needs a writer and the draft has used its rounds, or people refused more rounds. The same budget applies to writer rounds on Kinetic pull requests from before drafts. After *No more rounds* `undecided {since, age_ms, revision, question}` is there until somebody says what becomes of the draft ([Rounds](#drafts)), and `detail` says since when and who acts next; `question` is null while the hub has not asked yet. A `held` or `in-flight` item carries it too |
+| `decided` | The lead decided on its entry ([The lead's turn](#the-leads-turn)): `decided` lists them; or the hub's question about a draft's checks was answered (the answer in `detail`), until its head changes; or what becomes of a draft after *No more rounds* was decided ([Rounds](#drafts)): `detail` has who, when, why and who acts next. Such an item is `ready-to-merge` like any other once its pull request is |
 | `github-draft` | A draft pull request on GitHub, by what GitHub dated last: the project's list, a webhook, or auto-fill's own read of it |
 | `draft-pull` | A draft's pull request: its steps are listed on the issue (`ref`) |
 | `chain-link` | An inner link of a chain of Kinetic pull requests stacked on each other: it waits for the tip (`ref`) |
@@ -3284,7 +3287,8 @@ private `hub.reconcile` on topic `capacity`:
   open question, a plan, a `blocks` edge, work in flight, or a person's pull
   request that is a draft on GitHub (`github-draft`: its author's until it is
   marked ready, whatever its reviews, head or prerequisites). This includes
-  `lead_actions` entries about a question or a held green pull request.
+  `lead_actions` entries about a question or a held green pull request, and
+  drafts refused more rounds that the hub has not asked about yet (`undecided`).
   Waits are listed, never told.
 
 It is written when the follow-ups differ from those the last
@@ -3785,6 +3789,11 @@ on people's "Needs you" only once the lead leaves it:
   project does it as theirs (`by {login, via: nudge, question}`), with every
   check again; anyone else's, or a refusal, is said in the room.
 
+- **A draft refused more rounds** (*No more rounds*, see
+  [Rounds](#drafts)) before the hub asked what becomes of it: every 15
+  minutes the hub asks about at most one such draft of each project, the
+  oldest first, none with work in flight or in a paused project.
+
 The three about the backlog are asked only if the item still waits as it was
 read: one given, decided on, asked about, closed or pushed to while the hub
 was still reading, one a person spoke on or edited, one whose draft (or ready
@@ -4018,10 +4027,19 @@ The same work never opens twice: the hub keeps every (repository, number,
 role, head) a rule opened, and opens nothing where a task for that item,
 role and head already exists (for an issue: a live or finished task of that
 role; with a draft, one at its current revision), whoever opened it. A rule
-opens no writer on a draft that used its writer rounds (`skipped` with
-`reason: 'rounds'`), nor one on an issue where a writer of another role is
-live (`reason: 'writer'`, with that task): only that role is skipped, the
-rule's other roles and later rules still open. A task a rule opened says why: `task.why` is
+opens no writer on a draft that used its writer rounds or whose question about
+them is open or was answered *No more rounds*, whatever the budget is since
+(`skipped` with `reason: 'rounds'`: the hub asks instead), nor on one refused
+more rounds, from then until a newer revision (`reason: 'disposition'`, see
+[Rounds](#drafts)), also a rule on the draft's pull request
+(`pull_request.labeled:LABEL`), whose writer would continue the draft, nor one
+on an issue where a writer of another role is live (`reason: 'writer'`, with
+that task): only that role is skipped, the rule's other roles and later rules
+still open. Such a writer on a draft's pull request is held to the draft's
+checks as on its issue: none while the draft or its pull request is held
+(`reason: 'held'`), none past its rounds (`reason: 'rounds'`), also after a
+writer given by hand spent the one round it was given. A task a rule opened
+says why: `task.why` is
 `rule NAME on TRIGGER (revision N)`. A webhook delivered again, a pull request
 reopened, or a chain that comes back round change nothing. On a new head, the role's live task
 at the old head is superseded by the new one, and every
@@ -4673,7 +4691,8 @@ why}`, `draft_release {repo, number}`: number is the issue or its draft's
 pull request; kept on the hub like `pr_hold`, events `draft.held` and
 `draft.released`; a lead releases only a lead's hold), a draft whose rules require no review, the first
 publication of a draft marked as a consolidation (`draft_consolidate`, see
-Publishing), in a paused project, or where the project sets `autopublish:
+Publishing), a draft refused more rounds until it is to be published as it is
+([After *No more rounds*](#drafts)), in a paused project, or where the project sets `autopublish:
 off` or the hub runs with `KINETIC_HUB_AUTOPUBLISH=off`. `draft.ready` says which: `autopublish: true`
 when the hub publishes that revision. On start the hub publishes the drafts
 that became ready meanwhile.
@@ -4901,7 +4920,8 @@ the new draft waits for it to be gone, nor afterwards.
 
 The hub knows of a closure once GitHub told it. These do not check it, or a hold,
 again: `draft_credit`, `draft_breaking`, a correction pushed to a pull request,
-and closing what a consolidation replaces once its pull request is recorded.
+and closing what a consolidation replaces once its pull request is recorded
+(which what was decided after *No more rounds* does stop, before each write).
 
 When the writer is cancelled, abandoned or ends without a revision, the hub
 publishes the revision it stopped, if it is still ready and the hub publishes
@@ -5315,7 +5335,8 @@ branch) is `ready_to_merge`, the hub reads its status again and merges it as
 recorded as `action.automerge {repo, number, head, method, sha, not_run?, by:
 {token: hub}}`, once per head; its note in the room names the jobs GitHub
 never ran at that head (`pr_status` `checks.not_run`), which block nothing
-but were not tested. An `error` is also said in the room, in a note that
+but were not tested. Reviews that cannot be read whole stop it like any blocker
+(`reviews.unread`). An `error` is also said in the room, in a note that
 names `@lead` in its text but does not wake it. Auto-merge skips people's
 pull requests and those with a hold or any other blocker. A draft's pull
 request must also merge by the hub's own merge
@@ -5332,8 +5353,10 @@ minute later ([Pull request status](#pull-request-status)) may be that
 change, once per event; auto-merge's read never earns another.
 
 After reading status and again just before sending the merge request, the
-hub checks that auto-merge is still on, the project is active and the pull
-request isn't held (#174). If any check stops it, the hub sends no merge
+hub checks that auto-merge is still on, the project is active, the pull
+request isn't held (#174) and its draft was not refused more rounds without
+being decided to be published as it is ([After *No more rounds*](#drafts));
+that decision has the hub look again. If any check stops it, the hub sends no merge
 request and records no `action.automerge`. Re-enabling auto-merge or resuming
 the project alone doesn't trigger a merge. A later `pr.status` change to
 ready can. These checks can't recall a request already sent to GitHub.
@@ -5627,7 +5650,8 @@ pull request when the work is ready, and later only ready revisions of it.
   starts. A result that still has the markers is kept on its task, not made
   a revision; after a round that made none, the hub asks whether to try
   again (*Try again*, *Leave it*; the lead first) and gives no other until
-  it is answered; the latest answer counts. While reviews ask for changes and
+  it is answered; the latest answer counts, also an option a person picks on
+  the question as the lead passed it on after the lead answered it. While reviews ask for changes and
   the writer rounds are spent, the next round granted does both. A writer the lead gives on a draft in conflict starts on
   the newer commit too, and counts as a writer round. The hub follows no
   renames on the base branch: a file renamed there is a conflict.
@@ -5689,19 +5713,146 @@ pull request when the work is ready, and later only ready revisions of it.
   revisions after its first. Then rules open no writer on it, and the hub
   asks once, with a `question` in the draft's room (`draft.asked`), offering
   *One more round* and *No more rounds*. The lead may grant as many rounds
-  again as the budget, by answering it or by its own `item_give` of a writer;
+  again as the budget, by answering it or by its own `item_give` of a writer,
+  but not once a person or an operator said *No more rounds* (below);
   the question is the lead's first while it may (`draft.asked {lead: true}`;
   see [Rooms and approvals](#rooms-and-approvals)). Past that its
   `item_give` is refused and the question is people's: one who may decide
   approvals there (a maintainer or an operator) answering it (`reply_to`)
   grants one more round, unless the answer is *No more rounds*, as does an
   operator token's `item_give` of a writer (`draft.granted {granted, by}`).
+  Once *No more rounds* was said there, only *One more round* grants, picked
+  or written as an answer to the question below is: any other reply
+  ("Thanks", "I take it over tomorrow", "One more round is not needed")
+  changes nothing, neither the refusal nor what becomes of the draft. The
+  lead's answer to a question that was not its own first keeps the option it
+  picked in its text (`No more rounds: REASON`), so it is never read as a
+  grant. It refuses while the lead may still grant a round when it says it;
+  past that it is only advice, and the question stays people's, also after a
+  restart with a larger budget. A round granted under the question is one
+  round more than were used when it was granted, also where the budget was
+  made smaller since, and only that one. A reply that asks something back
+  (`One more round?`, any text with a question mark and no option picked)
+  neither grants nor refuses: the question stays open. A give past the budget
+  (an operator's `item_give` or `draft_round`, the lead's while it may grant)
+  grants its round only together with the writer it opens: one refused, or
+  whose GitHub read, findings (`No check failed`) or opening fail, grants
+  nothing and leaves what becomes of the draft, open or decided, as it was.
+  `draft_round` decides once GitHub was read for it, right before the writer
+  opens: a decision or *No more rounds* a person or an operator recorded
+  meanwhile refuses it (no grant, no writer), a round granted meanwhile funds
+  its writer (no second grant), and a writer given meanwhile refuses it.
+  A person's *One more round* or *No more rounds* written (not picked) under
+  the question as the lead passed it on is their answer as a pick is, also
+  after the lead's own; written under the hub's question, it ends what the
+  lead passed on, and `ask {passes}` refuses a question answered so. Any
+  other text there ("Thanks.") answers nothing.
   A maintainer's give on the board opens the writer anyway. The question
   leaves every list when the draft closes.
+- **After *No more rounds*.** Whoever said so, the draft keeps an owner: the
+  hub asks once, in the draft's room, what becomes of this revision
+  (`draft.undecided`), the lead first and people when its time is over:
+  *Take it over*, *Publish it as it is* or *Close it*. The backlog keeps the item
+  accounted as `out-of-rounds` with `undecided` (since the refusal, its age
+  and the question) and lists it in `undecided`, and `lead_actions` has
+  it with the question. An ack, a "Needs you" put aside or a reply that picks
+  none of the three leaves it open, as does a question or a note in reply:
+  written out, an answer begins with the whole label, and one that takes it
+  back at once (`Close it: not yet please`, `One more round: no thanks`),
+  or that asks something back (`Publish it as it is, even though tests
+  fail?`), picks none; nor does one that sets another option beside it or
+  says it is undecided (`Publish it as it is, or close it. I haven't
+  decided.`, `One more round, or no more rounds`). A reason that only begins
+  with such a word (`Close it: no longer needed`) or names another option
+  after a colon (`Take it over: I will close it if nobody does`) does, and
+  so does an option picked, whatever its reason says. A `?` asks only where it
+  ends a sentence: one in a link (`Take it over: CI fails, see
+  https://github.com/o/p/actions/runs/1?pr=3`), in a word or in an aside
+  (`Close it: duplicate of #12 (why keep it?)`) does not, and the same holds
+  under the question about rounds. The lead's answer, or its word that begins
+  with one of the three, that picks none is refused (`Nothing was recorded`);
+  a person who answers or begins with an option and picks none gets the hub's
+  note under their word that nothing was recorded. An answer and what it
+  grants, refuses or decides are kept in one write: if recording it fails,
+  the answer is refused with the error and not kept, the question stays
+  open on the lists, and the same answer said again is recorded once. The reason is kept whole. The lead answers with a reason (`Take it over: REASON`; without one it
+  is refused), a person with or without. The answer is kept with who, why and when (`draft.decided {choice: take-over |
+  publish | close, why, by, was?}`, `draft_status` `disposition`; `was`: the
+  choice it replaces). A person's or an operator's replaces the lead's, also
+  given to the question as the lead passed it on, the lead's never theirs.
+  Recorded, by an answer or by a person's plain reply under the hub's
+  question, it ends what the lead passed on too. On a person's "Needs you"
+  the question and what the lead made of it for them are one entry (the
+  newest that reaches them), also once a day passed and the question is
+  people's again; others who decide it still see the hub's question. A
+  new revision, one more round after all, or the draft closing ends it; if a
+  round is wanted again on a later revision, the hub asks once about that one.
+  A revision that only brings the draft up to its base is no new one here:
+  what was asked or decided goes on with it.
+  A decision does nothing by itself: it grants no round, publishes, merges
+  and closes nothing, and holds, required reviews and who may merge stay as
+  they are (`draft_publish` or closing the item is still a step of its own,
+  and publishing alone does not answer the question). While it is open, and
+  while a take over or a closing stands, the hub opens no writer on the draft
+  by itself, not even the round that brings it up to its base (the room's
+  note about a conflict says so, and who acts next), and neither
+  publishes it (`draft.ready` says `autopublish: false`) nor merges its pull
+  request (`automerge`): no more rounds is no word to publish it. A try or a
+  merge under way stops before its next write, and a first publication's timer
+  or a start only looks for what an earlier try left. A lost pull request it
+  finds merged or closed ends the draft and this question
+  (*What became of it*, [The pipeline](#the-pipeline)), with nothing written to GitHub: what a
+  consolidation was to replace stays open, and the lead is told. One still open
+  that was to replace others is not recorded before the stop ends, as with a
+  hold. After *Publish it as it is* all of that goes on, but no writer starts
+  on what a review or the checks ask for.
+  An explicit call is somebody's own decision, so what it may do depends on
+  whose it is. While the question is open, or the lead itself decided, the
+  lead's `draft_publish`, `task_republish` and `item_merge` work as ever.
+  Once a person or an operator decided to take it over or to close it, a lead
+  token's are refused with that decision, checked again right before each
+  write; an operator token's work, as does a maintainer's merge on GitHub, and
+  *Publish it as it is* from one who decides it frees the lead's too. Holds,
+  required reviews and the scope checks refuse whoever calls, as without a
+  decision. What was published so after the decision keeps its own retries.
+  What a person or an operator said, *No more rounds* or one of the three,
+  also stops the lead: its `item_give` or `draft_round` of a writer, its *One
+  more round* and its `task_reopen` of one are refused with their word, also
+  after a restart with a larger budget. They open a round themselves: *One
+  more round*, an operator's `item_give`, a maintainer's give on the board.
+  What the lead itself said it may take back while it may grant a round.
+  A round opened after *No more rounds*, whoever said that and whoever opens it,
+  is that one round: when a review or the checks want another on the revision it
+  makes, the hub starts none and asks once about that revision, also after a
+  restart with a larger `KINETIC_HUB_DRAFT_ROUNDS`. (Bringing a draft up to its
+  base is no writer round, and goes on for a newer revision.)
+  What only the lead settles before a draft to be published can be merged (a
+  person's change request, a scope that changed) stays `lead-decides`, with
+  the decision in its `detail`; a scope also where the draft was taken over.
+  Checks that failed at Kinetic's head say nothing of a later one: a head the
+  hub keeps from a webhook, or one a `pr_status` read since gives (a webhook
+  may be missed), past it is read as it is; while no read succeeds the
+  failure stands. So is the hub's question about those checks (jobs GitHub
+  did not run, a fix that failed): once the pull request is at another head,
+  known from its `synchronize` webhook or from a `pr_status` read that GitHub
+  confirms when read again, it is answered as no longer needed, with what the
+  lead passed on of it. While GitHub cannot be read, or says the head is the
+  one asked about, it stays, and the backlog asks GitHub again on a later
+  pass (at most once a minute) whether or not anything `pr_status` tells
+  changed meanwhile; the draft's other questions stay either way.
+  A change request on a pull request taken over is settled on GitHub, by its
+  author's approval or its dismissal: the item stays `decided` while
+  `pr_status` has `changes-requested`, or was not read since the request with
+  all of its reviews, and is `ready-to-merge` once the pull request is.
+  Drafts refused before the hub kept this are marked undecided when it
+  starts, silently, and asked about one per project at a time
+  ([Nudges](#nudges)). Such a draft is undecided at the revision it is at
+  then: since the refusal, or since that revision where it is the newer of
+  the two (as one that brought the draft up to its base after the refusal).
 - **Why.** The lead's `item_give` needs `why`; a rule's task gets its rule
   and trigger. `task_get` shows `why`, `draft` and `draft_rev`.
 - **Events.** `draft.revised`, `draft.ready`, `draft.kept`, `draft.asked`,
-  `draft.granted`, `draft.publishing`, `draft.settled` (what an earlier
+  `draft.granted`, `draft.undecided`, `draft.decided`, `draft.publishing`, `draft.settled` (what an earlier
   revision's first publication had sent is known: `{task, revision}`, the
   latest revision), `draft.pull_seen` (a pull request found while another
   revision's is not known, or let go beside it), `draft.published` and `draft.closed` (private, subject
@@ -5711,8 +5862,8 @@ pull request when the work is ready, and later only ready revisions of it.
   blocks its publication, with `autopublish: true` when the hub publishes
   that revision itself (the lead has nothing to do) and `false` when the
   lead decides (the project's autopublish off, `KINETIC_HUB_AUTOPUBLISH=off`,
-  rules that require no review, or an unpublished draft marked as a
-  consolidation).
+  rules that require no review, an unpublished draft marked as a
+  consolidation, or one refused more rounds and not to be published as it is).
 
 The draft's room is its issue's room, `#owner/repo/N` (see [Rooms and
 approvals](#rooms-and-approvals)): an open draft with a revision not yet
@@ -6197,14 +6348,24 @@ to GitHub with the next revision.
   round that made no revision, asks `@operators` and the project's
   maintainers in the draft's room (their "Needs you"), in plain words, with
   the answers `Give another round` (given at once, as `draft_round` from
-  checks, when the one answering decides it), `Re-ran the checks`, `We fix it
+  checks, when the one answering decides it, picked or written out as the
+  whole label, not asked back, and only while the question still asks about
+  the pull request's head: not once the hub said no answer is needed. GitHub
+  is asked for the head before and after its checks are read, whatever the
+  hub last heard, and a push meanwhile, by GitHub or its webhook, gives and
+  grants nothing), `Re-ran the checks`, `We fix it
   ourselves` and `Leave it`. Once the question is answered (by the lead or a
   person who decides it), the backlog no longer counts the issue as waiting
   on people: it is `decided`, with the answer, until its head changes.
 - **One writer, the rounds.** A round is a writer like any other: none
   opens while a writer is live on the issue (the review or failure is said
   in the room, and a later event or the lead gives it), a rule opens none
-  past the draft's writer rounds (the hub asks people, as for any writer),
+  past the draft's writer rounds (the hub asks people, as for any writer,
+  also for a rule on the draft's pull request, such as
+  `pull_request.labeled:LABEL`, or on its issue, such as
+  `issue.labeled:LABEL` or a chain `task.done:ROLE`, while the draft is at
+  the revision the rule saw: one question, or one decision about the
+  revision where more rounds were refused already),
   and `draft_round` is refused then, with the reason. Paused projects open
   none.
 - **The default branch.** Operators may watch a project's default branch:
@@ -6681,7 +6842,7 @@ current head, read through the App and kept for 15 seconds:
 | `running [{role, task, state: queued\|running\|waiting, by, current}]`, `stale [{role, task, ref}]` | Live tasks, and results for older heads |
 | `required_roles`, `missing_roles` | What the project's rules want at this head (rules on `pull_request.opened`, `.synchronize`, `.kinetic` for Kinetic's own, and the chains behind them, whose filters it passes), and which have no current result yet |
 | `checks {state, failing, pending, required, not_run}` | As `item_merge` gates: the base branch's required checks when GitHub names them, otherwise every check. `not_run`: jobs GitHub never ran at this head of a draft's pull request that the hub does nothing more about (`ci.state: not-run`, or its "no runner" question); they block nothing and were not tested (see [Jobs GitHub never ran](#reviews-and-checks-on-a-drafts-pull-request)) |
-| `reviews {state, reviews [{author, state, commit_id, current}]}` | Each reviewer's standing review on GitHub; `state` is `changes_requested` if anyone's is, else `approved`, `commented` or `none` |
+| `reviews {state, reviews [{author, state, commit_id, current}], unread?}` | Each reviewer's standing review on GitHub, from every page of them; `state` is `changes_requested` if anyone's is, else `approved`, `commented` or `none`. `unread: true`: GitHub did not give them all, which blocks (`mergeability-unknown`); those listed were read before that. At most 30 pages of a hundred are read: a pull request with 3,000 reviews or more stays `unread` for good, however often it is read, while a failed or garbled page clears on a later read once GitHub answers |
 | `held {by, by_kind, why, at}` | A hold on the hub (see [Holding a merge](#holding-a-merge)), or null |
 | `attention [{kind: comment\|review, author, state?, at, url, text, note?}]`, `head_at` | What people (not bots or apps) said on GitHub since the head: comments made after the head commit's date (`head_at`, GitHub's committer date; null when GitHub does not give it, and then the newest of them), and reviews of the head or after it; newest first, at most 5, `text` cut to 300 characters. A change request by someone without write access is listed here, first, with a `note`, and blocks nothing. No blocker by itself: the lead reads it, and answers people on GitHub when they asked something |
 | `updated_at` | GitHub's time of the last change of the pull request, as read; null when GitHub does not give it |
@@ -6711,8 +6872,12 @@ or another rule), `mergeability-unknown` (GitHub has
 not worked it out yet; or REST allows the merge while GraphQL answers
 `BLOCKED`, `BEHIND`, `DIRTY` or `DRAFT` and no other blocker says why; or the
 two answered for different heads, as when a push lands between the two reads;
-or the hub could not read what its own merge needs, see below.
-It goes once a later read finds them consistent), `verdict-changes` (a
+or the hub could not read what its own merge needs, see below; or GitHub did
+not give every review of the pull request, on any page of them: refused,
+failed, malformed (a review whose state is no string among them) or cut short (fewer than asked for with a next page named,
+whatever the pages after it give, or none on a page the one before it named),
+which is never read as no change request. It goes once a later read finds them
+consistent and the reviews whole), `verdict-changes` (a
 Kinetic result at this head asked for changes: on the pull request, or on the
 draft revision whose push is this head; `tasks` names them),
 `findings-unresolved` (a role that reads, every role but the writers and
@@ -6916,7 +7081,7 @@ of a pull request it waits for), or auto-merge's own read after it, that
 ends with nothing standing but `blocked-by-protection` or
 `mergeability-unknown` (an unexplained block, a merge state GitHub has not
 worked out, its REST and GraphQL answers disagreeing or about different
-heads), with or without a hold, or that fails, has one follow-up check 60
+heads, reviews it did not give), with or without a hold, or that fails, has one follow-up check 60
 seconds later. That check reads and records like any other, and auto-merge
 after it reads afresh with all its guards; it never has a follow-up of its
 own, and auto-merge's read may use the event's follow-up but never earns

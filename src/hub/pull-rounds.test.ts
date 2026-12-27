@@ -2179,8 +2179,11 @@ for(const cause of ['checks','review','optional check'])for(const automatic of [
     const board=await h.board(h.signIn('boss',1));
     await board.request('room.post',{room:`#${repo}/6`,kind:'answer',reply_to:asked[0].question,choice:'No more rounds'});
     expect(await state()).toBe('out-of-rounds');
-    expect(await roundsActions(h)).toMatchObject([{id:action!.id}]);
-    expect(alerts(h).map(e=>e.question)).toEqual([asked[0].question]);
+    // The rounds question answered, what becomes of the draft is the one open decision (#321): its question, the lead's.
+    const [open]=events(h,'draft.undecided');
+    expect(open?.question).toEqual(expect.any(Number));
+    expect(await roundsActions(h)).toMatchObject([{question:open.question,undecided:{asked:true}}]);
+    expect(alerts(h).map(e=>e.question)).toEqual([asked[0].question,open.question]);
    }else{
     expect(await state()).toBe('ready-to-merge');
     expect(await roundsActions(h)).toEqual([]);

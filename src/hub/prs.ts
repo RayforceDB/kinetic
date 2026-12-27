@@ -54,7 +54,8 @@ export type PrStatus={[closingIssues]?:number[],repo:string,number:number,url:st
  linked_issues:number[],depends_on:{number:number,why:'body'|'stacked',state:string,merged:boolean,url:string}[],
  mergeable:boolean|null,mergeable_state:string|null,merge_state_status:string|null,review_decision:string|null,
  checks:{state:string,failing:string[],pending:string[],required:string[]|null,not_run:string[]},
- reviews:{state:'approved'|'changes_requested'|'commented'|'none',reviews:{author:string|null,state:string,commit_id:string|null,current:boolean}[]},
+ // reviews.unread: GitHub did not give all of them, so what is here may miss a change request: never ready to merge.
+ reviews:{state:'approved'|'changes_requested'|'commented'|'none',reviews:{author:string|null,state:string,commit_id:string|null,current:boolean}[],unread?:true},
  roles:RoleResult[],running:{role:string,task:string,state:string,by:string|null,current:boolean}[],stale:{role:string,task:string,ref:string}[],
  required_roles:string[],missing_roles:string[],
  duplicate_review?:Evidence&{merged:boolean},
@@ -84,6 +85,9 @@ const permissionMs=5*60_000,permissionErrorMs=15_000;
 const loginPattern=/^[A-Za-z0-9-]{1,39}$/;
 // Why a hold is given: a sentence or a few.
 export const holdWhyLimit=500;
+// The most pages of a hundred reviews read of one pull request; one with more, or with exactly that many (the last page
+// full, so no end is seen), is never known whole: unread for good, unlike a page GitHub failed to give, read again later.
+const reviewPagesMax=30,reviewStates=['approved','changes_requested','commented','dismissed','pending'];
 // A login of a bot or app: never a person whose word is surfaced or counted.
 const isBot=(u:any)=>u?.type==='Bot'||/\[bot\]$/.test(String(u?.login??''));
 const excerpt=(t:unknown)=>{const x=String(t??'').replace(/\s+/g,' ').trim();return x.length>300?x.slice(0,299)+'…':x};
@@ -117,7 +121,7 @@ export function dependsOn(body:string|null|undefined,self:number):number[]{
 export type Later=(run:()=>void,ms:number)=>{cancel():void};
 const timer:Later=(run,ms)=>{const t=setTimeout(run,ms);(t as {unref?:()=>void}).unref?.();return {cancel:()=>clearTimeout(t)}};
 // Blockers that are GitHub's own and may clear with no webhook to say so (#235): a block it does not explain, a merge state it has
-// not worked out, its REST and GraphQL answers disagreeing or about different heads (#233).
+// not worked out, its REST and GraphQL answers disagreeing or about different heads (#233), reviews it did not give (#321).
 const transient=new Set<Blocker['kind']>(['blocked-by-protection','mergeability-unknown']);
 
 export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,rules:Rules|null,
@@ -149,6 +153,29 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
   permissions.set(k,{at:store.now(),ms:value===null?permissionErrorMs:permissionMs,value});
   if(permissions.size>5000)for(const [x,v] of permissions)if(store.now()-v.at>=v.ms)permissions.delete(x);
   return value;
+ }
+
+ // The reviews of a pull request, oldest first, every page of them. whole: GitHub gave them all, each with its author (null: an
+ // account since deleted) and a state it has. Those read before a page it refused or garbled are given all the same, and those
+ // on both sides of what a short page with a next one left out (page N starts at review 100*(N-1)+1 whatever the one before
+ // gave): a change request among them counts, but no lack of one does. A page the one before it named has reviews: an empty
+ // one left them out.
+ async function allReviews(repo:string,number:number):Promise<{list:any[],whole:boolean}>{
+  const list:any[]=[],seen=new Set<number>();
+  let cut=false,named=false;
+  for(let page=1;page<=reviewPagesMax;page++){
+   const r=await need().call(repo,'GET',`/pulls/${number}/reviews?per_page=100${page>1?`&page=${page}`:''}`,undefined,8*1024*1024);
+   if(r.status!==200||!Array.isArray(r.body))return {list,whole:false};
+   for(const x of r.body){
+    if(!Number.isSafeInteger(x?.id)||seen.has(x.id)||x.user!==null&&(typeof x.user?.login!=='string'||!x.user.login)||
+     typeof x.state!=='string'||!reviewStates.includes(x.state.toLowerCase()))return {list,whole:false};
+    seen.add(x.id);list.push(x);
+   }
+   if(named&&!r.body.length)cut=true;
+   named=!!r.next;
+   if(r.body.length<100){if(!r.next)return {list,whole:!cut};cut=true}
+  }
+  return {list,whole:false};
  }
 
  // Null while GitHub does not say: then no base is taken for it.
@@ -192,11 +219,9 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
   const running=tasks.filter(t=>live.includes(t.state)).map(t=>({role:t.role,task:String(t.id),state:t.state==='open'?'queued':t.state==='assigned'?'running':'waiting',by:t.state==='open'?null:by(t.id),current:t.ref===head}));
   // GitHub: checks at the head, reviews, dependencies.
   const gate=state==='open'&&(head||kineticMain(repo,baseRef))?await need().gate(repo,head??'',baseRef??''):null;
-  const reviewsRaw=await get(repo,`/pulls/${number}/reviews?per_page=100`);
-  if(strict&&(!Array.isArray(reviewsRaw)||reviewsRaw.length>=100||reviewsRaw.some(x=>
-    typeof x?.user?.login!=='string'||!x.user.login||typeof x.state!=='string'||
-    !['approved','changes_requested','commented','dismissed','pending'].includes(x.state.toLowerCase()))))throw new ItemsError('unavailable','Cannot verify all reviews for self-merge');
-  const raw=(Array.isArray(reviewsRaw)?reviewsRaw:[]).map((x:any)=>({author:typeof x?.user?.login==='string'?x.user.login:null,state:String(x?.state??'').toLowerCase(),commit_id:typeof x?.commit_id==='string'?x.commit_id:null,
+  const {list:given,whole}=await allReviews(repo,number);
+  if(strict&&(!whole||given.length>=100||given.some(x=>x.user===null)))throw new ItemsError('unavailable','Cannot verify all reviews for self-merge');
+  const raw=given.map((x:any)=>({author:typeof x?.user?.login==='string'?x.user.login:null,state:String(x?.state??'').toLowerCase(),commit_id:typeof x?.commit_id==='string'?x.commit_id:null,
    bot:isBot(x?.user),at:when(x?.submitted_at),url:typeof x?.html_url==='string'?x.html_url:null,body:x?.body}));
   const list=raw.map(({author,state,commit_id})=>({author,state,commit_id}));
   // Each reviewer's standing review: their last approval or change request (a dismissal clears it), else their last comment.
@@ -320,8 +345,10 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
   }
   if(asked.length)blockers.push({kind:'changes-requested',detail:`changes requested on GitHub by ${asked.join(', ')}, not approved by them since`});
   else if(reviewDecision==='CHANGES_REQUESTED')blockers.push({kind:'changes-requested',detail:'GitHub says changes were requested (review decision CHANGES_REQUESTED)'});
+  // What was not read may be a change request: no approval, and no word that there is none.
+  if(!whole&&state==='open')blockers.push({kind:'mergeability-unknown',detail:'GitHub did not give all of its reviews, so whether one asks for changes is unknown; ask again in a moment'});
   if(state==='open'){
-   if(reviewDecision==='REVIEW_REQUIRED')blockers.push({kind:'review-required',detail:`the base branch's protection requires an approving review${reviews.some(x=>x.state==='approved')?' from someone who may approve (an approval so far does not count: stale, or not by a code owner or a member with write access)':', and there is none'} (GitHub's review decision: REVIEW_REQUIRED)`});
+   if(reviewDecision==='REVIEW_REQUIRED')blockers.push({kind:'review-required',detail:`the base branch's protection requires an approving review${reviews.some(x=>x.state==='approved')?' from someone who may approve (an approval so far does not count: stale, or not by a code owner or a member with write access)':whole?', and there is none':''} (GitHub's review decision: REVIEW_REQUIRED)`});
    if(ghState==='behind')blockers.push({kind:'behind-base',detail:`behind ${baseRef??'its base branch'}, which must be up to date before merging: update the branch (item_update_branch)`});
    // GitHub blocks the merge, by either answer, and nothing above says why: the states as read, never a guessed cause. Two
    // answers that differ are told apart from a block GitHub does not explain.
@@ -407,7 +434,7 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
    merge_state_status:mergeStateStatus,review_decision:reviewDecision,
    checks:gate?{state:gate.failing.length?'failure':gate.pending.length?'pending':gate.checks.runs.length?'success':'none',failing:gate.failing,pending:gate.pending,required:gate.required,not_run:notRun}
     :{state:'none',failing:[],pending:[],required:null,not_run:notRun},
-   reviews:{state:reviewState,reviews},roles,running,stale,required_roles:required,missing_roles:missing,carried,held:state==='open'?held:null,
+   reviews:{state:reviewState,reviews,...whole?{}:{unread:true as const}},roles,running,stale,required_roles:required,missing_roles:missing,carried,held:state==='open'?held:null,
    attention:attention.sort((a,b)=>Number(!!b.note)-Number(!!a.note)||(b.at??0)-(a.at??0)).slice(0,5),head_at:headAt,blockers,
    // Kinetic's gates and GitHub's: nothing blocks, and GitHub's merge state lets it merge.
    ready_to_merge:state==='open'&&blockers.length===0&&ghState!==null&&mergeableStates.includes(ghState),updated_at:when(pr.updated_at),computed_at:store.now()};

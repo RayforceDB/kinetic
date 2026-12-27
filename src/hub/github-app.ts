@@ -39,7 +39,7 @@ export type GitHubApp={
  // options.before runs once the token is there (it may have to be fetched) with nothing awaited between it
  // and the request: what it throws is thrown on, and nothing is sent.
  installationCall(installationId:number,method:'GET'|'POST'|'PUT'|'PATCH'|'DELETE',path:string,body?:unknown,maxBytes?:number,
-  options?:{redirect?:'report',before?:()=>void}):Promise<{status:number,body:unknown,location?:string|null,limited?:boolean}>,
+  options?:{redirect?:'report',before?:()=>void}):Promise<{status:number,body:unknown,location?:string|null,limited?:boolean,next?:boolean}>,
  // The permissions GitHub said it granted the installation's current token (minted for it if there is none), or null
  // when it did not say: what changed grants are told by (publish.ts, a denied publication), never a probe of a write.
  grants?(installationId:number):Promise<Record<string,string>|null>,
@@ -118,7 +118,7 @@ export function githubApp(options:AppOptions):GitHubApp{
  const granted=new Map<number,Record<string,string>>();
 
  // redirect 'manual' hands a 3xx back unfollowed (with its Location); 'error', the default, throws on one.
- async function get(path:string,auth:string,accept:string,maxBytes:number,method='GET',json?:unknown,redirect:'error'|'manual'='error'):Promise<{status:number,body:string,location:string|null,limited?:boolean}>{
+ async function get(path:string,auth:string,accept:string,maxBytes:number,method='GET',json?:unknown,redirect:'error'|'manual'='error'):Promise<{status:number,body:string,location:string|null,limited?:boolean,next?:boolean}>{
   if(!validPath(path))throw Error('Invalid GitHub path');
   const timeout=AbortSignal.timeout(TIMEOUT_MS);
   let r:Response;
@@ -141,7 +141,9 @@ export function githubApp(options:AppOptions):GitHubApp{
   try{body=new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks))}catch{throw Error(`GitHub response not UTF-8 for ${path}`)}
   // A rate limit's own signs (GitHub: a secondary limit says Retry-After, the primary one no requests remaining).
   const limited=(r.status===403||r.status===429)&&(r.headers.get('retry-after')!==null||r.headers.get('x-ratelimit-remaining')==='0');
-  return {status:r.status,body,location:r.headers.get('location'),...limited?{limited}:{}};
+  // A list with more pages names the next one, however many entries this page has.
+  const next=/;\s*rel="?next"?/i.test(r.headers.get('link')??'');
+  return {status:r.status,body,location:r.headers.get('location'),...limited?{limited}:{},...next?{next}:{}};
  }
  const parse=(body:string,path:string)=>{try{return JSON.parse(body) as unknown}catch{throw Error(`GitHub response not JSON for ${path}`)}};
 
@@ -242,7 +244,7 @@ export function githubApp(options:AppOptions):GitHubApp{
    if(r.status===401&&tokens.get(id)?.token===token)tokens.delete(id);
    let json:unknown=null;
    try{json=r.body?JSON.parse(r.body):null}catch{json=null}
-   return report&&r.status>=300&&r.status<400?{status:r.status,body:json,location:r.location}:{status:r.status,body:json,...r.limited?{limited:true}:{}};
+   return report&&r.status>=300&&r.status<400?{status:r.status,body:json,location:r.location}:{status:r.status,body:json,...r.limited?{limited:true}:{},...r.next?{next:true}:{}};
   },
  };
 }

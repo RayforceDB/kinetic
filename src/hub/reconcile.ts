@@ -62,10 +62,11 @@ export function reconciler(store:Store){
   // they stay in lead_actions with their own wake, and are waits here.
   // A task whose only compatible nodes drain for an update (node-updating) waits too, with no wake, until it stalls
   // (update-stalled, a follow-up).
-  const follow=rows.filter(r=>!r.question&&r.reason!=='held-green'&&r.reason!=='node-updating');
+  // So does a draft refused more rounds that the hub has not asked about yet (undecided).
+  const follow=rows.filter(r=>!r.question&&!r.undecided&&r.reason!=='held-green'&&r.reason!=='node-updating');
   const followed=new Set(follow.map(r=>key(r.repo,r.number)));
   const waits:{repo:string,number:number,reason:string,lead_action?:number}[]=[];
-  for(const r of rows)if(!follow.includes(r))waits.push({repo:r.repo,number:r.number,reason:r.question?'asked':r.reason==='node-updating'?'node-updating':'held',lead_action:r.id});
+  for(const r of rows)if(!follow.includes(r))waits.push({repo:r.repo,number:r.number,reason:r.question?'asked':r.undecided?'undecided':r.reason==='node-updating'?'node-updating':'held',lead_action:r.id});
   const seen=new Set(waits.map(w=>key(w.repo,w.number)));
   for(const a of accounted){
    const k=key(a.repo,a.number);

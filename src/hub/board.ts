@@ -334,7 +334,7 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
   const rows=[...open(msgs).slice(0,500),...open(decisions)].sort((a,b)=>b.seq-a.seq);
   const data=new Map(db.find<{seq:number,data:string}>('event',{seq:oneOf(rows.map(r=>r.seq))},{cols:['seq','data']}).map(r=>[r.seq,r.data]));
   // decided: the holds whose entry for the viewer was found, by the hub's question.
-  const out:Need[]=[],drafted=new Set<number>(),decided=new Set<number>();
+  const out:Need[]=[],drafted=new Set<number>(),decided=new Set<number>(),disposed=new Set<number>();
   for(const r of rows){
    const d=JSON.parse(data.get(r.seq)!),mentions=mentionsOf(d).map(m=>m.toLowerCase());
    const repo=repoOf(r.subject);
@@ -346,6 +346,10 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
    // hub's), also while they have that one put aside.
    const hold=holds.get(r.seq);
    if(hold!==undefined){if(decided.has(hold))continue;decided.add(hold)}
+   // So is what becomes of a draft (disposition.ts): the newest of the hub's question and what the lead made of it for a
+   // person that reaches the viewer, also once the lead's turn on it is over and the question is people's again.
+   const asked=r.passes!==null&&(d.about==='disposition'||db.get<{about:string|null}>('message',{seq:r.passes},{cols:['about']})?.about==='disposition')?r.passes:d.about==='disposition'?r.seq:undefined;
+   if(asked!==undefined){if(disposed.has(asked))continue;disposed.add(asked)}
    const put=aside.get(r.seq);
    if(put&&!(r.kind==='question'&&put.until!==null&&t>=put.until))continue;
    // The lead's first: here only once its time is over, unless it passed the question on in its own words (rooms.ts, withLead).
@@ -358,7 +362,7 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
    // A mention is taken care of once they wrote in the room after it.
    if(kind==='mention'&&(wrote.get(r.subject)??0)>r.seq)continue;
    const about=aboutOf(r.subject);
-   if(d.about||hold!==undefined)drafted.add(r.seq);
+   if(d.about||hold!==undefined||asked!==undefined)drafted.add(r.seq);
    out.push({kind,request:r.seq,ts:r.ts,room:r.subject,task:taskOfMessage(m),...about?{repo:about.repo,number:about.number}:{},from:m.from,text:m.text,...m.options?{options:m.options,...m.derived?{derived:true as const}:{}}:{},to,
     ...r.passes!==null?{passes:r.passes}:{},...put?{back:put.at,...put.until!==null?{back_since:put.until}:{}}:{},...typeof d.lead_until==='number'?{lead_until:d.lead_until}:{}});
   }

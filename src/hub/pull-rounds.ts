@@ -1,5 +1,5 @@
 import {randomBytes} from 'node:crypto';
-import {limits} from '../shared/bus';
+import {isLeadKind,limits} from '../shared/bus';
 import {draftBrief,Refused,roundBudget,roundEvidence,type Coordinator} from './coordinator';
 import type {GitHubApp} from './github-app';
 import {checksUpstream,checkoutCommit,logScanner,type ActionJob,type LogFacts} from './checks-upstream';
@@ -10,8 +10,9 @@ import {createRoom,itemOf,leadFirst,projectRoom} from './rooms';
 import {isWriter,type RuleItem,type Rules} from './rules';
 import type {Emit,Store} from './store';
 import {draftById,draftOfPull,draftRoom,eventsOf,latestRevision,liveDraft,parseCi,repliedTo,tellOnce,type Draft,type Drafts} from './drafts';
-import {ci as caseless,ne,oneOf,raw} from './rdb';
+import {ci as caseless,gt,like,ne,oneOf,raw} from './rdb';
 import {plainQuestion,type PlainChoice} from './plain';
+import {picks} from './disposition';
 
 // Rounds from GitHub (HUB.md, Reviews and checks on a draft's pull request): what people and the
 // pipeline say about a draft's pull request comes back into the draft as a fix round.
@@ -194,9 +195,10 @@ export function pullRounds(store:Store,coord:Coordinator,o:{app:GitHubApp|null,i
   const copies=db.find<{seq:number,room:string}>('message',{passes:q.seq},{cols:['seq','room']}).map(m=>({seq:m.seq,subject:m.room})).filter(m=>!repliedTo(db,m));
   for(const m of [q,...copies]){createRoom(emit,store,m.subject,false);emit('room.message',m.subject,{from:{kind:'brain',name:'hub'},kind:'note',text:`No answer is needed any more: ${why}`,mentions:[],reply_to:m.seq},false)}
  };
- // The draft's pull request's head: as the hub knows it, else as GitHub says.
- async function pullHead(d:Draft,pull:number):Promise<string>{
-  const known=headOf(d.repo,pull);
+ // The draft's pull request's head: as the hub knows it, else as GitHub says; live: as GitHub says now, whatever the hub
+ // knows (a push whose webhook was missed).
+ async function pullHead(d:Draft,pull:number,live=false):Promise<string>{
+  const known=live?null:headOf(d.repo,pull);
   if(known)return known;
   const r=await items().call(d.repo,'GET',`/pulls/${pull}`);
   const sha=record(record(r.body)?.head)?.sha;
@@ -726,8 +728,12 @@ export function pullRounds(store:Store,coord:Coordinator,o:{app:GitHubApp|null,i
   return say(emit,d,plainQuestion({to:`@operators and the maintainers of ${d.repo}:`,...q,lead:'answer it yourself if you can decide it.'}),
    {kind:'question',mentions:['operators','maintainers'],...q.options?{options:q.options}:{}}).seq;
  }
+ const giveAnother='Give another round';
+ // Whether the hub said of its question q (in room) before message seq that no answer is needed any more (closeQuestion).
+ const retired=(room:string,q:number,before:number)=>db.find<{seq:number,data:string}>('event',{subject:room,type:'room.message',seq:gt(q),data:like(`%"reply_to":${q}%`)},{cols:['seq','data']})
+  .some(e=>{const m=JSON.parse(e.data);return e.seq<before&&m.reply_to===q&&m.kind==='note'&&m.from?.name==='hub'&&isLeadKind(m.from?.kind)&&/^No answer is needed any more/.test(String(m.text??''))});
  const checksChoices=(pull:string):PlainChoice[]=>[
-  {label:'Give another round',detail:`an agent tries again to fix the failing checks of ${pull}.`},
+  {label:giveAnother,detail:`an agent tries again to fix the failing checks of ${pull}.`},
   {label:'Re-ran the checks',detail:'you re-ran them on GitHub; the hub goes on from their result.'},
   {label:'We fix it ourselves',detail:'no agent works on these checks; push your fix to the pull request.'},
   {label:'Leave it',detail:'nothing more is done about these checks at this head.'}];
@@ -837,6 +843,28 @@ export function pullRounds(store:Store,coord:Coordinator,o:{app:GitHubApp|null,i
     say(emit,d,`The checks of ${d.pull_url} pass at ${sha.slice(0,12)}: ${(now.not_run??[]).join(', ')||'the jobs GitHub had not run'} ran there and passed.`);
     closeQuestion(emit,d,now,`the checks of ${d.pull_url} pass at ${sha.slice(0,12)}, with the jobs GitHub had not run before.`);
    }
+  });
+ }
+
+ // The draft's pull request moved to head (a push, Kinetic's or anyone's): the hub's question about its checks at an older head
+ // asks about what is no longer there, and is over. Only for sure: the head the hub keeps of it since a synchronize webhook,
+ // or, told by a pr_status read (a webhook may be missed), GitHub's answer read now; while GitHub cannot be read, or says the
+ // head is the one asked about, the question stands. Its other questions stand either way.
+ async function moved(id:number,head:string,read:boolean){
+  const d=draftById(db,id),was=d&&parseCi(d.ci) as Ci|null;
+  if(!d||d.state!=='published'||!was?.head||was.question===undefined||was.head===head)return;
+  const q=db.get<{seq:number,subject:string}>('event',{seq:was.question},{cols:['seq','subject']});
+  if(!q||repliedTo(db,q))return;
+  const pull=pullOf(d);
+  if(read){
+   const r=await get(d,`/pulls/${pull}`);
+   const sha=r?.status===200?record(record(r.body)?.head)?.sha:null;
+   if(typeof sha!=='string'||sha===was.head)return;
+  }else if(headOf(d.repo,pull)!==head)return;
+  store.write(emit=>{
+   const now=draftById(db,id)!,ci=parseCi(now.ci) as Ci|null;
+   if(now.state!=='published'||ci?.head!==was.head||ci.question!==was.question)return;
+   closeQuestion(emit,now,ci,`${now.pull_url} is no longer at ${was.head.slice(0,12)}, which this asked about: its checks at the new head count now.`);
   });
  }
 
@@ -1052,22 +1080,45 @@ export function pullRounds(store:Store,coord:Coordinator,o:{app:GitHubApp|null,i
   }else if(e.type==='item.checks'){
    const d=draftOfPull(db,data.repo,data.number),sha=record(data.check)?.sha;
    if(d&&typeof sha==='string')void serial(`draft:${d.id}`,()=>checks(d.id,sha,String(data.checks),Array.isArray(data.failing)?data.failing:[]));
+  }else if(typeof data.head==='string'&&(e.type==='item.updated'&&data.kind==='pr'&&data.action==='synchronize'&&!data.older_head||e.type==='pr.status')){
+   // The pull request is at another head: a question about its checks at an older one is over, once that is sure.
+   const d=draftOfPull(db,data.repo,data.number);
+   if(d)void serial(`draft:${d.id}`,()=>moved(d.id,data.head,e.type==='pr.status'));
   }else if(e.type==='item.branch_checks'){
    if(data.checks==='failure'&&typeof data.sha==='string')void serial(`project:${String(data.repo).toLowerCase()}`,async()=>branchFailed(data.repo,data.branch,data.sha,Array.isArray(data.failing)?data.failing:[]));
-  }else if(e.type==='room.message'&&typeof data.reply_to==='number'&&!data.undecided&&/^\s*give another round/i.test(String(data.choice??data.text??''))){
-   // Give another round, answered to the hub's question about a draft's checks by someone who decides it: given.
+  }else if(e.type==='room.message'&&typeof data.reply_to==='number'&&!data.undecided&&picks(giveAnother,data.choice,data.text)!==null){
+   // Give another round, answered in so many words to the hub's question about a draft's checks by someone who decides it:
+   // given, while that question still asks about the pull request's head (not once the hub said no answer is needed).
    const i=itemOf(e.subject),d=i?liveDraft(db,i.repo,i.number):null,ci=d?parseCi(d.ci) as Ci|null:null;
    if(!d||!i||ci?.question!==data.reply_to)return;
    const from=record(data.from)??{},lead=from.kind==='lead'||from.kind==='brain';
-   const name=String(from.login??from.name??'someone');
+   const name=String(from.login??from.name??'someone'),q=data.reply_to as number,asked=ci!.head;
+   const still=(head:string|null)=>{
+    const now=draftById(db,d.id),c=now&&parseCi(now.ci) as Ci|null;
+    if(c?.question!==q||c.head!==asked||retired(e.subject,q,e.seq))return `The hub's question ${q} about the checks of ${d.pull_url} needs no answer any more`;
+    return head!==null&&head!==asked?`${d.pull_url} is no longer at ${asked.slice(0,12)}, which question ${q} asked about`:null;
+   };
    void serial(`draft:${d.id}`,async()=>{
-    try{await api.give(d.repo,d.number,'checks',{why:`${name} answered "Give another round" to the hub's question about the checks (message ${data.reply_to})`,
+    try{await api.give(d.repo,d.number,'checks',{why:`${name} answered "Give another round" to the hub's question about the checks (message ${data.reply_to})`,still,
      who:{lead:lead&&from.scope==='lead',operator:!lead||from.scope==='operator',name},by:{token:name,scope:lead&&from.scope==='lead'?'lead':'operator'}})}
     catch(err){store.write(emit=>say(emit,d,`${name} asked for another round on the checks of ${d.pull_url}, and the hub could not give it: ${String((err as Error)?.message??err).slice(0,300)}`))}
    });
   }else if(e.type==='task.done'||e.type==='task.cancelled'||e.type==='task.abandoned'||e.type==='task.superseded'){
    const task=Number(e.subject);
    if(Number.isSafeInteger(task)&&roundOf(task))ended(task,e.type.slice('task.'.length));
+  }else if(e.type==='rule.fired'&&(data.kind==='pr'||data.kind==='issue')&&Array.isArray(data.skipped)&&data.skipped.some((x:any)=>x?.reason==='rounds')
+   &&!(Array.isArray(data.opened)?data.opened:[]).some((t:unknown)=>isWriter(coord.task(Number(t))?.role??''))){
+   // A rule on a draft's pull request (a label, a push) or on its issue (a label, a chain task.done:ROLE) wanted a writer past
+   // the draft's rounds: asked about as the hub's own rounds are (drafts.ask: the rounds question, or what becomes of a
+   // revision refused more already), once. On the issue, only while the draft is at the revision the rule saw. A hold, an
+   // older head or a decision skips it for another reason and asks nothing.
+   const d=data.kind==='pr'?draftOfPull(db,data.repo,data.number):liveDraft(db,data.repo,data.number);
+   if(d)void serial(`draft:${d.id}`,async()=>{
+    const now=draftById(db,d.id);
+    if(!now||now.state==='closed')return;
+    if(data.kind==='pr'?now.state!=='published':!Number.isSafeInteger(data.revision)||latestRevision(db,now.id)?.n!==data.revision)return;
+    drafts.ask(now,`A rule (${String(data.rule)}, on ${String(data.on)}) wants a writer on ${data.kind==='pr'?now.pull_url:`${now.repo}#${now.number}`}.`);
+   });
   }else if(e.type==='project.resumed'){
    // What was told about a draft's kept checks while the project was paused is read again.
    recheckAll(e.subject);
@@ -1082,7 +1133,9 @@ export function pullRounds(store:Store,coord:Coordinator,o:{app:GitHubApp|null,i
   // (the waiting threads, or those listed, and the reviews at its head) or from checks (the failed checks at
   // its head). Refused, with the reason, where the hub would not open it: no draft or no pull request yet,
   // a paused project, a live writer, the rounds spent (drafts.gate asks people), nothing waiting.
-  async give(repo:string,number:number,from:'review'|'checks',x:{why:string,autofill?:boolean,held?:(issue:number,pull:number)=>boolean,threads?:string[],role?:string,who:{lead:boolean,operator:boolean,name:string},by:{token:string,scope:string}}){
+  // still: what the give was asked on still stands (the question it answers), else why not; asked before GitHub is read and
+  // again after, with the head read.
+  async give(repo:string,number:number,from:'review'|'checks',x:{why:string,autofill?:boolean,held?:(issue:number,pull:number)=>boolean,threads?:string[],role?:string,who:{lead:boolean,operator:boolean,name:string},by:{token:string,scope:string},still?:(head:string|null)=>string|null}){
    const d=draftOfPull(db,repo,number)??liveDraft(db,repo,number);
    if(!d)throw new Refused('not-found',`${repo}#${number} has no draft`);
    if(d.state!=='published'||!d.pull_url)throw new Refused('invalid',`The draft of ${d.repo}#${d.number} has no pull request yet: reviews and checks on GitHub come after draft_publish`);
@@ -1092,39 +1145,66 @@ export function pullRounds(store:Store,coord:Coordinator,o:{app:GitHubApp|null,i
    if(!coord.role(role,d.repo))throw new Refused('invalid',`No role ${role} for ${d.repo}`);
    const w=liveWriter(d);
    if(w)throw new Refused('invalid',`${d.repo}#${d.number} has a live writer, ${w.role} (task ${w.id}): one line of work per item. Give the round once it finished.`);
-   const g=drafts.gate(d.repo,d.number,'issue',role,x.who);
-   if(g&&'refuse' in g)throw new Refused('invalid',g.refuse);
-   if(g&&'grant' in g)g.grant();
-   const pull=pullOf(d),n=latestRevision(db,d.id)?.n,head=await pullHead(d,pull);
+   const g0=drafts.gate(d.repo,d.number,'issue',role,x.who);
+   if(g0&&'refuse' in g0)throw new Refused('invalid',g0.refuse);
+   const not=x.still?.(null);
+   if(not)throw new Refused('invalid',not);
+   const was=latestRevision(db,d.id)?.n??null;
+   // The head GitHub says now, not the one the hub last heard of (a webhook may be missed), and again once the findings are
+   // read: a push meanwhile, told by GitHub or by its webhook, makes them another head's, and nothing is given or granted.
+   const pull=pullOf(d),known=headOf(d.repo,pull),head=await pullHead(d,pull,true);
    const f=from==='review'?await reviewFindings(d,pull,head,x.threads):await checkFindings(d,pull,head);
    if(!f.items.length)throw new Refused('invalid',from==='review'
     ?`Nothing waits on Kinetic in the reviews of ${d.pull_url}${x.threads?.length?' among the threads named':''}: no unresolved thread whose last word is a person's, no review at its head with a body.`
     :`No check failed at ${head.slice(0,12)}, the head of ${d.pull_url}.`);
-   const rev=latestRevision(db,d.id);
-   const item=rev&&rules.draftItem(d,rev);
+   const after=await pullHead(d,pull,true);
+   if(after!==head||headOf(d.repo,pull)!==known)throw new Refused('invalid',`${d.pull_url} moved from ${head.slice(0,12)} to ${(after!==head?after:headOf(d.repo,pull)??'another head').slice(0,12)} while GitHub was read: ask again`);
+   // GitHub was read: what was decided, granted or given on the draft meanwhile counts, not what was seen before. From here
+   // to the write nothing awaits, so nothing comes between the checks and the writer.
+   const now=draftById(db,d.id);
+   if(!now||now.state!=='published'||now.pull_url!==d.pull_url)throw new Refused('invalid',`The draft of ${d.repo}#${d.number} is ${now?.state==='closed'?'closed':'no longer published there'}`);
+   if(isPaused(db,now.repo))throw new Refused('invalid',`${now.repo} is paused: Kinetic takes in no work there`);
+   const rev=latestRevision(db,now.id);
+   if(rev?.n!==was)throw new Refused('invalid',`The draft of ${d.repo}#${d.number} moved on to revision ${rev?.n} while GitHub was read: ask again`);
+   const busy=liveWriter(now);
+   if(busy)throw new Refused('invalid',`${d.repo}#${d.number} has a live writer, ${busy.role} (task ${busy.id}): one line of work per item. Give the round once it finished.`);
+   const g=drafts.gate(now.repo,now.number,'issue',role,x.who);
+   if(g&&'refuse' in g)throw new Refused('invalid',g.refuse);
+   const stale=x.still?.(head);
+   if(stale)throw new Refused('invalid',stale);
+   const item=rev&&rules.draftItem(now,rev);
    if(!rev||!item?.opening)throw new Refused('invalid',`The draft of ${d.repo}#${d.number} has no revision to continue`);
-   if(!roundCurrent(d,n,f))throw new Refused('stale','The draft or pull request changed while reading GitHub');
+   if(!roundCurrent(now,was??undefined,f))throw new Refused('stale','The draft or pull request changed while reading GitHub');
    if(x.held?.(d.number,pull))throw new Refused('invalid','Backlog item now held by dependencies or a plan');
-   const brief=x.autofill?draftBrief(db,d.id):null;
+   const brief=x.autofill?draftBrief(db,now.id):null;
    const ready=brief?automatic(from,f,rev.n,roundBudget(brief)):null;
    if(ready&&!ready.items.length){
-    noFit(d,rev.n,from);
+    noFit(now,rev.n,from);
     throw new Refused('invalid','The findings do not fit in the task\'s instructions');
    }
-   const t=coord.open({...item.opening,role,...ready&&brief
-    ?{origin:'hub',brief,round:ready.round,context:roundEvidence(db,d,rev.n).related}
-    :{origin:x.who.operator?'operator':'lead'}});
+   // The writer, its findings and a round past the budget (gate, as it is now: none where a grant since funds it) in one
+   // write: what fails before stands as it was.
+   const opening=item.opening;
+   const {t,r}=store.write(()=>{
+    const t=coord.open({...opening,role,...ready&&brief
+     ?{origin:'hub',brief,round:ready.round,context:roundEvidence(db,now,rev.n).related}
+     :{origin:x.who.operator?'operator':'lead'}});
+    if(!t.created)return {t,r:null};
+    coord.explain(t.id,x.why,x.by);
+    let kept=ready?.items;
+    if(!kept){
+     const instructions=coord.task(t.id)!.instructions;
+     const {text,items}=render(from,f,limits.instructions-Buffer.byteLength(instructions??'')-16,undefined,true);
+     if(!items.length){coord.cancel(t.id,'no findings fit');return {t,r:null}}
+     coord.instruct(t.id,text,{append:!!instructions,by:x.by,round:true});
+     kept=items;
+    }
+    const r=recordRound(now,from,f,t.id,kept);
+    if(g&&'grant' in g)g.grant();
+    return {t,r};
+   });
    if(!t.created)throw new Refused('invalid',`${d.repo}#${d.number} has a live ${role} (task ${t.id}) already`);
-   coord.explain(t.id,x.why,x.by);
-   let kept=ready?.items;
-   if(!kept){
-    const instructions=coord.task(t.id)!.instructions;
-    const {text,items}=render(from,f,limits.instructions-Buffer.byteLength(instructions??'')-16,undefined,true);
-    if(!items.length){coord.cancel(t.id,'no findings fit');throw new Refused('invalid','The findings do not fit in the task\'s instructions')}
-    coord.instruct(t.id,text,{append:!!instructions,by:x.by,round:true});
-    kept=items;
-   }
-   const r=recordRound(d,from,f,t.id,kept);
+   if(!r)throw new Refused('invalid','The findings do not fit in the task\'s instructions');
    if(from==='checks')store.write(emit=>{
     const now=draftById(db,d.id)!,ci=parseCi(now.ci) as Ci|null;
     setCi(emit,now,{...ci?.head===head?fresh(ci):{since:store.now()},head,state:'fixing',round:r.round,failing:f.items.map(i=>(i as CheckFinding).name)} as Ci);
@@ -1134,6 +1214,12 @@ export function pullRounds(store:Store,coord:Coordinator,o:{app:GitHubApp|null,i
   },
   idle:async()=>{while(work.size)await Promise.all([...work])},
   pending:(draft:number)=>chains.has(`draft:${draft}`),
+  // The draft's pull request was read at head (backlog.ts): its question about checks at an older head is looked at again,
+  // with GitHub read once more to be sure, also where nothing the hub tells of it changed since.
+  moved(repo:string,number:number,head:string){
+   const d=draftOfPull(db,repo,number);
+   if(d)void serial(`draft:${d.id}`,()=>moved(d.id,head,true));
+  },
   // The kept checks of every draft looked at again (the hub started: what GitHub told while it was down, or could not be
   // read before, is taken in).
   recheckAll:()=>recheckAll(),

@@ -779,6 +779,28 @@ test('only the lead, an operator or a maintainer decides whether to try again; t
  }finally{await h.stop()}
 });
 
+test('the lead passed on whether to try again: the person\'s answer counts also after the lead\'s own, as the latest',async()=>{
+ const {gh,h,lead,op,c}=await world();
+ try{
+  await (await h.connect(lead)).request('subscribe',{topics:['rooms']});
+  await conflicting(h,c,op,gh);
+  await finish(h,c,'Could not.',fixOn(h).patch,'fix');
+  const q=ask(h)[0]!.seq,room='#octo/project/6',board=await h.board(h.signIn('boss',5));
+  const copy=(await h.tool(lead,'ask',{who:'boss',text:'Another round for the conflict?',room,passes:q})).question;
+  await h.tool(lead,'room_post',{room,kind:'answer',reply_to:q,choice:'Leave it',text:''});
+  await settle(h);
+  expect(fixOn(h)).toBeUndefined();
+  // A word that picks neither is no second answer.
+  await board.request('room.post',{room,kind:'answer',reply_to:copy,text:'Thanks.'});
+  await settle(h);
+  expect(fixOn(h)).toBeUndefined();
+  await board.request('room.post',{room,kind:'answer',reply_to:copy,choice:'Try again',text:''});
+  await settle(h);
+  expect(events(h,'room.message').filter(e=>e.reply_to===q).map(e=>[e.from.kind,e.choice])).toEqual([['brain','Leave it'],['person','Try again']]);
+  expect(fixOn(h)).toBeDefined();
+ }finally{await h.stop()}
+});
+
 test('ordinary review changes wait for the item gate and can resume after release',async()=>{
  const {h,c}=await world();
  try{
