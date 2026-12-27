@@ -901,6 +901,7 @@ export class Rdb {
   /** Maps the history's partitions, if it has any; else the history starts in memory. */
   private openEvents(): void {
     const root = this.eventsRoot();
+    this.recoverDays(root);
     const days = existsSync(root) ? readdirSync(root).filter((n) => /^\d{4}\.\d{2}\.\d{2}$/.test(n)) : [];
     if (days.length) {
       this.ray.run(`(set ${this.t(this.history!)} (.db.parted.get "${root}" '${this.history}))`);
@@ -909,6 +910,29 @@ export class Rdb {
       this.create(this.tables[this.history!]!);
       this.eventsParted = false;
     }
+  }
+
+  /**
+   * Puts the history's days back as they were before a replacement that was interrupted (publishDays),
+   * before they are mapped and the AOF is applied. A day moved aside (`.old-DAY`) whose place is empty
+   * goes back: it was the day in place, as of the generation's start or later, so the AOF applied over
+   * it gives every committed change again. One whose place is taken is out of date and goes, as does
+   * every staged day (`.stage-DAY`), complete or not: never put in place here, what it held is in the
+   * AOF. Each step is a rename or a removal that can be done again, so opening interrupted here too
+   * still finds the history. Only these names, for a real day, are touched: any other entry stays as
+   * it is. Limits: a day an older build left aside and opened past (no recovery then, a checkpoint
+   * since) comes back without what that build's AOF had changed in it; a running
+   * process whose publishDays failed between its renames is not repaired until it opens again.
+   */
+  private recoverDays(root: string): void {
+    if (!existsSync(root)) return;
+    let restored = false;
+    for (const name of readdirSync(root)) {
+      const aside = replacedDay(name);
+      if (aside?.kind === 'old' && !existsSync(join(root, aside.day))) { renameSync(join(root, name), join(root, aside.day)); restored = true; }
+    }
+    if (restored) syncDir(root);
+    for (const name of readdirSync(root)) if (replacedDay(name)) rmSync(join(root, name), { recursive: true, force: true });
   }
 
   /**
@@ -1091,6 +1115,18 @@ function syncAll(dir: string): void {
 
 /** The first millisecond of a database day. */
 const dayStartMs = (day: number): number => Date.UTC(2000, 0, 1) + day * 86_400_000;
+
+/**
+ * The day a name in the history's root is set aside or staged for, as publishDays names them
+ * (`.old-DAY`, `.stage-DAY`, DAY a real date as dayName writes it); else null, for any other entry,
+ * which recovery leaves alone.
+ */
+function replacedDay(name: string): { kind: 'old' | 'stage'; day: string } | null {
+  const m = name.match(/^\.(old|stage)-((\d{4})\.(\d{2})\.(\d{2}))$/);
+  if (!m) return null;
+  const day = m[2]!;
+  return dayName(rayDay(Date.UTC(Number(m[3]), Number(m[4]) - 1, Number(m[5])))) === day ? { kind: m[1] as 'old' | 'stage', day } : null;
+}
 
 function syncDir(dir: string): void {
   try { const fd = openSync(dir, 'r'); fsyncSync(fd); closeSync(fd); } catch { /* not every system syncs a directory */ }
