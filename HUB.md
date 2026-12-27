@@ -2853,22 +2853,22 @@ each `{repo, number, kind, title, url, author, reason, detail, ref?}`:
 
 | `reason` | The item |
 | --- | --- |
-| `in-flight` | A live task on it (on the issue, its draft's pull request, or a Kinetic pull request's issues); `detail` names them |
+| `in-flight` | A live task on the issue, its draft's pull request or a Kinetic pull request's issues, or the hub is publishing a revision of the draft |
 | `held` | Its draft is held on the hub (`draft_hold`): no rounds by itself. A held merge (`pr_hold`) stops the merge only, so its pull request and issue are classified as usual: the rounds and reviews that settle what the hold waits for go on |
 | `asked` | A question to people in its room nobody answered (the lead's `ask`, the hub's questions about rounds and checks) |
-| `out-of-rounds` | Its draft used its writer rounds; or a Kinetic pull request from before drafts whose writer rounds reached the same budget |
+| `out-of-rounds` | The next step needs a writer and the draft has used its rounds, or people refused more rounds. The same budget applies to writer rounds on Kinetic pull requests from before drafts |
 | `decided` | The lead decided on its entry ([The lead's turn](#the-leads-turn)): `decided` lists them; or the hub's question about a draft's checks was answered (the answer in `detail`), until its head changes |
 | `github-draft` | A draft pull request on GitHub, by what GitHub dated last: the project's list, a webhook, or auto-fill's own read of it |
 | `draft-pull` | A draft's pull request: its steps are listed on the issue (`ref`) |
 | `chain-link` | An inner link of a chain of Kinetic pull requests stacked on each other: it waits for the tip (`ref`) |
 | `fixed-by` | The issue is accounted for under an open pull request (`ref`) that Kinetic opened or that the lead opened to take over cancelled work (below) |
 | `ready-to-merge` | A Kinetic pull request ready to merge: a person's or the lead's call (or auto-merge's) |
-| `ready-to-publish` | A draft ready to publish, or a published one whose pull request conflicts with its base and whose newer, approved revision is not there yet (`lead-decides` when someone else pushed to it): auto-publish or the lead publishes it |
+| `ready-to-publish` | An approved revision awaits publication, even if the earlier revision on GitHub could merge or conflicts with its base. A push by someone else leaves the decision to the lead (`lead-decides`) |
 | `waits` | A Kinetic pull request whose blockers are not agents' work: checks pending, an approval the base branch requires, a dependency, behind its base, jobs the hub re-ran because GitHub never ran them; `detail` names them |
 | `reviewed` | A person's pull request Kinetic reviewed at its head (with the verdict) |
 | `own` | A pull request by the lead's account (a lead token's GitHub login): normally people merge it (see The lead's merges below); it still gets its courtesy review |
 | `bot` | A bot's pull request (not the App's) |
-| `status-pending` | Its `pr_status` is not read yet, GitHub could not be read for it, or (a person's pull request) it was read before one of its tasks ended: read on a coming pass |
+| `status-pending` | The hub is evaluating GitHub findings for a round, has yet to read `pr_status`, could not read GitHub, or read a person's pull request before one of its tasks ended |
 | `closed` | Closed on GitHub since the list was read |
 | `rule-off` | A person's pull request where `people-pr-review` is off, for the project or the hub |
 | `no-role` | Its step needs a role the project does not have |
@@ -2998,6 +2998,27 @@ every 15 seconds, and once a minute otherwise.
 Use `lead_actions {ack: id}` to record receipt. This does not resolve the
 action or answer a room question. Acknowledgment survives a restart;
 if the condition clears and later returns, it gets a new id.
+
+Approving the last allowed revision leaves publication and checks to
+proceed as usual. The next read ends any obsolete `out-of-rounds` action.
+With automatic fixes off, a passing run or a reviewer's approval clears
+the request for a writer when no other findings remain. An open rounds
+question still needs an answer. If a later failure or change request
+triggers a rounds question, it gets a fresh action even if the lead
+acknowledged the earlier one and the hub restarted before reading the
+backlog again.
+
+What GitHub says of a head the hub has since replaced with a newer
+revision counts for nothing: the backlog reads the pull request again
+after each publication, and failed checks of an earlier head never ask
+for a writer on the current one. A newer revision not yet published is
+accounted first, before the checks or findings of the head it replaces:
+approved, it is `ready-to-publish`, or `lead-decides` when someone else
+pushed to the pull request since the hub's last publication, whether or not
+it conflicts with its base (before, only a conflict led there); with changes
+asked at the cap, it is `out-of-rounds`. While a rule reads a draft's findings for a round, an
+`out-of-rounds` action already open on it stays open, acknowledged or not,
+until the read decides.
 
 Settling an action (a plan, a round, a deferral) needs no
 acknowledgement. The answer to an ack has `ack {id, state}` beside

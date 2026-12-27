@@ -155,6 +155,7 @@ const isBot=(login:string|null|undefined)=>!login||/\[bot\]$/i.test(login);
 const day=(ms:number)=>new Date(ms).toISOString().slice(0,10);
 
 export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNeeds'>,o:{items?:ProjectItems|null,drafts?:Drafts|null,rounds?:number,
+ publishing?:(task:number)=>boolean,roundPending?:(draft:number)=>boolean,
  // pr_status (prs.ts): where Kinetic's own pull requests stand; without it they are not listed.
  prs?:Pick<PrStatusApi,'get'>|null,
  // At most this many pull requests' pr_status are read from GitHub per backlog pass (the rest on the next passes).
@@ -198,6 +199,24 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   latest.set(k,next);
  }
  const mark=(k:string)=>{pullsDirty.set(k,++generation)};
+ // The hub moved a draft's pull request to a head of its own: what was read of the head before says nothing of it,
+ // and neither does a read under way meanwhile (#375). It is read again on the next pass, ahead of the others.
+ const published=new Map<string,number>();
+ let cleared=0;
+ // Whether the hub published to the pull request since a read that began at generation from.
+ const republished=(k:string,from:number)=>(published.get(k)??cleared)>from;
+ const headWritten=new Set(['draft.publishing','draft.published','draft.credited']);
+ store.listen(e=>{
+  if(!headWritten.has(e.type)||typeof e.data?.sha!=='string'||!Number.isSafeInteger(e.data?.draft))return;
+  const d=db.get<{repo:string,pull_url:string|null}>('draft',{id:e.data.draft},{cols:['repo','pull_url']});
+  const m=d?.pull_url?/\/pull\/(\d+)$/.exec(d.pull_url):null;
+  if(!d||!m)return;
+  const k=pk(d.repo,Number(m[1]));
+  // Kept as small as pulls. A read under way when it is cleared went before the clearing's generation, so it is
+  // still refused (below) and only read again.
+  if(published.size>2000){published.clear();cleared=generation}
+  pulls.delete(k);mark(k);published.set(k,generation);
+ });
  store.listen(e=>{
   const d=e.data??{};
   // A comparison depends on both pulls, even when the replacement was still open.
@@ -265,11 +284,12 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
  // after the newer read invalidated it, even when that newer read failed.
  let started=0;
  async function fetchPull(repo:string,number:number){
-  const k=pk(repo,number),c=pulls.get(k),now=store.now(),gen=pullsDirty.get(k),tasks=tasksMark(repo,[number]).get(number)??'';
+  const k=pk(repo,number),c=pulls.get(k),now=store.now(),gen=pullsDirty.get(k),tasks=tasksMark(repo,[number]).get(number)??'',pub=generation;
   const read=++started;
   try{
    const s=await o.prs!.get(repo,number,true);
    observe(k,s.updated_at);
+   if(republished(k,pub))return;
    if((pulls.get(k)?.read??0)>read)return;
    if(pulls.size>2000)pulls.clear();
    pulls.set(k,{read,at:now,s,tasks});
@@ -279,6 +299,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
    if((pulls.get(k)?.read??0)>read)return;
    const error=String((e as Error)?.message??e).slice(0,200);
    log({level:'warn',job:'backlog',repo,number,error});
+   if(republished(k,pub))return;
    // Tried again after minMs; a status read before stays what the backlog goes by meanwhile, with the tasks it saw.
    pulls.set(k,{read,at:now-pullRefreshMs+minMs,s:c?.s??null,error,tasks:c?c.tasks:tasks});
   }
@@ -374,10 +395,28 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   if(r.type==='item.updated'&&!['edited','reopened'].includes(d.action))return null;
   return {ts:r.ts,who,what:r.type==='item.commented'?'commented':r.type==='item.reviewed'?`reviewed (${d.review?.state??'commented'})`:r.type==='item.opened'?'reopened it':'edited it'};
  }).by;
- // The change requests of people on GitHub, by item, oldest first.
- const requestsOn=()=>keptEvents<{ts:number,author:string}>(db,'backlog.requests',['item.reviewed'],r=>{
+ // A webhook may be newer than the cached pr_status. Keep withdrawals alongside requests.
+ const checksOn=()=>keptEvents<{ts:number,head:string,failed:boolean}>(db,'backlog.checks',['item.checks'],r=>{
+  const v=JSON.parse(r.data);
+  return v.check?.sha?{ts:r.ts,head:v.check.sha,failed:v.checks==='failure'}:null;
+ }).by;
+ // A head the hub wrote on the draft's pull request and replaced since: its checks say nothing of the current one.
+ const replaced=(d:Draft,head:string)=>!!d.pushed_sha&&head!==d.pushed_sha
+  &&eventsOf(db,{subject:`${d.repo}#${d.number}`,type:oneOf([...headWritten])}).some(e=>e.data?.draft===d.id&&e.data.sha===head);
+ function stillFailing(d:Draft,key:string,head:string,p:ReturnType<typeof peek>){
+  if(replaced(d,head))return false;
+  const check=checksOn().get(key)?.findLast(c=>c.head===head);
+  if(!p?.s||check&&check.ts>p.at)return check?.failed??true;
+  if(p.s.head.sha!==head)return false;
+  const {checks}=p.s;
+  if(checks.state==='failure')return true;
+  // A green merge gate can omit failed optional jobs. Keep the pipeline result
+  // when the gate is selective or GitHub didn't list any runs.
+  return !!check?.failed&&(!!checks.required||checks.state==='none');
+ }
+ const requestsOn=()=>keptEvents<{ts:number,author:string,requested:boolean}>(db,'backlog.requests',['item.reviewed'],r=>{
   const v=JSON.parse(r.data).review;
-  return v?.state==='changes_requested'&&!isBot(v.author)&&!v.bot?{ts:r.ts,author:v.author}:null;
+  return v&&!isBot(v.author)&&!v.bot&&['changes_requested','approved','dismissed'].includes(v.state)?{ts:r.ts,author:v.author,requested:v.state==='changes_requested'}:null;
  }).by;
  // The last message of a person in each room.
  const lastInRoom=()=>db.memo('backlog.spoke',['message'],()=>new Map(db.find<{room:string,ts:number,from_login:string|null}>('message',{from_kind:'person'},
@@ -517,10 +556,22 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   if(d?.question!=null)return [acc('out-of-rounds','the draft asked for more writer rounds and got none: it is published, closed or taken over as it is')];
   const people=!isBot(i.author);
   if(d){
-   if(spent(d))return [acc('out-of-rounds',`the draft used its writer rounds (${rounds+d.granted}): people grant more, or it is published or closed as it is`)];
+   // Only a step that actually needs a writer spends a round. Reviews and publication can still proceed.
+   const writer=(entry:NonNullable<Out['entry']>):Out=>{
+    if(!spent(d))return {entry};
+    // A rule reading GitHub may be about to ask. Let the question open the action.
+    if(pull&&o.roundPending?.(d.id))return acc('status-pending',`the hub is checking the findings on #${pull} for a round`,pull);
+    return acc('out-of-rounds',`the draft used its writer rounds (${rounds+d.granted}): people grant more, or it is published or closed as it is`);
+   };
    const last=latestRevision(db,d.id);
    if(!last)return [acc('draft','its draft has no revision yet')];
    const draft={id:d.id,revision:last.n,issue:d.number};
+   const fix=(detail:string)=>{
+    const ends=db.find<{ended_at:number}>('task',{credit_selection:null,draft:d.id,draft_rev:last.n,verdict:'changes',ended_at:notNull},{cols:['ended_at']}).map(t=>t.ended_at);
+    const at=ends.length?Math.max(...ends):last.created_at;
+    return writer({...base,next_role:'fix',step:'fix',people:false,since:at,draft,why:`${detail}; no writer took it up`});
+   };
+   if(last.n!==d.published_rev&&o.publishing?.(last.task))return [acc('in-flight',`publishing its draft's revision ${last.n}`)];
    if(d.state==='published'&&pull){
     const ci=parseCi(d.ci) as {head?:string,state?:string,since?:number,failing?:string[],question?:number,reason?:string,not_run?:string[]}|null;
     if(ci?.state==='fix-failed'){
@@ -531,65 +582,76 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
      return [acc('decided',`the question about the checks of #${pull} at ${sha12(ci.head)} was answered by ${a.who}: ${shortWhy(a.text)}`)];
     }
     if(ci?.state==='rerun')return [acc('waits',`GitHub did not run some checks of #${pull} at ${sha12(ci.head)}: the hub re-ran them and waits for the result`)];
-    if(ci?.state==='failing'&&ci.head&&!db.exists('draft_round',{draft:d.id,kind:'checks',head:ci.head}))
-     return [{entry:{...base,next_role:'fix',step:'round',people:false,since:ci.since??d.updated_at,draft,round:{from:'checks',pull},kinetic:{pull,blocker:'checks-failing',legacy:false},
-      why:`the checks of #${pull} fail at ${ci.head.slice(0,12)} (${(ci.failing??[]).slice(0,3).join(', ')||'failing'}) and no fix round ran for that head`}}];
+    // A pipeline failure and a review webhook outlive their findings. Check the standing
+    // reviews and the checks on the current head before offering a writer.
+    const p=peek(repo,pull),s=p?.s,key=`${repo}#${pull}`;
+    const step=s?pullStep(s,false):null;
+    const conflict=step?.step==='round'&&step.from==='conflict';
+    const by=conflict?kg.supersededBy(repo,pull):[];
+    // A newer revision, not published yet, goes before what GitHub says of the head it replaces (its checks, its
+    // findings, its conflict: #332, #375): an approved one is published, one with changes asked wants a writer. A conflict
+    // found on that revision itself, or a superseded pull request, still goes the conflict's way below.
+    if(s&&!by.length&&s.state==='open'&&!s.draft&&(!step||step.step==='round')&&last.n!==d.published_rev
+     &&!eventsOf(db,{type:'draft.conflict',subject:`${d.repo}#${d.number}`}).some(e=>e.data?.draft===d.id&&e.data.revision===last.n)){
+     const next=await o.drafts?.status(repo,i.number);
+     if(next?.ready)return [s.head.sha===d.pushed_sha?acc('ready-to-publish',`#${pull} awaits its draft's approved revision ${last.n}: auto-publish or the lead publishes it`,pull)
+      :acc('lead-decides',`#${pull}: revision ${last.n} is not published over ${sha12(s.head.sha)}, which someone else pushed: the lead decides whether the branch should be moved back to ${sha12(d.pushed_sha??'')}`,pull,s)];
+     const changes=next?.blockers.find(b=>b.kind==='verdict-changes');
+     if(changes&&!conflict)return [fix(changes.detail)];
+     const refused=next?.blockers.find(b=>b.kind==='publish-refused');
+     if(refused&&!conflict)return [acc('draft',refused.detail,pull)];
+    }
+    const red=ci?.state==='failing'&&!!ci.head&&stillFailing(d,key,ci.head,p);
+    if(red&&ci.head&&!db.exists('draft_round',{draft:d.id,kind:'checks',head:ci.head}))
+     return [writer({...base,next_role:'fix',step:'round',people:false,since:ci.since??d.updated_at,draft,round:{from:'checks',pull},kinetic:{pull,blocker:'checks-failing',legacy:false},
+      why:`the checks of #${pull} fail at ${ci.head.slice(0,12)} (${(ci.failing??[]).slice(0,3).join(', ')||'failing'}) and no fix round ran for that head`})];
     // A person's change request on the pull request since the last review round (and since the revision on it).
     const lastRound=db.find<{created_at:number}>('draft_round',{draft:d.id,kind:'review'},{cols:['created_at']}).reduce((m,r)=>Math.max(m,r.created_at),0);
     const after=Math.max(lastRound,last.created_at);
-    const req=requestsOn().get(`${repo}#${pull}`)?.findLast(r=>r.ts>after);
-    if(req)return [{entry:{...base,next_role:'fix',step:'round',people:true,since:req.ts,draft,round:{from:'review',pull},
-     why:`${req.author} asked for changes on #${pull} on ${day(req.ts)}, after the last round`}}];
+    const seen=new Set<string>();
+    const req=requestsOn().get(key)?.findLast(r=>{
+     const who=r.author.toLowerCase();
+     if(r.ts<=after||seen.has(who))return false;
+     seen.add(who);
+     return r.requested&&(!s||r.ts>p.at||s.reviews.reviews.some(v=>v.author?.toLowerCase()===who&&v.state==='changes_requested'));
+    });
+    if(req)return [writer({...base,next_role:'fix',step:'round',people:true,since:req.ts,draft,round:{from:'review',pull},
+     why:`${req.author} asked for changes on #${pull} on ${day(req.ts)}, after the last round`})];
     // What pr_status says stands between it and a merge: a conflict with its base or Kinetic's findings
     // (a fix round on the issue, unless a writer already went from this revision). Its checks are the
     // draft's ci above; no role is wanted at a draft's pull request's head (its reviews ran on the draft).
-    const p=peek(repo,pull);
     if(!p)return [acc('status-pending',`its draft's pull request #${pull}: ${pendingWhy(pass)}`,pull)];
-    const s=p.s;
     if(!s)return [acc('status-pending',`GitHub could not be read for its draft's pull request #${pull} (${p.error??'unknown'}); read again on a coming pass`,pull)];
-    const step=pullStep(s,false);
     if(step?.step==='review'&&step.tasks?.length){
      if(!hasRole(step.role,repo))return [acc('no-role',`#${pull}: ${shortWhy(step.detail)}, and the project has no ${step.role} role`,pull)];
      return [{entry:{...base,next_role:step.role,step:'review',people:false,since:headSince(repo,pull,s.head_at)??last.created_at,draft,kinetic:{pull,blocker:'findings-unresolved',legacy:false,tasks:step.tasks},
       why:`#${pull} (the draft's pull request): ${shortWhy(step.detail)}`}}];
     }
     if(step?.step==='lead')return [acc('lead-decides',`#${pull}: ${shortWhy(step.detail)}`,pull,s)];
+    // Its pull request superseded by a drawn edge (#351): no conflict round by itself, whatever became of the replacement.
+    if(by.length)return [acc('superseded',`#${pull} conflicts with its base, and ${by.map(r=>replacementText(r,repo)).join(', ')} supersede${by.length===1?'s':''} it (graph supersedes): `+
+     `the hub gives it no conflict round by itself; the lead may give one (item_give fix) or unlink the edge`,pull)];
     if(!step||step.step!=='round'){const w=waiting(s);return [acc(w.reason,`its draft's pull request #${pull}: ${w.detail}`,pull,s)]}
     // Jobs GitHub never ran at its head that the hub does nothing more about (pull-rounds.ts, not-run) while the checks still
     // stand in the way: no round follows by itself.
     if(step.from==='checks'&&ci?.state==='not-run'&&ci.head===s.head.sha)return [acc('lead-decides',`#${pull}: GitHub did not run ${(ci.not_run??[]).slice(0,3).join(', ')||'some checks'} at ${sha12(ci.head)} (${ci.reason==='cancelled'?'cancelled before they started':'no runner took them'}) and the hub neither re-runs them nor gives a round: the lead decides (re-run them on GitHub, or leave it)`,pull,s)];
-    if(step.from==='checks')return [acc(ci?.state==='failing'?'lead-decides':'waits',ci?.state==='failing'
+    if(step.from==='checks')return [acc(red?'lead-decides':'waits',red
      ?`#${pull}: a checks round already ran for ${sha12(ci.head)} and its checks still fail: the lead decides`
      :`#${pull}: ${shortWhy(step.detail)}; a checks round follows once its pipeline reports them`,pull,s)];
-    // Its pull request superseded by a drawn edge (#351): no conflict round by itself, whatever became of the replacement.
-    const by=step.from==='conflict'?kg.supersededBy(repo,pull):[];
-    if(by.length)return [acc('superseded',`#${pull} conflicts with its base, and ${by.map(r=>replacementText(r,repo)).join(', ')} supersede${by.length===1?'s':''} it (graph supersedes): `+
-     `the hub gives it no conflict round by itself; the lead may give one (item_give fix) or unlink the edge`,pull)];
-    // The conflict is of what is published: a newer revision, approved and not found in conflict itself, waits for its
-    // publication, not for one more round (#332).
-    if(step.from==='conflict'&&last.n!==d.published_rev&&(await o.drafts?.status(repo,i.number))?.ready
-     &&!eventsOf(db,{type:'draft.conflict',subject:`${d.repo}#${d.number}`}).some(e=>e.data?.draft===d.id&&e.data.revision===last.n))
-     return [s.head.sha===d.pushed_sha?acc('ready-to-publish',`#${pull} conflicts with its base, and its draft's revision ${last.n}, approved, is not published there yet: auto-publish or the lead publishes it`,pull)
-      // Kinetic publishes nothing over a commit someone else wrote (publish.ts, publishDraft).
-      :acc('lead-decides',`#${pull} conflicts with its base, and its draft's revision ${last.n}, approved, is not published over ${sha12(s.head.sha)}, which someone else pushed: the lead decides: the conflict corrected on the branch by hand, or the branch moved back to ${sha12(d.pushed_sha??'')}`,pull,s)];
     const w=db.find<{id:number,role:string}>('task',{draft:d.id,draft_rev:last.n,parent:null},{order:'id',cols:['id','role']}).find(t=>isWriter(t.role));
     if(w)return [acc('lead-decides',`a writer, ${w.role} (task ${w.id}), went from revision ${last.n} and #${pull} still: ${shortWhy(step.detail)}`,pull,s)];
     if(!hasRole('fix',repo))return [acc('no-role',`#${pull} wants a round (${step.from}), and the project has no fix role`,pull)];
-    return [{entry:{...base,next_role:'fix',step:'round',people:false,since:headSince(repo,pull,s.head_at)??last.created_at,draft,round:{from:step.from,pull,...step.tasks?.length?{tasks:step.tasks,head:s.head.sha}:{},base:s.base.ref},
+    return [writer({...base,next_role:'fix',step:'round',people:false,since:headSince(repo,pull,s.head_at)??last.created_at,draft,round:{from:step.from,pull,...step.tasks?.length?{tasks:step.tasks,head:s.head.sha}:{},base:s.base.ref},
      kinetic:{pull,blocker:step.from==='conflict'?'conflicts':'findings',legacy:false},
-     why:`#${pull} (the draft's pull request): ${shortWhy(step.detail)}`}}];
+     why:`#${pull} (the draft's pull request): ${shortWhy(step.detail)}`})];
    }
    if(!o.drafts)return [acc('draft',`its draft (revision ${last.n}) is not read on this hub`)];
    const s=await o.drafts.status(repo,i.number);
    if(!s)return [acc('draft',`its draft's status could not be read`)];
-   const out:Out[]=[];
    const changes=s.blockers.find(b=>b.kind==='verdict-changes');
-   if(changes){
-    const ends=db.find<{ended_at:number}>('task',{credit_selection:null,draft:d.id,draft_rev:last.n,verdict:'changes',ended_at:notNull},{cols:['ended_at']}).map(t=>t.ended_at);
-    const at=ends.length?Math.max(...ends):last.created_at;
-    out.push({entry:{...base,next_role:'fix',step:'fix',people:false,since:at,draft,why:`${changes.detail}; no writer took it up`}});
-   }
-   else for(const role of s.required_roles)
+   if(changes)return [fix(changes.detail)];
+   const out:Out[]=[];
+   for(const role of s.required_roles)
     if(!s.verdicts.some(v=>v.role===role&&v.current)&&!s.running.some(r=>r.role===role))
      out.push({entry:{...base,next_role:role,step:'review',people:false,since:last.created_at,draft,why:`the project's rules want ${role} at revision ${last.n}, and none ran`}});
    if(!out.length)out.push(s.ready?acc('ready-to-publish',`its draft's revision ${last.n} is ready to publish: auto-publish or the lead publishes it`)

@@ -1869,3 +1869,289 @@ test('a GitHub fix rule leaves a matching verify rule eligible',async()=>{
   expect(events(h,'draft.round')).toHaveLength(1);
  }finally{await h.stop()}
 });
+
+const capped={drafts:{rounds:0},autofill:false,backlog:{refreshMs:0,minMs:0},leadActions:{settleMs:3_600_000}};
+const roundsActions=async(h:StartedHub)=>(await h.hub.actions.list()).filter(a=>a.number===6&&a.reason==='out-of-rounds');
+const alerts=(h:StartedHub)=>events(h,'hub.actionable').filter(e=>e.number===6&&e.reason==='out-of-rounds');
+
+test('at the cap: current findings need a writer until the review approves, and a failed publication can retry',async()=>{
+ const {gh,h,lead,c}=await world({hub:{...capped,publish:{delays:[60_000]}}});
+ try{
+  h.hub.rules.define('gate',{on:'draft.revised',roles:[{role:'review'}]});
+  await finish(h,c,'Fixed.',rev1);
+  const review=await finish(h,c,'Cover negatives.\nVERDICT: changes','');
+  const [a]=await roundsActions(h);
+  expect(a).toMatchObject({revision:1,reason:'out-of-rounds'});
+  // Same revision, same budget, only the current verdict changes.
+  h.db.update('task',{id:Number(review.task)},{verdict:'approve'});
+  expect(await roundsActions(h)).toEqual([]);
+  expect(events(h,'hub.action_end').map(e=>e.id)).toContain(a!.id);
+  const publish=()=>h.tool(lead,'draft_publish',{repo,number:6,why:'Approved.'});
+  gh.limits.fail={call:`POST /repos/${repo}/pulls`,status:502,times:1};
+  expect(await publish()).toMatchObject({published:false});
+  expect((await h.hub.backlog.list()).accounted.find(a=>a.number===6)?.reason).toBe('ready-to-publish');
+  expect(await publish()).toMatchObject({published:true});
+  expect(events(h,'draft.granted')).toEqual([]);
+ }finally{await h.stop()}
+});
+
+test('at the cap: approval, publication, pending and green checks need no writer',async()=>{
+ const {gh,h,lead,c}=await world({hub:{...capped,catalog:true,rules:true,autopublish:false}});
+ try{
+  await finish(h,c,'Fixed.',rev1);
+  await finish(h,c,'Looks good.\nRAN: bun test\nVERDICT: approve','');
+  const states:(string|undefined)[]=[];
+  const read=async()=>{
+   states.push((await h.hub.backlog.list()).accounted.find(a=>a.number===6)?.reason);
+   await roundsActions(h);
+  };
+  await read();
+  const pause=gh.hold(`POST /repos/${repo}/git/commits`);
+  const publishing=h.tool(lead,'draft_publish',{repo,number:6,why:'Approved.'});
+  await pause.reached;
+  try{await read()}finally{pause.release()}
+  await publishing;
+  const p=gh.pulls[0]!,head=gh.refs.get(`${repo} ${p.head}`)!;
+  gh.items.get(repo)!.push({number:p.number,title:p.title,body:p.body,labels:[],user:{id:99,login:'kinetic[bot]'},pr:{head,headRef:p.head}});
+  gh.checkRuns.set(head,[{name:'test',status:'in_progress',conclusion:null}]);
+  await h.webhook('pull_request',gh.payload('opened',repo,p.number));
+  await settle(h);
+  await read();
+  gh.checkRuns.set(head,[{name:'test',status:'completed',conclusion:'success'}]);
+  await h.webhook('check_suite',suite(gh,p.number,head,'success'));
+  await settle(h);
+  await read();
+  expect(states).toEqual(['ready-to-publish','in-flight','waits','ready-to-merge']);
+  expect(alerts(h)).toEqual([]);
+  expect(events(h,'draft.asked')).toEqual([]);
+ }finally{await h.stop()}
+});
+
+for(const cause of ['checks','review'])test(`at the cap: a new ${cause} failure after publication gets its own rounds question`,async()=>{
+ const w=await world({hub:capped}),{gh,lead,c}=w;
+ let h=w.h;
+ try{
+  h.hub.rules.define('more',{on:cause==='checks'?'checks.failed':'pull_request.reviewed',roles:[{role:'fix'}]});
+  const {pull,head}=await published(gh,h,lead,c);
+  const draft=h.hub.drafts.live(repo,6)!;
+  // Replay an acknowledged alert left by an older hub on this same revision.
+  const key=JSON.stringify([`item:${repo}#6`,'out-of-rounds',null,draft.id,1,null,null,null]);
+  const old=h.hub.store.write(emit=>emit('hub.actionable',`item:${repo}#6`,{key,repo,number:6,reason:'out-of-rounds',revision:1,since:Date.now()})).seq;
+  h.hub.store.write(emit=>emit('hub.action_ack',String(old),{key,id:old,by:'lead'}));
+  await h.stop();
+  h=await startHub({...capped,fake:gh,db:h.db});
+  await h.hub.start();
+  if(cause==='checks'){
+   expect(await roundsActions(h)).toEqual([]);
+   expect(events(h,'hub.action_end').map(e=>e.id)).toContain(old);
+   gh.checkRuns.set(head(),[{id:77,name:'test',status:'completed',conclusion:'failure',app:{slug:'github-actions'}}]);
+   await h.webhook('check_suite',suite(gh,pull.number,head(),'failure'));
+  }else{
+   // No intervening scan of the green head.
+   const review={id:5,user:{login:'carol',type:'User'},state:'CHANGES_REQUESTED',body:'Cover negatives.',submitted_at:new Date().toISOString(),commit_id:head()};
+   gh.reviews.set(`${repo}#${pull.number}`,[review]);
+   await h.webhook('pull_request_review',gh.payload('submitted',repo,pull.number,{review:{...review,state:'changes_requested'}}));
+  }
+  await settle(h);
+  const asked=events(h,'draft.asked');
+  expect(asked).toHaveLength(1);
+  const [a]=await roundsActions(h);
+  expect(a).toMatchObject({question:asked[0].question,acknowledged:false});
+  expect(events(h,'hub.action_end').map(e=>e.id)).toContain(old);
+  expect(h.hub.actions.ack(a!.id,'lead')).toBe('acknowledged');
+  await h.stop();
+  h=await startHub({...capped,fake:gh,db:h.db});
+  await h.hub.start();
+  expect(await roundsActions(h)).toMatchObject([{id:a!.id,acknowledged:true}]);
+  expect(alerts(h).map(e=>[e.seq,e.question])).toEqual([[old,undefined],[a!.id,asked[0].question]]);
+  expect(events(h,'draft.asked')).toHaveLength(1);
+  expect(events(h,'draft.granted')).toEqual([]);
+  expect(h.db.find('task',{repo,number:6,role:'fix'})).toHaveLength(1);
+ }finally{await h.stop()}
+});
+
+for(const cause of ['checks','review','optional check'])for(const automatic of [true,false]){
+ if(automatic&&cause==='optional check')continue;
+ test(`at the cap: ${cause} ${automatic?'waits for the rule before alerting':'recovery ends the action'}`,async()=>{
+  const {gh,h,lead,c}=await world({hub:capped,...cause==='optional check'?{required:['required']}:{}});
+  try{
+   if(automatic)h.hub.rules.define('more',{on:cause==='checks'?'checks.failed':'pull_request.reviewed',roles:[{role:'fix'}]});
+   const {pull,head}=await published(gh,h,lead,c);
+   await settle(h);
+   const report=async(failed:boolean)=>{
+    if(cause!=='review'){
+     const conclusion=failed?'failure':'success';
+     gh.checkRuns.set(head(),[{id:77,name:'test',status:'completed',conclusion,app:{slug:'github-actions'}}]);
+     if(cause==='optional check')gh.checkRuns.get(head())!.push({name:'required',status:'completed',conclusion:'success'});
+     await h.webhook('check_suite',suite(gh,pull.number,head(),conclusion));
+    }else{
+     const review={id:failed?5:6,user:{login:'carol',type:'User'},state:failed?'CHANGES_REQUESTED':'APPROVED',body:'Review.',submitted_at:new Date().toISOString(),commit_id:head()};
+     const key=`${repo}#${pull.number}`;
+     gh.reviews.set(key,[...gh.reviews.get(key)??[],review]);
+     await h.webhook('pull_request_review',gh.payload('submitted',repo,pull.number,{review:{...review,state:review.state.toLowerCase()}}));
+    }
+   };
+   const pause=automatic?gh.hold(cause==='checks'?`GET /repos/${repo}/actions/jobs/77/logs`:`GET /repos/${repo}/pulls/${pull.number}/reviews`):null;
+   await report(true);
+   if(pause){
+    await pause.reached;
+    try{expect(await roundsActions(h)).toEqual([])}finally{pause.release()}
+   }
+   await settle(h);
+   const [action]=await roundsActions(h);
+   expect(action).toBeDefined();
+   await report(false);
+   await settle(h);
+   const state=async()=>(await h.hub.backlog.list()).accounted.find(a=>a.number===6)?.reason;
+   if(automatic){
+    const asked=events(h,'draft.asked');
+    expect(asked).toHaveLength(1);
+    expect(await state()).toBe('asked');
+    const board=await h.board(h.signIn('boss',1));
+    await board.request('room.post',{room:`#${repo}/6`,kind:'answer',reply_to:asked[0].question,choice:'No more rounds'});
+    expect(await state()).toBe('out-of-rounds');
+    expect(await roundsActions(h)).toMatchObject([{id:action!.id}]);
+    expect(alerts(h).map(e=>e.question)).toEqual([asked[0].question]);
+   }else{
+    expect(await state()).toBe('ready-to-merge');
+    expect(await roundsActions(h)).toEqual([]);
+    expect(events(h,'hub.action_end').map(e=>e.id)).toContain(action!.id);
+    expect(events(h,'draft.asked')).toEqual([]);
+   }
+   expect(events(h,'draft.granted')).toEqual([]);
+   expect(h.db.find('task',{repo,number:6,role:'fix'})).toHaveLength(1);
+  }finally{await h.stop()}
+ });
+}
+
+for(const verdict of ['changes','approve'])test(`at the cap: revision two (${verdict}) takes precedence over the first green head`,async()=>{
+ const {gh,h,lead,c}=await world({hub:{...capped,drafts:{rounds:1},autopublish:false}});
+ try{
+  const {pull}=await published(gh,h,lead,c);
+  h.hub.rules.define('gate',{on:'draft.revised',roles:[{role:'review'}]});
+  gh.threads.set(`${repo}#${pull.number}`,[thread('T','README.md',[comment(11,'carol','Explain the fix.')])]);
+  await h.tool(lead,'draft_round',{repo,number:6,from:'review',why:'Explain the fix.'});
+  await finish(h,c,'Updated the docs.',rev2);
+  await finish(h,c,`Reviewed.\nRAN: bun test\nVERDICT: ${verdict}`,'');
+  if(verdict==='changes'){
+   expect(await roundsActions(h)).toMatchObject([{revision:2}]);
+   return;
+  }
+  const status=await h.tool(lead,'draft_status',{repo,number:6});
+  expect(status).toMatchObject({ready:true,rounds:{left:0,used:1,question:null}});
+  const state=async()=>(await h.hub.backlog.list()).accounted.find(a=>a.number===6)?.reason;
+  const before=await state();
+  const pause=gh.hold(`POST /repos/${repo}/git/commits`);
+  const publishing=h.tool(lead,'draft_publish',{repo,number:6,why:'Approved.'});
+  await pause.reached;
+  let during;
+  try{during=await state()}finally{pause.release()}
+  expect(await publishing).toMatchObject({kind:'commit',revision:2});
+  expect([before,during]).toEqual(['ready-to-publish','in-flight']);
+  expect(await roundsActions(h)).toEqual([]);
+ }finally{await h.stop()}
+});
+
+test('at the cap: a fresh failure beats cached green, including a recurrence on the same head',async()=>{
+ const {gh,h,lead,c}=await world({hub:{...capped,backlog:{}}});
+ try{
+  const {pull,head}=await published(gh,h,lead,c);
+  const check=async(conclusion:string)=>{
+   gh.checkRuns.set(head(),[{id:77,name:'test',status:'completed',conclusion,app:{slug:'github-actions'}}]);
+   await h.webhook('check_suite',suite(gh,pull.number,head(),conclusion));
+   await settle(h);
+   return roundsActions(h);
+  };
+  expect(await check('success')).toEqual([]);
+  const [first]=await check('failure');
+  expect(first).toBeDefined();
+  expect(h.hub.actions.ack(first!.id,'lead')).toBe('acknowledged');
+  expect(await check('success')).toEqual([]);
+  const [again]=await check('failure');
+  expect(again).toMatchObject({acknowledged:false});
+  expect(again!.id).not.toBe(first!.id);
+  expect(alerts(h)).toHaveLength(2);
+ }finally{await h.stop()}
+});
+
+// Revision two at the cap with the backlog's own caching: what is known of revision one's head says nothing of two.
+async function second(o:{first:'failure'|'success',from:'review'|'checks',verdict?:string}){
+ const w=await world({hub:{drafts:{rounds:1},autofill:false,autopublish:false,leadActions:{settleMs:3_600_000}}}),{gh,h,lead,c}=w;
+ if(o.from==='checks')h.hub.rules.define('ci',{on:'checks.failed',roles:[{role:'fix'}]});
+ const {pull,head}=await published(gh,h,lead,c);
+ const state=async()=>{await roundsActions(h);return (await h.hub.backlog.list()).accounted.find(a=>a.number===6)?.reason};
+ const h1=head();
+ gh.checkRuns.set(h1,[{id:77,name:'test',status:'completed',conclusion:o.first,app:{slug:'github-actions'}}]);
+ await h.webhook('check_suite',suite(gh,pull.number,h1,o.first));
+ await settle(h);
+ await state();
+ h.hub.rules.define('gate',{on:'draft.revised',roles:[{role:'review'}]});
+ if(o.from==='review'){
+  gh.threads.set(`${repo}#${pull.number}`,[thread('T','README.md',[comment(11,'carol','Explain the fix.')])]);
+  await h.tool(lead,'draft_round',{repo,number:6,from:'review',why:'Explain the fix.'});
+ }
+ await finish(h,c,'Updated.\nADDRESSED C1: fixed',rev2);
+ await finish(h,c,`Reviewed.\nRAN: bun test\nVERDICT: ${o.verdict??'approve'}`,'');
+ return {...w,pull,head,h1,state};
+}
+
+for(const [first,checks,want] of [['failure','success','ready-to-merge'],['success','in_progress','waits']] as const)
+ test(`at the cap with default caching: revision one ${first}, revision two ${checks} reads as ${want}`,async()=>{
+  const {gh,h,lead,pull,head,state}=await second({first,from:'review'});
+  try{
+   expect(await state()).toBe('ready-to-publish');
+   expect(await h.tool(lead,'draft_publish',{repo,number:6,why:'Approved.'})).toMatchObject({kind:'commit',revision:2});
+   const h2=head();
+   gh.checkRuns.set(h2,[{id:78,name:'test',status:checks==='success'?'completed':'in_progress',conclusion:checks==='success'?'success':null,app:{slug:'github-actions'}}]);
+   await h.webhook('pull_request',gh.payload('synchronize',repo,pull.number));
+   if(checks==='success')await h.webhook('check_suite',suite(gh,pull.number,h2,'success'));
+   await settle(h);
+   expect(await state()).toBe(want);
+   expect(await roundsActions(h)).toEqual([]);
+   expect(events(h,'draft.asked')).toEqual([]);
+  }finally{await h.stop()}
+ });
+
+for(const verdict of ['approve','changes'])test(`at the cap: a correction of failed checks (${verdict}) is not hidden by the old checks step`,async()=>{
+ const {h,lead,state}=await second({first:'failure',from:'checks',verdict});
+ try{
+  expect(await h.tool(lead,'draft_status',{repo,number:6})).toMatchObject({ready:verdict==='approve',rounds:{left:0,question:null}});
+  if(verdict==='approve'){
+   expect(await state()).toBe('ready-to-publish');
+   expect(await roundsActions(h)).toEqual([]);
+  }else{
+   expect(await state()).toBe('out-of-rounds');
+   expect(await roundsActions(h)).toMatchObject([{revision:2}]);
+  }
+  expect(events(h,'draft.granted')).toEqual([]);
+ }finally{await h.stop()}
+});
+
+test('at the cap: an unrelated pending review keeps an acknowledged alert for failing checks',async()=>{
+ const {gh,h,lead,c}=await world({hub:capped});
+ try{
+  h.hub.rules.define('people',{on:'pull_request.reviewed',roles:[{role:'fix'}]});
+  const {pull,head}=await published(gh,h,lead,c);
+  gh.checkRuns.set(head(),[{id:77,name:'test',status:'completed',conclusion:'failure',app:{slug:'github-actions'}}]);
+  await h.webhook('check_suite',suite(gh,pull.number,head(),'failure'));
+  await settle(h);
+  const [action]=await roundsActions(h);
+  expect(action).toBeDefined();
+  expect(h.hub.actions.ack(action!.id,'lead')).toBe('acknowledged');
+  // A review GitHub no longer lists (deleted since): the rule reads GitHub and finds nothing for a writer.
+  const review={id:9,user:{login:'carol',type:'User'},state:'COMMENTED',body:'Nice.',submitted_at:new Date().toISOString(),commit_id:head()};
+  const pause=gh.hold(`GET /repos/${repo}/pulls/${pull.number}/reviews`);
+  await h.webhook('pull_request_review',gh.payload('submitted',repo,pull.number,{review:{...review,state:'commented'}}));
+  await pause.reached;
+  // Unclassified while the read is under way: kept privately, neither ended nor opened again.
+  try{
+   await roundsActions(h);
+   expect(events(h,'hub.action_end').map(e=>e.id)).not.toContain(action!.id);
+  }finally{pause.release()}
+  await settle(h);
+  expect(await roundsActions(h)).toMatchObject([{id:action!.id,acknowledged:true}]);
+  expect(alerts(h)).toHaveLength(1);
+  expect(events(h,'hub.action_end').map(e=>e.id)).not.toContain(action!.id);
+  expect(events(h,'draft.asked')).toEqual([]);
+ }finally{await h.stop()}
+});

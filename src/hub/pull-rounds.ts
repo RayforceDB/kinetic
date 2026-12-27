@@ -1107,6 +1107,7 @@ export function pullRounds(store:Store,coord:Coordinator,o:{app:GitHubApp|null,i
     ...f.logs==='denied'?{note:'The GitHub App lacks actions: read, so the round has the checks\' summaries instead of their logs.'}:{}};
   },
   idle:async()=>{while(work.size)await Promise.all([...work])},
+  pending:(draft:number)=>chains.has(`draft:${draft}`),
   // The kept checks of every draft looked at again (the hub started: what GitHub told while it was down, or could not be
   // read before, is taken in).
   recheckAll:()=>recheckAll(),

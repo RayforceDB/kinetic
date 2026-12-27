@@ -23,12 +23,12 @@ const notices=(h:StartedHub)=>events(h,'room.message').filter(m=>m.subject===ite
 const R=80;
 
 // A published draft of #6 (its pull request open on GitHub) and a replacement pull request #80 in the given state.
-async function world(o:{cross?:boolean,replacement?:'open'|'closed'|'merged'}={}){
+async function world(o:{hub?:Parameters<typeof startHub>[0],cross?:boolean,replacement?:'open'|'closed'|'merged'}={}){
  const gh=fakeGitHub();
  gh.addRepo(9,{id:100,full_name:repo,files:{'src/a.ts':'export const a=1;\n','README.md':'# Project\n'}});
  if(o.cross)gh.addRepo(9,{id:101,full_name:second,files:{'README.md':'# Second'}});
  gh.items.get(repo)!.push({number:6,title:'Crash on empty input',labels:[],user});
- const h=await startHub({fake:gh,operators:['boss'],catalog:true,rules:true,autopublish:true,reviewDelivery:true,prStatus:{delayMs:0}});
+ const h=await startHub({fake:gh,...o.hub,operators:['boss'],catalog:true,rules:true,autopublish:true,reviewDelivery:true,prStatus:{delayMs:0}});
  await h.hub.start();
  const lead=createToken(h.db,'morsel',Date.now(),'lead','morsel-ray'),op=createToken(h.db,'ops',Date.now(),'operator');
  const c=await h.connect(h.pairNode({login:'alice',id:7}));
@@ -82,6 +82,18 @@ const paths={
   return base;
  },
 } as const;
+
+for(const rounds of [0,1])test(`base push at budget ${rounds}: a superseded draft needs no writer`,async()=>{
+ const {gh,h}=await world({replacement:'open',hub:{drafts:{rounds},backlog:{refreshMs:0,minMs:0}}});
+ try{
+  const before=fixes(h);
+  await paths['base push'](h,gh);
+  expect(fixes(h)).toEqual(before);
+  expect((await h.hub.backlog.list()).accounted.find(a=>a.number===6)?.reason).toBe('superseded');
+  expect((await h.hub.actions.list()).some(a=>a.number===6&&a.reason==='out-of-rounds')).toBe(false);
+  expect(events(h,'draft.asked')).toEqual([]);
+ }finally{await h.stop()}
+});
 
 for(const [name,move] of Object.entries(paths)){
  test(`${name}: a held draft's pull request with no supersedes edge still gets one conflict round on the newer base`,async()=>{

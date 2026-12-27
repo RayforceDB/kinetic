@@ -222,7 +222,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  }
  const pullMissing=(t:Task)=>!t.pull_url&&!t.corrected_at&&!!t.patch.trim();
  // Corrections of one pull request run one at a time, so two of Kinetic's tasks never race for its branch.
- const branches=new Map<string,Promise<unknown>>();
+ const branches=new Map<string,Promise<unknown>>(),pushing=new Set<number>();
  const serial=<T>(key:string,f:()=>Promise<T>):Promise<T>=>{
   const p=(branches.get(key)??Promise.resolve()).catch(()=>{}).then(f);
   const tail=p.catch(()=>{});branches.set(key,tail);
@@ -3001,6 +3001,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    // stopped from here on tries it, or records it, as any interrupted publication (drafts.ts, deniedAt and triedOut).
    const again=!!refusedPublication(db,now,last);
    if(again)store.write(emit=>emit('draft.publish_retry',`${now.repo}#${now.number}`,at,false));
+   pushing.add(last.task);
    try{return await pushRevision(now,last.n,inst,o.lead===true,reviewed)}
    catch(e){
     // Stopped before its next write by the draft closed or held (#261), a writer or a newer revision (#259): no failure.
@@ -3020,7 +3021,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
     }
     if(e instanceof GitHubError||e instanceof PatchError||e instanceof Provenance)throw Object.assign(new Refused('invalid',`Revision ${last.n} was not pushed: ${e.message}`),{failure});
     throw Object.assign(e as object,{failure});
-   }
+   }finally{pushing.delete(last.task)}
   });
   if(!done)return {repo:d.repo,number,revision:last.n,published:true,already:true,pull_url:d.pull_url};
   store.write(emit=>emit('draft.publishing',`${d.repo}#${d.number}`,{repo:d.repo,number:d.number,draft:d.id,revision:last.n,task:last.task,why,by,sha:done.sha},false));
@@ -3230,6 +3231,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
     ...n.publish_error?.startsWith('Skipped (')?{skipped:/^Skipped \(([^)]+)\)/.exec(n.publish_error)![1]}:{},
     ...retries.has(id)?{retrying:true}:{},...n.stale_at!==null?{stale:true}:{}};
   },
+  publishing:(task:number)=>running.has(task)||pushing.has(task),
   idle:()=>Promise.all([...running.values()].map(r=>r.p)),
   stop(){stopped=true;for(const t of retries.values())clearTimeout(t);retries.clear()},
  };
