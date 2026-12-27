@@ -3209,6 +3209,64 @@ for `deferred-overlap`). Other sizes are told anew. While no node online may
 take the task whatever its size, it is `no-eligible-node`, told as for any
 task. It ends when the task fits.
 
+**Reviews only the author's nodes could run.** A review never runs on a node
+of the pull request's author (account), so a review of a person's pull request
+whose only free nodes are that person's would wait forever. That is
+`author-excluded`, never `no-eligible-node`: an open read (not a writer) on a
+pull request that a node of the author online with a slot would take, were it
+not the author's, and that no node of another account takes, busy or draining
+for an update (then it waits, with no action, or `node-updating`). A node its
+owner paused (no slot, not draining) counts for neither, here and in
+`review_claim` alike. The retro is no such review. A tool or project
+shortage, also of the author's nodes, stays `no-eligible-node`.
+`evidence {task, role, head, author {account, login}, excluded_nodes [{pin,
+name}], prior_findings [{task, role, where}], required_roles}` names the task
+and its head, the author's nodes left out, the change requests of the role
+the review must dispose of (each since the role's last approval, and those of
+retired roles carried to it) and the roles the project's rules want at that
+head (`null` until `pr_status` has read it).
+
+The lead may take it over, with a lead token that has a linked GitHub login
+(`token_github`) other than the author's:
+
+1. `review_claim {task, head}`: `head` is the task's ref and GitHub's
+   current head. Refused when the login is missing or is the author's, the
+   task is not open, the head differs, a node of another account would take
+   it (Kinetic reviews it there) or no node of the author would either (a
+   shortage, not a takeover). A cancelled review that never ran (no attempt)
+   and that no later task of its role replaced is reopened by the claim, so
+   a takeover cancelled by hand resumes without a second run. While claimed,
+   no node is given the task (`pump`), across restarts (table
+   `review_claim`), `lead_actions` does not list it and `capacity` does not
+   count it as open work. Cancelling or reopening the task drops the claim,
+   and so does a push: when the pull request moves past the claimed head,
+   the claim is released (`review.released`, a note to the lead in the
+   item's room) and the task is the nodes' again, superseded by a review the
+   new head's rules open, or stale when done at the old head. To take over a
+   review of the new head, give the role at it (`item_give`) and claim that
+   task. The answer lists `prior_findings`.
+2. Someone independent reviews the pull request on GitHub at that head: the
+   lead's linked account or a maintainer of the repository (role `maintain`
+   or `admin`), never the author. An approval says what was checked and has
+   a line `DISPOSITION: <task> addressed|obsolete — why` for each prior
+   finding.
+3. `review_complete {task, review_id, dispositions?}`: the hub reads that
+   review on GitHub and checks again that the pull request is open at the
+   claimed head, that the review is submitted, `APPROVED` or
+   `CHANGES_REQUESTED` (its state is the verdict, never its text), of that
+   very commit, by the lead's account or a maintainer and never by the pull
+   request's author, and, for an approval, that it has text
+   and a disposition of each prior finding, none `outstanding`
+   (`dispositions [{task, outcome, why}]` from the lead may add what the
+   review does not say; `outstanding` from either keeps it outstanding). Any
+   failure refuses it and changes nothing. Then the same task is done, with
+   the verdict, a `CHECKED:` line, the review quoted and the
+   dispositions (`review.completed`, `task.done`): `pr_status` reads it as any
+   result of the role at that head, so its findings no longer stand. No task
+   is opened, nothing is posted on GitHub for it (the review is there), and
+   holds, required roles, checks and GitHub's own review rules are as before.
+   Asking again with the same review answers `already`.
+
 **At a drain.** When agents are free with nothing they may take (the check
 that tells `hub.idle`), whether other work still runs or the queue drained,
 the hub reads `lead_actions` and the backlog's accounted items. It writes a

@@ -493,6 +493,8 @@ export function coordinator(store:Store,origin?:string){
   const a=db.get<Attempt>('attempt',{task:t.id,outcome:null});
   if(a)end(emit,t,a,'cancelled',reason);
   db.update('task',{id:t.id},{state,ended_at:store.now()});
+  // A lead's claim of its review (review-claim.ts) ends with it.
+  db.delete('review_claim',{task:t.id,completed_at:null});
  }
 
  // The agent CLI an attempt ran with, the first time its node names it.
@@ -1000,6 +1002,8 @@ export function coordinator(store:Store,origin?:string){
     if(t.parent===null)checkWriter(t);
     // The earlier result's verdict and changed are not the next one's (prs.ts); task.done sets them again.
     db.update('task',{id},{state:'open',failures:0,ended_at:null,verdict:null,changed:0});
+    // Reopened, it is the agents' again: a lead's claim, or the review it attached, is not carried over (review-claim.ts).
+    db.delete('review_claim',{task:id});
     // Its count of failures starts again, and so does any wait after a checkout failure (#380).
     db.update('attempt',{task:id,retry_at:notNull},{retry_at:null});
     // An issue's writer that was not given a scope itself has, as a new one would, the one last given that still stands: what
@@ -1277,6 +1281,8 @@ export function coordinator(store:Store,origin?:string){
    };
    for(const t of queue()){
     if(!admits(t))continue;
+    // The lead claimed its review (review-claim.ts): it is done with a GitHub review, never given to a node.
+    if(db.exists('review_claim',{task:t.id}))continue;
     const r=role(t.role,t.repo);
     if(!r)continue;
     const needs=parseRequires(t.requires)??parseRequires(r.requires)??[],run=api.runNeeds(t,r);
