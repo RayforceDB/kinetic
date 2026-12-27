@@ -190,6 +190,8 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
  function open(emit:Emit,rule:Rule,trigger:string,i:RuleItem,told?:Told){
   const head=i.kind==='pr'?i.head??i.opening.ref:'';
   const opened:string[]=[],skipped:{role:string,reason:string,task?:string}[]=[];
+  // One writer on an issue across roles (coord.open refuses another): only that role is skipped, the rule's others open.
+  const rival=(role:string)=>{const w=coord.otherWriter({repo:i.repo,number:i.number,kind:i.kind,role});if(w!==null)skipped.push({role,reason:'writer',task:String(w)});return w!==null};
   for(const r of rule.roles){
    if(!coord.role(r.role,i.repo)){skipped.push({role:r.role,reason:'no-role'});continue}
    // A held draft (draft_hold): no writer opens on it by itself until a person releases it.
@@ -220,6 +222,7 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
     let round=section;
     const ours=given!==undefined||round!==undefined||!!i.renderRound;
     const writer=isWriter(r.role),brief=writer?given??draftBrief(db,d.id):undefined;
+    if(rival(r.role))continue;
     // GitHub findings are selected per writer. Reserve the framing, brief, rule and separator before selection.
     if(brief&&i.renderRound){
      const rendered=i.renderRound(r.role,roundBudget(brief,r.instructions));
@@ -243,6 +246,7 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
     :db.get<{id:number}>('task',{repo:ci(i.repo),number:i.number,role:r.role,parent:null,state:oneOf(['open','assigned','waiting','done'])},{order:[['id','desc']],cols:['id']});
    if(had){skipped.push({role:r.role,reason:'exists',task:String(had.id)});continue}
    if(db.exists('rule_task',{repo:i.repo.toLowerCase(),number:i.number,role:r.role,head})){skipped.push({role:r.role,reason:'exists'});continue}
+   if(rival(r.role))continue;
    if(told?.decided(r.role)){skipped.push({role:r.role,reason:'decided'});continue}
    const t=coord.open({...i.opening,role:r.role});
    db.insert('rule_task',{repo:i.repo.toLowerCase(),number:i.number,role:r.role,head,task:t.id,rule:key(rule),created_at:store.now()},{or:'ignore'});
@@ -251,7 +255,8 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
    if(!isWriter(r.role))carry(t.id,carriedFor(db,i.repo,i.number,r.role,i.kind==='pr'&&head?{head}:undefined));
    opened.push(String(t.id));
   }
-  if(!opened.length&&!skipped.some(s=>s.reason!=='exists'))return null;
+  // Another writer at work is told as the work there is: once, when something opens, not again on each delivery.
+  if(!opened.length&&!skipped.some(s=>s.reason!=='exists'&&s.reason!=='writer'))return null;
   const rev=i.kind==='issue'?(()=>{const d=liveDraft(db,i.repo,i.number);return d?latestRevision(db,d.id)?.n??null:null})():null;
   const data={rule:rule.name,...rule.project?{project:rule.project}:{},on:trigger,repo:i.repo,number:i.number,kind:i.kind,head:i.kind==='pr'?head:null,...rev!==null?{revision:rev}:{},url:i.url,opened,skipped};
   emit('rule.fired',rule.name,data,false);

@@ -1943,7 +1943,12 @@ test('once a draft closed, a give where none of its writers runs keeps nothing o
    await close(true);
    gh.push(repo,'main',{'docs/n.md':'n\n'});
    // Another writer role's task on the issue is not the one replaced.
-   if(running==='docs')await h.tool(lead,'item_give',args({repo,number:6,role:'docs',trivial:true,why:'Docs.',scope:'partial',context:['two']}));
+   if(running==='docs'){
+    const docs=await h.tool(lead,'item_give',args({repo,number:6,role:'docs',trivial:true,why:'Docs.',scope:'partial',context:['two']}));
+    await expect(h.hub.items.give(repo,6,'fix',undefined,{origin:'operator'})).rejects.toThrow('live writer');
+    expect(h.hub.coord.liveTasks(repo,6)).toMatchObject([{id:Number(docs.task),role:'docs'}]);
+    await h.tool(lead,'item_withdraw',{repo,number:6,role:'docs'});
+   }
    const {task}=running==='docs'?await h.hub.items.give(repo,6,'fix',undefined,{origin:'operator'}):await h.tool(lead,'item_give',{repo,number:6,role:'fix',trivial:true,why:'Again.'});
    expect(h.hub.coord.task(Number(task))).toMatchObject({context:null,scope_given:null,instructions:null,draft:null});
   }finally{await h.stop()}

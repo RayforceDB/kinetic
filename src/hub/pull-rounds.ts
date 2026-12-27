@@ -1087,6 +1087,7 @@ export function pullRounds(store:Store,coord:Coordinator,o:{app:GitHubApp|null,i
    if(w)throw new Refused('invalid',`${d.repo}#${d.number} has a live writer, ${w.role} (task ${w.id}): one line of work per item. Give the round once it finished.`);
    const g=drafts.gate(d.repo,d.number,'issue',role,x.who);
    if(g&&'refuse' in g)throw new Refused('invalid',g.refuse);
+   if(g&&'grant' in g)g.grant();
    const pull=pullOf(d),n=latestRevision(db,d.id)?.n,head=await pullHead(d,pull);
    const f=from==='review'?await reviewFindings(d,pull,head,x.threads):await checkFindings(d,pull,head);
    if(!f.items.length)throw new Refused('invalid',from==='review'

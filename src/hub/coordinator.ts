@@ -779,9 +779,21 @@ export function coordinator(store:Store,origin?:string){
   return !!d&&d.published_rev===t.draft_rev&&x.ref===d.pushed_sha&&!!d.pull_url?.endsWith(`/pull/${x.number}`);
  }
  const requiresArg=(v:unknown)=>{if(!isRequires(v))throw new Refused('invalid',`requires is a list of at most 8 of ${Object.keys(REQ).join(', ')}, or pkg:NAME (a Debian package)`);return v};
+ // Check after mapping published writers to their issue, in the write that opens or reopens the task.
+ // The live writer of another role on the issue that one of this role would compete with, or null.
+ function otherWriter(t:{repo:string,number:number,kind:string,role:string}):number|null{
+  if(t.kind!=='issue'||kindOf(t.role)!=='writes')return null;
+  return db.find<{id:number,role:string}>('task',{repo:ci(t.repo),number:t.number,state:live,parent:null,role:ne(t.role)},{order:'id',cols:['id','role']})
+   .find(other=>kindOf(other.role)==='writes')?.id??null;
+ }
+ function checkWriter(t:{repo:string,number:number,kind:string,role:string}){
+  if(otherWriter(t)!==null)throw new Refused('invalid',`${t.repo}#${t.number} already has a live writer`);
+ }
  const api={
   task,attempt,role,roleIn,contributors,draftContributors,
   drain(until:number|null){drainUntil=until},
+  // A rule skips a writer this would refuse (rules.ts), rather than lose the rest of its write.
+  otherWriter:(o:{repo:string,number:number,kind:string,role:string})=>{const on=publishedWriter(db,o);return otherWriter(on?{...on,role:o.role}:o)},
   // The node whose attempt wrote the draft revision a review task reviews, or null (not a draft review).
   reviewWriter:(t:Task):string|null=>reviewsDraft(t)?writerOf(t.draft!,t.draft_rev!)?.node??null:null,
   // The attempts at these tasks that failed or were handed back, by task (eligibility).
@@ -876,6 +888,7 @@ export function coordinator(store:Store,origin?:string){
     // An issue with a draft (drafts.ts): a writer continues it from its latest revision, on its base
     // commit; any other role reviews that revision, so a live one for an older revision is superseded.
     const from=startFrom(db,o);
+    checkWriter(o);
     const draft=from&&!from.writer?draftById(db,from.draft):null;
     const selection=draft&&from?coverageFor(db,draft,from.rev):null;
     if(from)o={...o,ref:from.ref};
@@ -902,8 +915,11 @@ export function coordinator(store:Store,origin?:string){
     const kept=o.brief??(!asked&&from?.writer?draftBrief(db,from.draft):null);
     const carried=kept?kept.text:asked?.instructions??(old?briefOf(old):null);
     const source=kept?kept.from:asked?null:old?.id;
-    const {rounds,instructions:text}=writerInstructions(carried,source,o.round,o.ruleInstructions);
-    const instructions=text||null;
+    const {rounds:own,instructions:text}=writerInstructions(carried,source,o.round,o.ruleInstructions);
+    // A refresh given by hand (startFrom) opens with its round after what the writer is given, as item_give appended it.
+    const added=o.round===undefined?from?.round?.trim()||null:null;
+    const rounds=added?[...own,added]:own;
+    const instructions=[text,added].filter(Boolean).join('\n\n')||null;
     const briefed=!!kept||rounds.length>0||!!asked&&!!from?.writer;
     if(instructions&&Buffer.byteLength(instructions)>limits.instructions)throw new Refused('invalid',`Instructions are at most ${limits.instructions} bytes; these would be ${Buffer.byteLength(instructions)}`);
     // An issue's writer replaced where no draft is open (its base moved on before the first revision, or its draft closed):
@@ -919,6 +935,7 @@ export function coordinator(store:Store,origin?:string){
     const {id}=db.insert('task',{repo:o.repo,kind:o.kind,number:o.number,ref:o.ref,base:o.base??null,target:o.target??null,role:o.role,title,body,author_id:o.authorId??null,state:'open',
      created_at:store.now(),origin:o.origin??'rule',context:context?.length?JSON.stringify(context):null,scope_given:scope??null});
     if(from)db.update('task',{id},{credit_selection:selection,draft:from.draft,draft_rev:from.rev,patch:from.writer?from.patch:''});
+    if(from?.marked)emit('draft.refresh_paths',String(id),{marked:from.marked},false);
     if(from?.refresh)db.update('draft',{id:from.draft},{refresh_task:id});
     emit('task.opened',String(id),{repo:o.repo,kind:o.kind,number:o.number,ref:o.ref,...o.base?{base:o.base}:{},role:o.role,title,origin:o.origin??'rule',...from?{draft:from.draft,revision:from.rev}:{}},true);
     // selected: the lead or a person chose this context, also when it is [] (draftEvidence). Said of every writer they give on a draft.
@@ -980,6 +997,7 @@ export function coordinator(store:Store,origin?:string){
     if(['open','assigned','waiting'].includes(t.state))throw new Refused('invalid',`Task ${id} is already ${t.state}`);
     if(t.parent===null&&db.exists('task',{repo:ci(t.repo),number:t.number,role:t.role,state:live,parent:null}))
      throw new Refused('invalid',`${t.repo}#${t.number} already has a live ${t.role} task`);
+    if(t.parent===null)checkWriter(t);
     // The earlier result's verdict and changed are not the next one's (prs.ts); task.done sets them again.
     db.update('task',{id},{state:'open',failures:0,ended_at:null,verdict:null,changed:0});
     // Its count of failures starts again, and so does any wait after a checkout failure (#380).

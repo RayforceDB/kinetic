@@ -183,7 +183,9 @@ export type Given={instructions?:string,context?:ContextEntry[],scope?:'partial'
 // Whether a task has these instructions already, as last given: with what the hub added since (the request, a round's sections).
 function hasInstructions(db:Rdb,id:number,text:string,now:string,rounds:string|null):boolean{
  if(text===now||text===withoutRequest(now))return true;
- return !!rounds&&now===joined(text,...JSON.parse(rounds) as string[])&&eventsData(db,id,'task.instructed').some(e=>e.pending&&e.instructions===text);
+ // A refresh can open with the pending brief and round in the same event, or append the round on older hubs.
+ return !!rounds&&now===joined(text,...JSON.parse(rounds) as string[])&&
+  eventsData(db,id,'task.instructed').some(e=>e.pending&&(e.instructions===text||e.round&&e.instructions===now));
 }
 // Whether the log has it that people gave just this, last (what a draft's next writer carries: coordinator.ts, draftBrief and draftEvidence).
 const gaveInstructions=(db:Rdb,id:number,text:string)=>{
