@@ -1,3 +1,4 @@
+import {duplicateReview,matchesReview,mergedReplacement,type Evidence} from './duplicate-review';
 import {verdictOf,type Coordinator,type Task} from './coordinator';
 import {ItemsError,kineticMain,type ProjectItems} from './project-items';
 import {isWriter,writerAtHead,type Rules} from './rules';
@@ -51,6 +52,7 @@ export type PrStatus={repo:string,number:number,url:string,title:string,state:'o
  reviews:{state:'approved'|'changes_requested'|'commented'|'none',reviews:{author:string|null,state:string,commit_id:string|null,current:boolean}[]},
  roles:RoleResult[],running:{role:string,task:string,state:string,by:string|null,current:boolean}[],stale:{role:string,task:string,ref:string}[],
  required_roles:string[],missing_roles:string[],
+ duplicate_review?:Evidence&{merged:boolean},
  // Change requests of roles that no longer exist, carried to the role that answers them now and not yet disposed of at this head (carried.ts).
  carried:Carried[],held:Hold|null,attention:Attention[],head_at:number|null,blockers:Blocker[],ready_to_merge:boolean,
  // updated_at: GitHub's time of the pull request as read, which orders its head among those the webhooks said.
@@ -384,7 +386,12 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
   if(noPull)blockers.push({kind:'dependency',detail:`its base branch ${baseRef} is a Kinetic task's and GitHub lists no pull request of it, so Kinetic cannot tell whether it was merged: change its base on GitHub to the branch it is meant for`});
   if(unverified)blockers.push({kind:'dependency',detail:`GitHub did not say whether another pull request is under its base branch ${baseRef}: ask again in a moment`});
   if(unknownBase!==null)blockers.push({kind:'dependency',detail:`its base branch ${JSON.stringify(unknownBase.slice(0,100))} is not the default branch, and Kinetic cannot look up the pull request under it`});
-  return {repo,number,url,title:String(pr.title??''),state,draft:pr.draft===true,author:typeof pr.user?.login==='string'?pr.user.login:null,kinetic,
+  // Routing advice only. Keep the verdict and every blocker, including the merge hold.
+  const duplicate=kinetic&&state==='open'&&!unresolved.length&&!carried.length&&against.length
+   ?duplicateReview(against.map(a=>tasks.find(t=>a.task===String(t.id)))):null;
+  const comparison=duplicate&&matchesReview(duplicate,head,baseRef,pr.base?.sha)
+   ?{...duplicate,merged:await mergedReplacement(need(),repo,duplicate)}:null;
+  return {repo,number,url,...comparison?{duplicate_review:comparison}:{},title:String(pr.title??''),state,draft:pr.draft===true,author:typeof pr.user?.login==='string'?pr.user.login:null,kinetic,
    ...origin?{result_of:{task:String(origin.id),number:origin.number,kind:origin.kind,role:origin.role}}:{},
    head:{sha:head,ref:typeof pr.head?.ref==='string'?pr.head.ref:null},base:{ref:baseRef,...unverified?{unverified}:{}},labels,linked_issues:linked,depends_on,
    mergeable:typeof pr.mergeable==='boolean'?pr.mergeable:null,mergeable_state:typeof pr.mergeable_state==='string'?pr.mergeable_state:null,

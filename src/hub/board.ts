@@ -470,7 +470,7 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
    // GitHub receipts belong to the task, not to a later result after task_reopen (as coordinator.ts has it).
    if(db.find<{data:string}>('event',{subject:String(id),type:'task.reopened'},{cols:['data']}).some(e=>JSON.parse(e.data).from==='done'))t.published_at=null;
    const attempts=db.find<Record<string,unknown>>('attempt',{task:id},{order:'n',cols:['n','login','agent','models','tier','effort','effort_unsupported','assigned_at','ended_at',
-    'outcome','reason','entries','checkpoint','input_tokens','output_tokens','cost_usd']})
+    'outcome','reason','retry_at','entries','checkpoint','input_tokens','output_tokens','cost_usd']})
     // Why an agent failed may quote its workspace: only for those who see the task.
     // models: what its agent ran on, by tokens; model: the one that did most of it.
     .map(a=>({...a,...modelsField(a.models),reason:sees||a.outcome==='yield'||a.outcome==='lost'||a.outcome==='cancelled'?a.reason:null}));

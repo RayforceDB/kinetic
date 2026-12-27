@@ -211,7 +211,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
  function taskView(n:number,withJournal:boolean){
   const t=coord.task(n);
   if(!t)throw new ToolError('No such task');
-  const attempts=db.find<Record<string,unknown>>('attempt',{task:n},{order:'n',cols:['n','node','login','assigned_at','ended_at','outcome','reason','entries','checkpoint','input_tokens','output_tokens','cost_usd']});
+  const attempts=db.find<Record<string,unknown>>('attempt',{task:n},{order:'n',cols:['n','node','login','assigned_at','ended_at','outcome','reason','retry_at','entries','checkpoint','input_tokens','output_tokens','cost_usd']});
   // Context can change between attempts. Never infer a historical fit from today's brief or node.
   if(attempts.length){
    const byAttempt=new Map(attempts.map(a=>[a.n,a]));
@@ -401,14 +401,15 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
   'project_set':{description:'Turn a project on (active true) or off (active false). Off: Kinetic takes in no new work there (rules open nothing, item_give is refused, queued tasks wait, nodes are not offered it); live tasks finish. On: its live tasks are checked against GitHub, as at start-up, and its queue moves again. From a lead token this is a proposal: it asks the operators (#operators, their "Needs you") and the project is switched when one approves; why says why. watch_ci (operators only; off by default): watch the default branch\'s checks, so a commit there whose checks fail is a question to the project\'s maintainers and the operators (once per commit; nothing opens by itself). autofill (operators only; on by default): the hub fills free agents from the project\'s backlog by itself (triage of untriaged issues, fix after a triage with ACCEPT lines). The built-in pipeline (operators only): autopublish (on by default: a draft every required review approved is published by the hub), automerge (off by default; kinetic: a Kinetic pull request pr_status says is ready_to_merge is merged by the hub), review_delivery (comment by default, request_changes, or off: how a review of a person\'s pull request is posted on it), lead_merges_people_prs (off by default: allow the lead to merge, approve or close other people\'s pull requests), lead_merges_own_prs (independent, off by default: allow a linked lead to merge its own only into RayforceDB/kinetic main under item_merge restrictions), rules ({NAME: on | off}: a rule, built in or not, applies in the project or not).',
    inputSchema:obj({repo:S,active:B,watch_ci:B,autofill:B,autopublish:{anyOf:[B,{type:'string',enum:['on','off']}]},automerge:{type:'string',enum:['off','kinetic']},
     review_delivery:{type:'string',enum:['comment','request_changes','off']},lead_merges_own_prs:{anyOf:[B,{type:'string',enum:['on','off']}]},lead_merges_people_prs:{anyOf:[B,{type:'string',enum:['on','off']}]},
+    importance:{type:'string',enum:['low','normal','high'],description:'How large a share of the free agents the project gets beside the others with work: low 1, normal 2, high 4'},
     rules:{type:'object',additionalProperties:{type:'string',enum:['on','off']},description:'Rules on or off in this project, by name'},why:{type:'string',maxLength:whyLimit,description:'From the lead: why the project should be on or off, for the operators who decide'}},['repo']),
    run:(a,c)=>{
     const repo=repoArg(a.repo);
-    const pipelineKeys=['autopublish','automerge','review_delivery','lead_merges_people_prs','lead_merges_own_prs','rules'].filter(k=>a[k]!==undefined);
-    if(a.active===undefined&&a.watch_ci===undefined&&a.autofill===undefined&&!pipelineKeys.length)throw new ToolError('Give active, watch_ci, autofill or a pipeline setting (autopublish, automerge, review_delivery, lead_merges_people_prs, lead_merges_own_prs, rules)');
+    const pipelineKeys=['autopublish','automerge','review_delivery','lead_merges_people_prs','lead_merges_own_prs','importance','rules'].filter(k=>a[k]!==undefined);
+    if(a.active===undefined&&a.watch_ci===undefined&&a.autofill===undefined&&!pipelineKeys.length)throw new ToolError('Give active, watch_ci, autofill or a pipeline setting (autopublish, automerge, review_delivery, lead_merges_people_prs, lead_merges_own_prs, importance, rules)');
     let pipelineSet:Record<string,unknown>|null=null;
     if(pipelineKeys.length){
-     if(c.kind!=='brain'||c.scope!=='operator')throw new ToolError('Only operators change a project\'s pipeline settings (autopublish, automerge, review_delivery, lead_merges_people_prs, lead_merges_own_prs, rules)');
+     if(c.kind!=='brain'||c.scope!=='operator')throw new ToolError('Only operators change a project\'s pipeline settings (autopublish, automerge, review_delivery, lead_merges_people_prs, lead_merges_own_prs, importance, rules)');
      if(!options.settings)throw new ToolError('Not available');
      pipelineSet=options.settings.apply(repo,a,by(c));
      if(a.active===undefined&&a.watch_ci===undefined&&a.autofill===undefined)return pipelineSet;
@@ -518,7 +519,13 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
       if(t&&(text!==undefined||context!==undefined||scope!==undefined))
        return {...text!==undefined?{instructions:text}:{},...context!==undefined?{context}:{},...scope!==undefined?{scope}:{},by:by(c)};
      };
-    },{origin,noted,handoff:<T extends {id:number}>(open:(given?:Given)=>T)=>store.write(()=>{const given=apply();return c.kind==='brain'&&c.plan?plansApi.handoff(c.plan,()=>open(given)):open(given)}),...context!==undefined?{context}:{},...scope?{scope}:{},...start?{refresh:start.refresh}:{}})).catch(e=>{
+    },{origin,noted,handoff:open=>store.write(()=>{
+     const given=apply();
+     const t=c.kind==='brain'&&c.plan?plansApi.handoff(c.plan,()=>open(given)):open(given);
+     // A refused refresh must roll back the opening and any plan handoff with it.
+     if(start&&t.created&&coord.task(t.id)?.ref===start.refresh.ref)coord.instruct(t.id,start.text,{append:!!coord.task(t.id)?.instructions,by:by(c),round:true});
+     return t;
+    }),...context!==undefined?{context}:{},...scope?{scope}:{},...start?{refresh:start.refresh}:{}})).catch(e=>{
      if(e instanceof Already)return {already:e.value};
      // What the hub refused, in the audit trail: duplicates refused count as discarded work (metrics).
      if(refused)audit('action.item_give',`${repo}#${number}`,{repo,number,role,refused,...why?{why}:{}},c);
@@ -538,7 +545,6 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     // Anything still pending (a give that opened nothing new) is not for a later task.
     coord.dropPendingWhy(repo,number,role);coord.dropPendingPriority(repo,number,role);coord.dropPendingInstructions(repo,number,role);coord.dropPendingRequires(repo,number,role);
     const opened=given.task;
-    if(start&&given.created&&coord.task(opened)?.ref===start.refresh.ref)coord.instruct(opened,start.text,{append:!!coord.task(opened)?.instructions,by:by(c),round:true});
     // A live task at an older head was superseded by the new one, which opened with what was given: no agent is told.
     const delivered=rooms.push(noted.filter(n=>n.to?.task===opened));
     if(instructions&&'task' in instructions)instructions={task:String(opened),delivered};
@@ -908,7 +914,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
    run:a=>{coord.prioritize(id(a.id),a.priority);return {ok:true}}},
   'task_cancel':{description:'Cancel a live task; its agent is told to stop.',inputSchema:obj({id:taskId,reason:S},['id']),run:a=>{coord.cancel(id(a.id),String(a.reason??'cancelled by an operator'));return {ok:true}}},
   'task_reopen':{description:'Reopen an ended task, keeping its journal and patch; its verdict and whether it changed files are cleared until the new attempt finishes.',inputSchema:obj({id:taskId},['id']),run:a=>{coord.reopen(id(a.id));return {ok:true}}},
-  'capacity':{description:'What the agents online can take now: nodes online and held, agents offered, running and free, tasks waiting on a person, the queue (open, takeable by a free agent now, by project and role), each coding-agent CLI (nodes it is enabled and ready on, free slots there, the earliest end of a quota, the models chosen for it and the ones it last actually ran on), each project (nodes choosing it, their free agents, its open and takeable tasks), each node (with its kinetic version and whether it is outdated or updating), the latest release and how many nodes online are older, idle: agents are free and nothing open is theirs to take, deficit: free slots no open task can fill (a matching of slots to tasks they may take) with why per free node (projects without tasks, missing toolchains, projects not chosen, own items, tasks its account failed or handed back that wait for another account) and per project, replenish: what keeps open work from free agents (a missing requirement, a project not chosen), and overlaps: pairs of live drafts or writers in one project whose paths touch (a draft\'s latest files, else its triage\'s PATHS), to merge or order; backlog: the real backlog matched to the free agents (total, takeable by a free node, fillable now as independent items, what was left out, the first ten entries; the tool backlog gives up to 50). Free agents are not a reason to make work: fill them from the backlog (real items with a next step, nothing in flight); with nothing takeable there, idle agents are fine.',
+  'capacity':{description:'What the agents online can take now: nodes online and held, agents offered, running and free, tasks waiting on a person, the queue (open, takeable by a free agent now, by project and role; checkout_retries: nodes that may retry a task they could not check out only from retry_at on), each coding-agent CLI (nodes it is enabled and ready on, free slots there, the earliest end of a quota, the models chosen for it and the ones it last actually ran on), each project (nodes choosing it, their free agents, its open and takeable tasks), each node (with its kinetic version and whether it is outdated or updating), the latest release and how many nodes online are older, idle: agents are free and nothing open is theirs to take, deficit: free slots no open task can fill (a matching of slots to tasks they may take) with why per free node (projects without tasks, missing toolchains, projects not chosen, own items, tasks its account failed or handed back that wait for another account) and per project, replenish: what keeps open work from free agents (a missing requirement, a project not chosen), and overlaps: pairs of live drafts or writers in one project whose paths touch (a draft\'s latest files, else its triage\'s PATHS), to merge or order; backlog: the real backlog matched to the free agents (total, takeable by a free node, fillable now as independent items, what was left out, the first ten entries; the tool backlog gives up to 50). Free agents are not a reason to make work: fill them from the backlog (real items with a next step, nothing in flight); with nothing takeable there, idle agents are fine.',
    inputSchema:obj({}),run:async()=>{if(!options.capacity)throw new ToolError('Not available');return options.capacity.full()}},
   'lead_actions':{description:'Unresolved lead decisions and operational blockers, independent of agent backlog, each with reason, detail, evidence, next and upstream: the follow-ups hub.reconcile lists when agents are free with nothing to take. Optional ack records receipt of one current episode id without resolving it or answering a question; the answer adds ack {id, state}: acknowledged, or ended when that episode is already over (nothing is recorded, and a newer episode of the item is not acknowledged). Settling an action needs no acknowledgement: a late one returns ended. An id that is no lead action is refused.',
    inputSchema:obj({ack:{type:'integer',minimum:1}}),run:async(a,c)=>{
@@ -976,13 +982,13 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     coord.hold(r.pin,r.hold,{tokenHash:c.tokenHash});
     return {pin:r.pin,hold:r.hold};
    }},
-  'node_resources':{description:'Live resources by node pin: workspace and temporary disk free/total bytes, memory available/total bytes, system load averages (1/5/15 minutes), timestamp (epoch ms). System readings may exceed container limits. Returns available:false with a reason if not sampled.',
+  'node_resources':{description:'Live resources by node pin: workspace and temporary disk free/total bytes, memory available/total bytes, system load averages (1/5/15 minutes), timestamp (epoch ms). System readings may exceed container limits. cgroup_memory, when present, gives the visible Linux cgroup v2 memory controls apart from those: own current/max/file bytes and cumulative oom and oom_kill counters (independent, they do not say why a worker exited), and nearest, the visible level with the smallest margin_bytes = max(0, max - current). margin_bytes is distance to a hard limit, not available memory; file_bytes is cache that may not be reclaimable and is never added to it. max_bytes \'max\' means no hard limit; null or an absent field means unknown, never 0. complete:false means a tighter limit may be unseen. Returns available:false with a reason if not sampled.',
    inputSchema:obj({pin:S},['pin']),run:async a=>{
     const ref=check['node.get'](a);
     if(!ref||Object.keys(a).length!==1)throw new ToolError('Give only a node pin');
     const {pin}=ref;
     if(!options.requestNode)return {pin,available:false,reason:'disconnected'};
-    const r=await options.requestNode(pin,'node.resources',{},{managed_temp:true});
+    const r=await options.requestNode(pin,'node.resources',{},{managed_temp:true,cgroup_memory:true});
     if(!r.ok)return {pin,available:false,reason:r.reason};
     if(!isResources(r.result))return {pin,available:false,reason:'invalid reply'};
     return {pin,available:true,...r.result};

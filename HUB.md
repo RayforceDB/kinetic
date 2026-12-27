@@ -253,7 +253,8 @@ silently.
 | `KINETIC_HUB_OPERATOR_VERIFIER` | | SHA-256 hex of the operator password |
 | `KINETIC_HUB_OPERATOR_VERIFIER_FILE` | | Or a file holding it (for Docker secrets) |
 | `KINETIC_HUB_PROJECTS_DEFAULT` | `active` | Whether a repository the GitHub App newly reaches is worked on at once (`active`) or waits until an operator turns it on (`paused`); see [Projects on and off](#projects-on-and-off). Projects the hub already has keep their state |
-| `KINETIC_HUB_LEAD_WAIT` | `30` | Minutes the lead has to answer a backlog entry before [auto-fill](#auto-fill) gives it, and a question to `@operators` or `@maintainers` before it is on their "Needs you", 0 to 1440; `0`: the hub never waits |
+| `KINETIC_HUB_LEAD_WAIT` | `30` | Minutes a question to `@operators` or `@maintainers` waits for the lead before it is on their "Needs you", 0 to 1440; `0`: not at all |
+| `KINETIC_HUB_FILL_WAIT` | `0` | Minutes a routine step of the backlog waits for the lead before [auto-fill](#auto-fill) gives it to a free agent, 0 to 1440; `0`: not at all, and the lead is not asked about it |
 | `KINETIC_HUB_AUTOFILL` | `on` | `off`: the hub never fills free agents from the backlog by itself (each project may also turn it off); see [Auto-fill](#auto-fill) |
 | `KINETIC_HUB_AUTOPUBLISH` | `on` | `off`: the hub never publishes a ready draft by itself; the lead does (each project may also turn it off); see [The pipeline](#the-pipeline) |
 | `KINETIC_HUB_RETRO` | `off` | `on`: a retrospective (role `retro`) of every draft that ends, once per draft; see [Retrospective](#retrospective) |
@@ -325,6 +326,33 @@ starts the updater, which:
    backup, starts the old hub and reports `rolled-back` with the last log
    lines. Automatic updates then skip that release; `kinetic-hub update`
    tries it again.
+
+**Optional wait for running work.** By default the timer proceeds straight
+to backup. To give short jobs time to finish, put
+`KINETIC_HUB_DRAIN_SECONDS=60` in the host installation's `.env` beside
+`docker-compose.yml`. The timer reads it on each update. Use 1–600 whole
+seconds without leading zeros. Zero, an absent setting or an invalid value
+disables the wait. Command-line, board and lead requests bypass it.
+
+After pulling the image and checking space, the updater asks a healthy hub
+to pause new assignments before backup. Direct handoffs go to the queue.
+Eligible subtasks of running parents can start until the deadline. The
+updater proceeds when no attempts remain or the time runs out, even with
+subtasks or approvals pending. For example, with two slots and a backlog,
+if one job finishes after three seconds and the other runs through a
+ten-second wait, the pause saves one restart at a cost of seven idle
+slot-seconds. Remaining attempts recover normally on disconnect, with saved
+journals and checkpoints. Running processes do not survive replacement.
+
+Both the host command and running hub must support the wait. An old command
+or a hub without a readiness file proceeds immediately. With a stale file
+the updater allows up to three seconds within the budget for a matching
+reply. The wait limit excludes backup, replacement and health checks.
+Admission stays paused through backup until the updater exits or the hub
+restarts, with a safety limit of 30 seconds past the original deadline.
+If preparation stalls beyond that, assignments can resume before replacement.
+Cancellation or a failed backup releases the pause on the next half-second
+poll. Node holds are unchanged.
 
 The updater writes its progress to `data/update/status.json`, which the board
 and `hub_update_status` show. `journalctl -u kinetic-hub-update` has its log.
@@ -1374,7 +1402,7 @@ and `n`; a repeated `task.done`, `task.yield` or `task.fail` is acknowledged
 without effect. The hub sends `task.assign` and `task.cancel`.
 
 **Assignment.** A task goes to the first eligible free agent, highest
-priority first, then oldest. Eligible: the node is connected and ready, chose
+priority first, then by its project's share ([Shares](#shares)), then oldest. Eligible: the node is connected and ready, chose
 the task's project (or `all`), its account is not the item's author, and it
 has what the task requires (see What a task requires). Free: it has fewer
 running attempts than `agents`. Among free nodes the least busy goes first,
@@ -1428,8 +1456,8 @@ Python, C and C++, make, CMake, Ninja, Meson, Rust, Go, Node.js, Java, Zig and
 uv, so requirements matter mostly for older nodes and for packages agents
 added (README.md, What is in the node image).
 
-**Losing an agent.** The only timer is the transport ping: every 20 s the hub
-pings each socket and closes one that missed two. A closed socket is
+**Losing an agent.** The only timer for it is the transport ping: every 20 s
+the hub pings each socket and closes one that missed two. A closed socket is
 `node.lost`, and each of its attempts is released at once (`reason: lost`);
 at start the hub releases everything nodes held. On `yield`, `fail` or
 `lost` the task reopens immediately, and the next `task.assign` carries the
@@ -1440,6 +1468,29 @@ entry says how many. A result that arrives after its socket dropped is still
 taken while nobody else has the task. Failures count toward abandoning the
 task (3); yields, losses and handoffs do not. A checkpoint that had to leave
 something out is told to the next attempt ([Nested repositories](#nested-repositories)).
+
+**A checkout that fails** (#380). A node that could not clone the repository,
+get or resolve the ref, or check it out (a git that does not start there
+included) says so: `task.fail {stage: 'checkout'}`; the agent never ran. The failure counts as any other, and below
+the cap that node may not be given the task again for 30 seconds
+(`checkoutRetryMs`), so a passing Git or network failure cannot spend all
+three attempts in one moment. Only that task on that node waits: its free
+slots take other work at once, and any other eligible node, of the same
+account too, takes the task at once; a handoff to an agent on the waiting
+node goes to the queue instead. The deadline is the attempt's
+`retry_at` (hub time, ms; in `task_get` and in the `task.released` event,
+with `stage: 'checkout'`), kept across a restart, which does not start it
+again. `capacity` agrees with what is handed out: the task
+is not takeable by that node meanwhile, `queue.checkout_retries` lists each
+wait `{task, repo, number, node, name, retry_at}`, and a note says when the
+node may retry a task nobody else can take. When the earliest deadline of an
+open task passes, the hub hands out work again by itself, with no other event
+(also when the deadline passes while a dispatch pass that kept the task back runs).
+The third failure abandons the task as before, with no wait. Any other
+failure, one from an older node (without `stage`), one after the checkout (a
+draft revision or a previous agent's patch that does not apply), or of the
+agent, is given out again at once as before. A cancelled task is not given
+out, and a reopened one drops its waits.
 
 **Subtasks and handoffs** (MCP tools on the agent's attempt token).
 `task_spawn {role, title, prompt, budget_tokens?, requires?, model?, effort?}` opens a subtask of the
@@ -1458,7 +1509,8 @@ its live tasks are cancelled. `task_await {task, wait?}` returns the
 subtask's state and, once done, its output and patch, the moment it ends.
 `task_handoff {to:'queue'|'agent:TASK', note}` releases the caller's attempt
 (`reason: handoff`), leaves the note in the thread, and assigns the task to
-the node running agent TASK when that node has a free slot and is eligible,
+the node running agent TASK when that node has a free slot and is eligible
+(not while it waits to retry the task after a checkout failure there),
 otherwise to the queue. Credit is per account, so a handoff between two
 agents of the same owner adds none.
 
@@ -1670,7 +1722,15 @@ Code `--effort`, Codex `model_reasoning_effort`). Both are **floors**:
   README.md), like `requires`. A node that
   does not report tiers (one from before this) gets no task whose role sets
   either, so nothing silently runs below the role's setting. A role without
-  them goes to any node, as before.
+  them goes to any node, as before. An agent its contributor gave a limit of
+  its own (`kinetic limits agents NAME N`) reports it as `agents_detail[].max`
+  beside `running`; while it is at that limit, the hub gives such a task to
+  that node only if another of its agents runs it, though the node may have
+  room for other work (capacity counts it among `nodes`, not `free_nodes`,
+  and its `by_agent[].free` is no more than its room under `max`). Such a task
+  sent to a node counts against that agent until the node's next ready, so a
+  second one waits rather than being handed straight back; plain work is still
+  given to the node's other room.
 - The node runs the contributor's own default model or effort for the agent
   when it is known to meet the floor (an Opus default stays Opus for every
   role), otherwise exactly the role's tier and effort, never above the
@@ -2649,7 +2709,8 @@ share a filesystem. `memory` gives `available_bytes` and `total_bytes` from
 Linux MemAvailable and MemTotal (`scope:proc_meminfo`) or OS free and total
 memory (`scope:os_free`). `cpu.loadavg` gives system load over 1, 5 and 15
 minutes, not percentages. These are system readings as visible to the node,
-not container quotas. No paths or samples go to events or the board.
+not container quotas; `cgroup_memory` reports the quota apart. No paths or
+samples go to events or the board.
 
 With `KINETIC_ALLOW_CLEANUP=1`, managed agent temp lives under node state,
 not the usual system temp directory (`/tmp`). Each attempt's directory has a
@@ -2667,6 +2728,53 @@ active runs**. `truncated: true` means only the first 256 entries were sampled.
 An absent field means unknown (including older nodes), not zero. This live
 count reports no paths or sizes and never inspects contents. It does not
 establish cleanup eligibility: `node_cleanup` still requires a matching seal.
+
+On Linux, `cgroup_memory` gives the cgroup v2 memory controls the node can see,
+apart from the host `memory` above, which stays as it was (#349):
+
+- `own`: the node's own cgroup. `current_bytes` (memory.current), `max_bytes`
+  (memory.max), `file_bytes` (the `file` line of memory.stat: page cache,
+  including tmpfs and shared memory, so not all of it can be reclaimed), and
+  `oom` and `oom_kill` from memory.events.
+- `nearest`: the visible level, the node's own included, with the smallest
+  `margin_bytes` = max(0, `max_bytes` − `current_bytes`), with its
+  `levels_up` (0 is the node's own cgroup) and its `file_bytes`. It is not
+  always the level with the lowest limit: an ancestor's usage includes its
+  other children. `null` when no visible level has both a hard limit and a
+  readable usage.
+- `complete`: `true` only if every level up to the real root of a hierarchy
+  with the memory controller was read. A container normally sees only its own
+  namespace root, so it says `false`: **a tighter limit may be unseen**.
+  Each level and each control file is read through the mount that actually
+  shows it: a mount over a directory or a single file on the way is another
+  cgroup's or none, so another view of the same cgroup is used instead, or
+  that value is unknown and `complete` is `false`. All levels are read,
+  however deep.
+
+`margin_bytes` is the distance to a hard limit, **not available or free
+memory**: the kernel reclaims cache before it reaches the limit, cache is
+reported beside it and never added to it, and `memory.high` (not reported)
+may throttle sooner. `max_bytes: 'max'` means the kernel reports no hard
+limit. `null` means unknown (missing, unreadable or malformed, never 0), and
+an absent `cgroup_memory` means not reported (older nodes, other systems, no
+cgroup v2, or a failed read, which leaves the rest of the sample intact). A
+node in the real root cgroup has no limit, usage or OOM counters of its own:
+those are `null` in `own` (`file_bytes` may be known), `nearest` is `null` and
+`complete` is `true`.
+
+`oom` and `oom_kill` are independent cumulative counters, by default also
+counting descendants (only the cgroup's own events when cgroup2 is mounted with
+`memory_localevents`); `oom_kill` greater than `oom` is normal, and they restart
+when the cgroup is recreated. They do not establish why any one worker exited. The
+files are read one after another, so values may be slightly out of step.
+`nearest` may show an ancestor's total usage, never its name or path. None of
+this changes scheduling, capacity or parallelism.
+
+Each optional field has its own opt-in flag on the request envelope
+(`managed_temp: true`, `cgroup_memory: true`), never in `params`, which stay
+`{}` for older nodes. A node returns a field only when its own flag is
+`true`, so a request without flags gets exactly the original four fields, and
+an older hub, which rejects unknown fields, never sees one.
 
 `nodes_list {}` and `node_get {pin}` give the nodes as the board's Nodes view
 shows them to operators: owner, name, version, online, hold, agents and
@@ -2824,9 +2932,10 @@ it now), `paths` and `accept` (a fix after triage), `draft`, `round` and
 `kinetic` where they apply, `takers` (free nodes that may take it: projects chosen,
 toolchains, model tier and effort, never the node of the item's author) and
 `assign`: one free slot for it, one per item, and only for independent
-work (`waits_for`: an entry placed first whose paths it touches). Entries a
-person waits on come first, oldest first; then the rest by project. At most
-50.
+work (`waits_for`: an entry placed first whose paths it touches). Slots go
+to projects by their [shares](#shares), and the entries are listed in that
+order; within a project those a person waits on come first, oldest first. At
+most 50.
 
 `hub.underused` (private, topic `capacity`) says when free agents could take
 entries of the backlog while the queue has nothing for them, after
@@ -2894,13 +3003,31 @@ own. A hold or a blocker with nothing newer is a wait, never listed.
 `evidence` gives the draft, its revision, the merged pull requests and the
 files. When part of an issue merged (a writer's pull request with scope
 `part`) and the issue is still open, its `lead-decides` entry keeps its
-reason and id and adds `evidence {part_pulls, unclaimed_accept,
-accept_total, accept_left_out?}`: the merged parts, and the triage's ACCEPT
-lines that none of their reports quotes whole. An unclaimed line is not
-shown to be unfinished, only not claimed; one of more than 500 characters is
-shortened in this list and ends with ` […]`. `accept_total` counts the lines
-used, the first 20, and `accept_left_out` those past them, if any.
-The `backlog` accounted entry carries the same `evidence`.
+reason and id. The same `evidence` appears in the accounted entry of
+`backlog`, in `lead_actions` and at a drain in `hub.reconcile`.
+
+- `criteria` follows the triage order. Each entry gives the reference
+  (`ref`), text, status and the writer's `claims`. A status of `covered`
+  is a writer's claim, pending verification. Both `partial` and
+  `remaining` identify explicit residual work. `unknown` means no valid
+  claim. Silence in a later report leaves earlier claims intact. Different
+  dispositions produce `conflict`, even within one report.
+- Each claim gives its disposition, evidence, pull number, task, attempt
+  and a `report` link (`kinetic://tasks/{id}`). The first example of each
+  disposition per criterion is kept in task order. `claims_omitted` flags
+  repeats or parser limits. `reports` links the first 20 eligible reports,
+  including those without claims. `reports_left_out` counts any others.
+  A reopened writer's new result needs its own publication for that pull.
+- `part_pulls` lists the merged parts. `accept_total` counts the first 20
+  ACCEPT lines and `accept_left_out` counts any beyond them. Criterion
+  text and claim evidence longer than 500 UTF-16 code units are shortened
+  with a final ` […]`.
+- `unclaimed_accept` lists criteria without uncontested reported coverage.
+  For compatibility, a whole quotation in legacy prose still removes an
+  otherwise unknown criterion from this list, even if the quotation
+  describes a failure. Its status stays `unknown`. Use `criteria` to see
+  all outstanding work.
+
 What is left is the lead's to decide: `backlog_decide` takes it as `next_role: lead`, and while a skip or defer of it stands it is
 accounted `decided` and leaves `lead_actions`. When the decision ends (its
 time, what it waited for, a person's word, a newer part), it is an
@@ -3301,12 +3428,26 @@ every five minutes, so what turns up together is asked together. A lead that
 is away is asked when it is back. Between questions `hub.underused`
 is told with `ask` null, as news. Schema version 31 adds `backlog_turn`.
 
+### Shares
+
+Which project a free slot takes work from. A project's load is its running
+tasks divided by its `importance` (`low` 1, `normal` 2, `high` 4; a project
+setting, see [The pipeline](#the-pipeline)). The next slot goes to the least
+loaded project that has something for it, both for queued tasks of one
+priority and for the backlog. Between projects loaded alike, a queued task
+goes by age, and a backlog entry by whether a person waits on it, then by age.
+No slot is kept free: while one project has nothing to do, the others use its
+share. Running work is never stopped, so shares even out as tasks end.
+Work given by hand is queued like any other.
+
 ### Auto-fill
 
-The net under the lead. An entry the lead left unanswered for 30 minutes
-after it was first asked (`KINETIC_HUB_LEAD_WAIT`, minutes; `0`: the hub
-gives it on the next check) the hub gives itself if it is routine, at most one
-per free slot. The time starts again when the entry left the backlog and came
+Free agents take the backlog's routine steps by themselves, at most one per
+free slot, by the projects' [shares](#shares). The lead sets direction
+(importance through the operators, `priority`, `draft_hold`,
+`backlog_decide`) and gives what is not routine. Where the lead is to choose
+first, `KINETIC_HUB_FILL_WAIT` gives it that many minutes from the first
+question about an entry. That time starts again when the entry left the backlog and came
 back, when a person spoke on it, and when no agent was free meanwhile. A hub
 with no lead token, or whose lead has been off the bus for five minutes, does
 not wait. Nor do the steps of Kinetic's own pull requests, the last kind
@@ -3629,26 +3770,85 @@ them on a live task (blank clears them) or, with `append`, adds to them. A
 pull request's task superseded by a new push passes them on. A draft's
 automatic round (`draft.changes`, `draft.conflict`) opens its writer with
 everything it is told already set, so its first `task.assign` and every
-retry carry it and no note follows: the draft's brief (the instructions its
-latest writer had, as the lead's replacement or `append` left them), then
-the rule role's instructions and the round's own section (the findings to
-address, or the conflict to resolve), and as context the reviews that asked
-for changes on the current revision, then the evidence last selected for the
+retry carry it and no note follows. The current revision comes first, with
+the checkout and every conflicting path when the base moved, including
+conflicts without markers. When reviews requested changes, the instructions
+name the review tasks whose findings the writer must address. A conflict
+alone limits the work to bringing the draft up to its base. When both apply,
+address the findings on the new base too. The rule role's instructions
+follow, then the inherited brief labelled with the previous writer's task.
+The current correction takes precedence over conflicting earlier task
+instructions. For example, a restriction to editing the changelog during a
+refresh does not block a later correction to the harness. Keep compatible
+constraints and earlier fixes. Check the draft itself for what remains.
+The brief includes the lead's replacements and additions verbatim.
+Related work starts with the reviews that asked for changes on the
+current revision, then the evidence last selected for the
 draft's writer (see *Carrying evidence forward* below). The next round's
 writer carries the brief and that evidence again, never an earlier round's
-section, rule text or reviews; a review opened by the same rule gets none of
-them. A round whose instructions
-would be over 16 KiB is not opened rather than cut: the hub tells the lead
-in the item's room, once per revision, as it does when it cannot attach the
-reviews. A replacement is all of the brief, except the round's own blocks
-as the hub wrote them: a lead who edits a round writer's instructions as shown
-(the round's section kept word for word, text added or changed around it)
-changes that writer's instructions to exactly that, and the next round carries
-only the text around the blocks. A block the replacement changes or leaves out
-is no longer told apart: what is left is all of the brief. Any
-other writer on the draft opens with the brief too: one the lead gives with
-`item_give` (left out, `instructions` keep the brief; given, they replace it,
-and blank clears it), a pull request's round (`draft_round`, or a rule's),
+section, rule text or reviews. A review opened by the same rule gets none of
+them. Only defined writer roles in rules whose filters match the revision count
+toward the size.
+If the instructions, including the generated headings and guidance, would
+exceed 16 KiB, the hub opens no round and tells the lead in the item's room
+once per revision, as it does when it cannot attach the reviews.
+For a shorter brief, use `item_give fix` with replacement instructions.
+The manual opening includes the entire refresh in the same transaction.
+If the refresh alone exceeds the limit, even an empty brief cannot help.
+The hub tells the lead to ask a maintainer to resolve the conflicts.
+
+A replacement gives the live writer exactly the new instructions. For the
+next writer, the hub removes unchanged multiline sections even if the lead
+indents the first line or adds prose beside the section. A single-line block
+must still occupy a line of its own. A rule word inside a sentence stays
+in the brief. The hub checks the round section, the rule text, the
+inherited brief heading and its guidance separately. For example, replacing
+the heading and brief while keeping the round section passes only the new
+brief to the next writer, whether the lead kept the rule text or dropped it.
+The hub looks for each block only where it wrote it: the round section and
+rule text above the inherited heading, a section added later at the end.
+Text below the heading stays in the brief even when it repeats a block.
+For example, a rule `Keep the public API.` that the brief also states on its
+own line: removing the rule's copy above the heading keeps the brief's line
+for the next writer.
+
+Automatic rounds for GitHub reviews and failed checks give the writer the
+draft revision and the selected findings before the rule and inherited brief,
+starting on the first assignment. The hub counts the omission notice only
+when it leaves findings out. If no whole finding fits, the hub opens no
+writer and tells the lead. Auto-fill follows the same order on a draft,
+giving the failed checks or the references to Kinetic's reviews before the
+inherited brief. Both routes carry the writer's selected evidence, after
+any current review reports. If the combined list exceeds ten entries,
+auto-fill names the omitted evidence to the lead and lists it for the
+writer, down to a count if space is tight. If even the count cannot fit,
+or if a draft's reviews alone exceed ten entries, auto-fill opens no writer
+and tells the lead why. On pull requests from before drafts, auto-fill keeps
+the first ten review reports and tells both the writer and the lead which
+reports were left out. A change of draft, revision or pull request head
+during a GitHub read prevents a rule from opening a stale round. A writer
+opened by one matching rule still allows another matching rule to open
+an independent role such as verification. For `draft.changes` and
+`draft.conflict`, the pipeline stops checking further rules once a task
+is live. Put roles that should open together in the same rule.
+
+Auto-fill checks the pull request head against the one where the backlog
+selected the findings. Before opening a writer it checks that the same
+review tasks and attempts still request changes. A superseding approval,
+additional findings, a reopened review or a push leave the choice to a
+fresh backlog read without a retry delay. That read can still select
+unresolved findings from earlier heads. The same applies when the draft's
+brief or selected evidence changed during the GitHub read, for example
+because a writer the lead gave meanwhile cleared the evidence and finished:
+the round built before it does not open.
+Before the inherited brief, auto-fill gives `room_read` pointers to review
+reports in the writer's item room and directs the writer to ask `@lead`
+for missing reports. This guidance counts toward the instruction limit
+even when an older node has no room for an excerpt.
+
+Other writers on the draft open with the brief too, including one the lead
+gives with `item_give` (omitting `instructions` keeps the brief, giving them
+replaces it and blank clears it), a pull request's manual round (`draft_round`),
 whose findings are its round and are not carried, and one a rule opens on
 another trigger, whose rule text is its round. A writer opened before a hub
 kept briefs (an upgrade in the middle of a draft's rounds) has its brief
@@ -4063,6 +4263,28 @@ alone leave reviews eligible. Use `item_give` on the old pull request for
 an explicit review, or `unlink` the edge to restore automatic review once
 no merged replacement remains. Live tasks, rule triggers, approvals, reviews
 of carried findings and rounds for conflicts, checks or findings are unchanged.
+
+**Duplicate-only changes on pull requests from before drafts (#373).**
+With no correction to make, a reviewer can request lead verification.
+Immediately before the final `VERDICT: changes`, write one literal line
+
+```
+DUPLICATE-ONLY: #<replacement> head=<reviewed-sha> base=<branch>@<base-tip-sha> patch-id=<shared-patch-id> tree=<unchanged-tree-id>
+```
+
+Use full lowercase 40-digit Git IDs. The reviewer attests that both stable
+patch IDs match and a test merge leaves the base tree unchanged. The hub
+checks the reviewed head, base branch and tip, and asks GitHub whether that
+other pull request merged into the same branch in this repository. When
+every standing change request gives the same evidence, the backlog shows
+both pull requests, review tasks and comparison under `lead-decides`.
+The lead verifies the comparison and may still give a correction with
+`item_give`. No graph edge is needed. The findings and merge hold stand.
+
+Omit the line on a new review to withdraw the request. Missing or invalid
+evidence, a changed head or base, an unverified merge, or additional
+actionable findings leave ordinary routing in place. Checks, conflict
+rounds and live writers continue as before.
 
 What GitHub says of a pull request is about the head it read (`head`, with
 `source: pull`). It counts for the draft's current revision only at the
@@ -4812,9 +5034,9 @@ affected; operator tokens and people are not held to it.
 
 **Settings.** Per project, by operators: `project_set {repo, autopublish?:
 on|off, automerge?: off|kinetic, review_delivery?:
-comment|request_changes|off, lead_merges_people_prs?: on|off, lead_merges_own_prs?: on|off, rules?:
+comment|request_changes|off, lead_merges_people_prs?: on|off, lead_merges_own_prs?: on|off, importance?: low|normal|high, rules?:
 {NAME: on|off}}`; from the shell `kinetic-hub project show OWNER/NAME`,
-`project autopublish|automerge|reviews|lead-merges OWNER/NAME VALUE`,
+`project autopublish|automerge|reviews|lead-merges|importance OWNER/NAME VALUE`,
 `project lead-merges-own RayforceDB/kinetic on|off` and
 `project rule OWNER/NAME RULE on|off`; on the board, the Pipeline panel of a
 project's page (operators change it, the project's maintainers read it; bus
@@ -4829,6 +5051,7 @@ change is a private `project.setting {key, value, was, by}`. Schema version
 | `review_delivery` | `comment` |
 | `lead_merges_people_prs` | `off` |
 | `lead_merges_own_prs` | `off` |
+| `importance` | `normal` |
 | `rules` | every rule on |
 
 ### Drafts
@@ -5636,6 +5859,42 @@ few lines in final messages, one per line, plain or in Markdown
   the issue (writers and reviews) in its instructions, under "Acceptance
   criteria (from triage, task N)", each whole; criteria that fit in no
   assignment make the task wait (*Room for the instructions*).
+  When space permits, the same section lists one reference per bullet in
+  order, for example `T3272.1.<digest>.C2` for the second criterion of task
+  3272, attempt 1. Copy the full reference from the assignment. The digest
+  binds the first 20 criteria in order, before any display shortening.
+  Extra criteria are counted and have no references. The hub fits the
+  references as a group after reserving the brief, other required sections,
+  migration notes and related work that would otherwise reach the agent.
+  If adding the references would overflow the bus frame with the saved patch
+  and journal, the hub sends the original assignment without references or
+  an acceptance receipt.
+
+  For partial work with references, start the final message with consecutive
+  plain lines in this format, then give the usual report and scope line.
+
+  ```text
+  CLAIM: <reference> covered "Deep chains took 1 ms in the benchmark"
+  CLAIM: <reference> partial "Shallow chains still took 10 ms on ARM"
+  CLAIM: <reference> remaining "The empty input test still fails"
+  ```
+
+  Each line needs one assigned reference, one disposition and evidence as a
+  single JSON string. The parser reads up to 20 opening lines of at most
+  4096 UTF-16 code units each. A bare `CLAIM:` takes a slot without making a
+  claim. A blank line or prose ends the block. After sizing the frame with the
+  final journal, the private `task.acceptance` event records the assignment attempt
+  and `acceptance {task, attempt, refs, left_out}` for that delivery.
+  A retry gets its own selection. Reopening or replacing the selected triage
+  invalidates old references. Reopening or cancelling the replacement does
+  not restore them. Older assignments and assignments without room for
+  references have no pins.
+
+  After a part merges, the lead sees these writer reports alongside
+  residual work, unknowns and conflicts in the issue's `lead-decides`
+  evidence. The hub checks the reference against the assignment receipt
+  and the current triage. It does not verify the writer's evidence.
+  Claims have no effect on scope, approval, routing or closure.
 - **Overlaps.** Live work on a project's issues touches paths: a draft not
   closed, its latest revision's files (kept with the revision); before a
   revision, and for an issue a writer works on without a draft, its latest

@@ -1,4 +1,5 @@
 import {test,expect} from 'bun:test';
+import {acceptanceSnapshot} from './quality';
 import {createToken} from './tokens';
 import {fakeGitHub,give,startHub,type BusClient,type StartedHub} from './testing';
 
@@ -77,6 +78,25 @@ async function fixtures(gh:ReturnType<typeof fakeGitHub>,h:StartedHub,c:BusClien
  await give(h,repo,5,'triage');
  await c.next('task.assign');
 }
+
+test('a published partial writer with a claim stays accounted to the open pull request',async()=>{
+ const {gh,h,lead}=await world();
+ try{
+  issue(gh,1,'Slow chains');
+  const output='ACCEPT: deep case fast',triage=done(h,1,'triage',{output});
+  h.db.update('task',{id:triage.id},{attempts:1});
+  const ref=acceptanceSnapshot(triage.id,1,output)[0]!.ref;
+  const writer=done(h,1,'fix',{pull:30,output:`CLAIM: ${ref} covered "Benchmark took 1 ms"\nSCOPE: partial`});
+  h.db.update('task',{id:writer.id},{attempts:1,scope:'part'});
+  h.hub.store.write(emit=>emit('task.acceptance',String(writer.id),{attempt:1,acceptance:{task:triage.id,attempt:1,refs:[ref],left_out:0}}));
+  kinetic(gh,30,writer.id,sha('a'));
+  await h.hub.start();
+  const r=await h.tool(lead,'backlog',{accounted:true});
+  const a=r.accounted.find((x:any)=>x.number===1);
+  expect(a).toMatchObject({kind:'issue',reason:'fixed-by',ref:30});
+  expect(a.evidence).toBeUndefined();
+ }finally{await h.stop()}
+});
 
 test('every open item is an entry or accounted for with its reason: the gaps of a live hub, offline',async()=>{
  const {gh,h,lead}=await world({reads:50});
@@ -319,5 +339,60 @@ test('lead_actions: cross-project prerequisites use explicit merge evidence; sta
    {path:[`item:${repo}#1`,'item:lib/parser#2'],state:'closed'},
    {path:[`item:${repo}#1`,'item:lib/parser#3'],state:'merged'},
   ]}]);
+ }finally{await h.stop()}
+});
+
+test('merged parts report only delivered claims, keeping residuals, unknowns and conflicting reports',async()=>{
+ const {gh,h,lead}=await world();
+ try{
+  issue(gh,1,'Slow chains');
+  const output='ACCEPT: deep case fast\nACCEPT: shallow case fast\nACCEPT: row bind\nACCEPT: shared slots';
+  const triage=done(h,1,'triage',{output});
+  h.db.update('task',{id:triage.id},{attempts:1});
+  const refs=acceptanceSnapshot(triage.id,1,output).map(c=>c.ref);
+  const part=(pull:number,output:string,attempt=1)=>{
+   const {id}=done(h,1,'fix',{pull,output});
+   h.db.update('task',{id},{attempts:1,scope:'part',merged_at:Date.now()});
+   if(attempt)h.hub.store.write(emit=>emit('task.acceptance',String(id),{attempt,acceptance:{task:triage.id,attempt:1,refs,left_out:0}}));
+   return id;
+  };
+  const deep=`CLAIM: ${refs[0]} covered "Nesting took 1 ms"`,shallow=`CLAIM: ${refs[1]} covered "1 ms"`;
+  const first=part(30,[deep,`CLAIM: ${refs[2]} remaining "No fixture"`,`CLAIM: ${refs[3]} partial "Scalar only"`,'FAIL: shallow case fast'].join('\n'));
+  await h.hub.start();
+  const read=async()=> (await h.tool(lead,'backlog',{accounted:true})).accounted.find((a:any)=>a.number===1).evidence;
+  const before=await read();
+  expect(before.unclaimed_accept).toEqual(['shallow case fast','row bind','shared slots']);
+  expect(before.criteria.map((c:any)=>c.status)).toEqual(['covered','unknown','remaining','partial']);
+  const action=async()=> (await h.hub.actions.list()).find(a=>a.number===1)!;
+  const id=(await action()).id;
+  part(31,shallow,0);
+  part(32,shallow,2);
+  part(33,`CLAIM: ${refs[1]} covered\nCLAIM: ${refs[1]} verified "ok"\n${shallow.slice(0,-1)}`);
+  part(34,'CLAIM:\nCHECKED: shallow case fast\n'+shallow);
+  const superseded=part(36,shallow);
+  h.hub.store.write(emit=>emit('task.reopened',String(superseded),{from:'done'}));
+  h.db.update('task',{id:superseded},{attempts:2});
+  h.hub.store.write(emit=>emit('task.acceptance',String(superseded),{attempt:2,acceptance:{task:triage.id,attempt:1,refs,left_out:0}}));
+  const next=part(35,deep+'\n'+`CLAIM: ${refs[0]} remaining "ARM fails"`);
+  const after=await read();
+  expect(after.criteria.map((c:any)=>c.status)).toEqual(['conflict','unknown','remaining','partial']);
+  expect(after.criteria[0].claims).toEqual([
+   {task:first,attempt:1,pull:30,report:`kinetic://tasks/${first}`,disposition:'covered',evidence:'Nesting took 1 ms'},
+   {task:next,attempt:1,pull:35,report:`kinetic://tasks/${next}`,disposition:'remaining',evidence:'ARM fails'}]);
+  expect(after.reports.map((r:any)=>r.pull)).toEqual([30,31,32,33,34,35]);
+  expect(after.claims_omitted).toBe(true);
+  expect((await action()).id).toBe(id);
+  expect((await action()).evidence).toEqual(after);
+  const long='x'.repeat(495)+'😀'.repeat(10);
+  part(37,(`CLAIM: ${refs[1]} partial "${long}"\n`).repeat(20)+shallow);
+  for(let pull=38;pull<52;pull++)part(pull,'No claims.');
+  const bounded=await read();
+  expect(bounded.reports).toHaveLength(20);
+  expect(bounded.reports_left_out).toBe(1);
+  expect(bounded.criteria[1].claims).toHaveLength(1);
+  expect(bounded.criteria[1].claims[0].evidence).toBe('x'.repeat(495)+' […]');
+  expect(bounded.criteria[1].status).toBe('partial');
+  h.db.update('task',{id:triage.id},{attempts:2});
+  expect((await read()).criteria.every((c:any)=>c.status==='unknown')).toBe(true);
  }finally{await h.stop()}
 });

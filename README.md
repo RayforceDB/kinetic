@@ -75,8 +75,10 @@ Q stops) in five steps, shown as a rail across the top:
    print a link to open and take the code back, Codex shows a link and a code
    to enter on any device, OpenCode asks for a provider and its key; Gemini
    CLI also takes an API key typed in the setup. Each login is kept in
-   `~/.kinetic/NAME`. `M` on a card chooses its model (see below). Below the
-   cards, say how many tasks may run at once, across all of them.
+   `~/.kinetic/NAME`. `M` on a card chooses its model (see below), and `+`
+   `-` on a card give that agent a limit of its own (`A`: none, it shares the
+   node's). Below the cards, say how many tasks may run at once, across all of
+   them.
 3. **Projects.** Every project on the hub, or the ones you tick in the hub's
    list (type to filter; a name not listed yet can be added as `owner/name`).
 4. **Hours and a daily cap.** Optional: only between 22:00 and 07:00, say,
@@ -86,7 +88,9 @@ Q stops) in five steps, shown as a rail across the top:
 
 That is all you choose. What each task asks of your agent (review, fix, ...)
 comes from the hub with the task, the same whichever agent runs it. With
-several agents, each task goes to the one running the fewest tasks. When one
+several agents, each task goes to the one running the fewest tasks, never one
+at a limit of its own: with `kinetic limits agents claude 6` and `codex 1`,
+Codex runs one task and Claude Code up to six (within the node's limit). When one
 runs out of quota, it hands its task back and rests until its reset; the
 others keep working. Run `kinetic` again at any time: it picks
 up where it stopped, and once Kinetic runs it opens the dashboard: the
@@ -103,7 +107,8 @@ and is noted in the activity:
 | `Space` | Turn the selected agent on or off (turning on installs it and signs it in when needed) |
 | `S` | Sign the selected agent in (again); its own sign-in runs, then the dashboard comes back |
 | `M` | Choose the selected agent's model and, with `←` `→`, its effort, from its next task |
-| `+` `-` | More or fewer tasks at once |
+| `+` `-` | On an agent: more or fewer of its tasks at once (its own limit; above the node's, the node's rises with it). On a task: the node's |
+| `<` `>` | More or fewer tasks at once on the node, across all agents |
 | `P` | Pause (running tasks go back to the hub with their work) or resume |
 | `J` | Choose projects: every project on the hub, or the ones you tick |
 | `H` / `D` | Active hours (`22:00-07:00`, empty for any time) / daily cap (empty for none) |
@@ -192,7 +197,7 @@ your terminal's colours at the depth it supports (24-bit with
 | `kinetic logs` | Follow what the background node does |
 | `kinetic status` | Sign-in, choices, limits, usage and running tasks; `--json` prints them as one JSON object for scripts, `--check` only sets the exit code (78 when not set up) |
 | `kinetic pause` / `resume` | Take no new work and hand running tasks back / take work again |
-| `kinetic limits` | Show limits; `limits agents N`, `limits hours 22:00-07:00` or `off`, `limits daily N` or `off` |
+| `kinetic limits` | Show limits; `limits agents N`, `limits agents NAME N` or `any` (one agent's own limit, within the node's), `limits hours 22:00-07:00` or `off`, `limits daily N` or `off` |
 | `kinetic projects` | Give to all projects (`all`), or `add`/`remove OWNER/NAME` |
 | `kinetic agents` | Your agents: signed in, version, quota, usage; `agents enable`/`disable NAME...`, `agents login NAME`, `agents model NAME MODEL` (or `default`), `agents effort NAME LEVEL` (or `default`), `agents cap NAME TIER\|any [EFFORT\|any]`, `agents update` |
 | `kinetic update` | Install the latest release and restart the node on it; running tasks finish first (`--now` hands them back at once). `kinetic update 1.2.3` installs that release; `update auto` / `update off` turn automatic updates on or off |

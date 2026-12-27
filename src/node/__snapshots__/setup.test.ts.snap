@@ -129,7 +129,7 @@ exports[`snapshots: welcome, each step, the agent cards, the projects picker, at
 
 
 ────────────────────────────────────────────────────────────────────────────────────────────────────
- ←→ choose  Space on/off  S sign in again  M model  ↓ at once  Enter continue  Esc back  Q quit"
+ ←→ choose Space on/off S sign in again M model +/- limit ↓ at once Enter continue Esc back Q quit"
 `;
 
 exports[`snapshots: welcome, each step, the agent cards, the projects picker, at 100×30: projects 1`] = `

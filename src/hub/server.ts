@@ -1,6 +1,6 @@
 import {leadActions} from './lead-actions';
 import type {UpdateControl} from './update-control';
-import {hostUpdater} from './updater';
+import {hostUpdater,watchDrain} from './updater';
 import type {Rdb} from './rdb';
 import type {Server} from 'bun';
 import {pairing} from './device-pair';
@@ -76,11 +76,13 @@ export type Options={
  githubApp?:{appId:number,privateKey:string,fetch?:typeof fetch}|GitHubApp,
  webhookSecret?:string,
  pingMs?:number,
+ // Runs fn after ms, returning what cancels it (bus-server.ts, BusOptions.after): tests drive the checkout retry wakeup with it (#380).
+ after?:(ms:number,fn:()=>void)=>()=>void,
  // hub.idle and hub.busy: one check delayMs after a change, a second hub.idle no sooner than quietMs after the last;
  // hub.low and hub.underused no sooner than lowMs after the last.
  // The lead's turn on the backlog: leadWaitMs before auto-fill takes what it left unanswered (KINETIC_HUB_LEAD_WAIT), askMs
  // between two questions, graceMs until a lead that went away counts as gone, minuteMs the unit of asking again (capacity.ts).
- idle?:{delayMs?:number,quietMs?:number,lowMs?:number,leadWaitMs?:number,askMs?:number,graceMs?:number,minuteMs?:number},
+ idle?:{delayMs?:number,quietMs?:number,lowMs?:number,leadWaitMs?:number,fillWaitMs?:number,askMs?:number,graceMs?:number,minuteMs?:number},
  // How soon after a change the hub reads its lead actions again by itself, and how often at most (lead-actions.ts).
  leadActions?:{settleMs?:number,everyMs?:number},
  // What waits on someone while agents are free, asked about (nudges.ts): tests make the times short.
@@ -237,10 +239,12 @@ export function createHub(options:Options){
  const found=makeFindings(store,{items:app?items:null});
  const retros=makeRetro(store,coord,{enabled:options.retro===true,log});
  const roleProposals=proposals(store,coord,rooms,acl,switcher,found);
- const bus=makeBus(store,coord,rooms,{onLead:()=>idleWatch.look(),proposals:roleProposals,projects:switcher,pingMs:options.pingMs,log,access:acl,board:boardData,push,sessions:web,items,releases:release,prs,updates,metrics:measure,findings:found,retro:retros,settings:projectSettings,rules:pipeline,backlog:work,capacity,
+ const bus=makeBus(store,coord,rooms,{onLead:()=>idleWatch.look(),proposals:roleProposals,projects:switcher,pingMs:options.pingMs,after:options.after,log,access:acl,board:boardData,push,sessions:web,items,releases:release,prs,updates,metrics:measure,findings:found,retro:retros,settings:projectSettings,rules:pipeline,backlog:work,capacity,
   migration:{view:(repo,number)=>publish.migrationView(repo,number),preview:(repo,number,r)=>publish.previewRetire(repo,number,r),
    retire:(repo,number,r,fingerprint,why,by)=>publish.retireLines(repo,number,r,fingerprint,why,by)},
   successor:{preview:(repo,number)=>publish.successorPreview(repo,number),acknowledge:(repo,number,pins,why,by)=>publish.acknowledgeSuccessor(repo,number,pins,why,by)}});
+ const stopDrain=options.updates&&'dir' in options.updates
+  ?watchDrain(options.updates.dir,now,coord.drain,()=>store.db.exists('attempt',{outcome:null}),bus.pump):null;
  const publish=publisher(store,coord,app,log,{...options.publish,drafts:draftsApi});
  // The built-in pipeline: rounds on drafts, auto-publish, reviews delivered, auto-merge (pipeline.ts).
  const flow=makePipeline(store,coord,{rules:pipeline,drafts:draftsApi,publish,prs,items:app?items:null,autopublish:options.autopublish!==false,delivery:options.reviewDelivery!==false,
@@ -356,7 +360,7 @@ export function createHub(options:Options){
    if(!shutdown.signal.aborted)githubRounds.recheckAll();
   },
   async stop(){
-   bus.stop();push.stop();actions.stop();idleWatch.stop();nudger.stop();behind.stop();stopRetention();release.stop();publish.stop();prs.stop();githubRounds.stop();shutdown.abort();
+   stopDrain?.();bus.stop();push.stop();actions.stop();idleWatch.stop();nudger.stop();behind.stop();stopRetention();release.stop();publish.stop();prs.stop();githubRounds.stop();shutdown.abort();
    await publish.idle().catch(()=>{});
   },
  });

@@ -598,13 +598,21 @@ export function runAgent(a:TaskAssign,o:RunOptions){
  let base='',prepared=false,ignored:string[]=[];
  async function prepare(){
   const url=`${(o.gitBase??'https://github.com').replace(/\/$/,'')}/${a.repo}${o.gitBase&&!/^https?:/.test(o.gitBase)?'':'.git'}`;
-  await must(['clone','--quiet',url,'.'],`could not clone ${a.repo}`);
-  if(a.kind==='pr')await git(['fetch','--quiet','origin',`+refs/pull/${a.number}/head:refs/kinetic/pull`]);
+  // Clone, the ref and its checkout: a failure here is the checkout's (stage checkout, #380), and nothing after it is.
+  // Any error from them is (a git that does not start, too), a stop aside.
+  const checkout=async(f:()=>Promise<void>)=>{try{await f()}catch(e){
+   if(e instanceof Stopped||e instanceof CheckoutFailed)throw e;
+   throw new CheckoutFailed(e instanceof Failed?e.message:`could not prepare the workspace: ${(e as Error).message}`);
+  }};
   let sha='';
-  for(const c of [a.ref,`origin/${a.ref}`]){const r=await git(['rev-parse','--verify','--quiet',`${c}^{commit}`]);if(!r.code){sha=r.out.trim();break}}
-  if(!sha&&!(await git(['fetch','--quiet','origin',a.ref])).code)sha=await must(['rev-parse','FETCH_HEAD^{commit}'],'could not resolve the fetched ref');
-  if(!sha)throw new Failed(`could not find ${a.ref} in ${a.repo}`);
-  await must(['checkout','--quiet','--detach',sha],`could not check out ${a.ref}`);
+  await checkout(async()=>{
+   await must(['clone','--quiet',url,'.'],`could not clone ${a.repo}`);
+   if(a.kind==='pr')await git(['fetch','--quiet','origin',`+refs/pull/${a.number}/head:refs/kinetic/pull`]);
+   for(const c of [a.ref,`origin/${a.ref}`]){const r=await git(['rev-parse','--verify','--quiet',`${c}^{commit}`]);if(!r.code){sha=r.out.trim();break}}
+   if(!sha&&!(await git(['fetch','--quiet','origin',a.ref])).code)sha=await must(['rev-parse','FETCH_HEAD^{commit}'],'could not resolve the fetched ref');
+   if(!sha)throw new Failed(`could not find ${a.ref} in ${a.repo}`);
+   await must(['checkout','--quiet','--detach',sha],`could not check out ${a.ref}`);
+  });
   base=sha;
   appendFileSync(join(dir,'.git','info','exclude'),`\n/${KINETIC_DIR}/\n`);
   mkdirSync(join(dir,KINETIC_DIR),{recursive:true});
@@ -919,11 +927,11 @@ export function runAgent(a:TaskAssign,o:RunOptions){
   if(usageDirty){usageDirty=false;o.send('task.usage',{...id,...usage(),agent:name})}
   return code;
  }
- async function finish(why:Exclude<RunEnd['outcome'],'done'|'cancelled'>,reason:string,yieldReason?:YieldReason,incomplete=false):Promise<RunEnd>{
+ async function finish(why:Exclude<RunEnd['outcome'],'done'|'cancelled'>,reason:string,yieldReason?:YieldReason,incomplete=false,stage?:'checkout'):Promise<RunEnd>{
   // Before the workspace is ready (a conflicting patch, a stop) it is no work to save: the hub keeps the checkpoint it has.
   if(prepared){await chain;await checkpoint().catch(()=>{})}
   if(why==='yielded')o.send('task.yield',{...id,reason:yieldReason!});
-  else o.send('task.fail',{...id,reason:clip(reason,4000),...incomplete?{incomplete}:{}});
+  else o.send('task.fail',{...id,reason:clip(reason,4000),...incomplete?{incomplete}:{},...stage?{stage}:{}});
   return {outcome:why,reason,...yieldReason==='quota'?{quota:{until:quota??0}}:{}};
  }
  let abandon:(r:RunEnd)=>void=()=>{},abandonTimer:ReturnType<typeof setTimeout>|undefined;
@@ -932,7 +940,7 @@ export function runAgent(a:TaskAssign,o:RunOptions){
   try{
    try{await prepare()}catch(e){
     if(e instanceof Stopped)return await stopped();
-    return await finish('failed',e instanceof Failed?e.message:`could not prepare the workspace: ${(e as Error).message}`);
+    return await finish('failed',e instanceof Failed?e.message:`could not prepare the workspace: ${(e as Error).message}`,undefined,false,e instanceof CheckoutFailed?'checkout':undefined);
    }
    let code:number;
    try{code=await agent()}catch(e){
@@ -1014,5 +1022,7 @@ export function runAgent(a:TaskAssign,o:RunOptions){
 }
 class Stopped extends Error{}
 class Failed extends Error{}
+// The clone, the ref or its checkout failed (TaskFail.stage): the agent never ran.
+class CheckoutFailed extends Failed{}
 class TooLarge extends Error{}
 export type AgentRun=ReturnType<typeof runAgent>;

@@ -1,4 +1,5 @@
-import {ci,ne,oneOf,type Cond,type Rdb} from './rdb';
+import {createHash} from 'node:crypto';
+import {ci,gt,ne,oneOf,type Cond,type Rdb} from './rdb';
 import {isWriter} from './rules';
 
 // Quality over quantity (HUB.md, Independence and evidence; design/room-first.md G): what the hub reads
@@ -40,6 +41,38 @@ export const acceptanceSaid=(output:string|null|undefined):string[]=>criteria(ou
 export const acceptanceLeftOut=(output:string|null|undefined):number=>Math.max(0,criteria(output).length-maxAccept);
 // A criterion for a list the lead reads, never for an agent or a comparison: at most 500 characters, never half of one, marked when cut.
 export const shownCriterion=(c:string)=>c.length<=500?c:c.slice(0,496).replace(/[\uD800-\uDBFF]$/,'')+' […]';
+
+// Pin each position to the entire ordered list before display shortening. Keep these refs with
+// the assignment: parsing against a later triage cannot recover what the writer received.
+type Criterion={ref:string,text:string};
+export function acceptanceSnapshot(task:number,attempt:number,output:string|null|undefined):Criterion[]{
+ const list=acceptanceSaid(output);
+ const digest=createHash('sha256').update(JSON.stringify(list)).digest('hex');
+ return list.map((text,i)=>({ref:`T${task}.${attempt}.${digest}.C${i+1}`,text}));
+}
+
+type Claim={ref:string,disposition:'covered'|'partial'|'remaining',evidence:string};
+// Only consecutive plain lines starting at the very beginning of the report:
+// CLAIM: <assigned ref> covered|partial|remaining "<JSON string evidence>"
+// A closing quote is required even at EOF. Never resume in examples or a tail saved by clip().
+// Keep conflicting statements in order. Absence says nothing about coverage.
+export function claimsSaid(output:string|null|undefined,assigned:readonly Criterion[]):{claims:Claim[],omitted:boolean}{
+ const claims:Claim[]=[];
+ let omitted=false;
+ for(const [i,line] of (output??'').split(/\r?\n/,maxAccept+1).entries()){
+  if(line!=='CLAIM:'&&!line.startsWith('CLAIM: '))break;
+  if(i===maxAccept){omitted=true;break}
+  if(line.length>4096){omitted=true;continue}
+  const m=/^CLAIM: (\S+) (covered|partial|remaining) (".*")$/.exec(line);
+  if(!m||!assigned.some(c=>c.ref===m[1]))continue;
+  let evidence:string;
+  try{evidence=JSON.parse(m[3]!)}catch{continue}
+  if(!evidence.isWellFormed()||/[\r\n\u2028\u2029]/.test(evidence)||!/[\p{L}\p{N}]/u.test(evidence))continue;
+  claims.push({ref:m[1]!,disposition:m[2] as Claim['disposition'],evidence:shownCriterion(evidence.trim())});
+ }
+ return {claims,omitted};
+}
+
 // Whether a review says what it ran or checked: a RAN or CHECKED line with something after it.
 export function evidenceSaid(output:string|null|undefined):boolean{
  for(const m of (output??'').matchAll(evidenceLine))if(/[A-Za-z0-9]/.test(m[1]!))return true;
@@ -57,8 +90,30 @@ export function overlap(a:readonly string[],b:readonly string[]):string[]{
 }
 
 // The latest finished triage of an issue (a top-level task of role triage), or null.
-export const triageOf=(db:Rdb,repo:string,number:number)=>db.get<{id:number,output:string|null}>('task',
- {repo:ci(repo),number,kind:'issue',role:'triage',parent:null,state:'done'},{order:[['id','desc']],cols:['id','output']});
+export const triageOf=(db:Rdb,repo:string,number:number)=>db.get<{id:number,attempts:number,output:string|null}>('task',
+ {repo:ci(repo),number,kind:'issue',role:'triage',parent:null,state:'done'},{order:[['id','desc']],cols:['id','attempts','output']});
+
+// A private task.acceptance receipt. Only the refs need keeping: each binds the entire ordered list.
+// Never infer a legacy attempt's assignment from today's plan, even if its report quotes a valid ref.
+export type AcceptancePin={task:number,attempt:number,refs:string[],left_out:number};
+export function assignedCriteria(db:Rdb,task:number,attempt:number):Criterion[]{
+ const t=db.get<{repo:string,number:number}>('task',{id:task},{cols:['repo','number']});
+ if(!t)return [];
+ const tr=triageOf(db,t.repo,t.number);
+ if(!tr)return [];
+ const receipt=db.find<{seq:number,data:string}>('event',{type:'task.acceptance',subject:String(task)},{cols:['seq','data']})
+  .find(e=>JSON.parse(e.data).attempt===attempt);
+ if(!receipt)return [];
+ const pin:AcceptancePin|undefined=JSON.parse(receipt.data).acceptance;
+ if(!pin||pin.task!==tr.id||pin.attempt!==tr.attempts)return [];
+ // triageOf can fall back to this plan when a newer finished triage reopens.
+ // That does not restore receipts the newer plan already invalidated.
+ const newer=db.find<{id:number}>('task',{repo:ci(t.repo),number:t.number,kind:'issue',role:'triage',parent:null,id:gt(tr.id)},{cols:['id']});
+ if(newer.length&&db.find<{data:string}>('event',{type:'task.reopened',subject:oneOf(newer.map(r=>String(r.id))),seq:gt(receipt.seq)},{cols:['data']})
+  .some(e=>JSON.parse(e.data).from==='done'))return [];
+ const list=acceptanceSnapshot(tr.id,tr.attempts,tr.output);
+ return list.length===pin.refs.length&&list.every((c,i)=>c.ref===pin.refs[i])?list:[];
+}
 
 // Live work on a project's issues and the paths it touches: each draft not closed (its latest revision's
 // files; before a revision, the triage plan's paths), and each issue a writer works on without a draft

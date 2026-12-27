@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 import type {Outcome} from './outcomes';
-import {takes,type Coordinator} from './coordinator';
+import {redone,takes,type Coordinator} from './coordinator';
 import {plannedSteps} from './plans';
 import {graph,itemRef,planRef,replacementText} from './graph';
 import {defaultRole} from './github-events';
@@ -8,11 +8,12 @@ import {defaultRounds,draftOfPull,eventsOf,latestRevision,liveDraft,parseCi,roun
 import {keptEvents} from './kept-events';
 import type {Item,ProjectItems} from './project-items';
 import type {PrStatus,PrStatusApi} from './prs';
-import {acceptanceLeftOut,acceptanceSaid,maxAccept,overlap,overlapsWith,pathsSaid,shownCriterion,triageOf} from './quality';
+import {acceptanceLeftOut,acceptanceSaid,acceptanceSnapshot,assignedCriteria,claimsSaid,maxAccept,overlap,overlapsWith,pathsSaid,shownCriterion,triageOf} from './quality';
 import {itemRoom} from './room-names';
 import {isWriter} from './rules';
 import {leadMergeRepo,ruleOff,settingsOf} from './settings';
 import {RETRO} from './catalog';
+import {inTurns,loads} from './share';
 import type {Store} from './store';
 import {turns as makeTurns,type Keyed,type Seen,type Was} from './turns';
 import {nonBlocking} from './nudges';
@@ -64,8 +65,8 @@ export type BacklogEntry={repo:string,number:number,kind:'issue'|'pr',title:stri
  accept?:number,
  draft?:{id:number,revision:number,issue:number},
  // A round: from checks (a red pipeline), review (a person's change request), conflict (its base moved
- // under it) or findings (Kinetic's reviews asked for changes: tasks names them, for context).
- round?:{from:'checks'|'review'|'conflict'|'findings',pull:number,tasks?:string[],base?:string|null},
+ // under it) or findings (Kinetic's reviews asked for changes: tasks names them, head is where they stood).
+ round?:{from:'checks'|'review'|'conflict'|'findings',pull:number,tasks?:string[],base?:string|null,head?:string|null},
  // A Kinetic pull request (a draft's, or one from before drafts): the blocker its step answers, and for
  // the tip of a chain stacked on other Kinetic pull requests, those below it (nearest first).
  // tasks: findings of roles that no longer exist that its review (blocker findings-unresolved) is to dispose of.
@@ -81,12 +82,58 @@ export type Excluded={in_flight:number,held:number,asked:number,out_of_rounds:nu
 // either an entry or accounted for with one of these, never silently missing.
 export type AccountReason='in-flight'|'held'|'asked'|'out-of-rounds'|'decided'|'github-draft'|'draft-pull'|'chain-link'|'fixed-by'
  |'ready-to-merge'|'ready-to-publish'|'waits'|'reviewed'|'own'|'bot'|'status-pending'|'closed'|'rule-off'|'no-role'|'lead-decides'|'draft'|'fixed-elsewhere'|'blocked'|'planned'|'superseded'|'unclassified';
+// A writer's statement about a merged part, never a gate or proof of completion.
+type PartReport={task:number,attempt:number,pull:number,report:string};
+type PartClaim=PartReport&Omit<ReturnType<typeof claimsSaid>['claims'][number],'ref'>;
+type ReportedCriterion={ref:string,text:string,status:PartClaim['disposition']|'unknown'|'conflict',claims:PartClaim[]};
+export type PartEvidence={part_pulls:number[],unclaimed_accept:string[],accept_total:number,accept_left_out?:number,
+ reports:PartReport[],reports_left_out?:number,criteria:ReportedCriterion[],claims_omitted?:true};
+type Part={id:number,attempts:number,role:string,state:string,pull_url:string,output:string|null,merged_at:number};
+
+function partEvidence(db:Store['db'],tr:NonNullable<ReturnType<typeof triageOf>>,parts:Part[]):PartEvidence{
+ const snapshot=acceptanceSnapshot(tr.id,tr.attempts,tr.output),reports:PartReport[]=[];
+ const criteria:ReportedCriterion[]=snapshot.map(c=>({...c,text:shownCriterion(c.text),status:'unknown',claims:[]}));
+ const over=acceptanceLeftOut(tr.output),pulls=new Set<number>(),legacy:string[]=[];
+ const flat=(t:string)=>t.toLowerCase().replace(/[\s*_`]+/g,' ').trim();
+ let omitted=false,left=0;
+ for(const p of parts){
+  const pull=Number(/\/pull\/(\d+)$/.exec(p.pull_url)?.[1]);
+  if(!(pull>0))continue;
+  pulls.add(pull);
+  if(!p.output||p.state!=='done'||!isWriter(p.role))continue;
+  // Reopening retains the pull URL. Only a fresh publication can tie it to the new result.
+  if(redone(db,p.id)&&!db.find<{data:string}>('event',{type:'task.published',subject:String(p.id)},{cols:['data']}).some(e=>{
+   const pub=JSON.parse(e.data);
+   return pub.kind==='pull_request'&&pub.url===p.pull_url&&pub.attempt===p.attempts;
+  }))continue;
+  const source={task:p.id,attempt:p.attempts,pull,report:`kinetic://tasks/${p.id}`};
+  if(reports.length<maxAccept)reports.push(source);else left++;
+  // Keep the historical quotation count only for prose reports. A stale receipt or a
+  // malformed claim must never fall back to matching its evidence against the plan.
+  if(!db.exists('event',{type:'task.acceptance',subject:String(p.id)})&&!/^CLAIM:/m.test(p.output)){
+   legacy.push(flat(p.output));
+   continue;
+  }
+  const parsed=claimsSaid(p.output,assignedCriteria(db,p.id,p.attempts));
+  omitted||=parsed.omitted;
+  for(const {ref,disposition,evidence} of parsed.claims){
+   const c=criteria.find(c=>c.ref===ref)!;
+   // One source per disposition bounds the list without hiding a late contradiction.
+   if(c.claims.some(a=>a.disposition===disposition)){omitted=true;continue}
+   c.claims.push({...source,disposition,evidence});
+   c.status=c.claims.length===1?disposition:'conflict';
+  }
+ }
+ const unclaimed=snapshot.filter(({text},i)=>{
+  const {status}=criteria[i]!;
+  return status!=='covered'&&(status!=='unknown'||!legacy.some(o=>o.includes(flat(text))));
+ });
+ return {part_pulls:[...pulls],unclaimed_accept:unclaimed.map(c=>shownCriterion(c.text)),accept_total:criteria.length,...over?{accept_left_out:over}:{},
+  reports,...left?{reports_left_out:left}:{},criteria,...omitted?{claims_omitted:true}:{}};
+}
+
 // ref: the item it is accounted to (the pull request that fixes an issue, the tip of a chain, a draft's issue).
-// evidence: for lead-decides after a part of the issue merged (scope part), the merged part pull requests and
-// the triage's ACCEPT lines none of their reports quotes whole (unclaimed: not shown to be unfinished, only not claimed;
-// a long one is shortened here, with a marker). accept_total counts those used, accept_left_out those past the first 20, if any.
 // blockers: for draft, the kinds of what keeps its latest revision from publication (draft_status blockers).
-export type PartEvidence={part_pulls:number[],unclaimed_accept:string[],accept_total:number,accept_left_out?:number};
 export type Accounted={repo:string,number:number,kind:'issue'|'pr',title:string,url:string,author:string|null,reason:AccountReason,detail:string,ref?:number,outcomes?:Outcome[],head?:string|null,evidence?:PartEvidence,blockers?:string[]};
 // The counts kept as excluded (before 1.8) for the reasons they named.
 const excludedKey:Partial<Record<AccountReason,keyof Excluded>>={'in-flight':'in_flight',held:'held',asked:'asked','out-of-rounds':'out_of_rounds',decided:'decided'};
@@ -139,6 +186,12 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
  const mark=(k:string)=>{pullsDirty.set(k,++generation)};
  store.listen(e=>{
   const d=e.data??{};
+  // A comparison depends on both pulls, even when the replacement was still open.
+  // Don't wait for minMs after either side changes.
+  if(['item.closed','item.opened','item.updated'].includes(e.type)&&d.kind==='pr'&&typeof d.repo==='string'){
+   const k=pk(d.repo,d.number);
+   for(const [key,c] of pulls)if(c.s?.duplicate_review&&(key===k||pk(c.s.repo,c.s.duplicate_review.replacement)===k))pulls.delete(key);
+  }
   if((e.type==='pr.status'||(e.type.startsWith('item.')&&d.kind==='pr'))&&typeof d.repo==='string'&&Number.isSafeInteger(d.number))mark(pk(d.repo,d.number));
   else if(e.type.startsWith('task.')&&/^\d+$/.test(e.subject)){
    const t=db.get<{repo:string,number:number,kind:string,pull_url:string|null}>('task',{id:Number(e.subject)},{cols:['repo','number','kind','pull_url']});
@@ -181,12 +234,12 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   else if(!still)draftReads.delete(pk(repo,number));   // ready since that read
   return still;
  }
- // The hub's tasks on these items that ended (id, state, stale), by number: what a pr_status read sees of them.
+ // The hub's tasks on these items that ended (id, state, attempt for reopens, stale), by number: what a pr_status read sees of them.
  // Tasks still queued or running are left out: one starting or moving between those states asks no new read.
  function tasksMark(repo:string,numbers:number[]){
   const m=new Map<number,string>();
   if(!numbers.length)return m;
-  for(const t of tasksOn(repo,numbers))if(!live.has(t.state))m.set(t.number,`${m.get(t.number)??''}${t.id}:${t.state}${t.stale_at!==null?'~':''};`);
+  for(const t of tasksOn(repo,numbers))if(!live.has(t.state))m.set(t.number,`${m.get(t.number)??''}${t.id}:${t.state}:${t.attempts}${t.stale_at!==null?'~':''};`);
   return m;
  }
  // Whether a read still says what the tasks on the pull request are: none of them changed since it began.
@@ -244,12 +297,12 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
  // ---- what the hub's records say about an item
  // What a pass asks of each item is read for all of them at once, and again only once its table changed (rdb.ts, memo):
  // a query goes over its whole table and holds the hub meanwhile, so one for each item stops everyone who waits on it.
- type T={id:number,repo:string,number:number,kind:string,role:string,state:string,ended_at:number|null,created_at:number,requires:string|null,
+ type T={id:number,attempts:number,repo:string,number:number,kind:string,role:string,state:string,ended_at:number|null,created_at:number,requires:string|null,
   stale_at:number|null,parent:number|null,credit_selection:number|null,pull_url:string|null};
  const live=new Set(['open','assigned','waiting']);
  const taskIndex=()=>db.memo('backlog.tasks',['task'],()=>{
   const item=new Map<string,T[]>(),pull=new Set<string>(),needs=new Map<string,string>();
-  for(const t of db.find<T>('task',{},{order:'id',cols:['id','repo','number','kind','role','state','ended_at','created_at','requires','stale_at','parent','credit_selection','pull_url']})){
+  for(const t of db.find<T>('task',{},{order:'id',cols:['id','attempts','repo','number','kind','role','state','ended_at','created_at','requires','stale_at','parent','credit_selection','pull_url']})){
    const k=pk(t.repo,t.number),of=item.get(k);
    if(of)of.push(t);else item.set(k,[t]);
    if(t.pull_url)pull.add(t.pull_url.toLowerCase());
@@ -469,7 +522,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
     const w=db.find<{id:number,role:string}>('task',{draft:d.id,draft_rev:last.n,parent:null},{order:'id',cols:['id','role']}).find(t=>isWriter(t.role));
     if(w)return [acc('lead-decides',`a writer, ${w.role} (task ${w.id}), went from revision ${last.n} and #${pull} still: ${shortWhy(step.detail)}`,pull,s)];
     if(!hasRole('fix',repo))return [acc('no-role',`#${pull} wants a round (${step.from}), and the project has no fix role`,pull)];
-    return [{entry:{...base,next_role:'fix',step:'round',people:false,since:headSince(repo,pull,s.head_at)??last.created_at,draft,round:{from:step.from,pull,...step.tasks?.length?{tasks:step.tasks}:{},base:s.base.ref},
+    return [{entry:{...base,next_role:'fix',step:'round',people:false,since:headSince(repo,pull,s.head_at)??last.created_at,draft,round:{from:step.from,pull,...step.tasks?.length?{tasks:step.tasks,head:s.head.sha}:{},base:s.base.ref},
      kinetic:{pull,blocker:step.from==='conflict'?'conflicts':'findings',legacy:false},
      why:`#${pull} (the draft's pull request): ${shortWhy(step.detail)}`}}];
    }
@@ -516,18 +569,12 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   const rl=relook(base,tasks,people,role=>isWriter(role)||!hasRole(role,repo)?(hasRole('triage',repo)?'triage':role):role);
   if(rl)return [rl];
   if(tr&&writer){
-   // A part of the issue merged (scope part) and the issue is still open: the rest is the lead's to decide, with
-   // the merged parts and the triage's ACCEPT lines none of their reports quotes. Unclaimed is not unfinished.
-   const parts=db.find<{id:number,pull_url:string,output:string|null,merged_at:number}>('task',{credit_selection:null,repo:ci(repo),number:i.number,kind:'issue',parent:null,
-    id:gt(tr.id),scope:'part',pull_url:notNull,merged_at:notNull},{order:'id',cols:['id','pull_url','output','merged_at']});
+   const parts=db.find<Part>('task',{credit_selection:null,repo:ci(repo),number:i.number,kind:'issue',parent:null,
+    id:gt(tr.id),scope:'part',pull_url:notNull,merged_at:notNull},{order:'id',cols:['id','attempts','role','state','pull_url','output','merged_at']});
    if(parts.length){
-    const report=db.get<{output:string|null}>('task',{id:tr.id},{cols:['output']})?.output,accept=acceptanceSaid(report),over=acceptanceLeftOut(report);
-    const flat=(t:string)=>t.toLowerCase().replace(/[\s*_`]+/g,' ').trim();
-    const said=parts.map(p=>flat(p.output??''));
-    const unclaimed=accept.filter(a=>!said.some(o=>o.includes(flat(a))));
-    const pulls=[...new Set(parts.map(p=>Number(/\/pull\/(\d+)$/.exec(p.pull_url)?.[1]??0)).filter(n=>n>0))];
-    return [{account:{reason:'lead-decides',evidence:{part_pulls:pulls,unclaimed_accept:unclaimed.map(shownCriterion),accept_total:accept.length,...over?{accept_left_out:over}:{}},since:Math.max(...parts.map(p=>p.merged_at)),
-     detail:`${pulls.map(n=>`#${n}`).join(', ')} merged as part of it (scope part, ${parts.map(p=>`task ${p.id}`).join(', ')}) and the issue is open: ${unclaimed.length} of its triage's (task ${tr.id}) ${accept.length} ACCEPT lines are not claimed by ${parts.length===1?'that part\'s report':'those parts\' reports'}${over?` (${over} more ACCEPT line${over===1?'':'s'} past the first ${maxAccept} left out of this count)`:''}; the lead decides the rest`}}];
+    const evidence=partEvidence(db,tr,parts),{part_pulls:pulls,unclaimed_accept:unclaimed,accept_total:total,accept_left_out:over}=evidence;
+    return [{account:{reason:'lead-decides',evidence,since:Math.max(...parts.map(p=>p.merged_at)),
+     detail:`${pulls.map(n=>`#${n}`).join(', ')} merged as part of it (scope part, ${parts.map(p=>`task ${p.id}`).join(', ')}) and the issue is open: ${unclaimed.length} of its triage's (task ${tr.id}) ${total} ACCEPT lines unclaimed (includes legacy quotation matching)${over?` (${over} more ACCEPT line${over===1?'':'s'} past the first ${maxAccept} left out of this count)`:''}; the lead decides the rest`}}];
    }
    return [acc('lead-decides',`a writer, ${writer.role} (task ${writer.id}, ${writer.state}), went after its triage${writer.ended_at?` and ended on ${day(writer.ended_at)}`:''}, and no pull request of it is open: the lead decides what comes next`)];
   }
@@ -694,6 +741,12 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
    if(!step){const w=waiting(s);put(acc(w.reason,w.detail));continue}
    const stacks=chain.length?`; it stacks on ${chain.map(n=>`#${n}`).join(' ← ')} (Kinetic's, not merged), which wait for it`:'';
    const base={repo,number:i.number,kind:'pr' as const,title:s.title||i.title,url:s.url,author:s.author,people:false,since:headSince(repo,i.number,s.head_at)??i.created??seen(repo,i.number)};
+   if(step.step==='round'&&step.from==='findings'&&s.duplicate_review?.merged){
+    const d=s.duplicate_review;
+    put(acc('lead-decides',`Verify #${i.number} at ${d.head} as a duplicate of merged #${d.replacement} on ${d.branch}@${d.base} (${step.tasks!.map(t=>`task ${t}`).join(', ')}). `+
+     `Matching patch-id ${d.patch}, no-op merge tree ${d.tree}. Use item_give fix for a correction.`,undefined,s));
+    continue;
+   }
    if(step.step==='lead'){put(acc('lead-decides',shortWhy(step.detail)));continue}
    if(step.step==='review'){
     // A merged replacement makes a missing review redundant, but carried findings still need a disposition.
@@ -714,7 +767,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
    if(ran){put(acc('lead-decides',`a round, ${ran.role} (task ${ran.id}), ran at this head ${sha12(s.head.sha)} and it still: ${shortWhy(step.detail)}`));continue}
    if(writers.length>=rounds){put(acc('out-of-rounds',`${writers.length} writer rounds ran on it (the budget is ${rounds}): ${shortWhy(step.detail)}`));continue}
    if(!hasRole('fix',repo)){put(acc('no-role',`it wants a round (${step.from}), and the project has no fix role`));continue}
-   put({entry:{...base,next_role:'fix',step:'round',round:{from:step.from,pull:i.number,...step.tasks?.length?{tasks:step.tasks}:{},base:s.base.ref},
+   put({entry:{...base,next_role:'fix',step:'round',round:{from:step.from,pull:i.number,...step.from==='checks'?{head:s.head.sha}:{},...step.tasks?.length?{tasks:step.tasks,head:s.head.sha}:{},base:s.base.ref},
     kinetic:{pull:i.number,blocker:step.from==='conflict'?'conflicts':step.from==='checks'?'checks-failing':'findings',legacy:true,...chain.length?{chain}:{}},
     why:`Kinetic's pull request from before drafts: ${shortWhy(step.detail)}${stacks}`}});
   }
@@ -891,7 +944,10 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   const slots=new Map(free.map(n=>[n.pin,n.free]));
   const placed:BacklogEntry[]=[];
   let fillable=0,takeable=0;
-  const out:MatchedEntry[]=entries.map(e=>{
+  // Each slot goes to the project with the least on it for its importance (share.ts); between projects alike, what a
+  // person waits on, then what has waited longest. The entries are listed in that order.
+  const load=loads(db,{queued:true}),out:MatchedEntry[]=[];
+  const one=(e:BacklogEntry):MatchedEntry=>{
    const run=coord.runNeeds({role:e.next_role,repo:e.repo});
    const may=free.filter(n=>n.free>0&&!(n.login&&e.author&&n.login.toLowerCase()===e.author.toLowerCase())
     &&takes({chosen:n.chosen,account:n.account,tools:n.tools as any,ready_agents:n.agents_detail as Offer[],drafts:n.drafts},
@@ -905,10 +961,11 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
    const n=may.filter(n=>slots.get(n.pin)!>0).sort((a,b)=>slots.get(b.pin)!-slots.get(a.pin)!)[0];
    if(!n)return m;
    slots.set(n.pin,slots.get(n.pin)!-1);
-   placed.push(e);fillable++;
+   placed.push(e);fillable++;load.take(e.repo);
    m.assign={pin:n.pin,name:n.name};
    return m;
-  });
+  };
+  for(const e of inTurns(entries,load,(a,b)=>Number(b.people)-Number(a.people)||a.since-b.since))out.push(one(e));
   return {entries:out,takeable,fillable};
  }
 
