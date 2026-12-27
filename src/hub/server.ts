@@ -248,7 +248,7 @@ export function createHub(options:Options){
  const publish=publisher(store,coord,app,log,{...options.publish,drafts:draftsApi});
  // The built-in pipeline: rounds on drafts, auto-publish, reviews delivered, auto-merge (pipeline.ts).
  const flow=makePipeline(store,coord,{rules:pipeline,drafts:draftsApi,publish,prs,items:app?items:null,autopublish:options.autopublish!==false,delivery:options.reviewDelivery!==false,
-  checksSettled:(repo,number)=>githubRounds.settled(repo,number),log});
+  checksSettled:(repo,number)=>githubRounds.settled(repo,number),log,push:rooms.push});
  // Reviews and checks on a draft's pull request come back as fix rounds (pull-rounds.ts).
  const githubRounds=pullRounds(store,coord,{app,items:app?items:null,rules:pipeline,drafts:draftsApi,leadFirst:leadWait,log,
   retryMs:options.pullRounds?.retryMs,recheckMs:options.pullRounds?.recheckMs});
