@@ -8,6 +8,7 @@ import {unresolvedRefusal,type Plan} from './plans';
 import {overlap,pathsSaid,triageOf} from './quality';
 import {ci,gt,like,lt,oneOf} from './rdb';
 import {pausedRepos} from './registry';
+import {countedNodes,drainsForUpdate,exclusion,priorFindings} from './review-claim';
 import {isWriter} from './rules';
 import {createRoom,itemRoom} from './rooms';
 import type {HubEvent,Store} from './store';
@@ -20,6 +21,7 @@ const steps={
  'held-green':'Verify pr_status and the hold reason; ask the holder to release or explain the wait.',
  'plan-refused':'Inspect the refusal and replace the plan if still needed.',
  'no-eligible-node':'Restore a compatible worker or correct the task requirements.',
+ 'author-excluded':'Only nodes of the pull request\'s author would take this review, and a review never runs on them. Wait for another account\'s node, or take it over: review_claim {task, head}, have it reviewed on GitHub at that head by your linked account or a maintainer (never the author), disposing of each prior finding (DISPOSITION: <task> addressed|obsolete — why), then review_complete {task, review_id}.',
  'node-updating':'Nothing to repair: a compatible node is draining for an update and takes the task when it is back with slots. It is update-stalled if the update lasts longer than 3 hours.',
  'update-stalled':'A compatible node has drained for an update for more than 3 hours: check it (node_get) or ask its owner. The task needs no change.',
  'brief-too-large':'Make it fit as said: nothing was cut and no attempt was used. The task stays open and is given as soon as it fits.',
@@ -37,6 +39,7 @@ const earlierMost=20;
 // before it hands its work back (update.ts drainMs), and the host's updater replaces it then. Heartbeats do not move it.
 export const updateStallMs=3*3600_000;
 const updateStates=new Set(['draining','updating']);
+const nameOf=(detail:string):string|null=>{try{const d=JSON.parse(detail);return typeof d?.name==='string'?d.name:null}catch{return null}};
 const updateOf=(detail:string|null|undefined):{state:string,to?:string}|null=>{
  try{const u=JSON.parse(detail||'{}')?.update;return u&&typeof u==='object'&&typeof u.state==='string'?u:null}catch{return null}
 };
@@ -121,13 +124,16 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
   const busy=new Set(live.map(t=>itemRef(t.repo,t.number)));
   const plans=db.find<Plan>('plan',{}, {order:'id'});
   const planned=new Set(plans.filter(p=>p.state==='planned').map(p=>itemRef(p.repo,p.number)));
-  const nodes=db.find<{projects:string,account:number|null,detail:string}>('node',{online:1,hold:0,agents:gt(0)})
-   .map(n=>({chosen:JSON.parse(n.projects),account:n.account,tools:toolsOf(n.detail),ready_agents:agentsOf(n.detail),drafts:draftsOf(n.detail),context:contextOf(n.detail)}));
+  const claimed=new Set(db.find<{task:number}>('review_claim',{completed_at:null},{cols:['task']}).map(c=>c.task));
+  // The nodes review_claim reads too (review-claim.ts, countedNodes), so a takeover offered here is one it accepts.
+  const counted=countedNodes(db);
+  const nodes=db.find<{pin:string,projects:string,account:number|null,detail:string}>('node',{online:1,hold:0,agents:gt(0)})
+   .map(n=>({pin:n.pin,name:nameOf(n.detail),chosen:JSON.parse(n.projects),account:n.account,tools:toolsOf(n.detail),ready_agents:agentsOf(n.detail),drafts:draftsOf(n.detail),context:contextOf(n.detail)}));
   // Online and not held, with no slot because it drains for an update (update.state draining or updating; not paused
   // by its owner): compatibility is checked as for any node, and the task waits for it (node-updating), never assigned.
   // since: its first node.ready of this drain, ready by ready back to one that did not drain.
   const draining=db.find<{pin:string,projects:string,account:number|null,detail:string}>('node',{online:1,hold:0,agents:0},{cols:['pin','projects','account','detail']})
-   .filter(n=>{const u=updateOf(n.detail);return !!u&&updateStates.has(u.state)&&JSON.parse(n.detail)?.paused!==true})
+   .filter(n=>drainsForUpdate(n.detail))
    .map(n=>{
     const u=updateOf(n.detail)!,d=JSON.parse(n.detail);
     let since:number|null=null,before:number|null=null;
@@ -354,6 +360,8 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
    }
   }
   for(const t of live)if(t.state==='open'){
+   // The lead claimed it (review-claim.ts): it waits for the lead's review_complete, nothing for a node.
+   if(claimed.has(t.id))continue;
    const needs=coord.needs(t),run=coord.runNeeds(t),able={...t,needs,run,reviews:reviewsDraft(t)},job={...able,fits:coord.fits(t)};
    const role=!!coord.role(t.role,t.repo);
    // What it must be told fits in no assignment (coordinator.ts, oversize): the lead's to shorten, whatever nodes are online.
@@ -378,6 +386,22 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
    }
    // It fits only on nodes that render the scope themselves, and those that would take it do not.
    if(role&&[...nodes,...draining].some(n=>takes(n,able))&&tooLarge(false))continue;
+   // A review of a pull request that only its author's nodes with a slot would take (they never review their author's
+   // work): the lead's to take over (review-claim.ts), not a toolchain or project shortage. A node of another account
+   // that would take it, busy or draining, was a wait above.
+   const excluded=role?exclusion(coord,t,counted).excluded:[];
+   if(excluded.length){
+    const item=db.get<{author:string|null,head:string|null}>('item',{repo:ci(t.repo),number:t.number},{cols:['author','head']});
+    const status=work.peek(t.repo,t.number)?.s;
+    add({repo:t.repo,number:t.number,task:t.id,role:t.role,reason:'author-excluded',
+     detail:`Task ${t.id} (${t.role}) at ${t.ref.slice(0,12)} waits: only ${excluded.length===1?'a node':`${excluded.length} nodes`} of the pull request's author${item?.author?` (${item.author})`:''} would take it (${excluded.map(n=>n.name??n.pin).join(', ')})`,
+     evidence:{task:String(t.id),role:t.role,head:t.ref,author:{account:t.author_id,login:status?.author??item?.author??null},
+      excluded_nodes:excluded.map(n=>({pin:n.pin,name:n.name})),
+      prior_findings:priorFindings(db,t.repo,t.number,t.role,item?.head??t.ref),
+      required_roles:status&&status.head.sha===t.ref?status.required_roles:null},
+     head:t.ref,revision:t.draft_rev});
+    continue;
+   }
    add({repo:t.repo,number:t.number,task:t.id,role:t.role,reason:'no-eligible-node',detail:`Task ${t.id} (${t.role}) needs ${needs.join(', ')||'a compatible agent'}`,
     head:t.kind==='pr'?t.ref:null,revision:t.draft_rev});
   }

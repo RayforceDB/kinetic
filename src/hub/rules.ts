@@ -1,5 +1,5 @@
 import {isPaused} from './registry';
-import {isRepo,isRequires,isRoleName,limits,REQUIREMENTS} from '../shared/bus';
+import {isRepo,isRequires,isRoleName,LEAD_WIRE,limits,REQUIREMENTS} from '../shared/bus';
 import {draftBrief,Refused,roundBudget,writerInstructions,type Coordinator,type Opening,type Task} from './coordinator';
 import type {GitHubApp} from './github-app';
 import {kindOf} from './catalog';
@@ -10,6 +10,7 @@ import {catalogRule} from './rule-catalog';
 import {ci,ne,oneOf} from './rdb';
 import {carriedFor,handCarried,type Carried} from './carried';
 import {currentPull} from './item-events';
+import {createRoom,itemRoom} from './rooms';
 
 // Only a writer can satisfy a rule with its own correction. Whether a role writes is its kind in
 // the catalog (catalog.ts), and for roles outside it the names that meant a writer before (revise,
@@ -382,6 +383,16 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
     for(const t of rows){
      db.update('task',{id:t.id},{stale_at:store.now()});
      emit('task.stale',String(t.id),{repo,number,ref:t.ref,head},true);
+    }
+    // A lead's claim of a review at an older head (review-claim.ts) ends, as no review of it can be completed: the task is
+    // the nodes' again (stale when done, or superseded by a review the new head's rules open), and the lead is told so.
+    for(const c of db.find<{task:number,role:string,head:string,token:string}>('review_claim',{repo:ci(repo),number,completed_at:null,head:ne(head)},{cols:['task','role','head','token']})){
+     db.delete('review_claim',{task:c.task,completed_at:null});
+     emit('review.released',String(c.task),{task:String(c.task),repo,number,role:c.role,head:c.head,now:head,by:c.token,reason:'head-moved'});
+     const room=itemRoom(repo,number);
+     createRoom(emit,store,room,false);
+     emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',mentions:['lead'],for:LEAD_WIRE,task:c.task,
+      text:`@lead ${repo}#${number} moved to ${head.slice(0,12)}: your claim of the ${c.role} of task ${c.task} at ${c.head.slice(0,12)} is released and its task is open for nodes again. To take over a review of the new head, give the role at it (item_give) and claim that task.`},false);
     }
     // Publication and synchronize can arrive in either order. If the receipt
     // came first, the corrected head is now current and can accept its chains.

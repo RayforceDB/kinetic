@@ -46,6 +46,7 @@ import type {RecState,Retro} from './retro';
 import {RETRO} from './catalog';
 import type {Pipeline} from './pipeline';
 import type {PullRounds} from './pull-rounds';
+import {reviewClaims} from './review-claim';
 
 // MCP at /mcp: Streamable HTTP, answered as plain JSON (no server-initiated
 // stream), stateless, bearer token. Operator and lead tokens steer the hub,
@@ -147,6 +148,8 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
  const items=()=>{if(!options.items)throw new ToolError('This hub does not act as a GitHub App');return options.items};
  const rules=()=>{if(!options.rules)throw new ToolError('Not available');return options.rules};
  const prs=()=>{if(!options.prs)throw new ToolError('Not available');return options.prs};
+ const claimsApi=reviewClaims(store,coord,{items});
+ const claims=()=>{items();return claimsApi};
  // Return the linked login only for a self-merge: item_merge must then enforce the stricter gates.
  const leadGuard=async(c:Caller,repo:string,number:number,verb:'merge'|'approve'|'close')=>{
   if(c.kind!=='brain'||c.scope!=='lead')return;
@@ -623,6 +626,27 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
    run:(a,c)=>{
     if(c.kind!=='brain')throw new ToolError('Only the lead and operators hold merges');
     return github(async()=>prs().hold(repoArg(a.repo),numberArg(a.number),String(a.why??''),{by:c.name,by_kind:c.scope==='operator'?'operator':'lead'}));
+   }},
+  'review_claim':{description:'Take over a pull request\'s open review that only its author\'s nodes would run (lead_actions author-excluded), at its head. Needs a lead token with a linked GitHub login that is not the author\'s. Refused while a node of another account would take it (busy or draining), when the task is not open (a cancelled review that never ran and nothing replaced is resumed), or when head is not the task\'s and GitHub\'s current head. While claimed, no node is given it (across restarts); it is done only with review_complete. Answers the prior findings of the role, which the review must dispose of.',
+   inputSchema:obj({task:taskId,head:{type:'string',description:'The pull request head the review is for: the task\'s ref and GitHub\'s current head'}},['task','head']),
+   run:(a,c)=>{
+    if(c.kind!=='brain'||c.scope!=='lead')throw new ToolError('Only the lead claims a review');
+    if(typeof a.head!=='string'||!/^[0-9a-f]{40}$/.test(a.head))throw new ToolError('head is the full commit sha');
+    return github(()=>claims().claim({task:id(a.task),head:a.head,token:c.name}));
+   }},
+  'review_complete':{description:'Complete a review you claimed (review_claim) with a review submitted on GitHub: review_id of an APPROVED or CHANGES_REQUESTED review whose commit is the live head, by your linked GitHub account or a maintainer of the repository, never the pull request\'s author. Its state is the verdict, never its text. An approval says what was checked and disposes of each prior finding of the role (DISPOSITION: <task> addressed|obsolete — why, in the review, or in dispositions); one left outstanding or without a disposition is refused. The same task is marked done: no task is opened, nothing is posted to GitHub, and holds, required roles and checks are read as before.',
+   inputSchema:obj({task:taskId,review_id:{type:'integer',description:'The GitHub review\'s id (pullrequestreview-ID in its URL)'},
+    dispositions:{type:'array',maxItems:50,description:'Dispositions of prior findings the review does not state itself: {task, outcome: addressed|obsolete|outstanding, why}. Outstanding in either keeps it outstanding.',
+     items:{type:'object',properties:{task:{type:['integer','string']},outcome:{type:'string',enum:['addressed','obsolete','outstanding']},why:{type:'string'}},required:['task','outcome','why'],additionalProperties:false}}},['task','review_id']),
+   run:(a,c)=>{
+    if(c.kind!=='brain'||c.scope!=='lead')throw new ToolError('Only the lead completes a claimed review');
+    if(!Number.isSafeInteger(a.review_id)||a.review_id<1)throw new ToolError('review_id is the GitHub review\'s id');
+    const dispositions=(Array.isArray(a.dispositions)?a.dispositions:[]).map((d:any)=>{
+     if(typeof d?.why!=='string'||!d.why.trim()||d.why.length>300)throw new ToolError('Each disposition says why, in at most 300 characters');
+     if(!['addressed','obsolete','outstanding'].includes(d.outcome))throw new ToolError('outcome is addressed, obsolete or outstanding');
+     return {task:String(id(d.task)),outcome:d.outcome,why:d.why.trim()};
+    });
+    return github(()=>claims().complete({task:id(a.task),review_id:a.review_id,token:c.name,dispositions}));
    }},
   'pr_release':{description:'Release a hold on a pull request\'s merge (pr_hold) once what it waited for is settled. A lead token releases only holds a lead gave; an operator or a maintainer of the repository releases any (maintainers on the board).',
    inputSchema:obj({repo:S,number:I},['repo','number']),

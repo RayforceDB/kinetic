@@ -485,6 +485,8 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
   const mode=settingsOf(db,t.repo).review_delivery;
   if(mode==='off')return;
   if(draftOfPull(db,t.repo,t.number)||coord.tasksForPull(t.repo,t.number).length)return;
+  // A review the lead attached from GitHub (review-claim.ts) is on the pull request already: none is posted for it.
+  if(db.exists('review_claim',{task:t.id,completed_at:notNull}))return;
   const got=await o.items.call(t.repo,'GET',`/pulls/${t.number}`);
   const pr=got.status===200?record(got.body):null;
   if(!pr||pr.state!=='open'||pr.merged===true)return;
