@@ -52,5 +52,6 @@ is needed to run `kinetic`. Shell profiles are left untouched.
 ## Offline fixtures
 
 `./packaging/test.sh` checks the build, the installer and the wrapper against
-local stand-ins for curl, uname, bun and docker. `bash packaging/pty-test.sh`
+local stand-ins for curl, uname, bun and docker. It uses Python 3 to drive
+the wrapper through an automatic update in a pseudo-terminal. `bash packaging/pty-test.sh`
 drives the node's guided setup in a terminal.
