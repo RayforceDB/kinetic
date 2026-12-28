@@ -1,4 +1,9 @@
 import {test,expect} from 'bun:test';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {Rdb} from './rdb';
+import {autofill} from './autofill';
 import {acceptanceSnapshot} from './quality';
 import {createToken} from './tokens';
 import {fakeGitHub,give,startHub,type BusClient,type StartedHub} from './testing';
@@ -181,6 +186,107 @@ test('pr_status is read at most reads per pass, never read first; the rest are s
    for(const p of pending)expect(p.detail).toMatch(/at most 2 pull requests from GitHub per pass/);
   }
   expect(counts).toEqual([3,1,0,0]);
+ }finally{await h.stop()}
+});
+
+const designReport='PATHS: none\n'+['API','Lifetime','Errors','Recovery','Scope'].map(c=>'ACCEPT: '+c).join('\n');
+
+test('auto-fill leaves a completed design alone across restart, until a person requests implementation',async()=>{
+ const dir=mkdtempSync(join(tmpdir(),'triage-')),gh=fakeGitHub();
+ gh.addRepo(9,{id:100,full_name:repo});
+ issue(gh,1,'Design an API');
+ const start=()=>startHub({db:new Rdb({dir}),fake:gh,catalog:true,autofill:true,backlog:{refreshMs:0,minMs:0},idle:{delayMs:10,quietMs:0,fillWaitMs:0}});
+ let h=await start();
+ try{
+  const lead=createToken(h.db,'lead',Date.now(),'lead','morsel-ray');
+  const backlog=()=>h.tool(lead,'backlog',{accounted:true});
+  done(h,1,'design');
+  await h.hub.start();
+  const c=await h.connect(h.pairNode({login:'alice',id:7}));
+  await c.request('ready',{agents:1,projects:'all'});
+  await finish(c,designReport);
+  await until(()=>events(h,'hub.idle').length>0||events(h,'action.autofill').length>1);
+  expect(events(h,'action.autofill').map(e=>e.role)).toEqual(['triage']);
+  expect(await backlog()).toMatchObject({entries:[],accounted:[{number:1,reason:'complete'}]});
+  await h.stop();h.db.close();
+  h=await start();
+  // Both ordinary plans must take free slots on the same pass that leaves #1 alone.
+  issue(gh,2,'Criteria only');issue(gh,3,'Unknown files');
+  done(h,2,'triage',{output:'ACCEPT: parses'});
+  done(h,3,'triage',{output:'PATHS: unknown\nACCEPT: saves'});
+  await h.hub.start();
+  const r=await backlog();
+  expect(r.accounted).toMatchObject([{number:1,reason:'complete'}]);
+  expect(r.entries.map((e:any)=>e.number).sort()).toEqual([2,3]);
+  for(const e of r.entries)expect(e).toMatchObject({step:'fix',paths:[],accept:1});
+  // Replay the fix the old scheduler would have selected from the five criteria.
+  const filler=autofill(h.hub.store,h.hub.coord,{items:h.hub.items});
+  const assign={name:'bob',pin:'test'};
+  const stale={...r.entries[0],number:1,accept:5,assign,takers:[assign]};
+  const lookups=()=>gh.calls.filter(c=>c===`GET /repos/${repo}/issues/1`).length;
+  const before=lookups();
+  for(const entry of [stale,{...stale,step:'triage',next_role:'triage'}]){
+   expect(await filler.fill({entries:[entry]},()=>true,h.hub.backlog.drafted)).toEqual({opened:[],left:[]});
+  }
+  expect(lookups()).toBe(before);
+  const d=await h.connect(h.pairNode({login:'bob',id:8}));
+  await d.request('ready',{agents:3,projects:'all'});
+  await until(()=>events(h,'action.autofill').length>=3);
+  expect(events(h,'action.autofill').map(e=>[e.number,e.role]).sort()).toEqual([[1,'triage'],[2,'fix'],[3,'fix']]);
+  await d.next('task.assign');await d.next('task.assign');
+  await h.webhook('issue_comment',{action:'created',repository:{id:100,full_name:repo,private:false},installation:{id:9},sender:erin,
+   issue:(gh.payload('opened',repo,1) as any).issue,comment:{id:61,user:erin,body:'Please implement this.',html_url:`https://github.com/${repo}/issues/1#issuecomment-61`}});
+  expect((await backlog()).entries).toMatchObject([{number:1,step:'relook',next_role:'triage'}]);
+  await h.tool(lead,'item_give',{repo,number:1,role:'triage',why:'Implementation requested.'});
+  await finish(d,'PATHS: src/api.ts\nACCEPT: exports the API');
+  expect(await d.next('task.assign')).toMatchObject({number:1,role:{name:'fix'}});
+ }finally{await h.stop();h.db.close();rmSync(dir,{recursive:true,force:true})}
+});
+
+test('a stale automatic triage cannot reopen a design completed during dispatch',async()=>{
+ const gh=fakeGitHub();
+ gh.addRepo(9,{id:100,full_name:repo});
+ issue(gh,1,'Design an API');
+ const h=await startHub({fake:gh,catalog:true,autofill:true,backlog:{refreshMs:0,minMs:0},idle:{delayMs:10,quietMs:0,fillWaitMs:0}});
+ try{
+  const lead=createToken(h.db,'lead',Date.now(),'lead','morsel-ray');
+  done(h,1,'design');
+  await h.hub.start();
+  const c=await h.connect(h.pairNode({login:'alice',id:7}));
+  const slow=gh.hold(`GET /repos/${repo}/issues/1`);
+  try{
+   await c.request('ready',{agents:1,projects:'all'});
+   await slow.reached;
+   await h.tool(lead,'item_give',{repo,number:1,role:'triage',why:'Verify the finished design.'});
+   await finish(c,'PATHS: none\nACCEPT: design specifies ownership');
+  }finally{slow.release()}
+  await until(()=>events(h,'hub.idle').length>0||events(h,'action.autofill').length>0);
+  expect(events(h,'action.autofill')).toEqual([]);
+  expect(h.db.find('task',{repo,number:1})).toHaveLength(2);
+ }finally{await h.stop()}
+});
+
+test('a stale fix selection cannot override PATHS: none during dispatch, but the lead can still give a writer',async()=>{
+ const {gh,h,lead}=await world();
+ try{
+  issue(gh,1,'Design');
+  done(h,1,'triage',{output:'ACCEPT: old plan'});
+  await h.hub.start();
+  const c=await h.connect(h.pairNode({login:'alice',id:7}));
+  await c.request('ready',{agents:1,projects:'all'});
+  const entry=(await h.hub.backlog.report({})).entries[0]!;
+  expect(entry.step).toBe('fix');
+  const filler=autofill(h.hub.store,h.hub.coord,{items:h.hub.items});
+  const assign={name:'alice',pin:'test'},slow=gh.hold(`GET /repos/${repo}/issues/1`);
+  const result=filler.fill({entries:[{...entry,assign,takers:[assign]}]},()=>true,h.hub.backlog.drafted);
+  try{
+   await slow.reached;
+   done(h,1,'triage',{output:designReport});
+  }finally{slow.release()}
+  expect((await result).opened).toEqual([]);
+  expect(h.hub.coord.liveTasks(repo,1)).toEqual([]);
+  await h.tool(lead,'item_give',{repo,number:1,role:'fix',why:'Implement the design.'});
+  expect((await c.next('task.assign')).instructions).toContain('- API\n- Lifetime\n- Errors\n- Recovery\n- Scope');
  }finally{await h.stop()}
 });
 

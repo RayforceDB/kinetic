@@ -33,6 +33,16 @@ export function pathsSaid(output:string|null|undefined):string[]|null{
  }
  return said;
 }
+// Only a standalone marker in the final result counts. Never treat a quotation,
+// a fenced example or a conflicting plan as a request to stop automatic work.
+export function noImplementation(output:string|null|undefined):boolean{
+ if(!output)return false;
+ const lines=[...output.matchAll(pathsLine)].filter(m=>!/^[^:]*>/.test(m[0]));
+ if(lines.length!==1)return false;
+ const m=lines[0]!;
+ if(!/^none[*_`]*[ \t]*$/i.test(m[1]!))return false;
+ return output.slice(m.index+m[0].length).replace(acceptLine,'').trim()==='';
+}
 // The acceptance criteria a final message gives on its ACCEPT lines: the first 20, each whole (assignment-sections.ts
 // bounds what an assignment carries of them), and how many more there are.
 export const maxAccept=20;
