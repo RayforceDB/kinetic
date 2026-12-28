@@ -202,18 +202,24 @@ case "$1" in
     info) [ -z "${FIXTURE_DOWN:-}" ] || [ -f "$d/opened" ] || exit 1; exit 0 ;;
     container)
         [ -f "$d/state" ] || exit 1
-        case "$*" in *Config.Image*) cat "$d/image" ;; *RestartCount*) cat "$d/restarts" 2>/dev/null || echo 0 ;; *) cat "$d/state" ;; esac ;;
+        case "$*" in *".Id"*) cat "$d/id" ;; *Config.Image*) cat "$d/image" ;; *RestartCount*) cat "$d/restarts" 2>/dev/null || echo 0 ;; *) cat "$d/state" ;; esac ;;
     exec)
         # The node's await-update: --now answers at once; the updater's first wait too, and the
         # next one finds the container gone (kinetic down meanwhile).
         case "$*" in
+            *" kinetic dashboard") exec python3 "$FIXTURE_PTY" dashboard ;;
             *" kinetic status --json"*)
+                if [ -f "$d/stall" ]; then exec /bin/sleep 120; fi
+                if [ -f "$d/unready" ]; then echo '{"node":{"running":false}}'; exit 0; fi
                 printf '%s\n' '{"paired":true,"node":{"running":true}}'
                 case " $* " in *" --check "*) exit "${FIXTURE_CHECK:-0}" ;; esac; exit 0 ;;
             *" kinetic await-update --now") exit 0 ;;
             *" kinetic await-update")
                 n=$(($(cat "$d/awaits" 2>/dev/null || echo 0) + 1)); printf '%s\n' "$n" > "$d/awaits"
                 [ "$n" -eq 1 ] && exit 0
+                if [ -n "${FIXTURE_PTY:-}" ]; then
+                    while [ -f "$d/state" ]; do sleep 0.1; done
+                fi
                 rm -f "$d/state"; exit 3 ;;
         esac ;;
     image) [ -f "$d/images/$(printf '%s' "$3" | tr '/:' '__')" ] || exit 1 ;;
@@ -232,11 +238,14 @@ case "$1" in
         done ;;
     run)
         case " $* " in
+            *" first-run ") exit 3 ;;
             *" status --json "*)
                 printf '%s\n' '{"paired":true,"node":{"running":false}}'
                 case " $* " in *" --check "*) exit "${FIXTURE_CHECK:-0}" ;; esac; exit 0 ;;
             *" status --check "*) exit "${FIXTURE_CHECK:-0}" ;;
             *" --detach "*)
+                echo replacement > "$d/id"
+                cat "$d/id"
                 printf 'running\n' > "$d/state"
                 # The image: the argument before the last (run).
                 img=; prev=; for a in "$@"; do prev=$img; img=$a; done; printf '%s\n' "$prev" > "$d/image" ;;
@@ -566,6 +575,13 @@ lacks 'docker stop' "$calls"
 check [ "$(grep -c 'kinetic await-update$' "$calls")" -eq 2 ]
 contains 'The Kinetic container is gone' "$engine_dir/out"
 lacks 'sleep 21600' "$wrapper"
+
+# Start with the previous wrapper and let the installer replace it under the dashboard.
+sed "s/^version='$version'\$/version='0.0.1'/" "$wrapper" > "$wrapper.old"
+cat "$wrapper.old" > "$wrapper"
+FIXTURE_ENGINE="$engine_dir" FIXTURE_PTY="$packaging_dir/dashboard-test.py" HOME="$fixture_home" \
+    PATH="$engine_dir/bin:/usr/bin:/bin" KINETIC_ENGINE=docker KINETIC_UPDATER=none XDG_DATA_HOME= \
+    python3 "$packaging_dir/dashboard-test.py" "$wrapper"
 
 sh "$packaging_dir/hub-update-test.sh"
 printf '%s\n' 'Offline packaging fixtures passed.'

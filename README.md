@@ -224,6 +224,12 @@ to install (the release is not out where it looks yet), the node goes back to
 work at once and leaves that release alone for 6 hours, even across a
 restart; the updater waits on it again after a few minutes.
 
+If the dashboard is open when the updater replaces the background node, it
+waits up to a minute for the new node to answer and reopens in the same
+terminal. Keys typed while waiting are discarded. Ctrl-C leaves the dashboard
+without stopping the update. If the restart fails or takes longer, check
+`kinetic logs` and run `kinetic` again once the node is running.
+
 The updater is a small process `kinetic up` starts on your computer (the
 container cannot replace itself: it has no access to Docker). On Linux it is a
 systemd user service, `kinetic-updater` (`systemctl --user status

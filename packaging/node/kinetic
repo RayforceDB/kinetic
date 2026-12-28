@@ -24,6 +24,9 @@ share=${XDG_DATA_HOME:-$HOME/.local/share}/kinetic
 # Where the installer puts this command; kinetic update replaces it there.
 installed="$HOME/.local/bin/kinetic"
 releases=https://github.com/RayforceDB/kinetic/releases
+# Only the host updater may announce a replacement. The node can write to $state.
+handoff="$share/dashboard-${name##*/}"
+transition=
 service=kinetic-updater
 agent_label=com.rayforcedb.kinetic.updater
 
@@ -265,8 +268,10 @@ start_node() {
     if ! run_with run --rm "$image" status --check; then
         fail 'Not set up yet: run kinetic first.'
     fi
+    # Down can also arrive during the setup check, while no container exists.
+    if [ -n "$transition" ] && [ "$(read_handoff)" != "$transition pending" ]; then exit 0; fi
     clear_stopped
-    run_with run --detach --name "$name" --restart unless-stopped "$image" run >/dev/null
+    started=$(run_with run --detach --name "$name" --restart unless-stopped "$image" run)
     sleep 1
     alive || { "$engine" logs --tail 20 "$name" >&2 || true; fail 'It stopped right away (the lines above say why).'; }
 }
@@ -342,6 +347,16 @@ update() {
     say "Installed kinetic $new to $installed."
     exec "$installed" update --installed $now
 }
+container_id() { "$engine" container inspect --format '{{.Id}}' "$name" 2>/dev/null || true; }
+read_handoff() { cat "$handoff" 2>/dev/null || true; }
+# Publish both phases atomically. A slow dashboard may miss the stop entirely.
+publish_handoff() {
+    record=$(mktemp "$share/.dashboard.XXXXXXXX")
+    if [ "$1" = pending ]; then transition="$old ${record##*.}"; fi
+    printf '%s %s\n' "$transition" "$1" > "$record"
+    mv -f "$record" "$handoff"
+}
+
 # The second half, run by the kinetic just installed.
 restart_on_this() {
     now=${1:-}
@@ -369,8 +384,24 @@ restart_on_this() {
         # A node before 1.0.4 cannot wait: it hands its tasks back when it stops, as with --now.
         "$engine" exec "$name" kinetic await-update --now >/dev/null 2>&1 || true
     fi
+    if [ -n "${KINETIC_UPDATER_RUNNING:-}" ]; then
+        alive || return 0
+        old=$(container_id)
+        if [ -n "$old" ]; then
+            publish_handoff pending
+            trap 'if [ "$(read_handoff)" = "$transition pending" ]; then publish_handoff failed; fi' EXIT
+        fi
+    fi
     stop_node
+    if [ -n "$transition" ] && [ "$(read_handoff)" != "$transition pending" ]; then
+        return 0 # kinetic down cancelled this restart
+    fi
     start_node
+    # Pin the next exec to the ID returned by run, even if the name is reused.
+    if [ -n "$transition" ] && [ -n "$started" ] && [ "$started" != "$old" ] && [ "$(read_handoff)" = "$transition pending" ]; then
+        publish_handoff "$started"
+        trap - EXIT
+    fi
     ensure_updater
     say "$(stamp) Updated to Kinetic $version. kinetic shows the dashboard."
 }
@@ -509,13 +540,88 @@ remove_updater() {
     pid=$(cat "$share/updater.pid" 2>/dev/null || true)
     if [ -n "$pid" ]; then kill "$pid" 2>/dev/null || true; rm -f "$share/updater.pid"; fi
 }
+restore_terminal() {
+    stty "$saved" || true
+    printf '\033[0m\033[?25h\033[?1049l'
+}
+
+finish_wait() {
+    if [ -n "$probe" ]; then
+        kill -KILL "$probe" 2>/dev/null || true
+        wait "$probe" 2>/dev/null || true
+    fi
+    rm -f "$result"
+    # Noncanonical mode with a zero-length minimum reads even partial lines
+    # and returns EOF as soon as the terminal's input queue is empty.
+    cat >/dev/null || true
+    stty "$saved"
+}
+
+# A running container may still be installing packages. Bound even a stalled
+# engine call by polling the probe alongside the updater's record.
+wait_for_dashboard() {
+    result=$(mktemp)
+    probe=
+    trap 'rm -f "$result"; stty "$saved"' EXIT
+    stty -echo -icanon min 0 time 0
+    trap finish_wait EXIT
+    say 'Waiting for the updated node (Ctrl-C leaves)...' >&2
+    remaining=60
+    while [ "$remaining" -gt 0 ]; do
+        record=$(read_handoff)
+        case "$record" in
+            "$transition pending") ;;
+            "$transition failed") fail 'The update failed to restart Kinetic. Check kinetic logs.' ;;
+            "$transition "*)
+                target=${record##* }
+                if [ -z "$probe" ]; then
+                    "$engine" exec "$target" kinetic status --json > "$result" 2>/dev/null &
+                    probe=$!
+                elif ! kill -0 "$probe" 2>/dev/null; then
+                    finished=$probe
+                    probe=
+                    if wait "$finished" && grep -Fq '"node":{"running":true' "$result"; then
+                        finish_wait
+                        trap - EXIT
+                        return
+                    fi
+                fi ;;
+            *) fail 'The update was cancelled. Leaving the dashboard.' ;;
+        esac
+        sleep 1
+        remaining=$((remaining - 1))
+    done
+    fail 'Timed out waiting for the updated node. Check kinetic logs.'
+}
+
 dashboard() {
     old_ifs=$IFS; IFS='
 '
     # shellcheck disable=SC2046
-    set -- --interactive --tty $(term_env) "$name" kinetic dashboard
+    set -- --interactive --tty $(term_env)
     IFS=$old_ifs
-    exec "$engine" exec "$@"
+    [ -n "$tty" ] || exec "$engine" exec "$@" "$name" kinetic dashboard
+    saved=$(stty -g)
+    trap 'exit 130' INT
+    trap 'exit 1' HUP TERM
+    target=$(container_id)
+    while :; do
+        # Only a new update of this exact container can explain a disconnect.
+        # Ignore a pending update already present at attachment, even if it finishes later.
+        before=$(read_handoff)
+        trap restore_terminal EXIT
+        code=0
+        "$engine" exec "$@" "${target:-$name}" kinetic dashboard || code=$?
+        restore_terminal
+        trap - EXIT
+        case $code in 0|130) exit "$code" ;; esac
+        [ -n "$target" ] || exit "$code"
+        record=$(read_handoff)
+        case "$record" in "$target "*) ;; *) exit "$code" ;; esac
+        transition=${record% *}
+        [ "$transition" != "${before% *}" ] || exit "$code"
+        wait_for_dashboard
+    done
 }
 
 command=${1:-}
@@ -550,6 +656,7 @@ case "$command" in
     up) [ "$#" -eq 0 ] || { usage >&2; exit 2; }; up ;;
     down)
         need_engine
+        rm -f "$handoff"
         remove_updater
         if [ -z "$(status_of)" ]; then say 'Kinetic is not running.'; exit 0; fi
         stop_node
