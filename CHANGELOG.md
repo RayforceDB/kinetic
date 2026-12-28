@@ -5,6 +5,38 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+## 1.11.31
+
+- **A writer given a review's report has its findings, and can read the whole report (#425).**
+  A task's excerpt in related work used to be the last 1.5 KiB of its final
+  report, so a review whose findings came before long `RAN:`/`CHECKED:` lines
+  reached the writer as test logs and a verdict, and a writer on the issue
+  could not read the review in its pull request's room. A review's excerpt
+  now gives its findings first, the verification lines left out and counted,
+  and its verdict last. When it is cut, it says so and names
+  `context_report {task, attempt, sha256}`, a new agent tool that returns that
+  attempt's report whole, in pages of 8 KiB, to the task it is selected for.
+  It refuses a report the task's related work no longer holds, or one whose
+  task was reopened or ran again since, and never gives another attempt's
+  instead. Other tasks' excerpts, rooms and their access are unchanged.
+- **Recheck Rayforce dev squash metadata after a push (#426).** A later
+  commit could hide the published footer while Kinetic still recommended
+  merging. For managed Rayforce dev drafts, pull request status now checks
+  the live commit messages and reports missing scope, migrations and credit
+  separately. Incomplete or stale evidence also blocks readiness.
+- **Correct published Rayforce migration notes (#427).** Leads and operators
+  can now use `draft_breaking` with the published revision, head, reviewed
+  tree and report line pins to keep one accurate line in place of outdated
+  advice on Rayforce `dev`. A same-tree commit preserves history, scope and
+  credit. Later updates keep the correction once the commit is confirmed.
+  Fenced examples in commit messages no longer count as migration notes
+  or co-author credits when updating the draft. The hub checks the
+  combined messages before appending, keeps manual co-author trailers
+  and notes continued over several lines whole, and waits for checks on
+  the corrected head before merging, even while the correction is being
+  confirmed. A direct merge of a later push that drops the correction or
+  its footer is refused.
+
 ## 1.11.30
 
 - **After *No more rounds* a draft keeps an owner and an open decision (#321).** The
