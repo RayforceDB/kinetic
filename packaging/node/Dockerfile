@@ -10,7 +10,12 @@
 #
 # Layers go from what changes least to what changes most: Debian packages, then each pinned
 # toolchain (Node.js, Go, Rust, Zig, uv, mise; bump one ARG and its checksums to update it), then
-# Claude Code, then Kinetic's own sources. amd64 and arm64.
+# Claude Code, then Rayforce's library, then Kinetic's own sources. amd64 and arm64.
+# The release builds it from the previous release's layer cache: a layer whose step and inputs are
+# unchanged is the same layer, so a node updating pulls only what changed (often just the last ones).
+# What makes the cached layers change when they should, as the release passes them: PACKAGES_BASE (the
+# year) rebuilds the Debian packages and every toolchain, PACKAGES_REFRESH (the month) only a small late
+# layer with their security updates, CLAUDE_VERSION (the exact stable version) only Claude Code's.
 # Build context: a checkout's root, or the kinetic-node.tar.gz release asset unpacked.
 FROM mirror.gcr.io/oven/bun:1.4.4
 SHELL ["/bin/sh", "-eu", "-c"]
@@ -25,6 +30,9 @@ RUN printf '%s\n' 'path-exclude /usr/share/doc/*' 'path-include /usr/share/doc/*
 # and ripgrep for the agents, sudo so they install what is missing; then C and C++ (GCC, Clang,
 # LLVM, lld), debuggers, build systems, Python, Java, SQLite and the -dev libraries most native
 # builds and Python wheels want.
+# A new value rebuilds the Debian packages and everything above them (the release passes the year);
+# the updates in between come in the small late layer PACKAGES_REFRESH keys.
+ARG PACKAGES_BASE=none
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       git git-lfs ca-certificates curl wget gnupg openssh-client tzdata procps ripgrep sudo less file patch jq \
@@ -104,14 +112,6 @@ RUN case "$(dpkg --print-architecture)" in \
  && echo "$misesum  /usr/local/bin/mise" | sha256sum -c - && chmod 755 /usr/local/bin/mise && strip /usr/local/bin/mise \
  && uv --version && mise --version
 
-# The node's database engine (src/shared/rdb.ts): Rayforce's library, portable across this platform's
-# CPUs: the release's, built natively, or built here from the source rayforce.json pins (scripts/rayforce-image.sh).
-COPY rayforce.json /opt/kinetic-rayforce/rayforce.json
-COPY scripts/rayforce.sh scripts/rayforce-image.sh /opt/kinetic-rayforce/scripts/
-COPY packaging/rayforce-libs/ /opt/kinetic-rayforce/prebuilt/
-RUN sh /opt/kinetic-rayforce/scripts/rayforce-image.sh /usr/local/lib/kinetic /opt/kinetic-rayforce/prebuilt \
- && rm -rf /opt/kinetic-rayforce
-
 # Run as the contributor's uid, so files in the mounted state directory stay theirs; with
 # passwordless sudo, so agents install what is missing (kinetic-install keeps it for later tasks).
 ARG UID=1000
@@ -141,7 +141,8 @@ ENV HOME=/home/kinetic \
     npm_config_cache=/home/kinetic/.kinetic/cache/npm npm_config_prefix=/home/kinetic/.kinetic/cache/npm-global \
     BUN_INSTALL_CACHE_DIR=/home/kinetic/.kinetic/cache/bun ZIG_GLOBAL_CACHE_DIR=/home/kinetic/.kinetic/cache/zig \
     MISE_DATA_DIR=/home/kinetic/.kinetic/cache/mise MISE_CACHE_DIR=/home/kinetic/.kinetic/cache/mise-cache MISE_YES=1
-# Claude Code, the official native installer (it verifies its download). CLAUDE_VERSION pins one.
+# Claude Code, the official native installer (it verifies its download). CLAUDE_VERSION pins one; the
+# release passes the current stable version's number, so this layer changes only when Claude Code does.
 ARG CLAUDE_VERSION=stable
 RUN curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 https://claude.ai/install.sh | bash -s "$CLAUDE_VERSION" && claude --version
 RUN git config --global user.name 'Kinetic agent' \
@@ -152,6 +153,22 @@ RUN git config --global user.name 'Kinetic agent' \
 # The node sets these for the agents it runs; here they also hold for a shell in the container.
 ENV CLAUDE_CONFIG_DIR=/home/kinetic/.kinetic/claude CODEX_HOME=/home/kinetic/.kinetic/codex \
     GEMINI_CLI_HOME=/home/kinetic/.kinetic/gemini
+# The node's database engine (src/shared/rdb.ts): Rayforce's library, portable across this platform's
+# CPUs: the release's, built natively, or built here from the source rayforce.json pins (scripts/rayforce-image.sh).
+# Each release builds it anew, and its bytes may differ though its source does not: it comes after
+# everything large, so a new one changes only this layer and the sources'.
+USER root
+# The Debian packages' updates since the large layer above was built: the release passes the month, so
+# a node pulls them once a month as one small layer, not every toolchain again.
+ARG PACKAGES_REFRESH=none
+RUN apt-get update && apt-get upgrade -y --no-install-recommends \
+ && rm -rf /var/lib/apt/lists/* /var/cache/apt/*.bin
+COPY rayforce.json /opt/kinetic-rayforce/rayforce.json
+COPY scripts/rayforce.sh scripts/rayforce-image.sh /opt/kinetic-rayforce/scripts/
+COPY packaging/rayforce-libs/ /opt/kinetic-rayforce/prebuilt/
+RUN sh /opt/kinetic-rayforce/scripts/rayforce-image.sh /usr/local/lib/kinetic /opt/kinetic-rayforce/prebuilt \
+ && rm -rf /opt/kinetic-rayforce
+USER kinetic
 WORKDIR /opt/kinetic
 COPY package.json tsconfig.json ./
 COPY src/shared ./src/shared
