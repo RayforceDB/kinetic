@@ -262,7 +262,7 @@ export function fakeGitHub(){
  const repoOf=(name:string)=>[...installations.values()].flat().find(r=>r.full_name.toLowerCase()===name.toLowerCase());
  function addRepo(installation:number,r:FakeRepo){
   const files=r.files??{'README.md':'# Project\n'};
-  const entries=Object.entries(files).map(([path,content])=>{const s=sha1('blob '+content);blobs.set(s,content);return {path,mode:'100644',type:'blob' as const,sha:s}});
+  const entries=Object.entries(files).map(([path,content])=>{const s=gitBlobId(Buffer.from(content));blobs.set(s,content);return {path,mode:'100644',type:'blob' as const,sha:s}});
   const tree=sha1('tree '+JSON.stringify(entries));trees.set(tree,entries);
   const head=r.head??sha1('commit '+r.full_name);commits.set(head,{tree,parents:[],message:'initial'});
   refs.set(`${r.full_name} ${r.default_branch??'main'}`,head);
@@ -282,9 +282,12 @@ export function fakeGitHub(){
   const body=init.body?JSON.parse(String(init.body)):undefined;
   calls.push(`${method} ${path}${url.search}`);
   if(method!=='GET'&&!path.endsWith('/access_tokens')&&!(method==='POST'&&path==='/graphql'&&readOnly(body?.query)))writes.push(`${method} ${path}${url.search}`);
-  const held=holds.findIndex(h=>`${method} ${path}${url.search}`.startsWith(h.call));
+  // Let a test pause or fail the mutation without intercepting background PR queries.
+  const updateRefs=path==='/graphql'&&method==='POST'&&String(body?.query).includes('updateRefs');
+  const request=`${method} ${path}${url.search}${updateRefs?' updateRefs':''}`;
+  const held=holds.findIndex(h=>request.startsWith(h.call));
   if(held>=0){const h=holds.splice(held,1)[0]!;h.arrive();await h.wait}
-  if(limits.fail&&limits.fail.times>0&&`${method} ${path}${url.search}`.startsWith(limits.fail.call)){limits.fail.times--;return json({message:'Server Error'},limits.fail.status)}
+  if(limits.fail&&limits.fail.times>0&&request.startsWith(limits.fail.call)){limits.fail.times--;return json({message:'Server Error'},limits.fail.status)}
   let m:RegExpExecArray|null;
   if((m=/^\/app\/installations\/(\d+)\/access_tokens$/.exec(path)))return json({token:'ghs_'+m[1],expires_at:new Date(Date.now()+3600_000).toISOString()},201);
   if(path==='/app')return json({id:1,slug:'kinetic',name:'Kinetic'});
@@ -295,6 +298,15 @@ export function fakeGitHub(){
    return json({total_count:all.length,repositories:page(all.map(r=>({id:r.id,full_name:r.full_name,private:!!r.private})),url)});
   }
   if(url.host==='logs.test'){const m=/^\/jobs\/(\d+)$/.exec(path),t=m&&jobLogs.get(Number(m[1]));return t!==undefined&&t!==null?new Response(t,{headers:{'content-type':'text/plain'}}):new Response('gone',{status:404})}
+  if(updateRefs){
+   const {repositoryId,refUpdates}=body.variables.input,update=refUpdates[0];
+   const branch=update.name.replace(/^refs\/heads\//,''),key=`${repositoryId} ${branch}`,was=refs.get(key);
+   if(!was||was!==update.beforeOid||!commits.has(update.afterOid)||!ancestor(was,update.afterOid))
+    return json({errors:[{message:'Reference update failed'}]});
+   refs.set(key,update.afterOid);
+   for(const i of items.get(repositoryId)??[])if(i.pr?.headRef===branch&&i.pr)i.pr.head=update.afterOid;
+   return json({data:{updateRefs:{clientMutationId:null}}});
+  }
   if(path==='/graphql'&&method==='POST'&&String(body?.query).includes('resolveReviewThread')){
    const t=[...threads.values()].flat().find(t=>t.id===body.variables?.thread);
    if(!t)return json({errors:[{message:'Could not resolve to a node'}]});
@@ -529,12 +541,12 @@ export function fakeGitHub(){
    return json({sha:m[1],tree:{sha:c.tree},parents:c.parents.map(sha=>({sha})),message:c.message,author:who(c.git?.author),committer:who(c.git?.committer),html_url:`https://github.com/${name}/commit/${m[1]}`});
   }
   if((m=/^\/git\/blobs\/([0-9a-f]+)$/.exec(rest))){const b=binaries.get(m[1]!)??blobs.get(m[1]!);return b!==undefined?json({sha:m[1],content:Buffer.from(b).toString('base64'),encoding:'base64'}):json({message:'Not Found'},404)}
-  // A base64 blob is kept as bytes under its real git blob id; text blobs keep the fake's simpler id.
+  // Tree comparisons use Git blob IDs for both text and binary files.
   if(rest==='/git/blobs'&&method==='POST'&&body.encoding==='base64'){
-   const bytes=Buffer.from(body.content,'base64'),s=createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+   const bytes=Buffer.from(body.content,'base64'),s=gitBlobId(bytes);
    binaries.set(s,bytes);return json({sha:s},201);
   }
-  if(rest==='/git/blobs'&&method==='POST'){const s=sha1('blob '+body.content);blobs.set(s,body.content);return json({sha:s},201)}
+  if(rest==='/git/blobs'&&method==='POST'){const s=gitBlobId(Buffer.from(body.content));blobs.set(s,body.content);return json({sha:s},201)}
   if(rest==='/git/trees'&&method==='POST'){
    const base=new Map((trees.get(body.base_tree)??[]).map(e=>[e.path,e]));
    for(const e of body.tree){if(e.sha===null)base.delete(e.path);else base.set(e.path,{path:e.path,mode:e.mode,type:'blob',sha:e.sha})}
@@ -582,7 +594,7 @@ export function fakeGitHub(){
  function pullJson(repo:FakeRepo,i:FakeItem){
   return {number:i.number,state:i.state??'open',...i.pr!.updatedAt?{updated_at:i.pr!.updatedAt}:{},draft:!!i.pr!.draft,merged:!!i.pr!.merged,title:i.title,body:i.body??null,user:i.user,labels:i.labels.map(n=>({name:n})),
    html_url:`https://github.com/${repo.full_name}/pull/${i.number}`,mergeable:i.pr!.mergeable===undefined?true:i.pr!.mergeable,mergeable_state:i.pr!.mergeableState??(i.pr!.mergeable===false?'dirty':'clean'),additions:3,deletions:1,changed_files:(files.get(`${repo.full_name}#${i.number}`)??[]).length,commits:i.pr!.commits??(commits.has(i.pr!.head)?pullCommits(repo,i).length:1),
-   head:{sha:i.pr!.head,ref:i.pr!.headRef??'feature',repo:{id:repo.id,full_name:repo.full_name}},base:{sha:i.pr!.baseSha??repo.head,ref:i.pr!.base??repo.default_branch??'main',repo:{id:repo.id,full_name:repo.full_name,private:!!repo.private,default_branch:repo.default_branch??'main'}}};
+   head:{sha:i.pr!.head,ref:i.pr!.headRef??'feature',repo:{id:repo.id,node_id:repo.full_name,full_name:repo.full_name}},base:{sha:i.pr!.baseSha??repo.head,ref:i.pr!.base??repo.default_branch??'main',repo:{id:repo.id,full_name:repo.full_name,private:!!repo.private,default_branch:repo.default_branch??'main'}}};
  }
  return {key,fetch:fetcher,calls,evidence,checkTargets,limits,hold,permissions,accounts,installations,items,labels,comments,pulls,refs,blobs,trees,commits,addRepo,files,reviews,inlineComments,checkRuns,checkSuites,statuses,timelines,graphql,threads,jobLogs,actions,annotations,jobs,actionRuns,reruns,runReruns,
   // A push to a branch: a new commit on it with these files changed (null: deleted). Returns its sha.
@@ -590,7 +602,7 @@ export function fakeGitHub(){
    const parent=refs.get(`${repoName} ${branch}`)!,base=new Map(trees.get(commits.get(parent)!.tree)!.map(e=>[e.path,e]));
    for(const [path,content] of Object.entries(changed)){
     if(content===null){base.delete(path);continue}
-    const b=typeof content==='string'?sha1('blob '+content):sha1('bytes '+content.toString('base64'));
+    const b=gitBlobId(Buffer.from(content));
     if(typeof content==='string')blobs.set(b,content);else binaries.set(b,content);
     base.set(path,{path,mode:'100644',type:'blob',sha:b});
    }

@@ -1,5 +1,5 @@
 import {leadMergeRepo} from './settings';
-import {ci,ne,oneOf,type Rdb} from './rdb';
+import {ci,like,ne,oneOf,type Rdb} from './rdb';
 import {isRepo,isRoleName} from '../shared/bus';
 import type {GitHubApp} from './github-app';
 import {defaultRole,pullOpening} from './github-events';
@@ -177,6 +177,25 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
   const failedRuns=complete&&!checks.runs.slice(raw.length).some(r=>failing.has(r.name))&&failed.every(r=>Number.isSafeInteger(r.id)&&r.id>0)&&
    [...failing].every(name=>failed.some(r=>r.name===name))?failed.map(r=>Number(r.id)).sort((a,b)=>a-b):undefined;
   return {checks,required,failedRuns,failing:[...failing],pending:[...pending].filter(n=>!failing.has(n))};
+ }
+ async function pendingMetadata(repo:string,head:string,baseRef:string,current:Awaited<ReturnType<typeof gate>>){
+  // Consecutive metadata commits can land before any checks start. Carry
+  // requirements through the whole chain, including runs on intermediate heads.
+  // A prepared commit counts as soon as it is written: the branch can move to it
+  // before the hub records it as landed.
+  const metadata=(sha:string)=>db.find<{data:string}>('event',{type:oneOf(['draft.credited','draft.breaking_corrected','draft.breaking','draft.credit_prepared','draft.breaking_prepared']),data:like(`%"sha":"${sha}"%`)},{cols:['data']}).map(e=>JSON.parse(e.data))
+   .find(d=>d?.sha===sha&&String(d.repo).toLowerCase()===repo.toLowerCase()&&typeof d.parent==='string');
+  if(head&&!current.failing.length){
+   const here=new Set([...current.checks.runs.map(r=>r.name),...current.pending]),seen=new Set([head]);
+   for(let at=metadata(head);at;at=metadata(at.parent)){
+    if(seen.has(at.parent))throw Error('Invalid metadata commit ancestry');
+    seen.add(at.parent);
+    const before=await gate(project(repo).installation_id,repo,at.parent,baseRef);
+    const missing=[...new Set(before.required??before.checks.runs.map(r=>r.name))].filter(n=>!here.has(n));
+    if(missing.length)return `checks pending: ${missing.join(', ')} ran at ${at.parent.slice(0,12)} and not yet at ${head.slice(0,12)}`;
+   }
+  }
+  return null;
  }
  // GitHub's refusal, whole: its status and message (and a validation error's details), so the caller knows why.
  function refused(r:{status:number,body:unknown},what:string){
@@ -511,6 +530,10 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
     checks=g.checks;
     if(o.force!==true&&(g.failing.length||g.pending.length))
      throw new ItemsError('invalid',`${full}#${number} is not ready: ${g.required?'required ':''}checks ${[g.failing.length?`failing: ${g.failing.join(', ')}`:'',g.pending.length?`pending: ${g.pending.join(', ')}`:''].filter(Boolean).join('; ')}. Wait for them, or pass force: true if the owner said to merge anyway`);
+    if(head&&o.force!==true){
+     const pending=await pendingMetadata(full,head,String(pr.base?.ref??''),g);
+     if(pending)throw new ItemsError('invalid',`${full}#${number} is not ready: ${pending}`);
+    }
    }
    let proposal=false;
    try{proposal=await proposalOnTarget(path=>call(inst,'GET',path),db,full,number,pr)}
@@ -662,6 +685,7 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
    return body&&!body.errors&&body.data&&typeof body.data==='object'?body.data:null;
   },
   mergeBlocker:async(repo:string,number:number,head:string,base:string)=>await options.mergeBlocker?.(repo,number,head,base)??null,
+  pendingMetadata,
   gate:(repo:string,head:string,baseRef:string)=>{const p=project(repo);need();return gate(p.installation_id,p.full_name,head,baseRef)},
   invalidate:(repo:string)=>{for(const st of ['open','closed','all'] as const)cache.delete(key(repo,st))},
  };

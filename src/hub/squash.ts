@@ -118,7 +118,67 @@ export function squashMessage(title:string,messages:string[]){
  return {subject,message};
 }
 
-export function previewSquash(t:Task,scope:Scope,title:string,body:string,messages:string[],notes:string[],people:Person[]){
+// Rayforce .github/release_notes.py (582d0cd1), unfenced and message_end.
+// A fence leaves a paragraph boundary. GitHub may add several credit paragraphs.
+export function unfenced(body:string){
+ const out:string[]=[];
+ let fence='';
+ for(const line of body.split('\n')){
+  const mark=/^[ \t]*(`{3,}|~{3,})/.exec(line)?.[1];
+  if(!fence){
+   if(mark){fence=mark;out.push('')}
+   else out.push(line);
+  }else if(mark?.startsWith(fence)&&line.trim()===mark)fence='';
+ }
+ return out.join('\n');
+}
+const credit=/^(?:[a-z]+-)+by[ \t]*:/i;
+const ends=/^(?:BREAKING[ -]CHANGE[ \t]*:|[A-Z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)+[ \t]*:|(?:Fixes|Fixed|Closes|Closed|Resolves|Resolved|Refs|Part of)[ \t]*:?[ \t]+(?:[\w./-]*#\d|https?:\/\/))/;
+export function rayFooter(message:string){
+ const paragraphs=unfenced(message).trim().split(/\n[ \t]*\n/);
+ while(paragraphs.length>1&&paragraphs.at(-1)!.trim().split('\n').every(l=>credit.test(l)||/^-{3,}[ \t]*$/.test(l)))paragraphs.pop();
+ const lines=paragraphs.at(-1)!.replace(/^\n+|\n+$/g,'').split('\n');
+ // trailers(): continuing prose changes the migration even when its first line
+ // looks right. Continuations don't count towards the one-quarter threshold.
+ let own=0,closing=0;
+ const trailers:{key:string,value:string,breaking:boolean}[]=[];
+ let last:typeof trailers[number]|undefined;
+ for(const line of lines){
+  if(last?.breaking&&!ends.test(line)||/^[ \t]/.test(line)){
+   if(last)last.value+=' '+line.trim();
+   continue;
+  }
+  own++;
+  const m=/^(BREAKING CHANGE|[a-zA-Z0-9-]+)[ \t]*:[ \t]*(.*)$/.exec(line);
+  last=undefined;
+  if(m){
+   last={key:m[1]!,value:m[2]!.trim(),breaking:/^BREAKING[ -]CHANGE$/i.test(m[1]!)};
+   trailers.push(last);
+  }else if(/^(?:Fixes|Fixed|Closes|Closed|Resolves|Resolved|Refs|Part of)\b/i.test(line))closing++;
+ }
+ if(4*(trailers.length+closing)<own)trailers.length=0;
+ return {lines,notes:trailers.filter(t=>t.breaking).map(t=>t.value.trim().replace(/\s+/g,' ')).filter(Boolean),
+  credits:trailers.filter(t=>t.key==='Co-authored-by').map(t=>'Co-authored-by: '+t.value)};
+}
+
+// History is read line by line (breakingOf 'history', credits), but trailers()
+// joins continuation lines onto the trailer they follow, as rayFooter does.
+// Join them first so a carried-forward trailer keeps its complete value; one
+// that no longer fits a single line is then refused, never shortened.
+export function declarations(message:string){
+ const out:string[]=[];
+ let last:{at:number,breaking:boolean}|undefined;
+ for(const line of unfenced(message).split('\n')){
+  if(!line.trim()){last=undefined;out.push(line);continue}
+  if(last&&(last.breaking&&!ends.test(line)||/^[ \t]/.test(line))){out[last.at]+=' '+line.trim();continue}
+  const m=/^(BREAKING CHANGE|[a-zA-Z0-9-]+)[ \t]*:/.exec(line);
+  last=m?{at:out.length,breaking:/^BREAKING[ -]CHANGE$/i.test(m[1]!)}:undefined;
+  out.push(line);
+ }
+ return out.join('\n');
+}
+
+export function previewSquash(t:Task,scope:Scope,title:string,body:string,messages:string[],notes:string[],people:Person[],additional:string[]=[]){
  const {subject,message}=squashMessage(title,messages);
  const fail=(why:string)=>{throw new PatchError(`Rayforce dev squash: ${why}`)};
  const match=conventional.exec(subject);
@@ -139,5 +199,13 @@ export function previewSquash(t:Task,scope:Scope,title:string,body:string,messag
   if(!/^[a-z\d-]{1,39}$/i.test(person.login)||!Number.isSafeInteger(person.account)||person.account<=0||
    !footer.includes(line))fail(`missing or invalid Co-authored-by credit for ${person.login}`);
  }
+ // A fence in an earlier message can hide even a well-formed last paragraph.
+ const effective=rayFooter(message);
+ if(effective.notes.length!==notes.length||notes.some(n=>!effective.notes.includes(n)))
+  fail('missing BREAKING CHANGE migration text or unexpected notes in effective footer');
+ if(!effective.lines.includes(link))fail(`expected scope linkage: ${link}`);
+ const credits=[...people.map(trailer),...additional];
+ if(credits.length!==effective.credits.length||credits.some(c=>!effective.credits.includes(c)))
+  fail('missing or unexpected Co-authored-by credit in effective footer');
  return {subject,message};
 }

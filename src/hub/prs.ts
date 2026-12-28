@@ -330,14 +330,9 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
   else if(state==='open'&&head&&baseRef){const stuck=await need().mergeBlocker(repo,number,head,baseRef);if(stuck)blockers.push(stuck)}
   if(gate?.failing.length)blockers.push({kind:'checks-failing',detail:`${gate.required?'required ':''}checks failing: ${gate.failing.join(', ')}`});
   if(gate?.pending.length)blockers.push({kind:'checks-pending',detail:`${gate.required?'required ':''}checks pending: ${gate.pending.join(', ')}`});
-  // A credit commit (draft_credit, #110) changes no file, but it is a new head: the checks that ran at the head it was
-  // added on must run on it, and pass, before a merge. Those that have not started there yet wait as pending.
-  const credit=gate&&head?db.find<{data:string}>('event',{type:'draft.credited',data:like(`%"sha":"${head}"%`)},{cols:['data']}).map(e=>JSON.parse(e.data))
-   .find(d=>d?.sha===head&&String(d.repo).toLowerCase()===repo.toLowerCase()&&typeof d.parent==='string'):null;
-  if(gate&&credit&&!gate.failing.length){
-   const before=await need().gate(repo,credit.parent,baseRef??''),here=new Set(gate.checks.runs.map(r=>r.name));
-   const missing=[...new Set((before.required??before.checks.runs.map(r=>r.name)).filter(n=>!here.has(n)))].filter(n=>!gate.pending.includes(n));
-   if(missing.length)blockers.push({kind:'checks-pending',detail:`checks pending: ${missing.join(', ')} ran at ${String(credit.parent).slice(0,12)} and not yet at ${head!.slice(0,12)}, the credit commit draft_credit added`});
+  if(gate&&head){
+   const pending=await need().pendingMetadata(repo,head,baseRef??'',gate);
+   if(pending)blockers.push({kind:'checks-pending',detail:pending});
   }
   // A person with write access asked for changes and has not approved since (nor was the review dismissed):
   // it blocks, whatever the branch protection says. Anyone else's change request is for the lead to read.

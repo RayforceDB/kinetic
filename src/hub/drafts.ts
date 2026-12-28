@@ -349,11 +349,11 @@ export function tellSpent(db:Rdb,store:Store,id:number){
 }
 
 // The draft of an issue that is not closed, or null.
-// Corrections of report migration lines made before a draft's first publication (#138, draft_breaking replaces): each
+// Corrections of report migration lines made before publication or confirmed on the live branch (#138, draft_breaking replaces): each
 // names report lines by revision, index and digest and either replaces them with text or retires each in favour of a
 // line that stays (superseded_by). Reports stay as written; every publication of the draft reads its notes through
 // these (publish.ts, migrationNotes). The latest correction of a line holds.
-export type BreakingCorrection={seq:number,draft:number,revision:number,replaces:{revision:number,index:number,digest:string,superseded_by?:{revision:number,index:number,digest:string}}[],
+export type BreakingCorrection={seq:number,sha?:string,parent?:string,tree?:string,draft:number,revision:number,replaces:{revision:number,index:number,digest:string,superseded_by?:{revision:number,index:number,digest:string}}[],
  text?:string,why:string,by:Record<string,unknown>};
 // A writer's own (by.kind agent: a proposal its revision's publication applied, #343; supersession.ts) holds for that revision's
 // publication only: it counts where first, the revision first published, is that one. first: as given, else the revision the
@@ -364,6 +364,22 @@ export function breakingCorrections(db:Rdb,draft:number,first?:number):BreakingC
  if(!all.some(c=>c.by.kind==='agent'))return all;
  const n=first??eventsOf(db,{type:'draft.published',data:like(`%"draft":${draft}%`)}).find(e=>e.data?.draft===draft&&e.data.kind==='pull_request')?.data.revision??latestRevision(db,draft)?.n;
  return all.filter(c=>c.by.kind!=='agent'||c.revision===n);
+}
+export function pinnedMigrationText(db:Rdb,d:Draft,r:BreakingCorrection['replaces'][number]){
+ const rev=revisionAt(db,d.id,r.revision),l=rev&&migrationLines(outputOf(db,rev))[r.index-1];
+ if(!l?.text||l.digest!==r.digest)throw new PatchError('Rayforce dev: cannot verify retired migration line');
+ return l.text;
+}
+// Only historical copies strictly before the recorded correction are retired.
+// Active report lines and later occurrences count independently.
+export function migrationRetirements(db:Rdb,d:Draft,shas:readonly string[],corrections=breakingCorrections(db,d.id)){
+ const through=new Map<string,number>();
+ for(const c of corrections)if(c.sha){
+  const at=shas.indexOf(c.sha);
+  if(at<0)throw new PatchError('Rayforce dev: missing migration correction commit');
+  for(const r of c.replaces)through.set(pinnedMigrationText(db,d,r),at);
+ }
+ return through;
 }
 export function migrationFixes(corrections:BreakingCorrection[]):Map<string,MigrationFix>{
  const fixes=new Map<string,MigrationFix>();
@@ -677,8 +693,8 @@ export type DraftStatus={repo:string,number:number,draft:number,state:Draft['sta
  consolidation?:{sources:{number:number,head:string}[],revision:number,after_task:number,why:string,by:Record<string,unknown>},
  // The credit selection of a published draft (draft_credit_sources), and the credit commit added for it, if any.
  credit_sources?:{sources:{number:number,head:string}[],head:string,revision:number,after_task:number,why:string,by:Record<string,unknown>,credited:string|null},
- // The corrections of report migration lines recorded before its first publication (draft_breaking replaces), oldest first.
- migration_corrections?:{revision:number,replaces:BreakingCorrection['replaces'],text?:string,why:string,by:Record<string,unknown>}[],
+ // The corrections of report migration lines recorded by draft_breaking replaces, oldest first.
+ migration_corrections?:{sha?:string,parent?:string,tree?:string,revision:number,replaces:BreakingCorrection['replaces'],text?:string,why:string,by:Record<string,unknown>}[],
  // What the latest revision's report proposes to retire (SUPERSEDES:, #343) before the first publication, which applies it.
  migration_proposals?:Omit<Proposal,'resolve'>[],
  // The scope given or reported since its pull request was opened does not agree with it (scope-conflict.ts): it stops the
@@ -821,7 +837,7 @@ export function drafts(store:Store,o:{rounds?:number,leadFirst?:()=>number,acces
    revision:last.n,revisions,required_roles:required,verdicts,running,blockers,ready:blockers.length===0,
    ...mark?{consolidation:{sources:mark.sources,revision:mark.revision,after_task:mark.after_task,why:mark.why,by:mark.by}}:{},
    ...cs?{credit_sources:{sources:cs.sources,head:cs.head,revision:cs.revision,after_task:cs.after_task,why:cs.why,by:cs.by,credited:creditedFor(db,cs)?.sha??null}}:{},
-   ...corrections.length?{migration_corrections:corrections.map(c=>({revision:c.revision,replaces:c.replaces,...c.text?{text:c.text}:{},why:c.why,by:c.by}))}:{},
+   ...corrections.length?{migration_corrections:corrections.map(c=>({...c.sha?{sha:c.sha,parent:c.parent,tree:c.tree}:{},revision:c.revision,replaces:c.replaces,...c.text?{text:c.text}:{},why:c.why,by:c.by}))}:{},
    ...proposed.length?{migration_proposals:proposed}:{},
    ...w?{waiver:{task:w.task,pull_url:w.pull_url,merged:w.merged,reopened:w.reopened,why:w.why,by:w.by}}:{},
    rounds:{budget:rounds,granted:d.granted,used:u,left:Math.max(0,roundsMax(d,rounds)-u),question:d.question},

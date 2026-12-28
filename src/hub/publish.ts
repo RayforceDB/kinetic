@@ -1,4 +1,4 @@
-import {publishedNotes,pullCommitsMax} from './live-squash';
+import {historyCredits,historyDeclarations,publishedNotes,pullCommitsMax,squashHistory} from './live-squash';
 import {breakingOf,breakingTrailer,migrationLines,trailer,rayforceDev,previewSquash,raySubject,commitMessage,type MigrationFix} from './squash';
 export {breakingOf,breakingTrailer,trailer} from './squash';
 import {createRoom,ensureRoom,itemOf,itemRoom,textLimit} from './rooms';
@@ -17,7 +17,7 @@ import {isWriter} from './rules';
 import {isPaused} from './registry';
 import type {Emit,Store} from './store';
 import {decisionSaid,type Disposition} from './disposition';
-import {againstLead,baseAbout,baseRefusal,breakingCorrections,deniedAbout,deniedAt,deniedNotice,deniedPrefix,forbiddenAbout,forbiddenNotice,handsOff,leadStopped,maxTries,rejectedPrefix,retriedPrefix,stuckAbout,stuckNotice,taskFailure,tellOnce as tellLead,leftOpenAbout,leftOpenNotice,mergedBesideAbout,mergedBesideNotice,severalAbout,severalNotice,unreadAbout,unreadNotice,unlookedAbout,unlookedNotice,unsettledAbout,unsettledNotice,unsettledClosedAbout,unsettledClosedNotice,tellSpent,usedUp,type Failure,refusedPublication,consolidationOf,covers,migrationFixes,coverageFormat,creditedFor,creditSourcesOf,draftById,eventsOf,latestRevision,liveDraft,oursLabel,pinned,revisionAt,sourceList,overtaken,outputOf,scopeAt,unsafeFix,writersOn,type Consolidation,type CreditSources,type Draft,type Drafts,type DraftStatus,type Revision} from './drafts';
+import {againstLead,baseAbout,baseRefusal,breakingCorrections,deniedAbout,deniedAt,deniedNotice,deniedPrefix,forbiddenAbout,forbiddenNotice,handsOff,leadStopped,maxTries,rejectedPrefix,retriedPrefix,stuckAbout,stuckNotice,taskFailure,tellOnce as tellLead,leftOpenAbout,leftOpenNotice,mergedBesideAbout,mergedBesideNotice,severalAbout,severalNotice,unreadAbout,unreadNotice,unlookedAbout,unlookedNotice,unsettledAbout,unsettledNotice,unsettledClosedAbout,unsettledClosedNotice,tellSpent,usedUp,type Failure,refusedPublication,consolidationOf,covers,migrationFixes,migrationRetirements,pinnedMigrationText,coverageFormat,creditedFor,creditSourcesOf,draftById,eventsOf,latestRevision,liveDraft,oursLabel,pinned,revisionAt,sourceList,overtaken,outputOf,scopeAt,unsafeFix,writersOn,type Consolidation,type CreditSources,type Draft,type Drafts,type DraftStatus,type Revision} from './drafts';
 import {changelog,changelogWrong,mergePatch,type Merged} from './merge3';
 import {proposalsOf,refusalOf,supersessionRefusal,type Proposals} from './supersession';
 import {approvedBefore,compareRevisions,type Comparison} from './revision-compare';
@@ -292,7 +292,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   // The paths where tree b is not as tree a, each with the file b has there (null: none), or null once one is not in within: the
   // rest is not read then. A directory that is the same in both is not read either.
   async function changed(a:string,b:string,within:{has(path:string):boolean}){
-   const out=new Map<string,{sha:string,mode:string}|null>(),todo:[string|null,string|null,string][]=[[a,b,'']];
+   const out=new Map<string,{blob:string,mode:string}|null>(),todo:[string|null,string|null,string][]=[[a,b,'']];
    for(let next=todo.pop();next;next=todo.pop()){
     const [x,y,at]=next,was=x===null?null:await dir(x),now=y===null?null:await dir(y);
     for(const name of new Set([...was?.keys()??[],...now?.keys()??[]])){
@@ -302,7 +302,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
      if(under[0]!==null||under[1]!==null)todo.push([...under,`${at}${name}/`]);
      if((!p||p.type==='tree')&&(!q||q.type==='tree'))continue;
      if(!within.has(at+name))return null;
-     out.set(at+name,q&&q.type!=='tree'?q:null);
+     out.set(at+name,q&&q.type!=='tree'?{blob:q.sha,mode:q.mode}:null);
     }
    }
    return out;
@@ -620,20 +620,18 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   if(typeof tree!=='string'||!Array.isArray(c?.parents))throw Error('Invalid commit response');
   const base=await commitAt(inst,t.repo,t.ref),files=reader(inst,t.repo);
   if(c.parents.length!==1||c.parents[0]?.sha!==base.sha)return false;
+  return matchesTree(t.patch,files,base.tree,tree);
+ }
+ async function matchesTree(patch:string,files:ReturnType<typeof reader>,baseTree:string,tree:string){
   try{
-   const want=new Map((await applyPatch(t.patch,files(base.tree))).map(x=>[x.path,x])),now=await files.changed(base.tree,tree,want);
+   const want=new Map((await applyPatch(patch,files(baseTree))).map(x=>[x.path,x])),now=await files.changed(baseTree,tree,want);
    if(!now)return false;
    for(const [path,x] of want){
-    const at=now.get(path);
-    // Not among what changed: the patch leaves that file as it was, its mode too.
-    if(at===undefined){
-     const was=await files(base.tree)(path);
-     if(x.content===null?was!==null:was?.content!==x.content||was.mode!==x.mode)return false;
-     continue;
-    }
-    if(x.content===null||at===null){if(x.content!==null||at!==null)return false;continue}
-    if(at.mode!==x.mode)return false;
-    if(x.encoding==='base64'?at.sha!==blobId(Buffer.from(x.content,'base64')):(await files(tree)(path))?.content!==x.content)return false;
+    // A patch may leave the path unchanged. Compare blob IDs in either
+    // case: decoding the live text would discard a leading UTF-8 BOM.
+    const at=now.has(path)?now.get(path):await files.entry(baseTree)(path);
+    if(x.content===null){if(at!==null)return false;continue}
+    if(!at||at.mode!==x.mode||at.blob!==blobId(Buffer.from(x.content,x.encoding??'utf8')))return false;
    }
    return true;
   }catch(e){if(e instanceof PatchError)return false;throw e}
@@ -1047,6 +1045,19 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   if(typeof head!=='string'||out.at(-1)?.sha!==head)throw new Provenance(`${repo}#${number} moved while its commits were read (its head is not ${String(head).slice(0,12)} any more)`);
   return out;
  }
+ // A Rayforce footer replaces the entire previous footer. Require the same
+ // complete, connected history as the live merge check before composing it.
+ async function draftCommits(inst:number,repo:string,number:number,pr:Record<string,any>){
+  if(!rayforceDev(repo,pr.base?.ref))return pullCommits(inst,repo,number,pr);
+  const history=await squashHistory({call:(_,method,path,body,max)=>app!.installationCall(inst,method,`/repos/${repo}${path}`,body,max)},repo,number,pr);
+  if(history.why!==undefined)throw new Refused('invalid',`Rayforce dev: ${history.why}`);
+  return history.commits;
+ }
+ // Read declarations as liveSquash does, but keep the original messages for the squash preview.
+ function historyMessage(c:Record<string,any>,ray:boolean){
+  const message=String(record(c.commit)?.message??'');
+  return ray?historyDeclarations(message):message;
+ }
  // The co-author trailers of a commit message: every Co-authored-by line, each as trailer() writes it, or (bad)
  // the first line that is not.
  const trailersOf=(message:unknown)=>{
@@ -1088,7 +1099,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
     const sha=String(c.sha??'?'),author=record(c.author),verified=record(record(c.commit)?.verification)?.verified===true;
     if(author?.type!=='Bot'||author.login!==bot.login||!verified)
      throw new Provenance(`Commit ${sha} of ${repo}#${n} is not ${verified?'':'verified and '}written by Kinetic's App (${bot.login}): its credit cannot be verified`);
-    const t=trailersOf(record(c.commit)?.message);
+    const t=trailersOf(historyMessage(c,rayforceDev(repo,pr.base?.ref)));
     if('bad' in t)throw new Provenance(`Commit ${sha} of ${repo}#${n} has a co-author trailer Kinetic did not write: ${t.bad}`);
     for(const p of t.people){
      const ok=db.find<{task:number,login:string}>('attempt',{account:p.account},{cols:['task','login']}).some(a=>tasks.has(a.task)&&a.login.toLowerCase()===p.login.toLowerCase());
@@ -1146,11 +1157,16 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   });
  }
 
- // For Rayforce dev every append replaces the squash footer. Validate the actual
- // history plus the outgoing message against the original scope and all writers.
- function squashAppend(d:Draft,n:number,t:Task,pr:Record<string,any>,commits:Record<string,any>[],extra:{login:string,account:number}[],subject?:string,migration?:string,head=d.pushed_sha,review?:string){
-  if(pr.base?.ref!=='dev'||pr.head.sha!==head||typeof pr.title!=='string'||typeof pr.body!=='string')throw new PatchError('Rayforce dev: cannot verify the PR base, head, title or body');
-  const scope=scopeStored(coord.task(d.pull_task!)!),notes=migrationNotes(d,n);
+ // Report pins retire only those occurrences. Suppress their historical copies through
+ // the pinned parent, never a later report or a new note on a subsequent commit.
+ function squashFooter(d:Draft,n:number,commits:Record<string,any>[],extra:{login:string,account:number}[],pending?:Replaces){
+  const corrections=breakingCorrections(db,d.id),fixes=migrationFixes(corrections);
+  const through=migrationRetirements(db,d,commits.map(c=>c.sha),corrections);
+  for(const r of pending??[]){
+   through.set(pinnedMigrationText(db,d,r),commits.length);
+   fixes.set(`${r.revision}:${r.index}`,{digest:r.digest,superseded_by:r.superseded_by});
+  }
+  const notes=migrationNotes(d,n,fixes);
   let expected=plus(coord.draftContributors(d.id,0,n),extra);
   // Keep all landed repairs, even after reselection. Never re-read a moved
   // source to infer new credit from an earlier coverage approval.
@@ -1158,17 +1174,30 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   for(const e of eventsOf(db,{subject:`${d.repo}#${d.number}`,type:'draft.credited'})){
    if(e.data?.draft===d.id&&(e.data.selection||sup)&&Array.isArray(e.data.credited))expected=plus(expected,e.data.credited);
   }
-  const history=commits.map(c=>{
+  const credits=new Set<string>();
+  const history=commits.map((c,i)=>{
    const prior=c.commit?.message;
    if(typeof prior!=='string'||!prior.trim())throw new PatchError('Rayforce dev: missing commit message');
-   const parsed=trailersOf(prior);
-   if('bad' in parsed)throw new PatchError(`Rayforce dev: malformed credit: ${parsed.bad}`);
-   for(const note of breakingOf(prior,'history'))if(!notes.includes(note))notes.push(note);
+   const declarations=historyDeclarations(prior);
+   for(const note of breakingOf(declarations,'history'))if(i>=(through.get(note)??0)&&!notes.includes(note))notes.push(note);
+   // A correction changes advice only. Preserve even credits outside the hub's
+   // records on the pinned history, including when a later append replaces its footer.
+   for(const line of historyCredits(declarations))credits.add(line);
    return prior;
   });
+  for(const person of expected)credits.delete(trailer(person));
+  return {notes,expected,history,additional:[...credits],retired:through};
+ }
+
+ // For Rayforce dev every append replaces the squash footer. Validate the actual
+ // history plus the outgoing message against the original scope and all writers.
+ function squashAppend(d:Draft,n:number,t:Task,pr:Record<string,any>,commits:Record<string,any>[],extra:{login:string,account:number}[],subject?:string,migration?:string,head=d.pushed_sha,review?:string,pending?:Replaces){
+  if(pr.base?.ref!=='dev'||pr.head.sha!==head||typeof pr.title!=='string'||typeof pr.body!=='string')throw new PatchError('Rayforce dev: cannot verify the PR base, head, title or body');
+  if(commits.length>=pullCommitsMax)throw new Refused('invalid',`Rayforce dev: appending would exceed the ${pullCommitsMax} commits GitHub lists`);
+  const scope=scopeStored(coord.task(d.pull_task!)!),{notes,expected,history,additional}=squashFooter(d,n,commits,extra,pending);
   if(migration&&!notes.includes(migration))notes.push(migration);
-  const message=commitMessage(t,subject??pr.title,expected,notes,references(t,scope).body,review);
-  previewSquash(t,scope,pr.title,pr.body,[...history,message],notes,expected);
+  const message=[commitMessage(t,subject??pr.title,expected,notes,references(t,scope).body,review),...additional].join('\n');
+  previewSquash(t,scope,pr.title,pr.body,[...history,message],notes,expected,additional);
   return message;
  }
 
@@ -1244,20 +1273,29 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    try{
     const want=await inherited(inst,d.repo,sources,sel?{open:true,heads:headsOf(sel),since:'its credit sources were recorded'}:{});
     const have=new Set<number>();
-    const commits=await pullCommits(inst,d.repo,pullNo,now.pr);
+    const commits=await draftCommits(inst,d.repo,pullNo,now.pr);
+    const ray=rayforceDev(d.repo,d.base)||rayforceDev(d.repo,now.pr.base?.ref);
     for(const c of commits){
-     const t=trailersOf(record(c.commit)?.message);
+     const message=historyMessage(c,ray);
+     if(ray){
+      for(const line of historyCredits(message)){
+       const parsed=trailersOf(line);
+       for(const p of parsed.people??[])have.add(p.account);
+      }
+      continue;
+     }
+     const t=trailersOf(message);
      if('bad' in t)throw new Provenance(`Commit ${String(c.sha)} of ${d.pull_url} has a co-author trailer Kinetic did not write: ${t.bad}`);
      for(const p of t.people)have.add(p.account);
     }
     credit=want.filter(p=>!have.has(p.account));
-    if(credit.length&&(rayforceDev(d.repo,d.base)||rayforceDev(d.repo,now.pr.base?.ref))){
+    if(credit.length&&ray){
      if(!d.published_rev)throw new PatchError('Rayforce dev: missing published revision');
      squash=squashAppend(d,d.published_rev,coord.task(d.pull_task)!,now.pr,commits,want,subject);
     }
    }catch(e){
     if(e instanceof Moved)throw new Refused('stale',`${e.message}. ${again}. Nothing was written`);
-    if(e instanceof Provenance)throw new Refused('invalid',e.message);throw e;
+    if(e instanceof Provenance||e instanceof PatchError)throw new Refused('invalid',e.message);throw e;
    }
    // Provenance is tied to immutable commits, but their PRs can move while we
    // prepare the repair. Re-read destination and pins last, including on
@@ -1469,12 +1507,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   // with no line continuing it.
   const lines=message.split('\n');
   let notes:string[]|null=null;
-  const known=()=>{
-   if(notes)return notes;
-   const out=migrationNotes(d,n);
-   for(const e of eventsOf(db,{subject:`${d.repo}#${d.number}`,type:'draft.breaking'}))if(e.data?.draft===d.id&&typeof e.data.text==='string')out.push(e.data.text);
-   return notes=out;
-  };
+  const known=()=>notes??=migrationNotes(d,n);
   try{
    if(/^[\w-]+(?:\([^()]*\))?!:/.test(lines[0]!.trim())&&!known().length)return 'a breaking-change marker (!) in its subject, and the draft has no migration notes';
    for(let i=0;i<lines.length;i++){
@@ -1555,7 +1588,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    if(rayforceDev(d.repo,d.base)||rayforceDev(d.repo,record(pr!.base)?.ref)){
     try{
      if(!coord.draftContributors(d.id,d.published_rev??0,last.n).length)throw new PatchError('Rayforce dev: missing revision writer credit');
-     squashAppend(d,last.n,coord.task(last.task)!,pr!,await pullCommits(inst,d.repo,pull,pr!),await inheritedOf(coord.task(d.pull_task!)!,inst),undefined,undefined,child);
+     squashAppend(d,last.n,coord.task(last.task)!,pr!,await draftCommits(inst,d.repo,pull,pr!),await inheritedOf(coord.task(d.pull_task!)!,inst),undefined,undefined,child);
     }catch(e){
      if(e instanceof PatchError)no(`Revision ${last.n} would not publish on top of commit ${child.slice(0,12)}: ${e.message}`);
      throw e;
@@ -1630,19 +1663,36 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    });
   });
  }
+ // A published correction cannot change a prior decision or retire its survivor.
+ function validateRetirement(d:Draft,revision:number,replaces:Replaces,fixes:ReadonlyMap<string,MigrationFix>){
+  const key=(r:Replaces[number])=>`${r.revision}:${r.index}`;
+  const survivor=replaces[0]?.superseded_by,old=new Set(replaces.map(key));
+  if(!survivor||old.size!==replaces.length||old.has(key(survivor))||replaces.some(r=>JSON.stringify(r.superseded_by)!==JSON.stringify(survivor)))
+   throw new Refused('invalid','Name distinct lines and one shared survivor with superseded_by');
+  for(const r of [...replaces,survivor]){
+   const rev=r.revision<=revision&&revisionAt(db,d.id,r.revision);
+   const l=rev&&migrationLines(outputOf(db,rev))[r.index-1];
+   if(!l||!l.text||l.digest!==r.digest||fixes.has(key(r)))throw new Refused('invalid','Migration pin is invalid, retired or replaced');
+  }
+  for(const f of fixes.values())if(f.superseded_by&&old.has(key(f.superseded_by)))throw new Refused('invalid','A retired line would have no successor');
+ }
+
  // draft_breaking: what a published draft's pull request breaks for users, as a BREAKING CHANGE: line the project's
  // release notes read from commit messages, added the way draft_credit adds credit: one commit on its branch that
  // changes no file (its parent the head Kinetic last wrote), repeating the complete squash footer on Rayforce dev. The
  // checks run again at the new head. Refused as stale, nothing written, when the pull request is closed or merged or
  // its branch moved; the same line already on one of its commits: already. Recorded before the branch moves
  // (draft.breaking_prepared), so a retry after a lost answer writes no second commit.
- async function breakingDraft(repo:string,number:number,text:string|undefined,why:string,by:Record<string,unknown>,correction?:{revision:number,replaces:Replaces}){
+ // With head and tree, only an explicit retirement on Rayforce dev. Keep the decision
+ // with its prepared commit, separate from the corrections readers apply until both
+ // the pull request and its ref confirm that exact commit.
+ async function breakingDraft(repo:string,number:number,text:string|undefined,why:string,by:Record<string,unknown>,correction?:{revision:number,replaces:Replaces,head?:string,tree?:string}){
   if(!drafts)throw new Refused('invalid','Drafts are not available');
-  if(correction)return correctBreaking(repo,number,correction.revision,correction.replaces,text,why,by);
-  if(text===undefined)throw new Refused('invalid','text is what changes for users and how to migrate');
+  if(correction&&correction.head===undefined&&correction.tree===undefined)return correctBreaking(repo,number,correction.revision,correction.replaces,text,why,by);
+  if(!correction&&text===undefined)throw new Refused('invalid','text is what changes for users and how to migrate');
   if(!app)throw new Refused('invalid','This hub does not act as a GitHub App');
-  const line=text.replace(/^\s*BREAKING[ -]CHANGE\s*:\s*/i,'').replace(/\s+/g,' ').trim();
-  if(!line||line.length>500)throw new Refused('invalid','text is 1 to 500 characters: what changes for users and how to migrate');
+  const line=(text??'').replace(/^\s*BREAKING[ -]CHANGE\s*:\s*/i,'').replace(/\s+/g,' ').trim();
+  if(!correction&&(!line||line.length>500))throw new Refused('invalid','text is 1 to 500 characters: what changes for users and how to migrate');
   const d0=liveDraft(db,repo,number);
   if(!d0)throw new Refused('not-found',`${repo}#${number} has no draft`);
   const inst=installation(d0.repo);
@@ -1651,63 +1701,125 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    const d=draftById(db,d0.id);
    if(!d||d.state!=='published'||!d.pull_url||!d.pull_task||!d.pushed_sha)throw new Refused('invalid',`The draft of ${d0.repo}#${d0.number} has no pull request Kinetic wrote yet`);
    const pullNo=Number(/\/pull\/(\d+)$/.exec(d.pull_url)?.[1]),branch=branchName(d.pull_task),base={repo:d.repo,number:d.number,draft:d.id,pull_url:d.pull_url};
-   // Right before each write, as a revision's (pushRevision).
-   const alone=()=>{const other=mergedBeside(d);if(other)throw other};
+   const pins=correction?{revision:correction.revision,tree:correction.tree,replaces:correction.replaces}:{text:line};
+   const alone=()=>{
+    const other=mergedBeside(d);if(other)throw other;
+    if(!correction)return;
+    const stop=halted(d,'lead');
+    if(stop)throw stop;
+    const current=draftById(db,d.id);
+    if(current?.state!=='published'||current.pushed_sha!==d.pushed_sha||current.pending_sha||
+     current.published_rev!==correction.revision||latestRevision(db,d.id)?.n!==correction.revision||writersOn(db,d.id).length)
+     throw new Refused('stale','Pin the latest revision, already published, with no pending push');
+   };
+   const readRef=async()=>{
+    const at=await call(inst,'GET',`/repos/${d.repo}/git/ref/heads/${branch}`,undefined,[200,404]);
+    const live=record(record(at.body)?.object)?.sha;
+    return typeof live==='string'?live:null;
+   };
    const read=async()=>{
+    // Read PR state last for a correction. Only the ref has an atomic precondition.
+    const ref=correction?await readRef():null;
     const got=await call(inst,'GET',`/repos/${d.repo}/pulls/${pullNo}`,undefined,[200,404]);
     const pr=got.status===200?record(got.body):null;
     if(!pr||pr.state!=='open'||pr.merged===true)throw new Refused('stale',`${d.pull_url} is ${pr?.merged===true?'merged':pr?'closed':'gone'}: Kinetic adds a breaking change only to an open pull request`);
     if(record(pr.head)?.ref!==branch)throw new Refused('stale',`${d.pull_url} is not on ${branch}`);
-    const at=await call(inst,'GET',`/repos/${d.repo}/git/ref/heads/${branch}`,undefined,[200,404]);
-    const live=record(record(at.body)?.object)?.sha;
-    return {pr,live:typeof live==='string'?live:null,head:String(record(pr.head)?.sha??'')};
+    if(correction&&(!rayforceDev(d.repo,d.base)||pr.base?.ref!=='dev'||pr.head.repo?.full_name?.toLowerCase()!==d.repo.toLowerCase()))
+     throw new Refused('stale','Published corrections require the Rayforce dev draft branch');
+    return {pr,live:correction?ref:await readRef(),head:String(record(pr.head)?.sha??'')};
    };
    const landed=(sha:string,already:boolean)=>store.write(emit=>{
     db.update('draft',{id:d.id},{pushed_sha:sha,updated_at:store.now()});
-    emit('draft.breaking',`${d.repo}#${d.number}`,{...base,sha,parent:d.pushed_sha,text:line,why,by},false);
+    emit(correction?'draft.breaking_corrected':'draft.breaking',`${d.repo}#${d.number}`,{...base,sha,parent:d.pushed_sha,...pins,why,by},false);
     const t=coord.task(d.pull_task!);
     if(t){
      const room=ensureRoom(emit,store,t);
-     emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',text:`Breaking change noted on ${d.pull_url} as ${sha.slice(0,12)} (no file changed): ${line}. Its checks run again at the new head. Why: ${why}`,mentions:[],...itemOf(room)?{task:t.id}:{}},false);
+     emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',text:correction?
+      `Migration notes corrected on ${d.pull_url} as ${sha.slice(0,12)} (no file changed), revision ${correction.revision}. Its checks run again at the new head. Why: ${why}`:
+      `Breaking change noted on ${d.pull_url} as ${sha.slice(0,12)} (no file changed): ${line}. Its checks run again at the new head. Why: ${why}`,mentions:[],...itemOf(room)?{task:t.id}:{}},false);
     }
-    return {...base,sha,text:line,url:`${d.pull_url}/commits/${sha}`,...already?{already:true}:{}};
+    return {...base,sha,...pins,...correction?{corrected:true}:{},url:`${d.pull_url}/commits/${sha}`,...already?{already:true}:{}};
    });
-   const prepared=eventsOf(db,{subject:`${d.repo}#${d.number}`,type:'draft.breaking_prepared'}).filter(e=>e.data?.draft===d.id&&e.data?.parent===d.pushed_sha&&e.data?.text===line).at(-1)?.data as {sha:string}|undefined;
+   const same=(data:Record<string,unknown>)=>data?.draft===d.id&&(correction?
+    data.parent===correction.head&&data.revision===correction.revision&&data.tree===correction.tree&&JSON.stringify(data.replaces)===JSON.stringify(correction.replaces):
+    data.parent===d.pushed_sha&&data.text===line);
+   const prepared=eventsOf(db,{subject:`${d.repo}#${d.number}`,type:'draft.breaking_prepared'}).filter(e=>same(e.data)).at(-1)?.data as {sha:string}|undefined;
    let now=await read();
-   if(prepared&&now.live===prepared.sha&&now.head===prepared.sha)return landed(prepared.sha,true);
+   if(correction){
+    const {head,tree,replaces,revision}=correction;
+    if(!sha40(head)||!sha40(tree)||text!==undefined)throw new Refused('invalid','Pin head and tree without text');
+    const corrections=breakingCorrections(db,d.id);
+    if(now.live===d.pushed_sha&&now.head===now.live&&corrections.some(c=>same(c)&&c.sha===now.live))
+     return {...base,...pins,corrected:true,already:true,sha:now.live};
+    if(head!==d.pushed_sha)throw new Refused('stale','Pin the head Kinetic last wrote');
+    // Both heads confirm the exact prepared decision. Recording it writes
+    // nothing to GitHub, even if a newer revision now awaits publication.
+    if(prepared&&now.live===prepared.sha&&now.head===prepared.sha)return landed(prepared.sha,true);
+    alone();
+    validateRetirement(d,revision,replaces,migrationFixes(corrections));
+   }else if(prepared&&now.live===prepared.sha&&now.head===prepared.sha)return landed(prepared.sha,true);
    if(now.live!==d.pushed_sha||now.head!==d.pushed_sha)
     throw new Refused('stale',`${d.pull_url} is at ${(now.live??now.head??'nothing').slice(0,12)}${now.live!==now.head?` (its pull request at ${now.head.slice(0,12)})`:''}, not at ${d.pushed_sha.slice(0,12)} Kinetic last wrote: nothing was written`);
    const ray=rayforceDev(d.repo,d.base)||rayforceDev(d.repo,now.pr.base?.ref);
-   if(ray)breakingOf(breakingTrailer(line),true);
-   const commits=await pullCommits(inst,d.repo,pullNo,now.pr);
-   for(const c of commits)
-    if(breakingOf(String(record(c.commit)?.message??''),ray?'history':false).includes(line))return {...base,sha:d.pushed_sha,text:line,already:true};
-   const subject=`Note what #${pullNo} breaks for users (follow-up to #${d.number})`;
+   if(correction){
+    const rev=latestRevision(db,d.id)!;
+    if((await commitAt(inst,d.repo,d.pushed_sha)).tree!==correction.tree||rev.compacted||
+     !await matchesTree(rev.patch,reader(inst,d.repo),(await commitAt(inst,d.repo,rev.base_ref??d.base_ref)).tree,correction.tree!))
+     throw new Refused('stale','Head tree does not match the pinned reviewed revision');
+   }
+   const normalized=!correction&&ray?breakingOf(breakingTrailer(line),true)[0]!:line;
+   const commits=await draftCommits(inst,d.repo,pullNo,now.pr);
+   if(normalized&&ray&&d.published_rev&&breakingCorrections(db,d.id).some(c=>c.sha)){
+    const {notes,retired}=squashFooter(d,d.published_rev,commits,[]);
+    if(retired.has(normalized)&&!notes.includes(normalized))throw new Refused('invalid','This migration line was retired by a published correction');
+   }
+   if(!correction)for(const c of commits)
+    if(breakingOf(historyMessage(c,ray),ray?'history':false).includes(normalized))return {...base,sha:d.pushed_sha,text:line,already:true};
+   const subject=correction?`Correct migration notes for #${pullNo}`:`Note what #${pullNo} breaks for users (follow-up to #${d.number})`;
    let squash:string|undefined;
    if(ray){
     if(!d.published_rev)throw new PatchError('Rayforce dev: missing published revision');
     const original=coord.task(d.pull_task)!;
     const extra=await inheritedOf(original,inst);
-    squash=squashAppend(d,d.published_rev,original,now.pr,commits,extra,subject,line);
+    squash=squashAppend(d,d.published_rev,original,now.pr,commits,extra,subject,normalized,d.pushed_sha,undefined,correction?.replaces);
    }
    let made=prepared?.sha??null;
    if(made&&squash&&record((await call(inst,'GET',`/repos/${d.repo}/git/commits/${made}`)).body)?.message!==squash)made=null;
    if(!made){
-    const parent=record((await call(inst,'GET',`/repos/${d.repo}/git/commits/${d.pushed_sha}`,undefined,[200])).body);
-    const tree=record(parent?.tree)?.sha;
-    if(typeof tree!=='string')throw Error('Invalid commit response');
+    const tree=correction?.tree??(await commitAt(inst,d.repo,d.pushed_sha)).tree;
     const message=squash??[subject,'',
      `Kinetic records a breaking change of this pull request, task ${d.pull_task}, where release notes read it. No file changes.`,'',breakingTrailer(line)].join('\n');
     const sha=record((await post(inst,`/repos/${d.repo}/git/commits`,{message,tree,parents:[d.pushed_sha]},alone)).body)?.sha;
     if(typeof sha!=='string'||!/^[0-9a-f]{40}$/.test(sha))throw Error('Invalid commit response');
     made=sha;
-    store.write(emit=>emit('draft.breaking_prepared',`${d.repo}#${d.number}`,{...base,sha,parent:d.pushed_sha,text:line},false));
-    now=await read();
-    if(now.live!==d.pushed_sha||now.head!==d.pushed_sha)throw new Refused('stale',`${d.pull_url} moved while the commit was written; nothing was pushed (commit ${sha.slice(0,12)} is on no branch)`);
+    store.write(emit=>emit('draft.breaking_prepared',`${d.repo}#${d.number}`,{...base,sha,parent:d.pushed_sha,...pins},false));
    }
-   const moved=await call(inst,'PATCH',`/repos/${d.repo}/git/refs/heads/${branch}`,{sha:made,force:false},[200,201,409,422],undefined,alone);
-   if(moved.status===200||moved.status===201||(await read()).live===made)return landed(made,false);
+   if(correction||made!==prepared?.sha){
+    const before=now.pr;
+    now=await read();
+    if(correction&&(before.title!==now.pr.title||before.body!==now.pr.body))throw new Refused('stale','Pull request changed during correction');
+    if(now.live!==d.pushed_sha||now.head!==d.pushed_sha)throw new Refused('stale',`${d.pull_url} moved while the commit was written; nothing was pushed (commit ${made.slice(0,12)} is on no branch)`);
+   }
+   if(correction){
+    // A REST fast-forward can silently undo a concurrent rewind. Require
+    // the pinned old object even when the new tip descends from both.
+    const repositoryId=now.pr.head.repo.node_id;
+    if(typeof repositoryId!=='string'||!repositoryId)throw new Refused('invalid','Missing repository node ID');
+    const input={repositoryId,refUpdates:[{name:`refs/heads/${branch}`,beforeOid:d.pushed_sha,afterOid:made,force:false}]};
+    const query='mutation CorrectMigration($input:UpdateRefsInput!){updateRefs(input:$input){clientMutationId}}';
+    const result=await post(inst,'/graphql',{query,variables:{input}},alone);
+    const after=await read();
+    if(after.live===made&&after.head===made)return landed(made,false);
+    if(after.live===d.pushed_sha&&after.head===d.pushed_sha&&!record(result.body)?.data?.updateRefs)
+     throw new Refused('invalid','GitHub did not accept the conditional migration update');
+   }else{
+    const moved=await call(inst,'PATCH',`/repos/${d.repo}/git/refs/heads/${branch}`,{sha:made,force:false},[200,201,409,422],undefined,alone);
+    if(moved.status===200||moved.status===201||(await read()).live===made)return landed(made,false);
+   }
    throw new Refused('stale',`Branch ${branch} of ${d.pull_url} moved while the commit was written; Kinetic does not overwrite work pushed since`);
+  }).catch(e=>{
+   if(e instanceof PatchError)throw new Refused('invalid',e.message);
+   throw e;
   });
  }
 
@@ -2772,7 +2884,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    const original=coord.task(d.pull_task!)!;
    if(!people.length)throw new PatchError('Rayforce dev: missing revision writer credit');
    const extra=await inheritedOf(original,inst);
-   message=squashAppend(d,n,t,pr,await pullCommits(inst,repo,number,pr),extra,undefined,undefined,now,review);
+   message=squashAppend(d,n,t,pr,await draftCommits(inst,repo,number,pr),extra,undefined,undefined,now,review);
   }
   const {sha:made}=await commit(t,inst,people,reader(inst,repo),now,tree,subject,
    // The draft moved to a newer commit of its base since the branch was last written: the commit merges it, as git merge would.
@@ -3113,6 +3225,21 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
     return sha;
    };
    const n=head===d.pushed_sha?d.published_rev:head===d.pending_sha?d.pending_rev:null;
+   // A prepared correction head still requires every line until recorded. Once
+   // one landed, every later head, a maintainer's too, must keep the correction
+   // commit in its history and the surviving footer. Uncorrected drafts keep
+   // the changelog-only check for heads Kinetic did not write.
+   const preparing=head!==d.pushed_sha&&eventsOf(db,{subject:`${d.repo}#${d.number}`,type:'draft.breaking_prepared'}).some(e=>
+    e.data?.draft===d.id&&e.data.parent===d.pushed_sha&&e.data.sha===head&&e.data.replaces);
+   if(rayforceDev(d.repo,target)&&d.published_rev&&d.pull_task&&(preparing||breakingCorrections(db,d.id).some(c=>c.sha))){
+    const pr=record((await call(inst,'GET',`/repos/${d.repo}/pulls/${number}`)).body);
+    if(!pr||pr.head?.sha!==head||pr.base?.ref!==target)return unknown('pull request moved');
+    const commits=await draftCommits(inst,d.repo,number,pr);
+    const {notes,expected,history,additional}=squashFooter(d,d.published_rev,commits,[]);
+    const original=coord.task(d.pull_task)!;
+    previewSquash(original,scopeStored(original),pr.title,pr.body,history,notes,expected,additional);
+    if(preparing)return unknown('retry draft_breaking to confirm the prepared correction before merging');
+   }
    // Once more when the base moved while it was read, never on and on.
    for(let sha=await tip(),again=false;;again=true){
     const key=`${d.id} ${n} ${head} ${target} ${sha}`;
