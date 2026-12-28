@@ -947,11 +947,11 @@ off](#projects-on-and-off)). With the App ID, key and webhook secret set:
   `draft_breaking {repo, number, text, why}` (the lead or an operator;
   `number` is the issue) adds it the way `draft_credit` adds credit: one
   commit that changes no file, its parent `pushed_sha`, carrying only that
-  line; the same line already on one of its commits answers `already`.
+  line. A matching active line already on a commit answers `already`.
   On Rayforce `dev`, whose squash keeps only the last commit's last
   paragraph as trailers, every commit Kinetic adds (`draft_credit`,
   `draft_breaking`, a revision) repeats the complete footer instead: the
-  scope link, every `BREAKING CHANGE:` line of the revisions' reports and
+  scope link, every unretired `BREAKING CHANGE:` line of the revisions' reports and
   of the pull request's commits, every draft writer, and every credit a
   landed `draft_credit` added, whether from a recorded selection or from
   `draft.superseded` (also for a consolidation published by 1.11.6 or
@@ -961,6 +961,67 @@ off](#projects-on-and-off)). With the App ID, key and webhook secret set:
   Recorded as `pushed_sha`, a private `draft.breaking` (`sha`, `parent`,
   `text`, `why`, `by`), the `action.draft_breaking` audit and a note in the
   issue's room; refused as stale, nothing written, as `draft_credit` is.
+  - On an already published Rayforce `dev` draft, the lead or an operator
+    can retire inaccurate advice in favour of one existing valid report line.
+    Use `draft_breaking {repo, number, revision, head, tree, replaces, why}`
+    without `text`. Pin the latest revision (already published), the full
+    commit SHA at the tip of the pull request and its branch, and the full
+    Git tree SHA of the reviewed revision. The hub checks the tree against
+    the revision's patch on its recorded base. If updating the branch
+    from a newer base changed the tree, the pin is stale. Publish a
+    reviewed revision with that tree before correcting its notes.
+    Use the `revision`, `index` and
+    `digest` pins from `draft_status` described below. Each entry in
+    `replaces` must name the same `superseded_by` line. For example, to
+    keep revision 2's narrower advice, pin lines from revisions 1 and 3
+    in `replaces` and give both the line from revision 2 as `superseded_by`.
+    All three must still be active.
+
+    The hub appends one commit with the same tree and a complete corrected
+    footer. It rereads the branch and open pull request, then uses GitHub's
+    GraphQL `updateRefs` with the pinned head as `beforeOid`. Even a rewind
+    prevents the update. GitHub cannot condition the ref write on PR state.
+    If the PR closes or merges after the last open read, the branch may
+    advance. The hub refuses confirmation on seeing the closure and never
+    rewinds the branch. If the unmerged PR reopens, retry with the original
+    pins, including the original parent as `head`. When the PR and branch
+    still point to the prepared commit, this confirms it without another
+    write. A different tip requires inspection. A merged PR stays closed.
+    Retry lost answers with the same pins. A later unpublished revision
+    allows confirmation of a landed correction but prevents a new write.
+    Once both heads confirm the prepared commit, the hub records
+    `draft.breaking_corrected`. The entry in `draft_status.migration_corrections`
+    includes the commit's `sha`, `parent` and `tree`. Until confirmation, the
+    original notes remain required and the hub blocks merging even if the
+    footer still contains them all. The hub checks the commit history and
+    footer both before appending and when assessing merge readiness.
+    The live squash check also applies to maintainer pushes, and so does
+    a direct `item_merge`: a later head that drops the correction commit
+    from its history or the surviving footer is refused. Kinetic
+    refuses to append a 251st commit because GitHub lists at most 250.
+
+    A correction changes only the advice. To avoid dropping credit when
+    replacing the footer, it and later appends carry forward every valid
+    co-author trailer in the pull request history, including credits added
+    by hand outside the hub's records. The hub preserves a manual
+    `Co-authored-by: Name <email@example.org>` as text. It confers no
+    verified account credit. A malformed trailer blocks the append.
+    When checking for duplicates or
+    carrying notes and credits forward, the hub ignores examples inside
+    Markdown fences in commit messages, just as the live squash check does.
+    It reads a trailer continued on the following lines whole, as
+    Rayforce's release notes do, and writes it again on one line. A
+    continued note longer than 500 characters, or a continued co-author
+    trailer, refuses the append before anything is written.
+    Later commits omit historical copies of retired lines. An independent
+    `draft_breaking` declaration or another active report line with the
+    same text still counts. Trying to append retired
+    advice with `text` alone is refused. As in writer reports, backticks
+    around the entire note do not make it a distinct declaration.
+    Ordinary `item_merge` and automerge both wait for checks on the new
+    head, even across consecutive corrections, credit commits and note
+    additions before checks start. This holds from the moment the commit
+    is prepared, also while its confirmation is still pending. Existing review and hold rules apply.
   - a migration line of a writer report is corrected before the draft's
     first publication (#138). Every publication on Rayforce `dev` carries
     the lines of all the revisions' reports and reports never change, so an
@@ -988,8 +1049,8 @@ off](#projects-on-and-off)). With the App ID, key and webhook secret set:
     (its pull request, later revisions, `draft_credit`, `draft_breaking`)
     reads the notes through the corrections; every other line is checked as
     strictly as before. Refused as stale, nothing recorded, for another
-    `revision` than the latest, a published draft (its commits are not
-    rewritten: add a line with `draft_breaking` without `replaces`) or a
+    `revision` than the latest, a published draft (use the separate
+    head and tree pins above for a published correction) or a
     first publication whose commit is already prepared (a retry reuses that
     commit and its message: give a writer round for a new revision instead);
     a correction recorded while that commit is being written makes the try
@@ -4935,10 +4996,13 @@ at that request again, so GitHub could still accept it from a branch put back
 later, beside the new draft's pull request: do not put `kinetic/task-ID` back once
 the new draft waits for it to be gone, nor afterwards.
 
-The hub knows of a closure once GitHub told it. These do not check it, or a hold,
-again: `draft_credit`, `draft_breaking`, a correction pushed to a pull request,
-and closing what a consolidation replaces once its pull request is recorded
-(which what was decided after *No more rounds* does stop, before each write).
+The hub learns of a closure when GitHub reports it. A published migration
+correction with `draft_breaking` and `replaces` rechecks draft closure and
+holds before each GitHub write. The hub skips those rechecks for
+`draft_credit`, adding a line with `draft_breaking`, pushing a correction
+to a pull request and closing what a consolidation replaces once its pull
+request is recorded. A decision after *No more rounds* can still stop that
+last operation before each write.
 
 When the writer is cancelled, abandoned or ends without a revision, the hub
 publishes the revision it stopped, if it is still ready and the hub publishes
@@ -6868,27 +6932,34 @@ paragraphs and their dash separators as Rayforce's release notes do.
   Partial work must leave the issue open throughout the title, description
   and commits.
 - `squash-migration` flags missing or changed migration lines.
-  Only the existing recorded, pinned corrections before first publication
-  retire declarations. Every surviving published line must appear intact
-  in the effective footer. Later prose or another trailer cannot replace
-  one. There is no post-publication replacement mechanism. If old advice
-  is wrong, keep the merge held for a maintainer decision.
+  Only recorded, pinned corrections retire declarations. A published
+  correction exempts historical copies strictly before its commit.
+  Active reports and later occurrences still count. Every surviving
+  line must appear intact in the effective footer. Later prose or another
+  trailer cannot replace one. After correction, extra or duplicate notes
+  also block readiness. An unclosed fence in a previous message can hide
+  a new footer. The hub checks the joined messages before appending.
 - `squash-credit` flags missing writer or inherited credit in that footer.
+  After correction this includes manual co-author trailers from history.
   GitHub's separate credit block cannot supply it.
 - `squash-unknown` blocks incomplete, inconsistent or stale evidence.
   Each commit must be reachable from the tip. Every parent must have
   a valid SHA and precede its child if present in the list.
   A complete check adds one GitHub GET per 100 commits (rounded up,
   maximum 250 commits), then one GET of the pull request to confirm
-  the snapshot. That costs two to four extra reads. Over-limit requests
-  block before pagination. No check writes to GitHub.
+  the snapshot. That costs two to four extra reads. For a prepared
+  correction or any head of a draft with a confirmed correction, the merge gate
+  independently reads the PR and verifies history again. Together the
+  two checks cost five to nine extra GETs. Over-limit requests block
+  before pagination. No check writes to GitHub.
 
 These blockers apply alongside holds, reviews and CI. The backlog names
 the checked head. Before repeating a green recommendation it refreshes
 the full status using the remainder of the ten-PR budget after ordinary
 reads across all projects. A green result that misses the budget waits as
-`status-pending`. Each refresh costs the usual status reads plus the two
-to four GETs above for `dev`.
+`status-pending`. Each refresh costs the usual status reads plus the
+history checks above for `dev`. Checking CI can also require reads for
+each parent in a chain of metadata commits.
 External queues and manual merges can bypass hub advice. Immediately
 before queueing, read `pr_status`, require `ready_to_merge` and match
 `head.sha` to the exact SHA being queued. Pin that SHA and recheck after

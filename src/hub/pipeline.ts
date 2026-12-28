@@ -752,7 +752,7 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
    if(d&&told('conflicts'))void serial(`draft:${d.id}`,()=>pullConflict(d.id,head));
    if(data.ready_to_merge===true&&data.kinetic===true)void serial(`merge:${k(data.repo,data.number)}`,()=>automerge(data.repo,data.number));
   }
-  else if(e.type==='draft.published'||e.type==='draft.credited'||e.type==='draft.breaking'){
+  else if(e.type==='draft.published'||e.type==='draft.credited'||e.type==='draft.breaking'||e.type==='draft.breaking_corrected'&&data.sha){
    // Kinetic's push is recorded: pr.status may have told of a conflict at that head already.
    const id=Number(data.draft);
    if(Number.isSafeInteger(id))void serial(`draft:${id}`,()=>lastTold(id));

@@ -85,7 +85,7 @@ export type McpOptions={origin:string,
  publish?:{republish:(id:number,o?:{force?:boolean,lead?:boolean})=>Promise<Record<string,unknown>>,publishDraft?:(repo:string,number:number,why:string,by:Record<string,unknown>,supersedes?:number[],o?:{lead?:boolean})=>Promise<Record<string,unknown>>,
   creditDraft?:(repo:string,number:number,why:string,by:Record<string,unknown>)=>Promise<Record<string,unknown>>,
   breakingDraft?:(repo:string,number:number,text:string|undefined,why:string,by:Record<string,unknown>,
-   correction?:{revision:number,replaces:{revision:number,index:number,digest:string,superseded_by?:{revision:number,index:number,digest:string}}[]})=>Promise<Record<string,unknown>>,
+   correction?:{revision:number,head?:string,tree?:string,replaces:{revision:number,index:number,digest:string,superseded_by?:{revision:number,index:number,digest:string}}[]})=>Promise<Record<string,unknown>>,
   markConsolidation?:(repo:string,number:number,supersedes:number[],why:string,by:Record<string,unknown>)=>Promise<Record<string,unknown>>,
   recordCreditSources?:(repo:string,number:number,head:string,sources:{number:number,head:string}[],why:string,by:Record<string,unknown>)=>Promise<Record<string,unknown>>},
  prs?:PrStatusApi,updates?:UpdateControl,metrics?:MetricsApi,drafts?:Drafts,proposals?:Proposals,projects?:ProjectSwitch,findings?:Findings,retro?:Retro,pullRounds?:PullRounds,startOf?:Pipeline['startOf'],settings?:ProjectSettings};
@@ -856,23 +856,28 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     audit('action.draft_consolidate',`${repo}#${number}`,{repo,number,why:a.why.trim(),sources:r.sources,...r.already?{already:true}:{}},c);
     return r;
    }},
-  'draft_breaking':{description:'Note what a published draft\'s pull request breaks for users, where the project\'s release notes read it: a BREAKING CHANGE: line, added as one commit on its branch that changes no file (its parent the head Kinetic last wrote), carrying only that line except on Rayforce dev, where it validates the migration text and repeats the complete squash footer (scope, all migration notes and co-author credit). Use it when the project wants that line and the published commits lack it (the writer\'s report had no BREAKING CHANGE: line); a writer\'s own line goes into its commit by itself. text: what changes for users and how to migrate, one line, at most 500 characters (a leading BREAKING CHANGE: is dropped). Refused as stale, nothing written, when the pull request is closed or merged, or its branch is not where Kinetic last wrote it. The same line already on one of its commits: already, no second commit. The title, description, scope and every earlier commit stay as they are; checks run again at the new head. number is the issue. why (required) says what was checked. Recorded as draft.breaking and the action.draft_breaking audit, with a note in the issue\'s room. '+
+  'draft_breaking':{description:'Note what a published draft\'s pull request breaks for users, where the project\'s release notes read it: a BREAKING CHANGE: line, added as one commit on its branch that changes no file (its parent the head Kinetic last wrote), carrying only that line except on Rayforce dev, where it validates the migration text and repeats the complete squash footer (scope, all migration notes and co-author credit). Use it when the project wants that line and the published commits lack it (the writer\'s report had no BREAKING CHANGE: line); a writer\'s own line goes into its commit by itself. text: what changes for users and how to migrate, one line, at most 500 characters (a leading BREAKING CHANGE: is dropped). Refused as stale, nothing written, when the pull request is closed or merged, or its branch is not where Kinetic last wrote it. Only a matching active line on a commit returns already without a second commit. The title, description, scope and every earlier commit stay as they are; checks run again at the new head. number is the issue. why (required) says what was checked. Recorded as draft.breaking and the action.draft_breaking audit, with a note in the issue\'s room. '+
+   'On a published Rayforce dev draft only, supply head and tree (full live commit and reviewed tree SHAs), latest published revision and replaces with one shared superseded_by pin from any revision, without text. Appends a same-tree correction. Retry with identical pins after a lost answer. Retired text cannot be added back. '+
    'Before the first publication, with replaces: correct BREAKING CHANGE: lines of the draft\'s writer reports (an invalid line refuses publication, naming it; outdated advice a later revision replaced would ship next to its replacement). '+
    'revision is the draft\'s latest revision; replaces names each line by revision, index and digest, as draft_status lists them (revisions[].migration) and a refused publication names them. '+
    'text replaces them with one line, validated like a writer\'s; without text, each line gives superseded_by, the pins of another line that stays (valid, or replaced). '+
-   'Only metadata: the reports, revisions, reviews, rounds, credit and scope stay as they are and nothing goes to GitHub; every publication of the draft puts the corrected notes in its squash footer. '+
-   'Refused as stale, nothing recorded, for another revision than the latest, a published draft, or a publication whose commit is already prepared; refused for a line or digest that does not match, or a retired line left without a successor. The same correction again: already. '+
+   'Before publication this changes only metadata. The reports, revisions, reviews, rounds, credit and scope stay as they are and nothing goes to GitHub. Every publication of the draft puts the corrected notes in its squash footer. '+
+   'Refused as stale, nothing recorded, for another revision than the latest, a published draft without head and tree, or a first publication whose commit is already prepared; refused for a line or digest that does not match, or a retired line left without a successor. The same correction again: already. '+
    'A writer may propose the same for lines of earlier revisions (SUPERSEDES: in its report), applied when its revision is first published; your correction as of that revision settles the line it names, and none of yours is ever overwritten: one it contradicts blocks the publication until you record it again as of that revision, or another. '+
    'Recorded as a private draft.breaking_corrected and the action.draft_breaking audit, with a note in the issue\'s room that names lines only by their pins.',
    inputSchema:obj({repo:S,number:I,text:{type:'string',maxLength:600},why:{type:'string',maxLength:whyLimit},
     revision:{type:'integer',minimum:1,description:'With replaces: the draft\'s latest revision, as draft_status reads it'},
-    replaces:{type:'array',minItems:1,maxItems:10,description:'Before the first publication: the report lines corrected, each by its pins from draft_status (revisions[].migration)',
+    head:{type:'string',pattern:'^[0-9a-f]{40}$'},tree:{type:'string',pattern:'^[0-9a-f]{40}$'},
+    replaces:{type:'array',minItems:1,maxItems:10,description:'The report lines corrected, each by its pins from draft_status (revisions[].migration)',
      items:obj({revision:{type:'integer',minimum:1},index:{type:'integer',minimum:1},digest:{type:'string',pattern:'^[0-9a-f]{64}$'},
       superseded_by:{...obj({revision:{type:'integer',minimum:1},index:{type:'integer',minimum:1},digest:{type:'string',pattern:'^[0-9a-f]{64}$'}},['revision','index','digest']),description:'Without text: the line that stays instead of this one'}},['revision','index','digest'])}},['repo','number','why']),
    run:async(a,c)=>{
     const repo=repoArg(a.repo),number=numberArg(a.number);
     if(c.kind!=='brain'||(c.scope!=='operator'&&c.scope!=='lead'))throw new ToolError('Only the lead and operators note a breaking change on a draft\'s pull request');
     if(typeof a.why!=='string'||!a.why.trim()||a.why.length>whyLimit)throw new ToolError(`why is 1 to ${whyLimit} characters: what was checked`);
+    const published=a.head!==undefined||a.tree!==undefined;
+    if(published&&(![a.head,a.tree].every(v=>typeof v==='string'&&/^[0-9a-f]{40}$/.test(v))||!a.replaces||a.text!==undefined))
+     throw new ToolError('Published correction requires head and tree (full SHAs) and replaces without text');
     if(a.replaces!==undefined){
      const n=(v:unknown)=>Number.isSafeInteger(v)&&(v as number)>0,pins=(p:any)=>!!p&&typeof p==='object'&&n(p.revision)&&n(p.index)&&typeof p.digest==='string'&&/^[0-9a-f]{64}$/.test(p.digest);
      if(!n(a.revision))throw new ToolError('revision is the draft\'s latest revision (draft_status revision)');
@@ -882,10 +887,10 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     }else if(typeof a.text!=='string'||!a.text.trim())throw new ToolError('text is what changes for users and how to migrate');
     else if(a.revision!==undefined)throw new ToolError('revision goes with replaces');
     if(!options.publish?.breakingDraft||!options.drafts)throw new ToolError('Not available');
-    const correction=a.replaces!==undefined?{revision:a.revision as number,replaces:(a.replaces as any[]).map(r=>({revision:r.revision,index:r.index,digest:r.digest,
+    const correction=a.replaces!==undefined?{...published?{head:a.head as string,tree:a.tree as string}:{},revision:a.revision as number,replaces:(a.replaces as any[]).map(r=>({revision:r.revision,index:r.index,digest:r.digest,
      ...r.superseded_by?{superseded_by:{revision:r.superseded_by.revision,index:r.superseded_by.index,digest:r.superseded_by.digest}}:{}}))}:undefined;
     const r=await options.publish.breakingDraft(repo,number,a.text as string|undefined,a.why.trim(),by(c)??{},correction);
-    audit('action.draft_breaking',`${repo}#${number}`,correction?{repo,number,why:a.why.trim(),revision:r.revision,replaces:r.replaces,...r.text!==undefined?{text:r.text}:{},corrected:true,...r.already?{already:true}:{}}
+    audit('action.draft_breaking',`${repo}#${number}`,correction?{repo,number,why:a.why.trim(),revision:r.revision,replaces:r.replaces,...published?{head:a.head,tree:a.tree,sha:r.sha}:{},...r.text!==undefined?{text:r.text}:{},corrected:true,...r.already?{already:true}:{}}
      :{repo,number,why:a.why.trim(),pull_url:r.pull_url,sha:r.sha,text:r.text,...r.already?{already:true}:{}},c);
     return r;
    }},

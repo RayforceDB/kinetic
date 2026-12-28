@@ -1,18 +1,18 @@
 import type {Coordinator} from './coordinator';
-import {draftOfPull,breakingCorrections,eventsOf,migrationFixes,outputOf,revisionAt,type Draft} from './drafts';
+import {draftOfPull,breakingCorrections,eventsOf,migrationFixes,migrationRetirements,outputOf,revisionAt,type Draft} from './drafts';
 import {PatchError} from './patch';
 import type {Blocker} from './prs';
 import type {ProjectItems} from './project-items';
 import type {Rdb} from './rdb';
 import {closingDirective,references,scopeStored} from './scope';
-import {breakingOf,breakingTrailer,conventional,correctedBreaking,squashMessage,trailer,type MigrationFix} from './squash';
+import {rayFooter,declarations as historyDeclarations,breakingOf,breakingTrailer,conventional,correctedBreaking,squashMessage,trailer,type MigrationFix} from './squash';
 
 export const pullCommitsMax=250;
 
 // A cumulative revision can include several reports. Carry earlier declarations
 // forward: only the last paragraph of the last commit survives as trailers.
 export function publishedNotes(db:Rdb,coord:Coordinator,d:Draft,n:number,fixes:ReadonlyMap<string,MigrationFix>=migrationFixes(breakingCorrections(db,d.id))){
- // Lines corrected before the first publication (draft_breaking replaces) read as corrected; every other line as strictly as ever.
+ // Lines explicitly corrected (draft_breaking replaces) read as corrected; every other line as strictly as ever.
  const notes=new Set<string>();
  for(let i=1;i<=n;i++){
   const rev=revisionAt(db,d.id,i),writer=rev&&coord.task(rev.task),output=rev?outputOf(db,rev):undefined;
@@ -21,50 +21,24 @@ export function publishedNotes(db:Rdb,coord:Coordinator,d:Draft,n:number,fixes:R
   if(!author?.login||!author.account)throw new PatchError(`Rayforce dev: missing writer credit for revision ${i}`);
   for(const note of correctedBreaking(output,i,fixes))notes.add(note);
  }
+ // A draft_breaking declaration is independent of any equal report pin.
+ for(const e of eventsOf(db,{subject:`${d.repo}#${d.number}`,type:'draft.breaking'}))
+  if(e.data?.draft===d.id&&typeof e.data.text==='string')notes.add(breakingOf(breakingTrailer(e.data.text),true)[0]!);
  return [...notes];
 }
 
-// Rayforce .github/release_notes.py (582d0cd1), unfenced and message_end.
-// A fence leaves a paragraph boundary. GitHub may add several credit paragraphs.
-function unfenced(body:string){
- const out:string[]=[];
- let fence='';
- for(const line of body.split('\n')){
-  const mark=/^[ \t]*(`{3,}|~{3,})/.exec(line)?.[1];
-  if(!fence){
-   if(mark){fence=mark;out.push('')}
-   else out.push(line);
-  }else if(mark?.startsWith(fence)&&line.trim()===mark)fence='';
+export {rayFooter,declarations as historyDeclarations} from './squash';
+
+// Preserve destination trailers as text. Only inherited() verifies source accounts.
+export function historyCredits(declarations:string){
+ const lines:string[]=[];
+ for(const line of declarations.split('\n')){
+  if(!/^\s*co-authored-by\s*:/i.test(line))continue;
+  const match=/^Co-authored-by\s*:\s*([^<>]+)<([^<>\s@]+@[^<>\s@]+)>$/i.exec(line.trim());
+  if(!match||!match[1]!.trim())throw new PatchError('Rayforce dev: malformed credit: '+line.trim().slice(0,200));
+  lines.push(`Co-authored-by: ${match[1]!.trim()} <${match[2]}>`);
  }
- return out.join('\n');
-}
-const credit=/^(?:[a-z]+-)+by[ \t]*:/i;
-const ends=/^(?:BREAKING[ -]CHANGE[ \t]*:|[A-Z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)+[ \t]*:|(?:Fixes|Fixed|Closes|Closed|Resolves|Resolved|Refs|Part of)[ \t]*:?[ \t]+(?:[\w./-]*#\d|https?:\/\/))/;
-export function rayFooter(message:string){
- const paragraphs=unfenced(message).trim().split(/\n[ \t]*\n/);
- while(paragraphs.length>1&&paragraphs.at(-1)!.trim().split('\n').every(l=>credit.test(l)||/^-{3,}[ \t]*$/.test(l)))paragraphs.pop();
- const lines=paragraphs.at(-1)!.replace(/^\n+|\n+$/g,'').split('\n');
- // trailers(): continuing prose changes the migration even when its first line
- // looks right. Continuations don't count towards the one-quarter threshold.
- let own=0,closing=0;
- const trailers:{key:string,value:string,breaking:boolean}[]=[];
- let last:typeof trailers[number]|undefined;
- for(const line of lines){
-  if(last?.breaking&&!ends.test(line)||/^[ \t]/.test(line)){
-   if(last)last.value+=' '+line.trim();
-   continue;
-  }
-  own++;
-  const m=/^(BREAKING CHANGE|[a-zA-Z0-9-]+)[ \t]*:[ \t]*(.*)$/.exec(line);
-  last=undefined;
-  if(m){
-   last={key:m[1]!,value:m[2]!.trim(),breaking:/^BREAKING[ -]CHANGE$/i.test(m[1]!)};
-   trailers.push(last);
-  }else if(/^(?:Fixes|Fixed|Closes|Closed|Resolves|Resolved|Refs|Part of)\b/i.test(line))closing++;
- }
- if(4*(trailers.length+closing)<own)trailers.length=0;
- return {lines,notes:trailers.filter(t=>t.breaking).map(t=>t.value.trim().replace(/\s+/g,' ')).filter(Boolean),
-  credits:trailers.filter(t=>t.key==='Co-authored-by').map(t=>'Co-authored-by: '+t.value)};
+ return lines;
 }
 
 const unknown=(why:string):Blocker[]=>[{kind:'squash-unknown',detail:`Rayforce dev squash unknown: ${why}`}];
@@ -75,11 +49,13 @@ export async function squashHistory(items:Pick<ProjectItems,'call'>,repo:string,
  const total=pr.commits,head=pr.head?.sha;
  if(!Number.isSafeInteger(total)||total<1||total>pullCommitsMax)return {why:`expected 1 to ${pullCommitsMax} commits`};
  if(!head||typeof pr.title!=='string'||typeof pr.body!=='string'&&pr.body!==null)return {why:'missing head, title or description'};
- const messages:string[]=[],parents=new Map<string,string[]>();
+ const commits:Record<string,any>[]=[],messages:string[]=[],parents=new Map<string,string[]>();
  try{
   for(let page=1;messages.length<total;page++){
    const r=await items.call(repo,'GET',`/pulls/${number}/commits?per_page=100&page=${page}`,undefined,8*1024*1024);
    const count=Math.min(100,total-messages.length);
+   if(r.status===200&&Array.isArray(r.body)&&r.body.length<count)
+    return {why:`GitHub listed ${messages.length+r.body.length} of the ${total} commits of ${repo}#${number}: incomplete commit page ${page}`};
    if(r.status!==200||!Array.isArray(r.body)||r.body.length!==count||r.next&&messages.length+count===total)
     return {why:`incomplete or inconsistent commit page ${page}`};
    for(const c of r.body){
@@ -88,6 +64,7 @@ export async function squashHistory(items:Pick<ProjectItems,'call'>,repo:string,
      return {why:'invalid commit, duplicate or missing message'};
     if(!Array.isArray(c.parents)||c.parents.some((p:{sha?:unknown}|null)=>!validSha(p?.sha)))return {why:'invalid commit parent'};
     parents.set(c.sha,c.parents.map((p:{sha:string})=>p.sha));
+    commits.push(c);
     messages.push(text);
    }
   }
@@ -101,11 +78,13 @@ export async function squashHistory(items:Pick<ProjectItems,'call'>,repo:string,
    }
   }
   const check=await items.call(repo,'GET',`/pulls/${number}`),now=check.body as typeof pr;
+  if(check.status===200&&(now?.state==='closed'||now?.merged===true))
+   return {why:`https://github.com/${repo}/pull/${number} was ${now.merged?'merged':'closed'} during commit read`};
   if(check.status!==200||now?.head?.sha!==head||now.base?.ref!=='dev'||now.base.sha!==pr.base.sha||
    now.commits!==total||now.title!==pr.title||now.body!==pr.body||now.state!=='open'||now.draft!==pr.draft)
    return {why:'pull request changed during commit read'};
  }catch{return {why:'could not read commits or confirm head'}}
- return {messages,shas:[...parents.keys()]};
+ return {commits,messages,shas:[...parents.keys()]};
 }
 
 export async function liveSquash(db:Rdb,coord:Coordinator,items:ProjectItems,d:Draft,number:number,pr:Record<string,any>){
@@ -124,20 +103,24 @@ export async function liveSquash(db:Rdb,coord:Coordinator,items:ProjectItems,d:D
  const text=[pr.title,pr.body,...messages].join('\n');
  if(!pr.body?.startsWith(link)||!footer.lines.includes(link)||(scope.partial?text:text.replaceAll(link,'')).match(closingDirective))
   blockers.push({kind:'squash-scope',detail:`Rayforce dev: expected ${link} in description and final footer, no other closing directive`});
- let notes:Set<string>;
- try{notes=new Set(publishedNotes(db,coord,d,d.published_rev))}
+ let notes:Set<string>,through:Map<string,number>;
+ try{
+  notes=new Set(publishedNotes(db,coord,d,d.published_rev));
+  through=migrationRetirements(db,d,shas);
+ }
  catch(e){return [...blockers,...unknown(e instanceof PatchError?e.message:'cannot verify published reports')]}
  const people=coord.draftContributors(d.id,0,d.published_rev);
  const prepared=eventsOf(db,{subject:String(task.id),type:'task.proposal_prepared'}).at(-1)?.data?.credited;
  if(Array.isArray(prepared))people.push(...prepared);
  for(const e of eventsOf(db,{subject:`${repo}#${d.number}`,type:'draft.credited'}))
   if(e.data?.draft===d.id&&Array.isArray(e.data.credited))people.push(...e.data.credited);
- for(const e of eventsOf(db,{subject:`${repo}#${d.number}`,type:'draft.breaking'}))
-  if(e.data?.draft===d.id&&typeof e.data.text==='string')notes.add(e.data.text);
  const credits=new Set(people.map(trailer));
  let malformed=false;
- for(const prior of messages){
-  try{for(const note of breakingOf(unfenced(prior),'history'))notes.add(note)}
+ for(const [i,prior] of messages.entries()){
+  const declarations=historyDeclarations(prior);
+  if(through.size)try{for(const line of historyCredits(declarations))credits.add(line)}
+  catch(e){if(!(e instanceof PatchError))throw e;blockers.push({kind:'squash-credit',detail:e.message})}
+  try{for(const note of breakingOf(declarations,'history'))if(i>=(through.get(note)??0))notes.add(note)}
   catch(e){if(!(e instanceof PatchError))throw e;malformed=true}
  }
  // Old consolidations can predate the recorded credit list. Read the
@@ -145,9 +128,13 @@ export async function liveSquash(db:Rdb,coord:Coordinator,items:ProjectItems,d:D
  const published=messages[shas.indexOf(d.pushed_sha)]!;
  for(const line of rayFooter(published).credits)credits.add(line);
  const missing=[...notes].filter(n=>!footer.lines.includes(breakingTrailer(n))||!footer.notes.includes(n));
+ if(through.size&&!missing.length&&footer.notes.length!==notes.size)
+  blockers.push({kind:'squash-migration',detail:'Rayforce dev: unexpected or duplicate BREAKING CHANGE in final footer'});
  if(malformed||missing.length||match?.[1]&&!footer.notes.length)
   blockers.push({kind:'squash-migration',detail:`Rayforce dev: missing or changed BREAKING CHANGE in final footer: ${missing.join(' | ').slice(0,500)||(malformed?'malformed declaration':'marked breaking without migration')}`});
  const lost=[...credits].filter(c=>!footer.lines.includes(c)||!footer.credits.includes(c));
+ if(through.size&&!lost.length&&footer.credits.length!==credits.size)
+  blockers.push({kind:'squash-credit',detail:'Rayforce dev: unexpected or duplicate Co-authored-by credit in final footer'});
  if(lost.length||!people.length)blockers.push({kind:'squash-credit',detail:`Rayforce dev: missing final writer or inherited credit: ${lost.join(', ').slice(0,500)}`});
  return blockers;
 }
