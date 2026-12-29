@@ -1,3 +1,4 @@
+import {TransientItemRead} from './project-items';
 import type {Requirement,Outcome} from './outcomes';
 import {ci,gt,oneOf,type Rdb} from './rdb';
 import type {Store} from './store';
@@ -24,6 +25,9 @@ export type Give=(p:Plan)=>Promise<{task:number}|{refused:string}>;
 
 export function plans(store:Store,kg:Graph,give:Give,log:(line:Record<string,unknown>)=>void=()=>{}){
  const {db}=store;
+ // Graph events can arrive in bursts. Like auto-fill, wait ten minutes between failed attempts;
+ // never schedule a poll. A restart is itself a fresh opportunity to give.
+ const retryAt=new Map<number,number>();
  const get=(id:number)=>{const r=db.get<Row>('plan',{id});return r?read(r):null};
 
  function list(o:{repo?:string,number?:number,state?:Plan['state']|'all'}={}):(Plan&{ref:string,waits_for:string[],outcomes:Outcome[]})[]{
@@ -76,7 +80,7 @@ export function plans(store:Store,kg:Graph,give:Give,log:(line:Record<string,unk
 
  function opened(p:Plan,task:number){
   store.write(emit=>{
-   if(!db.update('plan',{id:p.id,state:'planned'},{state:'opened',task,ended_at:store.now()}))throw new GraphError('Plan no longer pending');
+   if(!db.update('plan',{id:p.id,state:'planned'},{state:'opened',task,ended_at:store.now(),detail:null}))throw new GraphError('Plan no longer pending');
    emit('plan.opened',planRef(p.id),{plan:p.id,task,repo:p.repo,number:p.number,role:p.role},false);
   });
  }
@@ -107,7 +111,22 @@ export function plans(store:Store,kg:Graph,give:Give,log:(line:Record<string,unk
    const failures=checks.filter(x=>x.status==='terminal_unsatisfied');
    let r:{task:number}|{refused:string};
    if(failures.length)r={refused:failures.map(x=>x.path[0]+' '+x.reason).join('; ')};
+   else if((retryAt.get(p.id)??0)>store.now())continue;
    else try{r=await give(p)}catch(e){
+    if(e instanceof TransientItemRead){
+     const at=store.now()+10*60_000;
+     const detail=`${e.message}. Will retry on the next work graph event after ${new Date(at).toISOString()}.`;
+     store.write(emit=>{
+      if(!db.update('plan',{id:p.id,state:'planned'},{detail}))return;
+      retryAt.set(p.id,at);
+      if(p.detail)return; // Notify the lead once, even across restarts.
+      const room=itemRoom(p.repo,p.number);
+      createRoom(emit,store,room,false);
+      emit('room.message',room,{from:{kind:LEAD_WIRE,name:'hub'},kind:'note',mentions:['lead'],for:LEAD_WIRE,
+       text:`@lead The planned step plan:${p.id} (${p.role} on ${p.repo}#${p.number}) is delayed by a GitHub read failure. Check plans for retry details.`},false);
+     });
+     continue;
+    }
     r={refused:String((e as Error)?.message??e).slice(0,500)};
    }
    store.write(emit=>{
@@ -138,6 +157,7 @@ export function plans(store:Store,kg:Graph,give:Give,log:(line:Record<string,unk
  }
  // What may let a step go: work ending, an item closing, an edge going, a step itself.
  store.listen(e=>{
+  if(e.type==='plan.cancelled'||e.type==='plan.opened'||e.type==='plan.refused')retryAt.delete(Number(e.data?.plan));
   if(e.type==='task.superseded'){
    // A step's task replaced by a newer one (a new head): the step follows it.
    const by=Number(e.data?.by);
