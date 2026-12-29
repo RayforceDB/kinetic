@@ -17,7 +17,7 @@ const rev2=rev1+diff('README.md','# Project','# Project!');
 const trailers=(message:string)=>message.split('\n').filter(l=>l.startsWith('Co-authored-by: '));
 const co=(login:string,id:number)=>`Co-authored-by: ${login} <${id}+${login}@users.noreply.github.com>`;
 // Writes to repositories (the App's installation token is no write).
-const writes=(gh:ReturnType<typeof fakeGitHub>)=>gh.calls.filter(c=>!c.startsWith('GET ')&&!c.endsWith('/access_tokens'));
+const writes=(gh:ReturnType<typeof fakeGitHub>)=>gh.writes;
 const settle=async(h:StartedHub)=>{for(let i=0;i<6;i++){await h.hub.publish.idle();await h.hub.pipeline.idle();await h.hub.pullRounds.idle();await h.hub.prs.idle();await Bun.sleep(10)}};
 const state=(gh:ReturnType<typeof fakeGitHub>,n:number)=>gh.items.get(repo)!.find(i=>i.number===n)!.state??'open';
 const options=(gh:ReturnType<typeof fakeGitHub>,o:{delays?:number[],db?:Rdb})=>({fake:gh,operators:['boss'],catalog:true,rules:true,autopublish:true,reviewDelivery:false,
