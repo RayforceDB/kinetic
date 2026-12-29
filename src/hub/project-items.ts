@@ -1,15 +1,19 @@
 import {leadMergeRepo} from './settings';
-import {ci,ne,oneOf,type Rdb} from './rdb';
+import {ci,like,ne,oneOf,type Rdb} from './rdb';
 import {isRepo,isRoleName} from '../shared/bus';
-import type {GitHubApp} from './github-app';
+import {answerWhy,GitHubError,isTransient,messageOf,transientAnswer,type GitHubApp} from './github-app';
 import {defaultRole,pullOpening} from './github-events';
 import {checksState,excerpt} from './item-events';
 import {isPaused} from './registry';
 import {pausedText,Refused,type Coordinator,type Opening,type Origin} from './coordinator';
 import {publishedWriter} from './drafts';
 import {contextLimits,type ContextEntry} from '../shared/context';
-import {carriedFor,handCarried} from './carried';
+import {carriedFor,handCarried,missingFrom,type Given} from './carried';
+import type {Noted} from './rooms';
 import {Ancestry,proposalOnTarget} from './ancestry';
+import {allCommits,closingCommits,giveAgain,liveText,neutralSquash,pullScope,scopeConflict,wanted} from './scope-conflict';
+import {closesIssue} from './scope';
+import {rayforceDev} from './squash';
 
 // A project's open issues and pull requests as the board shows them (HUB.md,
 // Giving work to agents from the board): read from GitHub with the App's
@@ -26,8 +30,10 @@ export type Item={number:number,kind:'pr'|'issue',title:string,labels:string[],a
 export type ItemState='open'|'closed'|'all';
 const freshMs=60_000,maxPages=5,perPage=100;
 // unchecked: a merge refused only because GitHub did not answer whether its base is still on the target (ancestry.ts), or
-// because the target changed after that check.
+// because the target changed after that check, or because the pull request's scope is not settled (scope-conflict.ts): it may
+// be merged at the same head once that is.
 export class ItemsError extends Error{constructor(readonly code:'denied'|'invalid'|'not-found'|'unavailable',message:string,readonly unchecked=false){super(message)}}
+export class TransientItemRead extends ItemsError{constructor(message:string){super('unavailable',message)}}
 // Kinetic's labels before 1.5.0 (kinetic, kinetic:ROLE): they open and cancel nothing any more.
 export const isKineticLabel=(l:string)=>/^kinetic(:.*)?$/i.test(l);
 
@@ -42,15 +48,24 @@ export const coordinatorBody=(text:string)=>`${quiet(text.trim())}\n\n<sub>Poste
 
 // How a give opens its task: who asks, and the context and scope it comes with (item_give).
 // handoff: opens it (its carried findings included) in a write of the caller's, which may change more with it.
-// pull: told GitHub's answer for a pull request before its task opens, with nothing awaited in between; it may throw to stop.
-export type Giving={pull?:(pr:Record<string,any>)=>void,handoff?:<T extends {id:number}>(open:()=>T)=>T,origin:Origin,context?:ContextEntry[],scope?:'partial'|'fix',refresh?:Opening['refresh']};
+// given: what the caller changes of a live task, handed over with those findings (carried.ts); a task that supersedes it takes it too.
+// noted: the notes that write makes for a working agent; those of the carried findings are added, and the caller pushes them all
+// once it is committed. Without it, give pushes its own.
+// pull: told GitHub's answer and the head selected for opening, with nothing awaited in between. It may throw to stop.
+export type Giving={pull?:(pr:Record<string,any>,head:string|undefined)=>void,handoff?:<T extends {id:number,created:boolean}>(open:(given?:Given)=>T)=>T,noted?:Noted[],origin:Origin,round?:string,context?:ContextEntry[],scope?:'partial'|'fix',
+ refresh?:Opening['refresh']&{requested?:{base:string,from:string}}};
 export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,log?:(line:Record<string,unknown>)=>void,
  // Opens and ends tasks (the coordinator); without it, give and withdraw are not available.
  coord?:Pick<Coordinator,'open'|'cancelItem'|'instruct'|'setContext'>,
+ // One write for a task and what it opens with (store.ts), and its notes to a working agent, pushed after it (rooms.ts).
+ write?:<T>(f:()=>T)=>T,push?:(notes:Noted[])=>void,
  // Reconciles an open pull request give just read with what the hub knows, and says which head the work is for
  // (github-events.ts, seen). unordered: why a result at that head cannot be cited as the pull request's.
- seen?:(repo:string,pr:Record<string,any>)=>{head:string|null,unordered?:string}}={}){
+ seen?:(repo:string,pr:Record<string,any>)=>{head:string|null,unordered?:string},
+ // Why what a draft's pull request has at head does not merge into the branch base as that is now, or null (publish.ts, #332).
+ mergeBlocker?:(repo:string,number:number,head:string,base:string)=>Promise<{kind:'base-conflict'|'mergeability-unknown',detail:string}|null>}={}){
  const now=options.now??Date.now,log=options.log??(()=>{});
+ const write=options.write??(<T>(f:()=>T)=>f());
  const cache=new Map<string,{items:Item[],at:number,truncated:boolean}>();
  const pending=new Map<string,Promise<{items:Item[],at:number,truncated:boolean}>>();
  const key=(repo:string,state:ItemState='open')=>`${state} ${repo.toLowerCase()}`;
@@ -64,6 +79,29 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
   try{return await need().installationCall(inst,method,path,body,max,before&&{before(){try{before()}catch(error){refusal={error};throw error}}})}
   catch(e){if(refusal)throw refusal.error;throw e instanceof ItemsError?e:new ItemsError('unavailable',`Could not reach GitHub: ${String((e as Error)?.message??e).slice(0,120)}`)}
  };
+ // Require the primary read before a give can change anything. Never echo a failure body.
+ async function readItem(inst:number,full:string,number:number,endpoint:'issues'|'pulls'='issues'){
+  const github=need(),what=`Could not read ${full}#${number}`;
+  let response;
+  try{response=await github.installationCall(inst,'GET',`/repos/${full}/${endpoint}/${number}`,undefined,4*1024*1024)}
+  catch(e){
+   // Token exchange failures are not answers about the item. Never relay transport exception text.
+   const why=e instanceof GitHubError?`GitHub authentication failed (${e.status}${e.why==='limited'?', rate limited':''})`:'GitHub unavailable';
+   if(isTransient(e))throw new TransientItemRead(`${what}: ${why}`);
+   throw new ItemsError('unavailable',`${what}: ${why}`);
+  }
+  const {status,body,limited}=response;
+  if(status===200){
+   if(!body||typeof body!=='object'||Array.isArray(body))throw new ItemsError('unavailable',`${what}: invalid GitHub response`);
+   return body as Record<string,any>;
+  }
+  if(status===404||status===410)throw new ItemsError('not-found',`No item #${number} in ${full}`);
+  const detail=messageOf(body),rate=answerWhy(status,limited,detail)==='limited';
+  const denied=!rate&&(status===401||status===403);
+  const message=`${what}: GitHub answered ${status}${rate?' (rate limited)':denied?' (access denied)':''}`;
+  if(status===408||transientAnswer(status,limited,detail))throw new TransientItemRead(message);
+  throw new ItemsError(denied?'denied':'unavailable',message);
+ }
  function project(repo:string){
   if(!isRepo(repo))throw new ItemsError('invalid','Not a repository name');
   const p=db.get<{full_name:string,installation_id:number}>('projects',{full_name:ci(repo),active:1},{cols:['full_name','installation_id']});
@@ -137,12 +175,12 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
  }
  // The checks that gate a merge at a head: the base branch's required ones when GitHub tells the App
  // (otherwise every check), which of them fail and which have not finished.
- async function gate(inst:number,full:string,head:string,baseRef:string,expected?:string[]){
+ async function gate(inst:number,full:string,head:string,baseRef:string,expected?:string[],read?:Awaited<ReturnType<typeof checksAt>>){
   const jobs=kineticMain(full,baseRef)?kineticJobs:[];
   if(jobs.length&&!/^[0-9a-f]{40}$/.test(head)){
-   return {checks:{sha:head,state:'pending',failing:[],runs:[]},required:null,failing:[],pending:[...jobs]};
+   return {complete:false,checks:{sha:head,state:'pending',failing:[],runs:[]},required:null,failing:[],pending:[...jobs]};
   }
-  const {checks,raw,complete}=await checksAt(inst,full,head,expected);
+  const {checks,raw,complete}=read??await checksAt(inst,full,head,expected);
   const b=baseRef?await call(inst,'GET',`/repos/${full}/branches/${baseRef}`).catch(()=>({status:0,body:null})):{status:0,body:null};
   const rsc=b.status===200?(b.body as any)?.protection?.required_status_checks:null;
   const named:string[]|null=rsc?[...new Set<string>([...(Array.isArray(rsc.contexts)?rsc.contexts:[]),...(Array.isArray(rsc.checks)?rsc.checks.map((c:any)=>c?.context):[])].filter((n:unknown):n is string=>typeof n==='string'))]:null;
@@ -157,7 +195,40 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
    if(matches.some(r=>r.status==='completed'&&typeof r.conclusion==='string'&&r.conclusion&&r.conclusion!=='success'))failing.add(name);
    else if(!complete||!matches.length||matches.some(r=>r.status!=='completed'||r.conclusion!=='success'))pending.add(name);
   }
-  return {checks,required,failing:[...failing],pending:[...pending].filter(n=>!failing.has(n))};
+  // Keep the run IDs for backlog correlation. A status alone or a partial read cannot prove a run.
+  const failed=raw.filter(r=>r?.status==='completed'&&failing.has(r.name)&&r.conclusion&&!['success','neutral','skipped'].includes(r.conclusion));
+  // An empty array proves a complete read with no failures. Undefined proves neither.
+  const failedRuns=complete&&!checks.runs.slice(raw.length).some(r=>failing.has(r.name))&&failed.every(r=>Number.isSafeInteger(r.id)&&r.id>0)&&
+   [...failing].every(name=>failed.some(r=>r.name===name))?failed.map(r=>Number(r.id)).sort((a,b)=>a-b):undefined;
+  return {complete,checks,required,failedRuns,failing:[...failing],pending:[...pending].filter(n=>!failing.has(n))};
+ }
+ async function pendingMetadata(repo:string,head:string,baseRef:string,current:Awaited<ReturnType<typeof gate>>){
+  // Consecutive metadata commits can land before any checks start. Carry
+  // requirements through the whole chain, including runs on intermediate heads.
+  // A prepared commit counts as soon as it is written: the branch can move to it
+  // before the hub records it as landed.
+  const metadata=(sha:string)=>db.find<{type:string,data:string}>('event',{
+   type:oneOf(['draft.credited','draft.breaking_corrected','draft.breaking','draft.credit_prepared','draft.breaking_prepared','draft.footer','draft.footer_prepared']),data:like(`%"sha":"${sha}"%`)},
+   {cols:['type','data']}).map(e=>({...JSON.parse(e.data),footer:e.type==='draft.footer'||e.type==='draft.footer_prepared'}))
+   .find(d=>d.sha===sha&&String(d.repo).toLowerCase()===repo.toLowerCase()&&typeof d.parent==='string');
+  if(head&&!current.failing.length){
+   const here=new Set([...current.checks.runs.map(r=>r.name),...current.pending]),seen=new Set([head]);
+   const incomplete=(sha:string)=>`checks pending: cannot verify all check runs and statuses at ${sha.slice(0,12)}`;
+   const tip=metadata(head);
+   for(let at=tip;at;at=metadata(at.parent)){
+    if(!current.complete)return incomplete(head);
+    if(seen.has(at.parent))throw Error('Invalid metadata commit ancestry');
+    seen.add(at.parent);
+    const before=await gate(project(repo).installation_id,repo,at.parent,baseRef);
+    if(!before.complete)return incomplete(at.parent);
+    const missing=[...new Set(before.required??before.checks.runs.map(r=>r.name))].filter(n=>!here.has(n));
+    if(missing.length)return `checks pending: ${missing.join(', ')} ran at ${at.parent.slice(0,12)} and not yet at ${head.slice(0,12)}`;
+   }
+   // The repair can beat CI registration on every ancestor, leaving no job names to inherit.
+   if(tip?.footer&&!current.pending.length&&!current.checks.runs.some(r=>r.status==='completed'&&r.conclusion==='success'))
+    return `checks pending: waiting for successful CI at ${head.slice(0,12)}`;
+  }
+  return null;
  }
  // GitHub's refusal, whole: its status and message (and a validation error's details), so the caller knows why.
  function refused(r:{status:number,body:unknown},what:string){
@@ -165,6 +236,38 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
   const details=(Array.isArray(b?.errors)?b.errors:[]).map((e:any)=>typeof e==='string'?e:typeof e?.message==='string'?e.message:typeof e?.code==='string'?e.code:null).filter(Boolean).slice(0,5).join('; ');
   const code=r.status===404||r.status===410?'not-found':r.status===403||r.status===405||r.status===409||r.status===422?'invalid':'unavailable';
   return new ItemsError(code,`${what}: GitHub answered ${r.status}${msg?`: ${msg}`:''}${details?` (${details.slice(0,300)})`:''}`);
+ }
+ // Puts a pull request in its base branch's merge queue at head, once. An answer that was lost is read back before anything is said of it.
+ async function enqueue(inst:number,full:string,number:number,head:string,before:()=>void):Promise<{position:number|null,state:string|null,already?:true}>{
+  const [owner,name]=full.split('/'),what=`${full}#${number} was not put in GitHub's merge queue`;
+  const said=(b:any)=>(Array.isArray(b?.errors)?b.errors:[]).map((e:any)=>String(e?.message??e?.type??'')).filter(Boolean).join('; ').slice(0,300);
+  const entry=(e:any)=>({position:Number.isSafeInteger(e?.position)?e.position as number:null,state:typeof e?.state==='string'?e.state.toLowerCase():null});
+  const read=async()=>{
+   const r=await call(inst,'POST','/graphql',{query:'query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){id headRefOid mergeQueueEntry{position state}}}}',variables:{owner,name,number}});
+   const b=r.body as any,p=b?.data?.repository?.pullRequest;
+   if(r.status!==200||b?.errors?.length||typeof p?.id!=='string')throw new ItemsError('unavailable',`${what}: GitHub did not let the App read the queue (${said(b)||`status ${r.status}`})`);
+   if(p.headRefOid!==head)throw new ItemsError('invalid',`${what}: its head moved to ${String(p.headRefOid).slice(0,12)} while it was checked. Look at it and merge it again`);
+   return {id:p.id as string,entry:p.mergeQueueEntry?entry(p.mergeQueueEntry):null};
+  };
+  const now=await read();
+  if(now.entry)return {...now.entry,already:true};
+  let sent=false,r;
+  try{
+   r=await call(inst,'POST','/graphql',{query:'mutation($input:EnqueuePullRequestInput!){enqueuePullRequest(input:$input){mergeQueueEntry{position state}}}',
+    variables:{input:{pullRequestId:now.id,expectedHeadOid:head}}},undefined,()=>{before();sent=true});
+  }catch(e){
+   const late=sent?await read().catch(()=>null):null;
+   if(late?.entry)return late.entry;
+   throw e;
+  }
+  const b=r.body as any,made=b?.data?.enqueuePullRequest?.mergeQueueEntry;
+  if(r.status===200&&!b?.errors?.length&&made)return entry(made);
+  const late=await read().catch(()=>null);
+  if(late?.entry)return late.entry;
+  const why=said(b)||(typeof b?.message==='string'?b.message.slice(0,300):`status ${r.status}`);
+  if(r.status===403||/not accessible by integration|FORBIDDEN/i.test(why+JSON.stringify(b?.errors??'')))
+   throw new ItemsError('invalid',`${what}: the hub's GitHub App has no permission for it (${why}). An owner of the App gives it write access to merge queues in the App's settings and accepts it for the installation; until then a person queues it on GitHub`);
+  throw new ItemsError('invalid',`${what}: ${why}`);
  }
  const labelsOf=(i:any):string[]=>(Array.isArray(i?.labels)?i.labels:[]).map((l:any)=>typeof l==='string'?l:l?.name).filter((n:unknown):n is string=>typeof n==='string');
  async function pull(inst:number,full:string,number:number){
@@ -180,6 +283,27 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
  type Method=typeof methods[number];
 
  const api={
+  // Read the listed head's checks immediately, independently of the mutable pull request.
+  // GitHub may still be computing mergeability. Retry just that read, keeping the original runs.
+  async answerPull(repo:string,number:number,head:string,blockers:boolean){
+   const {installation_id:inst,full_name:full}=project(repo);
+   const [read,first]=await Promise.all([blockers?checksAt(inst,full,head):null,pull(inst,full,number)]);
+   let pr=first;
+   for(let retry=0;;retry++){
+    if(pr.state!=='open'||pr.merged||pr.draft||pr.head?.sha!==head||!pr.base?.ref)return;
+    if(!read)return [];
+    if(pr.mergeable===false||pr.mergeable_state==='dirty')return;
+    if(pr.mergeable===true)return (await gate(inst,full,head,pr.base.ref,undefined,read)).failedRuns;
+    if(pr.mergeable!==null||retry===2)return;
+    await Bun.sleep(100*(retry+1));
+    pr=await pull(inst,full,number);
+   }
+  },
+  // A pull request and its commits as GitHub has them now, for its scope (scope-conflict.ts).
+  scopeRead:{
+   async pull(repo:string,number:number){const p=project(repo);return pull(p.installation_id,p.full_name,number)},
+   async commits(repo:string,number:number,pr:any){const p=project(repo);return allCommits(path=>call(p.installation_id,'GET',path),p.full_name,number,pr)},
+  },
   async list(repo:string,state:ItemState='open'){
    const p=project(repo);
    if(!app)throw new ItemsError('unavailable','This hub does not act as a GitHub App');
@@ -221,31 +345,41 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
     }
    }
    if(role!==undefined&&(!isRoleName(role)||!roleExists(role,p.full_name)))throw new ItemsError('invalid',`No role ${role} for ${p.full_name}`);
-   const item=await call(p.installation_id,'GET',`/repos/${p.full_name}/issues/${number}`);
-   if(item.status!==200)throw new ItemsError('not-found',`No item #${number} in ${p.full_name}`);
-   const i=item.body as any,kind:'pr'|'issue'=i?.pull_request?'pr':'issue';
+   const i=await readItem(p.installation_id,p.full_name,number),kind:'pr'|'issue'=i?.pull_request?'pr':'issue';
    if(i?.state!=='open')throw new ItemsError('invalid',`${p.full_name}#${number} is closed`);
    const name=role??defaultRole[kind];
    if(role===undefined&&!roleExists(name,p.full_name))throw new ItemsError('invalid',`The default role for a ${kind==='pr'?'pull request':'issue'}, ${name}, is not defined`);
    let o:Omit<Opening,'role'>|null,unordered:string|undefined;
+   if(how.refresh?.requested&&kind!=='issue')throw new ItemsError('invalid','Refresh needs a draft on an issue');
    if(kind==='pr'){
-    const pr=await call(p.installation_id,'GET',`/repos/${p.full_name}/pulls/${number}`);
-    if(pr.status!==200)throw new ItemsError('unavailable',`Could not read ${p.full_name}#${number}: GitHub answered ${pr.status}`);
+    const pr=await readItem(p.installation_id,p.full_name,number,'pulls');
     // Paused or closed meanwhile: nothing opens, so the answer is not recorded either (a push it shows is left to the scan).
     if(isPaused(db,p.full_name))throw new ItemsError('invalid',pausedText(p.full_name));
-    if((pr.body as any)?.state==='closed')throw new ItemsError('invalid',`${p.full_name}#${number} is closed`);
-    o=pullOpening(p.full_name,pr.body as Record<string,any>);
+    if(pr.state==='closed')throw new ItemsError('invalid',`${p.full_name}#${number} is closed`);
+    o=pullOpening(p.full_name,pr);
     // From here to the opening nothing is awaited: before and the coordinator see the head this settles.
-    const at=o&&options.seen?.(p.full_name,pr.body as Record<string,any>);
+    const at=o&&options.seen?.(p.full_name,pr);
     if(o&&at?.head)o={...o,ref:at.head};
     unordered=at?.unordered;
-    how.pull?.(pr.body as Record<string,any>);
+    how.pull?.(pr,o?.ref);
    }else{
-    // The commit to start from: the default branch as it is now, so the final patch applies to a known commit.
-    const r=await call(p.installation_id,'GET',`/repos/${p.full_name}`);
-    const branch=r.status===200&&typeof (r.body as any)?.default_branch==='string'?(r.body as any).default_branch as string:'main';
-    const c=await call(p.installation_id,'GET',`/repos/${p.full_name}/commits/${branch}`);
-    const sha=c.status===200&&typeof (c.body as any)?.sha==='string'&&/^[0-9a-f]{40}$/.test((c.body as any).sha)?(c.body as any).sha as string:branch;
+    let branch:string,sha:string;
+    if(how.refresh?.requested){
+     // Verify ancestry and read the actual target again last. Never substitute the default branch.
+     const {base,from}=how.refresh.requested;
+     branch=base;
+     sha=how.refresh.ref;
+     const cmp=await call(p.installation_id,'GET',`/repos/${p.full_name}/compare/${from}...${sha}?per_page=1&page=2`);
+     if(cmp.status!==200||(cmp.body as any)?.status!=='ahead')throw new ItemsError('invalid','Cannot verify a newer draft target');
+     const tip=await call(p.installation_id,'GET',`/repos/${p.full_name}/git/ref/heads/${branch}`);
+     if(tip.status!==200||(tip.body as any)?.object?.sha!==sha)throw new ItemsError('invalid','Draft target moved or is unavailable; retry the refresh');
+    }else{
+     // The commit to start from: the default branch as it is now, so the final patch applies to a known commit.
+     const r=await call(p.installation_id,'GET',`/repos/${p.full_name}`);
+     branch=r.status===200&&typeof (r.body as any)?.default_branch==='string'?(r.body as any).default_branch as string:'main';
+     const c=await call(p.installation_id,'GET',`/repos/${p.full_name}/commits/${branch}`);
+     sha=c.status===200&&typeof (c.body as any)?.sha==='string'&&/^[0-9a-f]{40}$/.test((c.body as any).sha)?(c.body as any).sha as string:branch;
+    }
     o={repo:p.full_name,kind:'issue',number,ref:sha,base:branch,target:branch,title:String(i.title??'').slice(0,1024)||`${p.full_name}#${number}`,
      body:typeof i.body==='string'?i.body:null,authorId:Number.isSafeInteger(i.user?.id)&&i.user.id>0?i.user.id:null};
    }
@@ -254,14 +388,19 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
    // Findings of a retired role carried to this one and not disposed of at this head: the task, new or live,
    // gets them as context and is asked for a disposition of each (carried.ts).
    const carry=carriedFor(db,p.full_name,number,name,kind==='pr'?{head:o.ref}:undefined);
-   if(carry.length&&(how.context?.length??0)+carry.length>contextLimits.entries)
-    throw new ItemsError('invalid',`${name} on #${number} is given ${carry.length===1?'task':'tasks'} ${carry.map(c=>c.task).join(', ')} (carried findings) as context; with yours that is more than ${contextLimits.entries} entries: give at most ${Math.max(0,contextLimits.entries-carry.length)}`);
+   // One the context given already has is no entry more.
+   const missing=missingFrom(how.context??[],carry);
+   if(missing.length&&(how.context?.length??0)+missing.length>contextLimits.entries)
+    throw new ItemsError('invalid',`${name} on #${number} is given ${missing.length===1?'task':'tasks'} ${missing.map(c=>c.task).join(', ')} (carried findings) as context; with yours that is more than ${contextLimits.entries} entries: give at most ${Math.max(0,contextLimits.entries-missing.length)}`);
    before?.(kind,name,unordered);
-   const opening:Opening={...o,role:name,origin:how.origin,...how.context!==undefined?{context:how.context}:{},...how.scope?{scope:how.scope}:{},...how.refresh?{refresh:how.refresh}:{}};
+   const opening:Opening={...o,role:name,origin:how.origin,round:how.round,...how.context!==undefined?{context:how.context}:{},...how.scope?{scope:how.scope}:{},...how.refresh?{refresh:how.refresh}:{}};
    let opened:{id:number,created:boolean};
-   const open=()=>{const t=coord.open(opening);handCarried(db,coord,t.id,carry);return t};
+   // One write: a refusal leaves nothing.
+   const noted=how.noted??[];
+   const open=(given?:Given)=>write(()=>{const t=coord.open(opening);noted.push(...handCarried(db,coord,t.id,carry,given));return t});
    try{opened=how.handoff?how.handoff(open):open()}
    catch(e){throw e instanceof Refused?new ItemsError(e.code==='not-found'?'not-found':'invalid',e.message):e}
+   if(!how.noted)options.push?.(noted);
    return {repo:p.full_name,number,kind,role:name,task:opened.id,created:opened.created||had!==opened.id};
   },
   // Ends the item's live tasks (or only those of role), on the hub; GitHub is not touched. A writer on a
@@ -329,8 +468,7 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
    if(!Number.isSafeInteger(number)||number<1)throw new ItemsError('invalid','number is a positive integer');
    const full=p.full_name,inst=p.installation_id;
    const json=async(path:string,max?:number)=>{const r=await call(inst,'GET',`/repos/${full}${path}`,undefined,max);return r.status===200?r.body as any:null};
-   const i=await json(`/issues/${number}`);
-   if(!i)throw new ItemsError('not-found',`No item #${number} in ${full}`);
+   const i=await readItem(inst,full,number);
    const kind:'pr'|'issue'=i.pull_request?'pr':'issue';
    const clipText=(v:unknown,max:number)=>{const t=typeof v==='string'?v:'';return t.length>max?t.slice(0,max)+`\n… [${t.length-max} more characters]`:t};
    const total=Number.isSafeInteger(i.comments)?i.comments:0;
@@ -347,25 +485,35 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
     comments_total:total,comments:(Array.isArray(comments)?comments:[]).map(c=>({id:c.id,author:c.user?.login??null,created_at:c.created_at??null,url:c.html_url??null,
      kinetic:!!app&&c.performed_via_github_app?.id===app.appId,body:clipText(c.body,8000)}))};
    if(kind==='pr'){
-    const pr=await json(`/pulls/${number}`);
-    if(pr){
-     const head=typeof pr.head?.sha==='string'?pr.head.sha:null;
-     Object.assign(out,{draft:pr.draft===true,merged:pr.merged===true,merged_at:pr.merged_at??null,mergeable:typeof pr.mergeable==='boolean'?pr.mergeable:null,mergeable_state:pr.mergeable_state??null,
-      head:{ref:pr.head?.ref??null,sha:head,repo:pr.head?.repo?.full_name??null},base:{ref:pr.base?.ref??null,sha:pr.base?.sha??null},
-      diff:{additions:pr.additions??null,deletions:pr.deletions??null,changed_files:pr.changed_files??null,commits:pr.commits??null}});
-     const files:any[]=[];
-     for(let page=1;page<=3;page++){
-      const f=await json(`/pulls/${number}/files?per_page=100&page=${page}`,8*1024*1024);
-      if(!Array.isArray(f))break;
-      files.push(...f);
-      if(f.length<100)break;
-     }
-     out.files=files.map(f=>({path:f.filename,status:f.status,additions:f.additions,deletions:f.deletions}));
-     out.files_truncated=files.length>=300;
-     const reviews=await json(`/pulls/${number}/reviews?per_page=100`);
-     out.reviews=(Array.isArray(reviews)?reviews:[]).slice(-30).map(r=>({id:r.id,author:r.user?.login??null,state:String(r.state??'').toLowerCase(),submitted_at:r.submitted_at??null,
-      ...excerpt(r.body,2000)}));
-     if(head)out.checks=(await checksAt(inst,full,head)).checks;
+    const pr=await readItem(inst,full,number,'pulls');
+    const head=typeof pr.head?.sha==='string'?pr.head.sha:null;
+    Object.assign(out,{draft:pr.draft===true,merged:pr.merged===true,merged_at:pr.merged_at??null,mergeable:typeof pr.mergeable==='boolean'?pr.mergeable:null,mergeable_state:pr.mergeable_state??null,
+     head:{ref:pr.head?.ref??null,sha:head,repo:pr.head?.repo?.full_name??null},base:{ref:pr.base?.ref??null,sha:pr.base?.sha??null},
+     diff:{additions:pr.additions??null,deletions:pr.deletions??null,changed_files:pr.changed_files??null,commits:pr.commits??null}});
+    const files:any[]=[];
+    for(let page=1;page<=3;page++){
+     const f=await json(`/pulls/${number}/files?per_page=100&page=${page}`,8*1024*1024);
+     if(!Array.isArray(f))break;
+     files.push(...f);
+     if(f.length<100)break;
+    }
+    out.files=files.map(f=>({path:f.filename,status:f.status,additions:f.additions,deletions:f.deletions}));
+    out.files_truncated=files.length>=300;
+    const reviews=await json(`/pulls/${number}/reviews?per_page=100`);
+    out.reviews=(Array.isArray(reviews)?reviews:[]).slice(-30).map(r=>({id:r.id,author:r.user?.login??null,state:String(r.state??'').toLowerCase(),submitted_at:r.submitted_at??null,
+     ...excerpt(r.body,2000)}));
+    if(head)out.checks=(await checksAt(inst,full,head)).checks;
+    // Inline discussions are separate from issue comments and submitted reviews.
+    // Ask for one extra to detect older comments; a failed read is not an empty discussion.
+    const inline=await json(`/pulls/${number}/comments?sort=created&direction=desc&per_page=31`).catch(()=>null);
+    if(Array.isArray(inline)&&inline.every(c=>Number.isSafeInteger(c?.id))){
+     out.inline_comments=inline.slice(0,30).reverse().map(c=>({id:c.id,review_id:c.pull_request_review_id??null,
+      in_reply_to_id:c.in_reply_to_id??null,author:c.user?.login??null,author_id:c.user?.id??null,url:c.html_url??null,
+      commit:c.commit_id??null,path:c.path??null,line:c.line??null,created_at:c.created_at??null,...excerpt(c.body,2000)}));
+     out.inline_comments_truncated=inline.length>30;
+    }else{
+     out.inline_comments=null;
+     out.inline_comments_truncated=null;
     }
    }
    // Kinetic's tasks for this item, and the task a pull request of Kinetic's came from.
@@ -405,12 +553,14 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
    return {repo:p.full_name,number:b.number as number,url:typeof b?.html_url==='string'?b.html_url as string:`https://github.com/${p.full_name}/issues/${b.number}`};
   },
   // Merges a pull request through the App (HUB.md, The lead). Refused, with the reason, when it is a draft,
-  // closed, conflicting, its head moved from sha, the method is not allowed, or (unless force) its checks
+  // closed, conflicting (for a draft's, by the hub's own merge too), its head moved from sha, the method is not allowed, or (unless force) its checks
   // (the base branch's required ones when GitHub says which) fail or have not finished. A branch Kinetic
   // pushed for a task (kinetic/task-N) is deleted once merged. An issue proposal of Kinetic's whose base is no longer on
   // the target branch, or cannot be proved, is refused, with force too (ancestry.ts). beforeMerge throws to refuse at the last moment:
   // nothing is awaited between it and the merge request. observedBase: the base branch the caller decided on (auto-merge): another
-  // one, now or as last read before the request, is refused as unchecked (#236).
+  // one, now or as last read before the request, is refused as unchecked (#236). A draft's pull request whose scope changed since
+  // it was opened and is not settled is refused, with force too (#310): read again as the last thing, and once more on the hub's
+  // record as the request is sent. Partial work whose commits still close the issue goes out only as a squash that closes nothing.
   async merge(repo:string,number:number,o:{method?:string,sha?:string,title?:string,message?:string,force?:boolean,base?:string,observedBase?:string,author?:string,expectedChecks?:string[],beforeMerge?:()=>void}={}){
    const p=project(repo);
    need();
@@ -431,7 +581,7 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
    const r0=await call(inst,'GET',`/repos/${full}`);
    const settings=r0.status===200?r0.body as any:{};
    const allowed=methods.filter(m=>settings?.[`allow_${m==='merge'?'merge_commit':m+'_merge'}`]!==false);
-   const method:Method=(o.method as Method|undefined)??allowed[0]??'squash';
+   let method:Method=(o.method as Method|undefined)??allowed[0]??'squash';
    if(!allowed.includes(method))throw new ItemsError('invalid',`${full} does not allow ${method} merges; it allows ${allowed.join(', ')||'none'}`);
    let checks:Awaited<ReturnType<typeof gate>>['checks']|null=null;
    if(head||kineticMain(full,pr.base?.ref)){
@@ -439,6 +589,10 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
     checks=g.checks;
     if(o.force!==true&&(g.failing.length||g.pending.length))
      throw new ItemsError('invalid',`${full}#${number} is not ready: ${g.required?'required ':''}checks ${[g.failing.length?`failing: ${g.failing.join(', ')}`:'',g.pending.length?`pending: ${g.pending.join(', ')}`:''].filter(Boolean).join('; ')}. Wait for them, or pass force: true if the owner said to merge anyway`);
+    if(head&&o.force!==true){
+     const pending=await pendingMetadata(full,head,String(pr.base?.ref??''),g);
+     if(pending)throw new ItemsError('invalid',`${full}#${number} is not ready: ${pending}`);
+    }
    }
    let proposal=false;
    try{proposal=await proposalOnTarget(path=>call(inst,'GET',path),db,full,number,pr)}
@@ -447,10 +601,22 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
     const busy=e.kind==='unavailable';
     throw new ItemsError(busy?'unavailable':'invalid',`${full}#${number} was not merged: ${e.message}`,busy);
    }
+   // The scope said for it on the hub, if any was (scope-conflict.ts), and for partial work every commit it would merge.
+   const unmerged=(why:string,again=true)=>new ItemsError('invalid',`${full}#${number} was not merged: ${why}`,again);
+   const scopeNow=()=>{const s=pullScope(db,full,number);return s&&{s,said:wanted(s,liveText(pr))}};
+   const scope=scopeNow();
+   let commits:Awaited<ReturnType<typeof allCommits>>=[],last=pr;
+   if(scope?.said==='partial')try{commits=await allCommits(path=>call(inst,'GET',path),full,number,pr)}
+   catch(e){throw unmerged(`whether its commits close #${scope.s.draft.number} could not be read (${String((e as Error)?.message??e).slice(0,120)}). Try again, or ${giveAgain(scope.s.draft.number)}`)}
+   // What it has at this head against the base as it is now, by the hub's own merge (#332): with force too, as any conflict. Not
+   // GitHub's word, nor what the hub recorded of a revision that is not published.
+   const stuck=head?await api.mergeBlocker(full,number,head,String(pr.base?.ref??'')):null;
+   if(stuck)throw new ItemsError(stuck.kind==='base-conflict'?'invalid':'unavailable',`${full}#${number} was not merged: ${stuck.detail}`,true);
    // Retargeted since: neither its checks nor its bases were read for the branch it would merge into (#176).
-   if(proposal||o.observedBase!==undefined){
+   if(proposal||o.observedBase!==undefined||scope?.said){
     const now=await pull(inst,full,number).catch(e=>{throw new ItemsError('unavailable',`${full}#${number} was not merged: could not check that its target is still ${pr.base?.ref} (${String((e as Error)?.message??e).slice(0,100)}). Try again at the same head`,true)});
     if(now.base?.ref!==pr.base?.ref)throw moved(now);
+    last=now;
    }
    // Re-read after the gate's network calls; beforeMerge then checks local authority as the PUT is sent.
    if(o.base!==undefined){
@@ -459,9 +625,42 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
        latest.mergeable!==true||latest.mergeable_state!=='clean'||latest.head?.sha!==head||latest.base?.ref!==o.base||
        latest.base?.repo?.full_name?.toLowerCase()!==full.toLowerCase()||typeof latest.user?.login!=='string'||latest.user.login.toLowerCase()!==o.author?.toLowerCase())
      throw new ItemsError('invalid','Self-merge requires the same clean, mergeable pull request');
+    last=latest;
+   }
+   // As the request is sent, too: a scope given, or a revision made, while GitHub was read.
+   const scopeHolds=()=>{
+    const now=scopeNow(),conflict=now&&scopeConflict(now.s,liveText(last));
+    if(conflict)throw unmerged(`${conflict.reason}. ${conflict.recovery}`);
+    if((now?.said??null)!==(scope?.said??null))throw unmerged('its scope changed while it was checked. Merge it again');
+   };
+   scopeHolds();
+   let title=o.title,message=o.message;
+   if(scope?.said){
+    if(liveText(last).head!==head)throw unmerged('its head moved while it was checked. Look at it and merge it again');
+    const n=scope.s.draft.number,closing=scope.said==='partial'?closingCommits(commits,full,n).length:0;
+    if(scope.said==='partial'&&(closesIssue(title,full,n)||closesIssue(message,full,n)))throw unmerged(`it is partial work, and the title or message given closes #${n}: leave the closing words out`,false);
+    if(closing){
+     const why=`it is partial work and ${closing} of its commits still close${closing===1?'s':''} #${n}`;
+     if(rayforceDev(full,last.base?.ref??null))throw unmerged(`${why}, which ${full} merges as they are: ${giveAgain(n)}`,false);
+     if(!allowed.includes('squash'))throw unmerged(`${why}: only a squash leaves them out, and ${full} does not allow squash merges. Allow them, or ${giveAgain(n)}`,false);
+     if(o.method!==undefined&&o.method!=='squash')throw unmerged(`${why}: a ${o.method} would close it. Merge it with method squash`,false);
+     const plain=neutralSquash(commits,number,{title:title??String(last.title??''),...message!==undefined?{message}:{}});
+     if(!plain||closesIssue(`${plain.title}\n${plain.message}`,full,n))throw unmerged(`${why}, and a squash message without that and with all its credits does not fit. ${giveAgain(n).replace(/^c/,'C')}`,false);
+     method='squash';title=plain.title;message=plain.message;
+    }
    }
    const r=await call(inst,'PUT',`/repos/${full}/pulls/${number}/merge`,{merge_method:method,...head?{sha:head}:{},
-    ...o.title!==undefined?{commit_title:String(o.title).slice(0,250)}:{},...o.message!==undefined?{commit_message:String(o.message).slice(0,16*1024)}:{}},undefined,o.beforeMerge);
+    ...title!==undefined?{commit_title:String(title).slice(0,250)}:{},...message!==undefined?{commit_message:String(message).slice(0,16*1024)}:{}},undefined,
+    ()=>{scopeHolds();o.beforeMerge?.()});
+   // The base branch takes changes only through GitHub's merge queue: into it, at this head. The queue runs the checks and merges.
+   if(r.status===405&&head&&/merge queue/i.test(String((r.body as any)?.message??''))){
+    if(o.force===true)throw new ItemsError('invalid',`${full}#${number} was not merged: ${pr.base?.ref} takes changes only through GitHub's merge queue, and force does not go past it. Give it without force`);
+    if(message!==undefined&&scope?.said==='partial'&&closingCommits(commits,full,scope.s.draft.number).length)throw unmerged(`it is partial work whose commits close #${scope.s.draft.number}, and the merge queue takes no message without that: ${giveAgain(scope.s.draft.number)}`,false);
+    const queued=await enqueue(inst,full,number,head,()=>{scopeHolds();o.beforeMerge?.()});
+    api.invalidate(full);
+    return {repo:full,number,merged:false,queued,sha:null,method:null,message:`${queued.already?'Already in':'Put in'} GitHub's merge queue at ${head.slice(0,12)}: not merged yet. GitHub merges it once the queue's checks pass; its merge or its removal comes as an event`,
+     ...checks?{checks:{state:checks.state,failing:checks.failing}}:{}};
+   }
    if(r.status!==200)throw refused(r,`${full}#${number} was not merged`);
    const b=r.body as any;
    api.invalidate(full);
@@ -547,12 +746,16 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
   project,
   call:(repo:string,method:'GET'|'POST'|'PUT'|'PATCH'|'DELETE',path:string,body?:unknown,max?:number)=>{const p=project(repo);need();return call(p.installation_id,method,`/repos/${p.full_name}${path}`,body,max)},
   // GitHub's GraphQL API through the project's installation: the data, or null when it does not answer (a token without access, an error).
-  async graphql(repo:string,query:string,variables:Record<string,unknown>):Promise<Record<string,any>|null>{
+  // optional: a field whose refusal leaves the rest of the answer good (it is then null).
+  async graphql(repo:string,query:string,variables:Record<string,unknown>,optional?:string):Promise<Record<string,any>|null>{
    const p=project(repo);
    const r=await call(p.installation_id,'POST','/graphql',{query,variables}).catch(()=>null);
    const body=r?.status===200?(r.body as any):null;
-   return body&&!body.errors&&body.data&&typeof body.data==='object'?body.data:null;
+   const failed=(Array.isArray(body?.errors)?body.errors:body?.errors?[body.errors]:[]).some((e:any)=>!optional||!Array.isArray(e?.path)||!e.path.includes(optional));
+   return body&&!failed&&body.data&&typeof body.data==='object'?body.data:null;
   },
+  mergeBlocker:async(repo:string,number:number,head:string,base:string)=>await options.mergeBlocker?.(repo,number,head,base)??null,
+  pendingMetadata,
   gate:(repo:string,head:string,baseRef:string)=>{const p=project(repo);need();return gate(p.installation_id,p.full_name,head,baseRef)},
   invalidate:(repo:string)=>{for(const st of ['open','closed','all'] as const)cache.delete(key(repo,st))},
  };

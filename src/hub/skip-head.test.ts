@@ -543,8 +543,8 @@ test(`#249: skipped, turned into a draft, pushed to, a capacity pass, then ready
   await until(()=>n.count>0);
   expect(await w.entry()).toBeUndefined();
   // Also a push back to the skipped head while it is a draft.
-  await w.hook('synchronize',Date.now()+3000,{head:sha('1'),before:sha('2'),draft:true});
   const m=n.count;
+  await w.hook('synchronize',Date.now()+3000,{head:sha('1'),before:sha('2'),draft:true});
   await until(()=>n.count>m);
   await w.hook('ready_for_review',Date.now()+4000,{draft:false});
   expect(await w.entry()).toMatchObject({was:{decision:'skip',why:'Not for us to review.'}});

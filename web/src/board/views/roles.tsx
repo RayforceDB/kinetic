@@ -6,6 +6,7 @@ import { call, callWhenLive, HubError, onEvent, signInUrl, useHub } from "../hub
 import { ago, count } from "../format";
 import { go, rolePath } from "../route";
 import type { Reserve, Role, Rule, RolesList, RoleVersion } from "../types";
+import { withAddition } from "../../../../src/shared/role-adds";
 import { Avatar, Empty, Link, Section, useTick } from "../ui";
 
 // Roles (HUB.md, Roles on the board): a name and a prompt. Anyone reads them;
@@ -69,7 +70,8 @@ function RoleTags({ r }: { r: Role }) {
       <Scope project={r.project} />
       {r.default_for.map((k) => <span key={k} className="tag hand">default for {KIND[k]}</span>)}
       {r.kind && <span className="tag" title={r.kind === "writes" ? "Its tasks change the code: one writer per item, its result the draft's next revision" : "Its tasks report: a review, a triage, a measurement"}>{r.kind}</span>}
-      {r.builtin && <span className="tag" title="Kinetic's catalog: the hub installs it and keeps its prompt up to date with each release. Override it for one project with a project role of the same name.">built in</span>}
+      {r.builtin && <span className="tag" title="Kinetic's catalog: the hub installs it and keeps its prompt up to date with each release. A project role of the same name adds to it there.">built in</span>}
+      {r.adds && <span className="tag" title={`Its tasks in ${r.project} get the hub-wide ${r.name}, then this`}>adds to hub-wide</span>}
     </>
   );
 }
@@ -116,6 +118,7 @@ export function Roles() {
       {creating && list && (
         <Section title="New role" id="r-new" icon={L.Plus}>
           <Editor
+            roles={list.roles}
             existing={list.roles.map((r) => key(r.name, r.project))}
             projects={list.projects ?? []}
             onCancel={() => setCreating(false)}
@@ -268,11 +271,12 @@ export function RoleView({ name, project }: { name: string; project?: string }) 
             {deleting && <DeleteRole role={role} onCancel={() => setDeleting(false)} />}
             {editing ? (
               <Section title={editing.from !== undefined ? `Edit prompt, starting from version ${editing.from}` : "Edit prompt"} id="r-edit" icon={L.Pencil}>
-                <Editor role={role} initial={editing.prompt} projects={list.projects ?? []} onCancel={() => setEditing(null)} onSaved={() => setEditing(null)} />
+                <Editor role={role} base={role.adds ? hubWide(list.roles, name) : undefined} initial={editing.prompt} projects={list.projects ?? []} onCancel={() => setEditing(null)} onSaved={() => setEditing(null)} />
               </Section>
             ) : (
-              <Section title="Prompt" id="r-prompt" icon={KindIcon.role} action={<span className="mono muted">{kib(bytes(role.prompt))}</span>}>
-                <pre className="prompt-view">{role.prompt}</pre>
+              <Section title={role.adds ? "What the project adds" : "Prompt"} id="r-prompt" icon={KindIcon.role} action={<span className="mono muted">{kib(bytes(role.prompt))}</span>}>
+                {role.adds && <p className="side-note small">Tasks in {role.project} get the <Link to={`/roles/${role.name}`}>hub-wide {role.name}</Link>, then this.</p>}
+                {role.prompt && <pre className="prompt-view">{role.prompt}</pre>}
               </Section>
             )}
             <Section title={`History · ${versions.length}`} id="r-history" icon={L.Clock}>
@@ -309,7 +313,7 @@ export function RoleView({ name, project }: { name: string; project?: string }) 
             <dl className="facts">
               <div><dt>Version</dt><dd>{role.version}</dd></div>
               <div><dt>Changed</dt><dd title={new Date(role.updated_at).toLocaleString()}>{ago(role.updated_at)}</dd></div>
-              <div><dt>Applies to</dt><dd>{role.project ? <>tasks in <Link to={`/p/${role.project}`}>{role.project}</Link> only</> : "every project (unless one has its own role of this name)"}</dd></div>
+              <div><dt>Applies to</dt><dd>{role.project ? <>tasks in <Link to={`/p/${role.project}`}>{role.project}</Link> only</> : "every project (one may add to it with a role of this name)"}</dd></div>
               <div><dt>Tasks</dt><dd><Uses r={role} /></dd></div>
               <div><dt>Default for</dt><dd>{role.default_for.length ? role.default_for.map((k) => `${KIND[k]} given without a role`).join(", ") : <span className="muted">none</span>}</dd></div>
             </dl>
@@ -353,7 +357,7 @@ function DeleteRole({ role, onCancel }: { role: Role; onCancel: () => void }) {
             {role.default_for.map((k) => (
               <li key={k}><strong>Giving {KIND[k]} without a role is refused</strong> until a role named {role.name} exists again.</li>
             ))}
-            {role.builtin && <li>{role.name} is built in: the hub refuses to remove it and installs it again at every start. Define a project role of the same name to change it for one project.</li>}
+            {role.builtin && <li>{role.name} is built in: the hub refuses to remove it and installs it again at every start. A project role of the same name adds to it for one project.</li>}
             <li>Finished tasks keep it in their record.</li>
           </ul>
           <label className="field">
@@ -396,8 +400,11 @@ const GUIDE = [
   ["The answer's shape", "a verdict first, then a list; Markdown, since it is posted on GitHub"],
 ];
 
+/** The hub-wide role's prompt, if there is one of that name. */
+const hubWide = (roles: Role[], name: string) => roles.find((r) => r.name === name && !r.project)?.prompt;
+
 /** Create a role or change its prompt. */
-function Editor({ role, initial, existing = [], projects = [], onCancel, onSaved }: { role?: Role; initial?: string; existing?: string[]; projects?: string[]; onCancel: () => void; onSaved: (name: string, project: string | null) => void }) {
+function Editor({ role, base, roles = [], initial, existing = [], projects = [], onCancel, onSaved }: { role?: Role; base?: string; roles?: Role[]; initial?: string; existing?: string[]; projects?: string[]; onCancel: () => void; onSaved: (name: string, project: string | null) => void }) {
   const [name, setName] = useState("");
   const [scope, setScope] = useState("");
   const project = role ? role.project : scope || null;
@@ -407,6 +414,7 @@ function Editor({ role, initial, existing = [], projects = [], onCancel, onSaved
   const [error, setError] = useState("");
   const area = useRef<HTMLTextAreaElement>(null);
   const finalName = role?.name ?? name;
+  const under = base ?? (project ? hubWide(roles, finalName) : undefined);
   const size = bytes(prompt);
   const nameProblem = role ? "" : !name ? "Give it a name." : !NAME.test(name) ? "Lowercase letters, digits and dashes, starting with a letter, at most 32." : existing.includes(key(name, project)) ? `A role named ${name} already exists${project ? ` in ${project}` : ""}.` : "";
   const promptProblem = !prompt.trim() ? "Write the prompt." : size > MAX_PROMPT ? `At most 32 KiB; this is ${kib(size)}.` : "";
@@ -454,7 +462,7 @@ function Editor({ role, initial, existing = [], projects = [], onCancel, onSaved
                 <option value="">Every project (hub-wide)</option>
                 {projects.map((p) => <option key={p} value={p}>Only {p}</option>)}
               </select>
-              <span className="muted small" id="role-scope-help">{scope ? <>Its label is created in {scope} only, and there it wins over a hub-wide role of the same name.</> : "Its label is created in every project."}</span>
+              <span className="muted small" id="role-scope-help">{scope ? <>Only tasks in {scope} get it.{under !== undefined && <> The hub has a role {name}: write only what the project adds to it.</>}</> : "Tasks in every project may get it."}</span>
             </span>
           </label>
         )}
@@ -471,7 +479,7 @@ function Editor({ role, initial, existing = [], projects = [], onCancel, onSaved
             placeholder={"You are triaging a GitHub issue for its maintainers. ...\n\n- What to look at first\n- How to check your work\n- What not to do\n\nYour final answer is posted on the issue: ..."} />
         )}
         {tab === "changes" && role && <Diff before={role.prompt} after={prompt} beforeLabel={`v${role.version} (current)`} afterLabel="your edit" />}
-        {tab === "agent" && <AgentPreview name={finalName || "NAME"} prompt={prompt} />}
+        {tab === "agent" && <AgentPreview name={finalName || "NAME"} prompt={under !== undefined ? withAddition(under, prompt, project!) : prompt} />}
         <div className="row-actions">
           <button type="submit" className="btn primary" disabled={busy || !!nameProblem || !!promptProblem || unchanged}>
             {busy ? "Saving..." : role ? `Save as version ${role.version + 1}` : "Create role"}

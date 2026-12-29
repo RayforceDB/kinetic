@@ -37,7 +37,9 @@ async function world(o:{merged?:boolean}={}){
  const gh=fakeGitHub();
  gh.addRepo(9,{id:100,full_name:repo,files:{'src/a.ts':'export const a=1;\n','README.md':'# Project\n'}});
  gh.items.get(repo)!.push({number:6,title:'Crash on empty input',labels:[],user});
- const h=await startHub({fake:gh,operators:['boss']});
+ // The hub's own lead_actions scan and pr.status check read GitHub by themselves (1.5 s and 3 s after a change): held
+ // back past any test here, so the exact call counts below see only what task_scope_correct does.
+ const h=await startHub({fake:gh,operators:['boss'],leadActions:{settleMs:60_000},prStatus:{delayMs:60_000}});
  await h.hub.start();
  const legacy=(n:number,merged=false)=>{
   const t=h.hub.coord.open({repo,kind:'issue',number:6,ref:'main',role:'fix',title:'Crash on empty input'});

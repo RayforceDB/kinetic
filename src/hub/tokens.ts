@@ -7,6 +7,8 @@ import type {Store} from './store';
 // is stored; the token itself is shown once, when it is created. Both scopes
 // have the same tools, but a lead must say why it gives work, its role_define
 // is a proposal an operator approves, and it can only resume its own node holds.
+// An advisor token (HUB.md, The advisor) reads the hub and speaks in its rooms over MCP, and does nothing else: it is no
+// lead and no operator, and the bus does not take it. Whatever checks a scope names the ones it lets through.
 // A lead token fills the lead role (HUB.md, The lead): its name is display only,
 // never an address; agents and people write @lead.
 // The scope is stored as 'brain' (the lead's name before 1.2.0; the column's CHECK
@@ -17,11 +19,11 @@ import type {Store} from './store';
 
 export const tokenNamePattern=/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
-export type TokenScope='operator'|'lead';
-const stored=(scope:string)=>scope==='lead'||scope==='brain'?'brain':'operator';
-const read=(scope:string|undefined|null):TokenScope=>scope==='brain'||scope==='lead'?'lead':'operator';
+export type TokenScope='operator'|'lead'|'advisor';
+const stored=(scope:string)=>scope==='lead'||scope==='brain'?'brain':scope==='advisor'?'advisor':'operator';
+const read=(scope:string|undefined|null):TokenScope=>scope==='brain'||scope==='lead'?'lead':scope==='advisor'?'advisor':'operator';
 // A scope as given (the CLI, MCP): operator or lead, and brain for lead; null when it is neither.
-export const scopeOf=(v:unknown):TokenScope|null=>v==='operator'?'operator':v==='lead'||v==='brain'?'lead':null;
+export const scopeOf=(v:unknown):TokenScope|null=>v==='operator'?'operator':v==='advisor'?'advisor':v==='lead'||v==='brain'?'lead':null;
 // A GitHub login as GitHub allows it: letters, digits and single dashes inside, at most 39.
 export const githubLoginPattern=/^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$/;
 const githubLogin=(login:unknown):string=>{
@@ -29,9 +31,9 @@ const githubLogin=(login:unknown):string=>{
  return login;
 };
 export function createToken(db:Rdb,name:string,now=Date.now(),scope:TokenScope|'brain'='operator',github?:string):string{
- if(scopeOf(scope)===null)throw Error('A token\'s scope is operator or lead');
+ if(scopeOf(scope)===null)throw Error('A token\'s scope is operator, lead or advisor');
  if(!tokenNamePattern.test(name))throw Error('Token names are letters, digits, dots, dashes and underscores, at most 64');
- if(github!==undefined){if(scopeOf(scope)!=='lead')throw Error('Only a lead token has a GitHub login');githubLogin(github)}
+ if(github!==undefined){if(scopeOf(scope)==='operator')throw Error('Only a lead or advisor token has a GitHub login');githubLogin(github)}
  if(db.exists('token',{name}))throw Error(`A token named ${name} exists; revoke it first`);
  const token='kht_'+randomBytes(32).toString('base64url');
  db.insert('token',{name,hash:hashToken(token),created_at:now,scope:stored(scope),github:github??null});
@@ -43,7 +45,7 @@ export const listTokens=(db:Rdb)=>db.find<{name:string,created_at:number,revoked
 export function setTokenGithub(db:Rdb,name:string,github:string|null):boolean{
  const t=db.get<{scope:string,github:string|null}>('token',{name,revoked_at:null});
  if(!t)throw Error(`No token ${name}`);
- if(read(t.scope)!=='lead')throw Error(`${name} is an operator token: only a lead token has a GitHub login`);
+ if(read(t.scope)==='operator')throw Error(`${name} is an operator token: only a lead or advisor token has a GitHub login`);
  if(github!==null)githubLogin(github);
  if(t.github===github)return false;
  db.update('token',{name},{github});

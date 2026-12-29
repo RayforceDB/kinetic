@@ -31,6 +31,10 @@ line `VERDICT:` for a read on a pull request or a draft revision. A role says
 what approve, changes and comment mean for it, not how to write them. See
 HUB.md, Independence and evidence, Findings and Retrospective.
 
+When the report itself completes the issue, end triage with `PATHS: none`
+and any `ACCEPT:` lines. The hub retains the criteria without scheduling a
+writer. For a fix whose files are uncertain, use `PATHS: unknown` instead.
+
 ## How executors are briefed
 
 The agent on a volunteer's node gets one prompt, in this order

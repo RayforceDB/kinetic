@@ -4,6 +4,8 @@ import {isQuota,quotaReset} from './quota';
 import {MCP_TOKEN_ENV,type Harness,type Signal,type Usage} from './types';
 import {hookCommand} from './inbox';
 import {addModel,ask} from './ask';
+import {verdictLine,verdictOf,verdictsIn,type Verdict} from '../../shared/verdict';
+import {hubLine} from './claude';
 
 // OpenAI Codex CLI: `codex exec --json --dangerously-bypass-approvals-and-sandbox -`, the prompt on
 // stdin. Checked against codex-cli 0.177: events are thread.started, turn.started, item.started /
@@ -22,6 +24,64 @@ import {addModel,ask} from './ask';
 const toml=(s:string)=>JSON.stringify(s); // a TOML basic string is a JSON string for these values
 const n=(v:unknown)=>Number.isSafeInteger(v)&&(v as number)>0?v as number:0;
 const TOOL:Record<string,string>={command_execution:'shell',file_change:'edit',web_search:'web_search',mcp_tool_call:'mcp'};
+const findingLine=/^[\s>*_`-]*FINDING[*_`]*[ \t]*:/i;
+type Decision={verdict:Verdict|null,note:string};
+/**
+ * The decision of a turn's final answers, each distinct item in order, before any text is left out as a repeat:
+ * the last answer that gives a verdict decides, in either direction. One that gives none after an approval withholds
+ * it; after a request for changes or a comment, that stands. One that approves and also gives another verdict asks
+ * for changes when it gives that, and otherwise approves nothing. An answer's verdict is verdictOf's reading of it.
+ */
+function decide(answers:string[]):Decision{
+ let d:Decision={verdict:null,note:''};
+ for(const a of answers){
+  if(!a.trim())continue;
+  const own=verdictOf(a),all=verdictsIn(a);
+  if(own==='approve'&&all.size>1){
+   const v=all.has('changes')?'changes':null;
+   d={verdict:v,note:`(An answer approves but also gives the verdict ${[...all].filter(x=>x!=='approve').join(' and ')}: ${v?'the request for changes stands':'the approval is withheld'}.)`};
+  }else if(own!==null)d={verdict:own,note:''};
+  else if(d.verdict==='approve')d={verdict:null,note:'(An earlier answer approved, a later one gave no verdict: the approval is withheld.)'};
+ }
+ return d;
+}
+
+/**
+ * The report of a run whose agent gave several answers (agent_message items with phase final_answer or partial_answer,
+ * #381).
+ * The decision is taken from every answer first (decide); then each text is kept in order, once, without any verdict
+ * line (verdictLine, as the hub reads one), and the report ends with one short VERDICT line, so agent-run.ts clip
+ * keeps it as the last line and the hub and GitHub read that decision and no other. When nothing is decided because
+ * an approval was withheld, a note saying so is the last line instead. A hub-read line (PATHS, ACCEPT, FINDING...)
+ * that a later answer repeats is kept once, in the later answer, a FINDING with its evidence lines.
+ * One answer is the report as it is.
+ */
+export function finalReport(answers:string[]):string{
+ if(answers.length<=1)return answers[0]??'';
+ const {verdict,note}=decide(answers);
+ const seen=new Set<string>(),list:string[]=[];
+ for(const a of answers)if(a.trim()&&!seen.has(a.trim())){seen.add(a.trim());list.push(a)}
+ // One text that already reads as decided is the report as it is.
+ if(list.length<=1&&!note&&verdictOf(list[0])===verdict&&verdictsIn(list[0]??'').size<=1)return list[0]??'';
+ const later=new Set<string>();
+ const parts=[...list].reverse().map(a=>{
+  let evidence=false;
+  const lines=a.split('\n').filter(l=>{
+   if(verdictLine.test(l))return evidence=false;
+   if(hubLine.test(l)){
+    const again=later.has(l.trim());
+    evidence=again&&findingLine.test(l);
+    return !again;
+   }
+   if(!l.trim())evidence=false;
+   return !evidence;
+  });
+  for(const l of lines)if(hubLine.test(l))later.add(l.trim());
+  return lines.join('\n').replace(/\n{3,}/g,'\n\n').trim();
+ }).reverse().filter(Boolean);
+ const body=[...parts,...note?[note]:[]].join('\n\n');
+ return verdict?`${body}${body?'\n':''}VERDICT: ${verdict}`:body;
+}
 
 export const codex:Harness={
  name:'codex',label:'Codex',bin:'codex',package:'@openai/codex',limit:'Codex usage limit',delivery:'hook',
@@ -46,7 +106,14 @@ export const codex:Harness={
    env:(mcp?{[MCP_TOKEN_ENV]:mcp.token}:{}) as Record<string,string>};
  },
  parser(now){
+  // The answers by item id, in order: final_answer, and partial_answer, which codex-cli 0.177 documents as stable
+  // answer text that more output may follow (protocol MessagePhase::PartialAnswer), so a review given as a partial
+  // answer and then acknowledged in a final one keeps both. A replayed item id keeps its first place (its text the
+  // latest); the same text under a new id is a later answer. An agent_message without a phase (an older CLI) is
+  // only the answer when no message says it is one, the last of them as before. Commentary is never the answer:
+  // a turn with commentary alone has an empty report.
   let usage:Usage={input_tokens:0,output_tokens:0},last='',started=new Set<string>(),failed:string|null=null,ended=false,model:string|null=null;
+  const finals=new Map<string,string>();
   return {
    usage:()=>({...usage}),
    models(){const m:Record<string,number>={};if(model)addModel(m,model,usage.input_tokens+usage.output_tokens);return m},
@@ -64,13 +131,16 @@ export const codex:Harness={
      }
      if(e.type==='item.completed'){
       if(type in TOOL){out.push({kind:'tool-result',id,error:item.status==='failed'||(item.error!==null&&item.error!==undefined)||(n(item.exit_code)>0)});out.push({kind:'turn'})}
-      if(type==='agent_message'&&typeof item.text==='string')last=item.text;
+      if(type==='agent_message'&&typeof item.text==='string'){
+       if(item.phase==='final_answer'||item.phase==='partial_answer')finals.set(id,item.text);
+       else if(item.phase===undefined||item.phase===null)last=item.text;
+      }
      }
     }
     if(e.type==='turn.completed'){
      const u=e.usage as Record<string,unknown>|undefined;
      if(u)usage={...usage,input_tokens:usage.input_tokens+n(u.input_tokens),output_tokens:usage.output_tokens+n(u.output_tokens)};
-     ended=true;out.push({kind:'turn'},{kind:'final',text:last,error:false});
+     ended=true;out.push({kind:'turn'},{kind:'final',text:finals.size?finalReport([...finals.values()]):last,error:false});
     }
     if(e.type==='turn.failed'){
      const msg=String((e.error as {message?:unknown}|undefined)?.message??failed??'turn failed');

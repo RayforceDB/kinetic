@@ -18,11 +18,13 @@ async function finish(h:StartedHub,c:BusClient,output:string,patch='',role?:stri
  return a;
 }
 
-async function world(o:{autopublish?:boolean,delivery?:boolean,title?:string}={}){
+async function world(o:{other?:string,autopublish?:boolean,delivery?:boolean,title?:string}={}){
  const gh=fakeGitHub();
  gh.addRepo(9,{id:100,default_branch:"dev",full_name:repo,files:{'src/a.ts':'export const a=1;\n','README.md':'# Project\n'}});
  gh.items.get(repo)!.push({number:6,title:o.title??'Crash on empty input',labels:[],user});
- const h=await startHub({fake:gh,operators:['boss'],catalog:true,rules:true,autopublish:o.autopublish!==false,reviewDelivery:o.delivery!==false,prStatus:{delayMs:0}});
+ if(o.other)gh.addRepo(9,{id:101,default_branch:'main',full_name:o.other});
+ const backlog={minMs:30_000,reads:1};
+ const h=await startHub({fake:gh,...o.other?{backlog}:{},operators:['boss'],catalog:true,rules:true,autopublish:o.autopublish!==false,reviewDelivery:o.delivery!==false,prStatus:{delayMs:0}});
  await h.hub.start();
  const lead=createToken(h.db,'morsel',Date.now(),'lead','morsel-ray'),op=createToken(h.db,'ops',Date.now(),'operator');
  const c=await h.connect(h.pairNode({login:'alice',id:7}));
@@ -117,7 +119,7 @@ for(const existing of [false,true])test(`retry a legacy subject with an existing
   if(existing){
    const body=['Fixes #6.',`Proposed by the coding agents of [alice](https://github.com/alice) through Kinetic (task ${task}, role fix). Review it like any contribution.`,
     `Reviewed inside Kinetic at draft revision 1: review approve ([alice](https://github.com/alice)'s agent).`,`<!-- kinetic:task:${task} -->`].join('\n\n');
-   const item={number:1000,title:docs,body,labels:[],user,pr:{head,headRef}};
+   const item={number:1000,title:docs,body,labels:[],user:{id:99,login:'kinetic[bot]',type:'Bot'},pr:{head,headRef}};
    gh.items.get(repo)!.push(item);
    expect(await h.tool(lead,'draft_publish',publish)).toMatchObject({published:false,error:expect.stringContaining('existing PR')});
    item.title=`fix: ${docs}`;
@@ -160,6 +162,10 @@ test('single commit subject matches title; third revision keeps partial scope an
   const more='BREAKING CHANGE: migrate lists.\nBREAKING CHANGE: update list imports.';
   await finish(h,c,more,rev2,'fix');
   await finish(h,c,approve,'','review');
+  const first=gh.commits.get(head)!,original=first.message;
+  first.message=original.replace('Kinetic fix','Resolves GH-6. Kinetic fix');
+  expect((await h.hub.prs.get(repo,pull.number,true)).blockers.map(b=>b.kind)).toContain('squash-scope');
+  first.message=original;
   item.body+='\nCloses #6';
   const before=gh.calls.length;
   await expect(h.tool(lead,'draft_publish',publish)).rejects.toThrow('closing directive');
@@ -249,4 +255,148 @@ test('multi-commit preview checks final writer and inherited credit, migration d
  expect(rayforceDev('rayforcedb/RayForce','dev')).toBe(true);
  expect(rayforceDev('octo/rayforce','dev')).toBe(false);
  expect(rayforceDev(repo,'main')).toBe(false);
+});
+
+async function publishedWorld(other?:string){
+ const {gh,h,lead,c}=await world({autopublish:false,other});
+ try{
+  await give(h,repo,6,'fix');
+  await finish(h,c,'BREAKING CHANGE: update imports.',rev1,'fix');
+  await finish(h,c,approve,'','review');
+  expect(await h.tool(lead,'draft_publish',publish)).toMatchObject({published:true});
+  const pull=gh.pulls[0],head=gh.refs.get(`${repo} ${pull.head}`)!,commit=gh.commits.get(head)!;
+  const pr={head,base:'dev',headRef:pull.head,commits:1,updatedAt:'2026-12-01T00:00:00Z'};
+  gh.items.get(repo)!.push({number:pull.number,title:pull.title,body:pull.body,labels:[],user,pr});
+  const get=()=>h.hub.prs.get(repo,pull.number,true);
+  const push=(id:string,message:string)=>{
+   gh.commits.set(id,{...commit,message,parents:[pr.head]});
+   pr.head=id;pr.commits++;
+  };
+  await settle(h);
+  const before=gh.calls.length,path=`GET /repos/${repo}/pulls/${pull.number}/commits`;
+  const kinds=async()=>(await get()).blockers.map(b=>b.kind);
+  return {gh,h,pull,pr,commit,get,push,kinds,path,stop:async()=>{
+   try{expect(writes(gh.calls.slice(before))).toEqual([])}finally{await h.stop()}
+  }};
+ }catch(e){await h.stop();throw e}
+}
+
+test('live Rayforce readiness follows the published, prose and restored heads',async()=>{
+ const {gh,h,pull,pr,commit,get,push,kinds,stop}=await publishedWorld();
+ try{
+  const published=await get();
+  const account=async()=>(await h.hub.backlog.report({accounted:true})).accounted!.find(x=>x.number===6);
+  expect(await account()).toMatchObject({reason:'ready-to-merge',head:pr.head});
+  push('b'.repeat(40),'Document a correction\n\nSome prose.');
+  const prose=await h.hub.prs.get(repo,pull.number);
+  gh.limits.fail={call:`GET /repos/${repo}/pulls/${pull.number}`,status:502,times:1};
+  expect((await account())?.reason).toBe('status-pending');
+  push('c'.repeat(40),'Restore\n\n'+commit.message.split('\n\n').at(-1));
+  const restored=await get();
+  expect([published,prose,restored].map(s=>s.ready_to_merge)).toEqual([true,false,true]);
+  expect(prose.blockers.map(b=>b.kind)).toEqual(['squash-scope','squash-migration','squash-credit']);
+  // A correct footer cannot rescue a cycle through a second parent.
+  commit.parents.push(pr.head);
+  expect(await kinds()).toContain('squash-unknown');
+  commit.parents.pop();
+  const last=gh.commits.get(pr.head)!,exact=last.message;
+  last.message=exact+'\n\n---\n\nCo-authored-by: Extra <1+Extra@users.noreply.github.com>';
+  expect(await kinds()).toEqual([]);
+  last.message='';
+  expect(await kinds()).toContain('squash-unknown');
+  last.message=exact+'\nBREAKING CHANGE: TBD';
+  expect(await kinds()).toEqual(['squash-migration']);
+  last.message=exact.replace('update imports.','use another API.');
+  expect(await kinds()).toEqual(['squash-migration']);
+  last.message=exact.replace('Fixes #6.','Refs #6.');
+  expect(await kinds()).toEqual(['squash-scope']);
+  last.message=exact.replace('Co-authored-by:', '\nCo-authored-by:');
+  expect(await kinds()).toEqual(['squash-credit']);
+  last.message=exact;
+ }finally{await stop()}
+});
+
+test('a cached green backlog does not recommend a later push before its webhook',async()=>{
+ const {h,pr,push,stop}=await publishedWorld();
+ try{
+  const account=async()=>(await h.hub.backlog.report({accounted:true})).accounted!.find(x=>x.number===6);
+  expect(await account()).toMatchObject({reason:'ready-to-merge',head:pr.head});
+  push('b'.repeat(40),'Prose only');
+  expect(await account()).toMatchObject({reason:'waits',detail:expect.stringContaining('Rayforce dev')});
+ }finally{await stop()}
+});
+
+test('live squash refuses incomplete evidence and a green read overtaken by a push',async()=>{
+ const {gh,h,pull,pr,get,push,kinds,path,stop}=await publishedWorld();
+ try{
+  gh.limits.fail={call:path,status:502,times:1};
+  expect(await kinds()).toContain('squash-unknown');
+  for(const n of [0,2,251]){
+   pr.commits=n;
+   expect(await kinds()).toContain('squash-unknown');
+  }
+  pr.commits=1;
+  const barrier=gh.hold(path),older=get();
+  await barrier.reached;
+  const old=pr.head;
+  push('d'.repeat(40),'Prose only');
+  expect((await get()).ready_to_merge).toBe(false);
+  // Even if GitHub answers the older read consistently, it has been overtaken.
+  pr.head=old;pr.commits=1;
+  barrier.release();
+  expect(await older).toMatchObject({ready_to_merge:false,blockers:expect.arrayContaining([expect.objectContaining({kind:'squash-unknown'})])});
+  expect((await h.hub.prs.get(repo,pull.number)).head.sha).toBe(old);
+  const moving=gh.hold(path),reading=get();
+  await moving.reached;
+  pr.head='d'.repeat(40);pr.commits=2;
+  moving.release();
+  expect((await reading).blockers.map(b=>b.kind)).toContain('squash-unknown');
+  gh.checkRuns.set(pr.head,[{name:'ci',status:'completed',conclusion:'failure'}]);
+  gh.permissions.set(`${repo.toLowerCase()} carol`,'write');
+  gh.reviews.set(`${repo}#${pull.number}`,[{id:1,user:{login:'carol'},state:'CHANGES_REQUESTED',body:'Wait',submitted_at:'2026-12-01T00:00:00Z'}]);
+  h.hub.prs.hold(repo,pull.number,'wait',{by:'lead',by_kind:'lead'});
+  expect(await kinds()).toEqual(expect.arrayContaining(['held','checks-failing','changes-requested','squash-migration']));
+ }finally{await stop()}
+});
+
+test('no commit reads for unmanaged Rayforce PRs or managed PRs targeting a different branch',async()=>{
+ const {gh,h,pr,get,path,stop}=await publishedWorld();
+ try{
+  gh.items.get(repo)!.push({number:77,title:'Other',labels:[],user,pr:{head:'7'.repeat(40),commits:251}});
+  const before=gh.calls.length;
+  expect((await h.hub.prs.get(repo,77,true)).ready_to_merge).toBe(true);
+  Object.assign(pr,{base:'main',commits:251});
+  expect((await get()).blockers.some(b=>b.kind.startsWith('squash-'))).toBe(false);
+  expect(gh.calls.slice(before).filter(c=>c.startsWith(path)||c.includes('/pulls/77/commits'))).toEqual([]);
+ }finally{await stop()}
+});
+
+for(const via of ['status','backlog'])test(`a managed PR retargeted to dev at the same SHA refreshes ${via}`,async()=>{
+ const {gh,h,pull,pr,push,stop}=await publishedWorld();
+ try{
+  push('b'.repeat(40),'Prose only');
+  const ready=async()=>via==='status'?(await h.hub.prs.get(repo,pull.number)).ready_to_merge:
+   (await h.hub.backlog.report({accounted:true})).accounted!.find(x=>x.number===6)?.reason==='ready-to-merge';
+  pr.base='main';
+  gh.refs.set(`${repo} main`,gh.refs.get(`${repo} dev`)!);
+  expect(await ready()).toBe(true);
+  pr.base='dev';
+  expect(await ready()).toBe(false);
+ }finally{await stop()}
+});
+
+test('a green Rayforce refresh leaves the shared read budget for an unread project',async()=>{
+ const other='Zed/project';
+ const {gh,h,stop}=await publishedWorld(other);
+ try{
+  gh.items.get(other)!.push({number:77,title:'Other',labels:[],user:{id:99,login:'other[bot]'},pr:{head:'7'.repeat(40)}});
+  const report=async()=>(await h.hub.backlog.report({accounted:true})).accounted!;
+  const first=await report();
+  expect(first.find(x=>x.number===6)?.reason).toBe('ready-to-merge');
+  expect(first.find(x=>x.repo===other)?.reason).toBe('status-pending');
+  const second=await report();
+  expect(second.find(x=>x.repo===other)?.reason).toBe('bot');
+  expect(second.find(x=>x.number===6)?.reason).toBe('status-pending');
+  expect((await report()).find(x=>x.number===6)?.reason).toBe('ready-to-merge');
+ }finally{await stop()}
 });

@@ -186,10 +186,13 @@ for(const how of gone){
   await refused(w,()=>w.merge(),denied,['was not merged']);
   await refused(w,()=>w.merge({force:true}),denied);
   await w.automerge();
-  expect(w.merged()).toEqual([expect.objectContaining({head:w.item().pr!.head,error:expect.stringContaining(denied)})]);
+  // Rolled back past what the draft changes, the pull request conflicts with the target by the hub's own merge (#332): never ready.
+  const stuck=how==='rolled back';
+  expect((await w.h.hub.prs.get(w.repo,w.item().number,true)).blockers.map(b=>b.kind).includes('base-conflict')).toBe(stuck);
+  expect(w.merged()).toEqual(stuck?[]:[expect.objectContaining({head:w.item().pr!.head,error:expect.stringContaining(denied)})]);
   // Refused once at this head: ready again starts no other attempt.
   await w.checks('failure');await w.checks('success');
-  expect(w.merged()).toHaveLength(1);
+  expect(w.merged()).toHaveLength(stuck?0:1);
   expect(w.puts()).toBe(0);
  });
  for(const repo of [octo,ray])run(`${how} while the commit is built: no branch, no pull request (${repo})`,async w=>{
@@ -472,11 +475,14 @@ for(const [what,fail] of down){
   await w.automerge();
   expect(w.merged()).toEqual([]);
   expect(w.puts()).toBe(0);
-  wakes(w,w.item().number,unchecked,'item_merge');
+  // The hub's own merge into the target needs that branch too (#332): not ready then, so nothing was tried and nobody is told.
+  const unread=what==='the target branch unread',told=()=>unread?expect(events(w.h,'pr.status').at(-1)).toMatchObject({ready_to_merge:false,blockers:[{kind:'mergeability-unknown'}]})
+   :wakes(w,w.item().number,unchecked,'item_merge');
+  told();
   expect(events(w.h,'room.message').filter(m=>String(m.text).includes(denied))).toEqual([]);
   // Still ready, so a restart starts nothing: no merge, nor the note again.
   await w.restart();
-  wakes(w,w.item().number,unchecked,'item_merge');
+  told();
   expect(w.puts()).toBe(0);
   up();
   await w.checks('failure');await w.checks('success');

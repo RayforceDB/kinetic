@@ -152,7 +152,7 @@ test('the tab, its icon and the app badge count Needs you only, through live cha
 });
 
 // Questions that are the lead's first, passed on or about a hold: the hub says when they wait on people (#277).
-const hubSays={kind:'brain' as const,name:'hub'},lead={kind:'brain' as const,name:'lead',scope:'lead'};
+const hubSays={kind:'brain' as const,name:'hub'},lead={kind:'brain' as const,name:'lead',scope:'lead' as const};
 /** The board, live and with nothing waiting; the hub's answers are the test's from here on. */
 async function live(){
  if(!hub.currentState().ready){hub.start();for(let i=0;i<50&&!socket;i++)await tick();await send('hello',{});for(let i=0;i<50&&!hub.currentState().ready;i++)await tick();}
@@ -162,6 +162,8 @@ async function live(){
  while(timers.length)await pass(60_000);
  calls.length=shown.length=0;
 }
+/** What the lead put to a person instead of a question (passes), by message, as the hub lists it. */
+const worded=new Map<number,Pick<Waiting,'from'|'text'|'passes'>>();
 /** What the hub has now of a room: how many messages address the viewer, and which entries wait. */
 function says(name:string,unread:number,...needs:number[]){
  const r=hub.currentState().rooms.get(name);
@@ -170,13 +172,13 @@ function says(name:string,unread:number,...needs:number[]){
 }
 function hasRoom(name:string,unread:number,extra:Partial<RoomInfo>){truth.rooms=[...truth.rooms.filter(x=>x.room!==name),room(name,unread,{new:true,...extra})];}
 function waits(name:string,...needs:number[]){
- truth.needs=[...truth.needs.filter(n=>n.room!==name),...needs.map(n=>({...need(n,name),from:hubSays} as Waiting))];
+ truth.needs=[...truth.needs.filter(n=>n.room!==name),...needs.map(n=>({...need(n,name),from:hubSays,...worded.get(n)} as Waiting))];
 }
 const of=(name:string)=>{const s=hub.currentState();return {needs:s.waiting.filter(w=>w.room===name).map(w=>w.request),unread:s.rooms.get(name)?.unread??0};};
 const asked=()=>({needs:calls.filter(c=>c.method==='needs.list').length,rooms:calls.filter(c=>c.method==='rooms.list').length});
 const items=()=>send('project.items',{repo:'acme/app'});
 const holdAsked=async(name:string,wait=60_000,ts=Date.now())=>{await send('event',{seq:++seq,ts,type:'room.message',subject:name,data:{from:hubSays,kind:'question',mentions:['alice'],text:'Release the hold?',about:'hold',lead_until:ts+wait,for:'brain'}});return seq;};
-const passedOn=async(name:string,q:number)=>{await say(name,{from:lead,kind:'question',mentions:['alice'],text:'Does it still wait?',about:'hold',passes:q});return seq;};
+const passedOn=async(name:string,q:number,text='Does it still wait?',who='alice')=>{worded.set(seq+1,{from:lead,text,passes:q});await say(name,{from:lead,kind:'question',mentions:[who],text,about:'hold',passes:q});return seq;};
 const nothing={needs:[] as number[],unread:0};
 
 test('a question that is the lead\'s first counts and notifies when its time is over, once, and not before (#277)',async()=>{
@@ -257,7 +259,7 @@ test('a question the lead passes on is one entry and one unread message, before 
  says(late,1,b);
  await pass(1000);
  expect(of(late)).toEqual({needs:[b],unread:1});
- expect(shown.map(n=>n.tag)).toEqual([a,q,b].map(n=>`need-${n}`));
+ expect(shown.map(n=>n.tag)).toEqual([a,q].map(n=>`need-${n}`));   // told of it as q (#315)
 });
 
 test('a hold question leaves the list and the count when its item closes, and is back when it reopens, told once (#277)',async()=>{
@@ -282,17 +284,17 @@ test('a hold question leaves the list and the count when its item closes, and is
  await items();
  await pass(1000);
  expect(of(name)).toEqual({needs:[p],unread:1});
- expect(shown.map(n=>n.tag)).toEqual([`need-${q}`,`need-${p}`]);
+ expect(shown.map(n=>n.tag)).toEqual([`need-${q}`]);   // told of it as q (#315)
  // Closed and reopened once more: told already.
  says(name,0);await items();await pass(1000);
  expect(of(name)).toEqual(nothing);
  says(name,1,p);await items();await pass(1000);
  expect(of(name)).toEqual({needs:[p],unread:1});
- expect(shown).toHaveLength(2);
+ expect(shown).toHaveLength(1);
  // Sent back by the viewer, still unread: a count that comes back with no new message tells nothing.
  await hub.dismiss(p);
  for(const n of [0,1]){says(name,n);for(const i of intervals)i();await pass(1000);expect(of(name)).toEqual({needs:[],unread:n});}
- expect(shown).toHaveLength(2);
+ expect(shown).toHaveLength(1);
 });
 
 test('a question by name and a person\'s mention count at once and stay; GitHub\'s events cost one small question a second (#277)',async()=>{
@@ -691,6 +693,85 @@ test('live messages in an open room are read again at most once a second, and no
  }
 });
 
+const seenTo=(name:string,seq:number,left:{last?:number,unread?:number,new?:boolean}={})=>send('room.seen',{room:name,seq,...left});
+const newsOf=(name:string)=>{const {seen,unread,new:fresh}=hub.currentState().rooms.get(name)!;return {seen,unread,new:fresh};};
+const mentioned=async(name:string,text='@alice look')=>{await say(name,{from:bob,mentions:['alice'],text});return seq;};
+
+test('a reading said late leaves what came after it, adds nothing and tells nothing (#290)',async()=>{
+ await live();
+ const name='#acme/app/50',[a,b,c,d]=[await mentioned(name),await mentioned(name),await mentioned(name),await mentioned(name)];
+ expect(of(name).unread).toBe(4);
+ shown.length=0;
+ for(let i=0;i<2;i++){await seenTo(name,a,{last:d,unread:3,new:true});expect(newsOf(name)).toEqual({seen:a,unread:3,new:true});}
+ // More than the board has is not taken from a reading; nor is one from before the board's own.
+ await seenTo(name,b,{last:d,unread:9,new:true});
+ expect(newsOf(name)).toEqual({seen:b,unread:3,new:true});
+ await seenTo(name,a,{last:d,unread:1,new:true});
+ expect(newsOf(name)).toEqual({seen:b,unread:3,new:true});
+ // What is left addresses nobody, then nothing is left.
+ await say(name,{from:bob,text:'plain'});
+ const e=seq;
+ await seenTo(name,d,{last:e,unread:0,new:true});
+ expect(newsOf(name)).toEqual({seen:d,unread:0,new:true});
+ await seenTo(name,e,{last:e,unread:0,new:false});
+ expect(newsOf(name)).toEqual({seen:e,unread:0,new:false});
+ await seenTo(name,c,{last:e,unread:2,new:true});
+ expect(newsOf(name)).toEqual({seen:e,unread:0,new:false});
+ await seenTo('#acme/app/404',a,{last:e,unread:2,new:true});
+ expect(hub.currentState().rooms.has('#acme/app/404')).toBe(false);
+ await pass(10_000);
+ expect(asked()).toEqual({needs:0,rooms:0});
+ expect(shown).toEqual([]);
+});
+
+test('a reading with no count, or one of a message the board was not sent, asks for the rooms once (#290)',async()=>{
+ await live();
+ const name='#acme/app/51',[a,b,c]=[await mentioned(name),await mentioned(name),await mentioned(name)];
+ shown.length=0;
+ // The hub may not say, or is an older one: nothing is dropped meanwhile.
+ for(const m of [a,a,b])await seenTo(name,m);
+ expect(newsOf(name)).toEqual({seen:b,unread:3,new:true});
+ hasRoom(name,1,{messages:3,last:c,seen:b});waits(name,a,b,c);
+ await pass(10_000);
+ expect(newsOf(name)).toEqual({seen:b,unread:1,new:true});
+ expect(asked()).toEqual({needs:1,rooms:1});
+ expect(shown).toEqual([]);
+ // All the board has is read: nothing to ask.
+ await seenTo(name,c);
+ expect(newsOf(name)).toEqual({seen:c,unread:0,new:false});
+ await pass(10_000);
+ expect(asked()).toEqual({needs:1,rooms:1});
+ // But the hub has one more, which this board was not sent.
+ calls.length=0;
+ const missed=++seq;
+ hasRoom(name,1,{messages:4,last:missed,seen:c,recent:[written(missed,name)]});waits(name,a,b,c,missed);
+ await seenTo(name,c,{last:missed,unread:1,new:true});
+ expect(newsOf(name)).toEqual({seen:c,unread:0,new:false});
+ await pass(10_000);
+ expect(newsOf(name)).toEqual({seen:c,unread:1,new:true});
+ expect(asked()).toEqual({needs:1,rooms:1});
+ expect(shown.map(x=>x.tag)).toEqual([`need-${missed}`]);
+ expect(saidRead()).toEqual([]);
+});
+
+test('a room left as another mention comes keeps it when the hub answers its reading (#290)',async()=>{
+ await live();
+ const name='#acme/app/52',a=await wrote(name,true,'@alice look'),view=await openRoom(name);
+ expect([saidRead(),of(name).unread]).toEqual([[a],0]);
+ await view.look(false);
+ const b=await wrote(name,true,'@alice and here');
+ await seenTo(name,a,{last:b,unread:1,new:true});
+ expect(newsOf(name)).toEqual({seen:a,unread:1,new:true});
+ await pass(10_000);
+ expect(saidRead()).toEqual([a]);
+ // Looked at: read, and the hub's late answers bring nothing back.
+ await view.look(true);await pass(1000);
+ expect([view.shows(),saidRead()]).toEqual([[a,b],[a,b]]);
+ for(const [m,unread] of [[a,1],[b,0]] as const)await seenTo(name,m,{last:b,unread,new:unread>0});
+ expect(newsOf(name)).toEqual({seen:b,unread:0,new:false});
+ view.stop();
+});
+
 test('a hold question leaves the list when the hold is released (#277)',async()=>{
  await live();
  const name='#acme/app/30',q=await holdAsked(name);
@@ -708,6 +789,209 @@ test('a hold question leaves the list when the hold is released (#277)',async()=
  await pass(1000);
  expect(asked()).toEqual({needs:1,rooms:1});
  expect(shown).toHaveLength(1);
+});
+
+/** The one entry of a room on "Needs you": its message and words. */
+const entry=(name:string)=>hub.currentState().waiting.filter(w=>w.room===name).map(w=>[w.request,w.text]);
+/** A hold question the lead left: its time is over, and the board told of it. */
+async function toldOf(name:string){
+ const q=await holdAsked(name),before=shown.length;
+ says(name,1,q);
+ await pass(62_000);
+ expect(shown.slice(before)).toEqual([{title:'The hub asks you',tag:`need-${q}`}]);
+ return q;
+}
+/** What the system was told since the test began, each thing once: several tabs of a browser tell it with one tag. */
+const tags=()=>[...new Set(shown.map(n=>n.tag))];
+/** The page starts from a fresh snapshot: too much was missed, or somebody else is signed in. */
+async function afresh(waiting:Waiting[],rooms:RoomInfo[],viewer=person){
+ const was={...snapshot.board};
+ Object.assign(snapshot.board,{viewer,waiting,rooms:[...was.rooms,...rooms]});
+ truth.more=true;
+ try{await outage(()=>{});}finally{Object.assign(snapshot.board,was);truth.more=false;}
+}
+
+for(const [name,text] of [['#acme/app/70','Release the hold?'],['#acme/app/71','Is the benchmark in?']] as const)
+test(`a question told of at its deadline, passed to the same person after it in ${text==='Release the hold?'?'the same':'new'} words, tells nothing more, however often (#315)`,async()=>{
+ await live();
+ const q=await toldOf(name);
+ for(const [n,words] of [[1,text],[2,text],[3,`${text} (last call)`]] as const){
+  const p=await passedOn(name,q,words);
+  says(name,n,p);
+  await pass(1000);
+  expect(entry(name)).toEqual([[p,words]]);
+  expect(of(name).unread).toBe(n);
+  expect(tab()).toEqual({title:`(1) ${BASE}`,dot:true,badge:1});
+ }
+ // Nor over the refresh every few minutes, nor as the room's own news.
+ for(const i of intervals)i();
+ await pass(1000);
+ expect(tags()).toEqual([`need-${q}`]);
+});
+
+test('a question told of, passed on while the board was away, tells nothing more: replayed, or from a fresh snapshot (#315)',async()=>{
+ await live();
+ const name='#acme/app/72',q=await toldOf(name);
+ let p=0;
+ await outage(()=>{p=seq+1;worded.set(p,{from:lead,text:'Still?',passes:q});says(name,1,p);});
+ await passedOn(name,q,'Still?');
+ await pass(1000);
+ expect(entry(name)).toEqual([[p,'Still?']]);
+ expect(of(name).unread).toBe(1);
+ const p2=++seq;
+ worded.set(p2,{from:lead,text:'And now?',passes:q});
+ hasRoom(name,2,{messages:3,last:p2});waits(name,p2);
+ await afresh(truth.needs,truth.rooms);
+ expect(entry(name)).toEqual([[p2,'And now?']]);
+ expect(of(name).unread).toBe(2);
+ expect(tags()).toEqual([`need-${q}`]);
+});
+
+test('a question passed on tells who was not told of the original once: an early pass, each early one again, one to somebody new, one told while notifications were off (#315)',async()=>{
+ await live();
+ // Early, twice: each is news, as before; the original's time changes nothing.
+ const early='#acme/app/73',q=await holdAsked(early),a=await passedOn(early,q);
+ says(early,1,a);await pass(1000);
+ const b=await passedOn(early,q,'Once more?');
+ says(early,2,b);await pass(62_000);
+ expect(entry(early)).toEqual([[b,'Once more?']]);
+ expect(shown.map(n=>n.tag)).toEqual([a,b].map(n=>`need-${n}`));
+ // Late, the original somebody else's.
+ shown.length=0;
+ const other='#acme/app/74',o=await holdAsked(other);
+ says(other,0);await pass(62_000);
+ expect(shown).toEqual([]);
+ const p=await passedOn(other,o);
+ says(other,1,p);await pass(1000);
+ expect(shown).toEqual([{title:'The lead asks you',tag:`need-${p}`}]);
+ // Notifications off at the deadline, on since.
+ shown.length=0;
+ const off='#acme/app/75',n=await holdAsked(off);
+ store.set('kinetic.notify','off');
+ try{says(off,1,n);await pass(62_000);}finally{store.set('kinetic.notify','on');}
+ expect(shown).toEqual([]);
+ const m=await passedOn(off,n);
+ says(off,1,m);await pass(1000);
+ expect(shown).toEqual([{title:'The lead asks you',tag:`need-${m}`}]);
+});
+
+test('a new hold on the item is another question: told of at its own deadline (#315)',async()=>{
+ await live();
+ const name='#acme/app/76',q=await toldOf(name),p=await passedOn(name,q);
+ says(name,1,p);await pass(1000);
+ await say(name,{from:hubSays,kind:'note',text:'Hold released by bob (maintainer).'});
+ says(name,1);await pass(1000);
+ expect(of(name)).toEqual({needs:[],unread:1});
+ const next=await holdAsked(name);
+ says(name,2,next);await pass(62_000);
+ expect(of(name)).toEqual({needs:[next],unread:2});
+ expect(shown.map(n=>n.tag)).toEqual([q,next].map(n=>`need-${n}`));
+});
+
+test('what one person was told does not count for another signed in on the same page (#315)',async()=>{
+ await live();
+ const name='#acme/app/77',both='#acme/app/82',q=await toldOf(name),bobs={...person,login:'bob'};
+ const early=await passedOn(both,await holdAsked(both),'Which of you?');
+ says(both,1,early);await pass(1000);
+ await afresh([],[room(name,0,{messages:1,last:q,seen:q})],bobs);
+ try{
+  expect(hub.currentState().viewer.login).toBe('bob');
+  const p=await passedOn(name,q,'And you?','bob');
+  says(name,1,p);await pass(1000);
+  expect(entry(name)).toEqual([[p,'And you?']]);
+  // The first bob hears of the one, and of the other, which waits on either.
+  expect(shown.map(n=>n.tag)).toEqual([q,early,early,p].map(n=>`need-${n}`));
+ }finally{await afresh([],[]);}
+ // Back as the first: told of it still.
+ expect(hub.currentState().viewer.login).toBe('alice');
+ const p=await passedOn(name,q);
+ says(name,1,p);await pass(1000);
+ expect(of(name)).toEqual({needs:[p],unread:1});
+ expect(shown).toHaveLength(4);
+});
+
+test('with a hub that does not say what a question passes on, a late pass is told as before (#315)',async()=>{
+ await live();
+ const name='#acme/app/78',q=await toldOf(name),p=await passedOn(name,q);
+ worded.delete(p);
+ says(name,1,p);await pass(1000);
+ expect(of(name)).toEqual({needs:[p],unread:1});
+ expect(shown.map(n=>n.tag)).toEqual([q,p].map(n=>`need-${n}`));
+});
+
+test('a browser that refuses to store what it told of still tells of a question once, however often it is passed on (#315)',async()=>{
+ await live();
+ const storage=(globalThis as any).localStorage,{setItem}=storage;
+ storage.setItem=()=>{throw new Error('QuotaExceededError');};
+ try{
+  const name='#acme/app/83',q=await toldOf(name);
+  for(const [n,words] of [[1,'Still?'],[2,'And now?']] as const){
+   const p=await passedOn(name,q,words);
+   says(name,n,p);await pass(1000);
+   expect(entry(name)).toEqual([[p,words]]);
+   expect(of(name).unread).toBe(n);
+  }
+  expect(shown.map(n=>n.tag)).toEqual([`need-${q}`]);
+ }finally{storage.setItem=setItem;}
+});
+
+test('a question that came while its room was open on the screen showed no notification: passed on once they left, it does (#315)',async()=>{
+ await live();
+ const name='#acme/app/86',q=await holdAsked(name),{location}=globalThis as any;
+ location.pathname='/r/acme/app/86';
+ try{says(name,1,q);await pass(62_000);}finally{location.pathname='/';}
+ expect(of(name)).toEqual({needs:[q],unread:1});
+ expect(shown).toEqual([]);
+ const p=await passedOn(name,q);
+ says(name,1,p);await pass(1000);
+ expect(shown).toEqual([{title:'The lead asks you',tag:`need-${p}`}]);
+});
+
+// The last of the board's tests: a page loaded again stays beside the first, as another tab.
+test('a page loaded again knows what this browser told of: a question passed on before and after it tells nothing more, an early one again does (#315)',async()=>{
+ await live();
+ const late='#acme/app/79',early='#acme/app/80',q=await toldOf(late),p=await passedOn(late,q);
+ const e=await holdAsked(early),a=await passedOn(early,e);
+ says(late,1,p);says(early,1,a);await pass(1000);
+ expect(tags()).toEqual([q,a].map(n=>`need-${n}`));
+ await board('notify.ts?again');
+ await say('#acme/app/81',{from:bob,text:'started'});   // its first look
+ const p2=await passedOn(late,q,'And now?'),b=await passedOn(early,e,'And now?');
+ says(late,2,p2);says(early,2,b);await pass(1000);
+ expect(entry(late)).toEqual([[p2,'And now?']]);
+ expect(of(late).unread).toBe(2);
+ expect(tags()).toEqual([q,a,b].map(n=>`need-${n}`));
+});
+
+test('a question only listed as the board opened was not told: passed on after that, it tells them once (#315)',async()=>{
+ await live();
+ // Its time was over with notifications off here; on since, and the board opened after that.
+ const name='#acme/app/84',q=await holdAsked(name);
+ store.set('kinetic.notify','off');
+ try{says(name,1,q);await pass(62_000);}finally{store.set('kinetic.notify','on');}
+ await board('notify.ts?opened');
+ await say('#acme/app/81',{from:bob,text:'started'});   // its first look
+ expect(of(name).needs).toEqual([q]);
+ expect(shown).toEqual([]);
+ const p=await passedOn(name,q);
+ says(name,1,p);await pass(1000);
+ expect(of(name)).toEqual({needs:[p],unread:1});
+ expect(tags()).toEqual([`need-${p}`]);
+ // One person told of it, then another signed in here, with it on their list as the board opens.
+ const both='#acme/app/85',o=await holdAsked(both),bobs={...person,login:'bob'};
+ says(both,1,o);await pass(62_000);
+ expect(tags()).toEqual([p,o].map(n=>`need-${n}`));
+ shown.length=0;says(name,0);
+ await afresh(truth.needs,[room(both,1,{last:o})],bobs);
+ try{
+  await board('notify.ts?bob');
+  await say('#acme/app/81',{from:bob,text:'started'});
+  expect(of(both).needs).toEqual([o]);
+  const b=await passedOn(both,o,'And you?','bob');
+  says(both,2,b);await pass(1000);
+  expect(entry(both)).toEqual([[b,'And you?']]);
+  expect(tags()).toEqual([`need-${b}`]);
+ }finally{await afresh([],[]);}
 });
 
 type Counted={viewer:Viewer;waiting:Waiting[];rooms:Map<string,RoomInfo>};

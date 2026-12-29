@@ -16,8 +16,10 @@ export type Usage={input_tokens:number,output_tokens:number,cost_usd?:number};
 /** What the runner needs to know from one event, whatever the CLI's format. */
 export type Signal=
  // A tool call started. kinetic: the hub's MCP tool it is (room_post, task_handoff, ...), if it is one.
- |{kind:'tool',id?:string,name:string,kinetic?:string,input:Record<string,unknown>}
- |{kind:'tool-result',id:string,error:boolean}
+ // subagent: it runs one whose own tool calls run the inbox hook without saying so (inbox.ts).
+ |{kind:'tool',id?:string,name:string,kinetic?:string,input:Record<string,unknown>,subagent?:true}
+ // output: what a completed tool returned to the model, from a CLI without a hook (delivery 'file') only.
+ |{kind:'tool-result',id:string,error:boolean,output?:string}
  // A step ended in a way that may have changed files: time for a checkpoint.
  |{kind:'turn'}
  // The agent's final answer, or why it failed.

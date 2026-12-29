@@ -1,3 +1,4 @@
+import {isCopy,withAddition} from '../shared/role-adds';
 import {test,expect} from 'bun:test';
 import {Rdb} from './rdb';
 import {catalog,extraRoles,kindOf,parseRole,supersededBy} from './catalog';
@@ -18,6 +19,7 @@ test('the catalog: eight roles from roles/*.md with their kind, parsed from fron
  // a role defines only its own: triage PATHS and ACCEPT, retro RECOMMEND and its verdict.
  for(const r of catalog)expect([r.name,/\b(FINDING|SCOPE|RAN|CHECKED):/.test(r.prompt)]).toEqual([r.name,false]);
  expect(catalog.find(r=>r.name==='triage')!.prompt).toContain('- `PATHS: <path>, <directory>/`');
+ for(const marker of ['PATHS: none','PATHS: unknown'])expect(catalog.find(r=>r.name==='triage')!.prompt).toContain(marker);
  expect(catalog.find(r=>r.name==='triage')!.prompt).toContain('- `ACCEPT: <criterion>`');
  expect(catalog.find(r=>r.name==='retro')!.prompt).toContain('RECOMMEND: <role:NAME|lead|instructions|docs>');
  expect(parseRole('---\nname: x-ray\nkind: writes\nrequires: [python, make]\nmodel: strong\neffort: high\n---\nDo it.\n')).toEqual({name:'x-ray',kind:'writes',prompt:'Do it.',requires:['python','make'],model:'strong',effort:'high'});
@@ -116,6 +118,77 @@ test('the lead proposes a role; an operator decides it in "Needs you"; operators
   // An operator token defines at once.
   expect(await h.tool(op,'role_define',{name:'release',prompt:'Cut a release.'})).toMatchObject({name:'release',version:1});
  }finally{await h.stop()}
+});
+
+const repo='octo/project';
+const gcc='   Our C tests: force a fresh compile with gcc before you trust them, and report its version.';
+// The catalog's prompt with a line of the project's own inside its list, as the copies were.
+const copyOf=(prompt:string)=>{const l=prompt.split('\n');l.splice(6,0,gcc);return l.join('\n')};
+
+test('a project role of a hub-wide name keeps only what it adds; the hub-wide role goes on under it',async()=>{
+ const h=await startHub({catalog:true,operators:['boss']});
+ try{
+  [repo,'octo/other'].forEach((full_name,i)=>h.db.insert('projects',{repo_id:900+i,full_name,installation_id:9,active:1,synced_at:0}));
+  const lead=createToken(h.db,'morsel',Date.now(),'lead'),op=createToken(h.db,'anna');
+  const fix=catalog.find(c=>c.name==='fix')!;
+  // The lead sends an edited copy: the operators are asked about the addition alone.
+  const p=await h.tool(lead,'role_define',{name:'fix',project:repo,prompt:copyOf(fix.prompt),why:'gcc'});
+  const boss=await h.board(h.signIn('boss',7));
+  const [need]=(await boss.request('needs.list')).needs;
+  expect(need.text).toContain('an addition to the role fix');
+  expect(need.text).toContain(gcc.trim());
+  expect(need.text).not.toContain(fix.prompt.split('\n')[0]!);
+  // The copy again, or its addition alone: the same question.
+  expect(await h.tool(lead,'role_define',{name:'fix',project:repo,prompt:copyOf(fix.prompt),why:'gcc'})).toEqual({...p,already:true});
+  await boss.request('room.post',{room:'#operators',kind:'answer',reply_to:p.request,text:'approve'});
+  await Bun.sleep(20);
+  expect(h.db.get('role',{name:'fix',project:repo},{cols:['prompt','version']})).toEqual({prompt:gcc.trim(),version:1});
+  expect(h.hub.coord.role('fix',repo)!.prompt).toBe(withAddition(fix.prompt,gcc,repo));
+  expect(h.hub.coord.role('fix','octo/other')!.prompt).toBe(fix.prompt);
+  // The hub-wide role's settings hold there until the project sets its own, which may be all it adds.
+  await h.tool(op,'role_define',{name:'fix',prompt:fix.prompt,model:'strong',effort:'high'});
+  expect(h.hub.coord.role('fix',repo)).toMatchObject({model:'strong',effort:'high'});
+  await h.tool(op,'role_define',{name:'fix',project:repo,prompt:fix.prompt,model:'fast'});
+  expect(h.hub.coord.role('fix',repo)).toMatchObject({model:'fast',effort:'high',prompt:withAddition(fix.prompt,gcc,repo)});
+  // Nothing new, from anyone.
+  for(const t of [lead,op])await expect(h.tool(t,'role_define',{name:'review',project:repo,prompt:catalog.find(c=>c.name==='review')!.prompt})).rejects.toThrow('already says all of this');
+  // A copy under another name: refused to the lead, with the role it copies. A role of its own is a proposal as before.
+  await expect(h.tool(lead,'role_define',{name:'c-fix',project:repo,prompt:copyOf(fix.prompt)})).rejects.toThrow('largely the role fix');
+  await expect(h.tool(lead,'role_define',{name:'c-fix',prompt:copyOf(fix.prompt)})).rejects.toThrow('largely the role fix');
+  expect(await h.tool(lead,'role_define',{name:'release',prompt:'Cut a release.'})).toMatchObject({proposed:true});
+  const list=await boss.request('roles.list');
+  expect(list.roles.find((r:any)=>r.name==='fix'&&r.project===repo)).toMatchObject({adds:true,prompt:gcc.trim(),builtin:false});
+  // Removing the addition leaves its tasks the hub-wide role.
+  await h.tool(op,'role_remove',{name:'fix',project:repo});
+  expect(h.hub.coord.role('fix',repo)!.prompt).toBe(fix.prompt);
+ }finally{await h.stop()}
+});
+
+test('project roles from when they replaced the hub-wide one become additions once, also copies of an older version',async()=>{
+ const h=await startHub({catalog:true});
+ try{
+  [repo,'octo/other'].forEach((full_name,i)=>h.db.insert('projects',{repo_id:900+i,full_name,installation_id:9,active:1,synced_at:0}));
+  const {db}=h,{coord}=h.hub,fix=catalog.find(c=>c.name==='fix')!,by={token:'catalog 9',scope:'hub'};
+  // An older version of the hub-wide role, with a line the current one no longer has.
+  const older=fix.prompt.replace('\n','\nAn old line the catalog dropped since.\n');
+  coord.defineRole('fix',older);coord.defineRole('fix',fix.prompt);
+  const row=(project:string,name:string,prompt:string,model:string|null=null)=>db.insert('role',{name,project,prompt,version:3,updated_at:1,requires:null,model,effort:null});
+  row(repo,'fix',copyOf(older));row(repo,'docs','Write docs for octo.');row(repo,'mine','Mine alone.');
+  row('octo/other','fix',older);row('octo/other','review',catalog.find(c=>c.name==='review')!.prompt,'strong');
+  expect(coord.rolesToAdditions(by).sort((a,b)=>(a.project+a.name).localeCompare(b.project+b.name))).toEqual([
+   {name:'fix',project:'octo/other',version:null},{name:'review',project:'octo/other',version:4},{name:'fix',project:repo,version:4}]);
+  expect(coord.roleIn('fix',repo)!.prompt).toBe(gcc.trim());
+  expect(coord.roleIn('docs',repo)).toMatchObject({prompt:'Write docs for octo.',version:3});
+  expect(coord.roleIn('mine',repo)).toMatchObject({prompt:'Mine alone.',version:3});
+  expect(coord.roleIn('fix','octo/other')).toBeNull();
+  expect(coord.role('review','octo/other')).toMatchObject({model:'strong',prompt:catalog.find(c=>c.name==='review')!.prompt});
+  expect(events(db,'role.defined').at(-1)).toMatchObject({by});
+  expect(coord.rolesToAdditions(by)).toEqual([]);
+ }finally{await h.stop()}
+});
+
+test('no two catalog roles count as copies of each other',()=>{
+ for(const a of catalog)for(const b of catalog)if(a!==b)expect([a.name,b.name,isCopy(a.prompt,b.prompt)]).toEqual([a.name,b.name,false]);
 });
 
 test('kinetic-hub check lists hub-wide roles outside the catalog',()=>{

@@ -17,7 +17,7 @@ import verifyMd from '../../roles/verify.md' with {type:'text'};
 // hub-wide on start: a role missing is defined, a role whose prompt (or front matter) differs from
 // the catalog's gets a new version, the old one kept in its history. A hub-wide catalog role is
 // built in: its prompt is the catalog's (operators may still set its requires, model and effort,
-// and override it with a project role of the same name). kind says whether a role's tasks change
+// and a project role of the same name adds to it). kind says whether a role's tasks change
 // the code (writes: a writer, one live per item, its result a draft revision) or only report (reads).
 
 export type RoleKind='reads'|'writes';
@@ -83,8 +83,8 @@ export function builtinRefusal(db:Rdb,name:string,project:string|null|undefined,
  const c=byName.get(name);
  if(!c||project)return null;
  if(db.get<{prompt:string}>('role',{name,project:''},{cols:['prompt']})?.prompt!==c.prompt)return null;
- if(prompt===undefined)return `${name} is a built-in role: the hub installs it from its catalog at every start. Define a project role of the same name to change it for one project.`;
- if(prompt.trim()!==c.prompt)return `${name} is a built-in role: its prompt is the catalog's, updated with each release. Give one task what it needs past the role in its instructions, or define a project role of the same name (project) to change it for one project. Its requires, model and effort may be set with the catalog's prompt.`;
+ if(prompt===undefined)return `${name} is a built-in role: the hub installs it from its catalog at every start. A project role of the same name adds to it for one project.`;
+ if(prompt.trim()!==c.prompt)return `${name} is a built-in role: its prompt is the catalog's, updated with each release. Give one task what it needs past the role in its instructions, or define a project role of the same name (project) with only what that project adds. Its requires, model and effort may be set with the catalog's prompt.`;
  return null;
 }
 

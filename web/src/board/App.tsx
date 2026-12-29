@@ -1,12 +1,13 @@
-import { useEffect, useRef, useState } from "react";
-import { Activity, ArrowUpRight, Bell, BellOff, CircleCheck, Coins, Hand, LogOut, Bot } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { ArrowUpRight, Bell, BellOff, LogOut } from "lucide-react";
 import { disableNotify, enableNotify, setBaseTitle, useNotifyState } from "./notify";
-import { SideNav } from "./nav";
-import { Nodes, NodeView, UpdatesIndicator } from "./views/nodes";
+import { SideNav, Tabs } from "./nav";
+import { restore, useNarrow } from "./scroll";
+import { Home } from "./views/home";
+import { Nodes, NodeView } from "./views/nodes";
 import { Logo } from "../site/logo";
 import { signInUrl, signOut, useHub } from "./hub";
-import { cost, tokens } from "./format";
-import { go, parse, usePath, type Route } from "./route";
+import { cameBack, keepPlaces, parse, usePath, type Route } from "./route";
 import { Avatar, GithubMark, Link } from "./ui";
 import { Everything } from "./views/everything";
 import { TaskBoard } from "./views/tasks";
@@ -19,32 +20,6 @@ import { Roles, RoleView } from "./views/roles";
 import { FindingsView, RecommendationsView } from "./views/learn";
 
 export const SITE = "https://kinetic.rayforcedb.com";
-
-
-function Counters() {
-  const s = useHub();
-  const { doing, waiting } = s.counts;
-  const items: [string, string, typeof Bot, string?][] = [
-    ["Agents online", String(s.agents.agents), Bot, s.agents.nodes ? `on ${s.agents.nodes} node${s.agents.nodes === 1 ? "" : "s"}` : undefined],
-    ["In progress", String(doing), Activity],
-    ["Waiting on a person", String(waiting), Hand],
-    ["Done today", String(s.today.done), CircleCheck],
-    ["Tokens today", tokens(s.today.input_tokens + s.today.output_tokens), Coins, cost(s.today.cost_usd)],
-  ];
-  return (
-    <dl className="counters" aria-label="The hub right now">
-      {items.map(([k, v, I, sub]) => (
-        <div key={k} className={k === "Waiting on a person" && waiting ? "hot" : undefined}>
-          <dt><I aria-hidden="true" />{k}</dt>
-          <dd>
-            <span className="num">{s.ready ? v : "–"}</span>
-            {sub && s.ready && <span className="sub">{sub}</span>}
-          </dd>
-        </div>
-      ))}
-    </dl>
-  );
-}
 
 function Account() {
   const { session } = useHub();
@@ -127,28 +102,23 @@ export function App() {
   const main = useRef<HTMLElement>(null);
   const first = useRef(true);
   const notice = new URLSearchParams(location.search).get("signin");
-  // The board opens on "Needs you" when something waits on the person (once, on the first paint at /).
-  const opened = useRef(false);
-  useEffect(() => {
-    if (opened.current || !s.ready) return;
-    opened.current = true;
-    if (route.view === "everything" && location.pathname === "/" && s.session.user && s.waiting.length) go("/needs");
-  }, [s.ready]);
-  useEffect(() => {
+  const narrow = useNarrow(860);
+  useEffect(keepPlaces, []);
+  // Before the views' own effects: a room goes to its message after this, and a later jump to the top would undo it.
+  useLayoutEffect(() => {
     if (first.current) {
       first.current = false;
       return;
     }
-    if (!location.hash) scrollTo(0, 0);
+    // Back to a page: where it was left (a room sees to its own place). A new one: from its top.
+    const was = cameBack();
+    if (was !== null && route.view !== "room" && route.view !== "lead") restore(was);
+    else scrollTo(0, 0);
     main.current?.focus({ preventScroll: true });
   }, [path]);
   useEffect(() => {
-    // On narrow screens the navigation is a strip: keep the current view's tab in sight.
-    document.querySelector(".side .side-group:not(.side-extra) a.on")?.scrollIntoView({ block: "nearest", inline: "center" });
-  }, [route.view, s.ready, s.agents.nodes, s.rooms.size]);
-  useEffect(() => {
     const names: Record<Route["view"], string> = {
-      everything: "", tasks: "Tasks", projects: "Projects", project: (route as { repo?: string }).repo ?? "",
+      home: "", everything: "Everything", tasks: "Tasks", projects: "Projects", project: (route as { repo?: string }).repo ?? "",
       rooms: "Rooms", room: (route as { room?: string }).room ?? "", task: `Task ${(route as { id?: number }).id}`,
       people: "Agents and people", person: `@${(route as { login?: string }).login}`, waiting: "Needs you", lead: "The lead", missing: "Not found",
       roles: "Roles", role: `Role ${(route as { name?: string }).name}`, nodes: "Nodes", node: "Node", findings: "Findings", recommendations: "Recommendations",
@@ -161,7 +131,7 @@ export function App() {
       <a className="skip" href="#main" onClick={(e) => { e.preventDefault(); main.current?.focus(); }}>Skip to content</a>
       <header className="top">
         <div className="bar">
-          <Link to="/" className="brand" label="Kinetic board, everything">
+          <Link to="/" className="brand" label="Kinetic board, home">
             <Logo />
           </Link>
           <span className="where">
@@ -172,9 +142,7 @@ export function App() {
               <span className="sr-only">{s.status === "live" ? "Live" : "Reconnecting"}</span>
             </span>
           </span>
-          <Counters />
           <div className="bar-end">
-            <UpdatesIndicator />
             <a className="site-link" href={SITE} rel="noopener">
               <span className="long">Project </span>site <ArrowUpRight aria-hidden="true" />
             </a>
@@ -189,8 +157,9 @@ export function App() {
         </p>
       )}
       <div className="shell">
-        <SideNav route={route} />
+        {!narrow && <SideNav route={route} />}
         <main id="main" ref={main} tabIndex={-1} key={route.view === "room" ? route.room : route.view === "task" ? route.id : route.view === "role" ? route.name : route.view === "node" ? route.pin : undefined}>
+          {route.view === "home" && <Home />}
           {route.view === "everything" && <Everything />}
           {route.view === "tasks" && <TaskBoard />}
           {route.view === "projects" && <Projects />}
@@ -211,11 +180,12 @@ export function App() {
           {route.view === "missing" && (
             <div className="page">
               <h1>Not here</h1>
-              <p className="lede">There is no such page on this board. <Link to="/">See everything</Link>.</p>
+              <p className="lede">There is no such page on this board. <Link to="/">Go home</Link>.</p>
             </div>
           )}
         </main>
       </div>
+      {narrow && <Tabs route={route} />}
     </>
   );
 }

@@ -159,7 +159,7 @@ test('a draft review at the revision published as the head asks for changes: it 
   expect(kinds(s)).toEqual(['verdict-changes']);
   expect(s.blockers[0].tasks).toEqual([String(review)]);
   // Someone pushed on top: the revision is no longer the head, and its findings stand.
-  gh.items.get(repo)!.find(i=>i.number===pull.number)!.pr!.head=B;
+  gh.items.get(repo)!.find(i=>i.number===pull.number)!.pr!.head=gh.push(repo,pull.head,{'README.md':'# Theirs\n'});
   s=await h.hub.prs.get(repo,pull.number,true);
   expect(kinds(s)).toEqual(['findings-unresolved']);
   expect(s.blockers[0].detail).toContain(`review (task ${review}, at draft revision 1)`);
@@ -385,7 +385,7 @@ test('#106: item_give review answering with a review already running hands it th
   t=h.hub.coord.task(Number(running))!;
   expect(t.instructions!.split(`DISPOSITION: ${first} addressed|obsolete|outstanding`)).toHaveLength(2);
   // Ten entries of the lead's and the carried task do not fit: refused, saying how many fit.
-  const others=Array.from({length:10},(_,i)=>({task:Number(first)}));
+  const others=Array.from({length:10},(_,i)=>({message:h.hub.rooms.post({kind:'lead',name:'morsel',key:'t:morsel'},'#lobby',`Decision ${i}.`).seq}));
   await expect(h.tool(lead,'item_give',{repo,number:27,role:'review',why:'x',context:others})).rejects.toThrow('give at most 9');
  }finally{await h.stop()}
 });

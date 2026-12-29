@@ -3,6 +3,7 @@ import {createPrivateKey,createPublicKey,generateKeyPairSync,type KeyObject} fro
 import {chmodSync,existsSync,readFileSync,rmSync,writeFileSync,statSync} from 'node:fs';
 import {hostname} from 'node:os';
 import {join} from 'node:path';
+import {recoverPath} from './recover';
 
 // Pairing: this node's ed25519 key and the GitHub account the hub bound it to, by the GitHub device
 // flow over HTTP /pair. The node runs in a container with no system keychain, so the private key is
@@ -98,9 +99,9 @@ export async function pair(db:Rdb,dir:string,io:PairIO){
  }
  throw Error('pair');
 }
-/** Forgets the key and the pairing. Task history and settings stay. */
+/** Forgets the key and the pairing, and the review the key was bound to (recover.ts). Task history and settings stay. */
 export function reset(db:Rdb,dir:string):'none'|'reset'{
  const had=!!device(db)||existsSync(join(dir,KEY_FILE));
- db.delete('device');rmSync(join(dir,KEY_FILE),{force:true});
+ db.delete('device');rmSync(join(dir,KEY_FILE),{force:true});rmSync(recoverPath(dir),{force:true});
  return had?'reset':'none';
 }

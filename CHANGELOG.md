@@ -5,6 +5,898 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+## 1.13.3
+
+- **Reading old events no longer stops the hub (#456).** `subscribe {since}`
+  with an early number made the hub read its whole history in one go and answer
+  nobody meanwhile; no sign-in was needed. It now reads at most 10,000 events
+  per request and answers `more: true`, as it did after sending that many.
+  Reading a few events or one older message no longer brings every later event
+  into memory, so a hub with a long history needs less of it and answers faster.
+
+## 1.13.2
+
+- **The hub uses GitHub's merge queue (#454).** Where a base branch takes
+  changes only through the queue, `item_merge` was refused and a person had to
+  queue every ready pull request. Now `item_merge` and auto-merge put it in the
+  queue at the head that was checked, after the same gates. `pr_status` says it
+  is queued, and the lead hears GitHub's reason when it is taken out without a
+  merge. If GitHub refuses the App, the answer says which permission is missing.
+
+## 1.13.1
+
+- **`kinetic-hub token create NAME --advisor` works (#453).** The command
+  documented in 1.12.0 was refused with "Unknown option --advisor", and an
+  advisor token could only be made over MCP (`token_create`).
+- **The lead sends people fewer errands (#455).** A question is now only for
+  whom it was put to: a person or the advisor merely named in its text no longer
+  gets it on "Needs you". The lead opens issues itself (`item_create`; refused
+  when an open one has the same title). When a maintainer or operator answers yes
+  to its question about one more writer round, it starts the writer itself
+  (`item_give` with `approved`, the number of their answer): nobody has to press
+  a button on the board afterwards. Each yes gives one round.
+
+## 1.13.0
+
+- **A change proves itself before anyone reviews it.** A writer ends its report
+  with one to three `CHECK: <command>` lines. Its node runs them on a clean
+  checkout with the change, then without it but with its tests. A change that
+  fails its own check goes back to a writer once, with the output, and costs no
+  review and no round. Otherwise the review is told what the node saw, also
+  that a check passes without the change and so proves nothing. Reports
+  without the line work as before. Nodes and the hub may be updated in any
+  order.
+- **A project's role adds to the hub-wide one instead of replacing it.** To
+  add a paragraph to `fix` or `review`, a project had to copy the whole prompt,
+  and the copy missed every later change. Now a project's role of that name
+  holds only what it adds, and copied lines are dropped. A lead can no longer
+  propose a copy of a role under another name. Migration: the hub turns copies
+  into additions when it starts; the old text stays in the role's history. A
+  project role that was written to replace a hub-wide one now follows it:
+  give it another name if its tasks must not get the hub-wide prompt.
+- **A lead run by Claude Code.** `lead/` is a process beside the hub that
+  leads it through the Agent SDK, on a Claude subscription, with the hub's
+  tools and nothing else. It observes by default and leads with
+  `KINETIC_LEAD_MODE=act`. Its image is `ghcr.io/rayforcedb/kinetic-lead`.
+  See HUB.md, A lead run by Claude Code.
+- **An issue can be held before it has a draft.** `draft_hold` was refused
+  until a draft existed, so a lead asked that nothing goes out yet could only
+  promise it. Now an open issue takes the hold: the hub starts no writer on it
+  by itself, and a draft it gets is not published until the release.
+- **Repair a partial footer after settling a Rayforce fix (#437).**
+  Previously, a Rayforce `dev` pull request settled as a fix could still need
+  a manual commit to replace its partial footer. The lead or an operator can
+  now run `draft_footer` with the published revision, head, tree and fix scope.
+  It preserves the tree, active migration notes and co-author credits. Run the
+  returned `draft_scope` call and wait for checks on the new head.
+  GitHub does not automatically verify this commit because the hub pins the
+  author and committer for retries. Signed-commit rules may block the repair,
+  and the repaired PR cannot supply verified credits to a consolidation.
+  A retry with the same pins confirms a commit whose answer was lost, and
+  re-sends only the identical commit when GitHub never received it.
+  A `draft_footer` head merges only after a successful check of its own, even
+  when its ancestors have no checks yet. For every head made of Kinetic metadata
+  commits (`draft_credit`, `draft_breaking` or `draft_footer`), an unreadable or
+  incomplete check list at that head or an ancestor now counts as pending. This
+  includes more than 100 check runs and statuses, so such a head stays pending
+  until it is merged by hand.
+- **Review dispatch distinguishes GitHub failures from missing items (#447).**
+  Reading or assigning an open pull request could report “No item” when
+  GitHub denied access, rate limited the hub or was unavailable. The hub now
+  reports the failure and keeps planned work pending on temporary read errors.
+  It notifies the lead and retries on the next work graph event after a
+  ten-minute cooldown.
+
+## 1.12.0
+
+- **A draft that keeps being refused changes its approach by itself.** Before,
+  a draft got three writer rounds and then waited for the lead or a person.
+  Now it gets one, and once that is refused too the hub opens a `design` task
+  to settle another approach, starts a writer over with it, once, and sets the
+  draft aside if that fails as well. Nobody is asked and nothing waits. A draft
+  set aside gets one more round when its base changes the same files or triage
+  finds another symptom of its cause. An operator's give works at any time.
+  Migration: `KINETIC_HUB_DRAFT_ROUNDS` is 1 by default (it was 3), and open
+  questions about rounds are withdrawn at start. To keep the questions, set
+  `KINETIC_HUB_DRAFT_ROUNDS_THEN=ask` and `KINETIC_HUB_DRAFT_ROUNDS=3`.
+- **A repeat review checks the earlier blockers and what was edited since.**
+  Before, every revision was reviewed whole again. Now a review after a refused
+  one gets that review's findings and the lines edited since; a finding
+  elsewhere is a suggestion, and a new blocker comes with an example that
+  fails. A person's pull request refused at two heads gets no further review
+  by itself: a comment on it asks for one.
+- **Issues with one cause become one piece of work, and what matters most goes
+  first.** Triage may name an open issue with the same cause (`SAME CAUSE:
+  #N`): its issue waits for that one, whose work must satisfy both, and is
+  triaged once more when that closes. `IMPACT: high`, `normal` or `low` orders
+  the backlog after what people wait on; nothing is left out. Issues opened by
+  an account linked to a lead or advisor token count as agents' work.
+- **An advisor the lead consults before a person.** `kinetic-hub token create
+  NAME --advisor` makes a token that reads the hub over MCP and answers
+  questions to `@advisor`; it gives no work and decides nothing. Going back to
+  an earlier version, revoke it first: an older hub reads it as an operator's.
+
+## 1.11.32
+
+- **Updates pull only the image layers that changed (#403).** Before, each
+  release's node image was built without the previous release's layers, so a
+  node updating downloaded almost all of it again (1.29 GB of 1.40 GB from
+  1.11.26 to 1.11.28). Now the release reuses unchanged layers: a usual update
+  pulls Rayforce's library and Kinetic's sources, tens of MB. Claude Code's
+  layer changes when its stable version does, a small layer of Debian security
+  updates once a month, and the packages and toolchains once a year. The first
+  release after this one still pulls the whole image once.
+- **The dashboard reconnects after an automatic update (#432).** Previously,
+  replacing the background node dropped you back at the shell. The dashboard
+  now waits up to a minute for the new node and reopens in the same terminal,
+  discarding keys typed during the wait. Ctrl-C leaves the update running.
+- **Completed designs no longer trigger automatic fixes (#434).** A triage
+  ending with `PATHS: none` now keeps its acceptance criteria without opening
+  a writer. Use `PATHS: unknown` when a fix is needed but its files are
+  uncertain. A later request can still bring the issue back for another look.
+- **Repeated checkout failures pause a node briefly (#435).** The hub used
+  to delay only the failing task. After checkout failures on three distinct
+  tasks across multiple projects in 15 minutes, the node now waits two
+  minutes, then takes one eligible task to check recovery. Other nodes keep
+  working. Capacity shows the deadline and recovery state for each affected
+  node.
+
+## 1.11.31
+
+- **A writer given a review's report has its findings, and can read the whole report (#425).**
+  A task's excerpt in related work used to be the last 1.5 KiB of its final
+  report, so a review whose findings came before long `RAN:`/`CHECKED:` lines
+  reached the writer as test logs and a verdict, and a writer on the issue
+  could not read the review in its pull request's room. A review's excerpt
+  now gives its findings first, the verification lines left out and counted,
+  and its verdict last. When it is cut, it says so and names
+  `context_report {task, attempt, sha256}`, a new agent tool that returns that
+  attempt's report whole, in pages of 8 KiB, to the task it is selected for.
+  It refuses a report the task's related work no longer holds, or one whose
+  task was reopened or ran again since, and never gives another attempt's
+  instead. Other tasks' excerpts, rooms and their access are unchanged.
+- **Recheck Rayforce dev squash metadata after a push (#426).** A later
+  commit could hide the published footer while Kinetic still recommended
+  merging. For managed Rayforce dev drafts, pull request status now checks
+  the live commit messages and reports missing scope, migrations and credit
+  separately. Incomplete or stale evidence also blocks readiness.
+- **Correct published Rayforce migration notes (#427).** Leads and operators
+  can now use `draft_breaking` with the published revision, head, reviewed
+  tree and report line pins to keep one accurate line in place of outdated
+  advice on Rayforce `dev`. A same-tree commit preserves history, scope and
+  credit. Later updates keep the correction once the commit is confirmed.
+  Fenced examples in commit messages no longer count as migration notes
+  or co-author credits when updating the draft. The hub checks the
+  combined messages before appending, keeps manual co-author trailers
+  and notes continued over several lines whole, and waits for checks on
+  the corrected head before merging, even while the correction is being
+  confirmed. A direct merge of a later push that drops the correction or
+  its footer is refused.
+
+## 1.11.30
+
+- **After *No more rounds* a draft keeps an owner and an open decision (#321).** The
+  answer stopped the automatic corrections and nothing else: nobody was asked what
+  becomes of the draft, and the backlog left it out as `out-of-rounds`. Now the hub asks
+  once about the revision it is at, the lead first and then people: *Take it over*,
+  *Publish it as it is* or *Close it*. The backlog keeps the item accounted as
+  `out-of-rounds` with `undecided` (since when, its age, the question) until one is recorded, a newer revision comes or the draft closes. The
+  lead gives a reason (`Take it over: REASON`), and may take over with every round
+  spent. Recording one starts, publishes, merges and closes nothing by itself. Events:
+  `draft.undecided` and `draft.decided`; `draft_status` has `disposition`. **The hub no
+  longer publishes or merges such a draft by itself** (autopublish, automerge) unless
+  the decision is *Publish it as it is*, and opens no writer on it: a round for a
+  conflict with the base only after that decision, and no rule on its pull request
+  (`pull_request.labeled:LABEL`) opens one either. **A larger
+  `KINETIC_HUB_DRAFT_ROUNDS` takes back no *No more rounds*:** a writer a person
+  starts after it is that one round, and when a review or the checks want another
+  the hub asks about the new revision instead of starting one. **What a person or an
+  operator says holds against the lead.** After their *No more rounds* or decision, the lead's
+  `item_give` and `draft_round` of a writer, *One more round* and `task_reopen` of a
+  writer are refused; after their *Take it over* or *Close it*, so are its
+  `draft_publish`, `task_republish` and `item_merge`. An operator token and a maintainer
+  on the board or GitHub still can. Holds, required reviews and who may merge are
+  unchanged. **On upgrade,** drafts already answered *No more rounds* become undecided
+  at the first start, with no notice, and are asked about one per project every 15
+  minutes. A person who picks an option of a question about a draft that the lead passed
+  on is now heard also after the lead answered it, and a reply by somebody who does
+  not decide such a question no longer takes the item off the backlog's `asked`. Once
+  *No more rounds* was said, only *One more round* under the question grants a round:
+  a later "Thanks" there no longer starts a writer or ends the decision, and the lead's
+  *No more rounds* on a question that was not its own first is no longer read as a grant,
+  nor, given as advice, read as a refusal after a restart with a larger budget. A round
+  granted there after a smaller budget since is one round, and starts. An answer that
+  takes the option back at once (`Close it: not yet please`, `One more round: no
+  thanks`) or a question in reply decides nothing. Taken over, a commit pushed outside
+  Kinetic counts once a read of the pull request finds it, also when its webhook was
+  missed, and the hub's question about checks at the old head is then answered as no
+  longer needed. A give past the budget (an operator's `item_give` or `draft_round`)
+  grants its round, and ends a take over, only with the writer it opens: one refused
+  (`No check failed`, nothing waiting) or failing changes nothing. A label rule on the
+  draft's pull request respects its holds and rounds, also after a writer given by
+  hand. A reply that asks back (`Publish it as it is, even though tests fail?`, `One
+  more round?`) decides nothing; a `?` in a link, a word or an aside of the reason
+  (`Take it over: CI fails, see https://github.com/o/p/actions/runs/1?pr=3`, `Close it:
+  duplicate of #12 (why keep it?)`) asks nothing, also under the rounds question. The
+  lead's answer that picks none of the three is refused (`Nothing was recorded`), and a
+  person who answers and picks none gets a note under their word that nothing was recorded. A person's plain decision under the hub's question
+  ends what the lead passed on of it, and the two are one entry on their "Needs you",
+  also after a day. A person's *One more round* or *No more rounds* written (not clicked) under
+  a question the lead passed on is their answer as a click is, also after the lead's own,
+  and the same written under the hub's question ends what was passed on; a question
+  answered so is not passed on any more. A writer given by `draft_round` is decided
+  once GitHub was read for it: a person's decision or *No more rounds* meanwhile refuses
+  it, a round granted meanwhile is not granted a second time, and a writer given
+  meanwhile refuses it. *Give another round* to the hub's question about checks counts
+  in so many words, not asked back, and only while that question still asks about the
+  pull request's head. The question about checks at a head the pull request moved from
+  is looked at again on later backlog passes, also after GitHub could not confirm the
+  new head once. A rule on the draft's pull request that wants a writer past its rounds
+  asks about them as the hub's own rounds do, once, and so does a rule on its issue
+  (`issue.labeled:LABEL`, a chain `task.done:ROLE`) at the revision it saw. A
+  written reply that sets two options side by side or says it is undecided
+  ("Publish it as it is, or close it. I haven't decided.", "One more round, or no
+  more rounds") picks none: it publishes nothing and grants no round. *Give another
+  round* about checks reads the pull request's head from GitHub before and after its
+  checks, and a push meanwhile, with its webhook or without, gives and grants
+  nothing. An answer and what it records are one write: one that fails keeps neither,
+  the question stays open, and the same answer said again is recorded once.
+  `backlog` with `accounted: true` lists the undecided drafts in `undecided`, also
+  past the 200 of `accounted`, with `undecided_total`.
+  See HUB.md, *After No more rounds*.
+- **Reviews GitHub does not give are no approval (#321).** `pr_status` took a failed
+  read of a pull request's reviews (403, 500, a malformed answer) for no reviews, and
+  read only the first hundred, so with `automerge kinetic` the hub merged over a
+  standing change request it had not seen. Now it reads every page, and neither a short
+  one that names a next page nor an empty one that the page before it named is taken
+  for the end. Until it has them all the pull request is not `ready_to_merge`
+  (`mergeability-unknown`, and `reviews.unread`), nothing is merged by itself, and the
+  check is made once more a minute later. Even an explicitly enabled lead merge of its own pull request is
+  refused when a review has a non-string state.
+- **Delayed backlog notices can omit answered steps (#384).** A notice could
+  reach the lead after work had already started. Backlog entries now identify
+  the exact step. Consumers can use private answer receipts and the delivery
+  filter to omit that step while keeping later results and replacement runs.
+- **`capacity` says why a draft review waits (#413).** Before, `capacity`
+  had no note for a review of a draft that waited while no node was online.
+  Now a review of a draft's current revision that no free node may take gets
+  one `queue.notes` line, both for an interrupted review and for one never
+  handed out: no node online may take it, only nodes of the writers' account
+  or without an account are online, or a node of another account is busy.
+  A review of an older revision gets none. The note only reports: who gets
+  the review, approvals and publication are unchanged, and the hub still
+  keeps a review off the writer's node, not off the writer's account.
+  HUB.md's runbook for an interrupted draft review now lists the manual steps
+  in order where a reviewer from another account is required. Hold the draft
+  (`draft_hold`) before any node comes back, unless it is already held. Hold
+  the writers' nodes with `node_hold`. Confirm in `task_get` which node and
+  revision the review was actually given, since a free slot does not reserve
+  it. Release only the holds you set, and release the draft only after
+  `draft_status` and `task_get` show an approve from a login that is not a
+  writer's. Keep the hold if the reviewer's login is missing, cannot be
+  verified or is a writer's.
+- **A temporary node can take exactly one interrupted draft review (#413).**
+  Before, a node brought up after every node was lost had no way to reserve
+  the interrupted review. A free slot took higher-priority work first, and the
+  hub could not tell that the reviewer was a different account from the
+  writers. Now `kinetic recover TASK ROLE BASE REVISION DIGEST`, set on a node
+  paired with GitHub before it starts, binds its key to that review for good.
+  The hub gives it that review on the normal path, with the earlier attempts'
+  journal and checkpoint and the same revision. It never gives the node other
+  work, also after the review ends.
+  The hub gives the review only while the task is that interrupted review and
+  the binding matches its role, its base, the draft's current revision and the
+  digest of that revision's patch. The node's GitHub account must also be none
+  of the draft writers' accounts. A node without a GitHub account is refused.
+  So is any node when a writer has no account. A refused node waits, and
+  `capacity` says why. If the bound node hands the review back or fails it,
+  the task returns to normal recovery, and no other node of its account can
+  bind to it. An approve that a bound node sends from a writer's account, or
+  from an unknown one, counts as comment, with a note in the item's room.
+  Forgetting a bound node (offline) removes its binding.
+  `draft_status` now shows each revision's `digest`. Other nodes, holds,
+  publication checks, journal audience and pull request reviews are
+  unchanged. To use the computer for ordinary work again, pair it again with
+  `kinetic reset --yes`.
+  The ordinary path still checks review independence by machine, not by
+  account.
+
+## 1.11.29
+
+- **Free agents spread over projects by themselves.** Before, the backlog was served by project name and each routine step waited 30 minutes for the lead, so one project with many steps could take every node while another stood still. Now each free slot takes work from the project with the fewest running tasks for its importance, and routine steps do not wait for the lead.
+  Operators set a project's importance on its page (Pipeline), with `project_set {importance}` or `kinetic-hub project importance OWNER/NAME low|normal|high`. Each step up is twice the share; the default is `normal`.
+  ### Migration
+  Routine steps (triage, a fix after a triage with acceptance criteria, courtesy reviews) now start as soon as an agent is free. To give the lead time to choose first, as before, set `KINETIC_HUB_FILL_WAIT=30`. `KINETIC_HUB_LEAD_WAIT` now covers only questions to people.
+
+- **Inbox write failures no longer interrupt the whole attempt (#361).** The node retries failed messages locally without showing a hook message twice. A failed delivery is recorded without the message text.
+
+- **Show related work omitted from an assignment (#360).** When an older node's
+  instructions have no room even for an omission notice, the lead can still see
+  how many entries fit in each attempt in `task_get` and `task.assigned`.
+
+- When a review excerpt omits earlier findings, the next correction brief now
+  points the writer to the report in the issue room when space permits. Writers
+  are told to ask the lead if findings are missing.
+
+### Other changes
+
+- **Release notes come from per-issue files (#348).** A change's note now goes
+  in `changes/<issue>.md` (or `changes/<issue>-<part>.md` for a separate part
+  of one issue) instead of under `## Unreleased`, so independent changes no
+  longer conflict in `CHANGELOG.md`. `bun packaging/relnotes.ts preview` shows
+  the next release's section and the digest of its inputs without changing
+  anything. `prepare` moves the inline notes and then the fragments into
+  `## X.Y.Z` on a clean checkout, keeps an empty `## Unreleased` and stages the
+  deletion of exactly the fragments it used. `check vPREVIOUS` verifies a
+  release commit against the previous tag and rejects empty releases. If a
+  merge loses a pending fragment, restore its exact reviewed contents or
+  acknowledge its removal with `--dropped`. Merge main after committing the
+  version bump. New fragments brought in by that merge stay pending even
+  when a maintainer reverts preparation to correct a selected note. Tags, the
+  release workflow and its notes extraction are unchanged. See README.md,
+  *Release notes*.
+- **`node_resources` reports the visible cgroup v2 memory limit beside the host
+  figures (#349).** A shared build showed 7.3 GiB MemAvailable while only
+  1.7 GiB stood between its usage and a 12 GiB cgroup limit, and only the
+  first was reported. Now a Linux node also returns `cgroup_memory`: its own
+  cgroup's usage, limit, cache and cumulative OOM counters, the visible level
+  with the smallest margin to a hard limit, and whether every level up to the
+  real root could be read. The margin is not available memory, unknown values
+  are `null` or absent, never 0, and no names or paths leave the node. The hub
+  asks for it with its own envelope flag, so older hubs and nodes keep working
+  in every pairing. Reporting only: scheduling is unchanged. See HUB.md,
+  `node_resources`.
+- **Reviews of a refreshed draft revision are told what changed since the approved one (#364).**
+  The hub replays the approved revision onto the new revision's base and compares each path's blob id
+  and mode: `replayed`, `absorbed`, `conflict-resolved` or `writer-edit` (content, mode, deleted or
+  added), with `base_moved` marked. When it cannot tell, it says why (`indeterminate`) and classifies
+  nothing. The comparison is recorded privately and shown in `draft_status` `comparison`. A review gets
+  it at the end of its instructions; when there is no room for it whole, the instructions say where it
+  is and the hub puts it in the review's thread as a private note, once per task. Optional criterion
+  references (#377) leave room for it first: they move to the prompt, or are not sent (and not
+  recorded as sent), rather than displace it. A comparison that
+  finishes late, or that the hub makes at start after stopping mid-way, is sent the same way. A review
+  can read the record with its own token, using the new agent tool `draft_comparison`. It is bounded,
+  never contains the earlier patch, never carries an approval over, and never holds a review back.
+  Agent tokens still have no `task_patch_read`.
+  A comparison owed because a review approved the earlier revision after the later one was made is
+  made when that review finishes. The hub's patch reader now decodes git's quoted octal path bytes as
+  UTF-8 (a patch touching `café` or `ж.txt` applies under that name) and reads a mode-only change of
+  a name with a space.
+- **Draft reviews tell tests on the assigned parent from tests on the live base
+  (#372).** Before, a review approved a draft revision on the commit it was
+  written on, and a clean merge into a base branch that moved meanwhile looked
+  the same as a tested one, though the combination could fail. Now the hub
+  records the base commit it last saw and the revision's paths that changed
+  there too, and, when that merge has no conflict, pushes the review at work
+  (and one assigned later) a request for the affected checks on a scratch
+  three-way merge of its draft commit into that base, once per content at
+  those paths. Reviews may report
+  `RAN: parent ref=SHA result=pass|fail check=...` and
+  `RAN: integration target=SHA tree=TREE result=pass|fail check=...`.
+  `draft_status` shows `integration` (`unknown`, `parent-only`, `passed`,
+  `failed` or `stale`, labelled as reviewer-reported); a clean merge or an
+  approval never counts as a pass. A review that reports a failed
+  integration check counts as changes, whatever its verdict. Older reports
+  stay `unknown`, and no approval or publication gate changes.
+- **Duplicate-only reviews go to the lead (#373).** On pull requests from before
+  drafts, reviewers can flag an identical merged replacement for verification.
+  The hub skips automatic correction when all standing findings agree. Holds,
+  actionable findings and explicit corrections still apply.
+- **Automatic corrections put the current work first (#374).** Writers see
+  the current revision, review findings, failing checks and base-refresh
+  instructions before the inherited brief. Current work overrides conflicting
+  earlier task instructions. Compatible constraints and earlier fixes still
+  apply. Automatic and manual refreshes include every conflicting
+  path, including conflicts without markers. Generated headings count toward
+  the 16 KiB limit. If mandatory instructions do not fit, the hub opens no
+  automatic round and tells the lead. A refused manual refresh leaves no
+  new writer. GitHub rounds preserve independent matching rules and selected
+  evidence. Auto-fill rechecks the head and each review attempt before
+  opening a writer. It tells the writer and lead which entries exceeded
+  the limit and explains how to recover missing reports.
+- **Approval on the last writer round clears obsolete lead actions (#375).**
+  The hub used to ask the lead for another writer even after approval.
+  It now shows when the latest revision awaits publication or is being
+  pushed, even if an earlier revision could merge, failed its checks or
+  conflicts with its base. Checks and status read for an earlier head no
+  longer count once a newer revision is published, so a green or pending
+  later revision is reported as it stands. Approval, passing checks and
+  supersession clear obsolete requests; an acknowledged request stays
+  while the hub reads unrelated findings. If new findings trigger a
+  rounds question, the lead gets one fresh action. The hub grants no
+  extra rounds. An approved revision not yet published over a head someone
+  else pushed now goes to the lead (`lead-decides`) even when the pull
+  request does not conflict with its base.
+- **Each agent may have a limit of its own (#376).** Before, the node's limit
+  was shared by all its agents. Now `kinetic limits agents claude 6` and
+  `kinetic limits agents codex 1` let Claude Code run up to six tasks at once
+  and Codex one, within the node's limit (`limits agents N`; a higher agent
+  limit raises it); `any` takes an agent's limit away, so it shares the node's
+  as before. The node gives a task to the least busy agent with room, hands
+  back an agent's newest tasks when its limit is lowered, and offers the hub no
+  more than its agents may run together. In the dashboard `+` `-` on an agent's
+  row change its limit, on a task the node's; `<` `>` change the node's
+  anywhere. The setup's agent cards take `+` `-` (and `A`: none). `kinetic
+  status`, `agents`, `limits` and `status --json` (`agents.list[].at_once`,
+  `limit`) show it. Nodes report it as `ready.agents_detail[].max`; a hub gives
+  a task that needs a model tier or effort only to a node with such an agent
+  below its limit, counting the tasks it sent since that node's last ready, so
+  it is not handed straight back. An enabled agent that is not installed adds
+  nothing to what the node offers. Older hubs ignore `max` and older nodes do
+  not send it.
+- **Criterion references for partial work (#377).** Writers and reviewers
+  now receive references tied to the assigned triage attempt when space
+  permits. Partial writers can report evidence against each reference
+  without copying the criterion. Reopening or cancelling a replacement
+  triage leaves earlier claims invalid. Merged-part reporting is unchanged.
+- **Merged partial work shows what writers reported (#377).** The backlog
+  and lead follow-ups now link reports and show covered, partial, remaining,
+  unknown and conflicting criteria separately. Writers can paraphrase their
+  evidence. Legacy quotations still count in the old list, but never establish
+  coverage. Claims leave scheduling, approval and issue closure unchanged.
+- **CI round questions flag possible target-branch test fixes (#378).**
+  Previously the question named only the pull request and head. When the
+  job checkout and target branch history identify a change to a failing test
+  outside the PR diff, the question links the evidence and recommends
+  checking that test on integration first. A second failing test in the
+  same job rules out that suggestion, even one earlier in the log than
+  the tail the question quotes. A long log without the runner's count
+  of one failure leaves the result unknown. CI stays red until verified.
+- **A node that cannot check a task out waits 30 s before retrying it (#380).**
+  Previously a clone, ref or checkout failure reopened the task at once, so the
+  same node could spend all three attempts within seconds without launching an
+  agent. Now such failures are reported with `stage: 'checkout'`, and that node
+  waits 30 seconds before it may take the task again. Meanwhile its free slots
+  take other work, and other nodes can take the task at once. The deadline is
+  shown as `retry_at` in `task_get`, `task.released` and `capacity`
+  (`queue.checkout_retries`), and it survives a hub restart. The three-failure
+  limit is unchanged; failures from older nodes and after launch behave as before.
+- **A Codex agent's later answer no longer replaces its report (#381).** When
+  Codex gave several answers in one turn (a review and then a correction, or a
+  design and then an addendum), only the last was kept. Now every answer Codex
+  marks `final_answer` or `partial_answer` is kept, in order and once each;
+  commentary, reasoning and tool output are left out. The last answer that
+  gives a verdict decides, in either direction. The same text under a new item
+  id counts as a later answer; a replayed item id keeps its first place. An
+  answer without a verdict after an approval withholds it, and an unresolved
+  request for changes stands. The report ends with that one decision as a
+  short `VERDICT:` line, so it survives cutting the report to fit. Messages
+  without a phase (older Codex CLIs) count only when no answer is marked, the
+  last one as before. A single answer is passed on unchanged.
+- **The backlog follows a lead’s replacement pull request (#383).** Cancelled
+  triage and writing tasks used to keep asking for a lead decision after the
+  lead took over. The backlog now points to the open pull request while it
+  has a verified closing link and a current review. Without that coverage
+  the issue is listed exactly as before: an earlier plan is offered as a fix,
+  a person's comment as a relook, otherwise the lead decides.
+- **No automatic review refill for superseded pre-draft Kinetic PRs (#385).**
+  Previously, the backlog could request a missing review again on a pull request
+  Kinetic opened before it used drafts. With an explicit `supersedes` link and
+  a merged replacement, the backlog now marks that step superseded. The lead can
+  still request a review manually. Reviews of human-authored PRs are unchanged.
+- **Automatic hub updates can wait for running attempts (#389).** Docker
+  installs still replace the hub immediately by default. To give work time
+  to finish before backup, set `KINETIC_HUB_DRAIN_SECONDS=60` in the host's
+  installation `.env` (1–600 seconds, 0 to disable). Free slots can sit idle.
+  Busy attempts still restart from saved work at replacement. Manual and
+  board requests bypass the wait. Both the host command and running hub
+  need support, so the first upgrade can still be immediate.
+- **Start a draft writer on a newer target even when it merges cleanly (#394).**
+  Importing upstream into an assigned workspace could replay upstream files
+  as writer edits and cause conflicts. Leads and operators can now pass the
+  current draft revision as `refresh_revision` to `item_give`. The hub pins a
+  fresh writer to the newer target and blocks competing writers across
+  roles; a rule skips only the competing writer (`reason: 'writer'`) and still
+  opens its other roles. It lists every conflict or refuses the assignment if the instructions
+  cannot fit. It checks generated markers only in files it marked.
+  The new revision, and every later one until it is published, needs a
+  fresh approval of the current revision even when automatic review is off. Check for `refresh_revision` in the
+  `item_give` schema from `tools/list` first. Older hubs may ignore it
+  and open an ordinary writer on the original pin.
+- **A hub stopped while it rewrote a day of the event log keeps that day's
+  events (#401).** Changing or removing an event, or a checkpoint, rewrites
+  its day: the day on disk is moved aside, then the new one takes its place.
+  A hub killed between the two steps opened without the day, and lost for
+  good the events of it that its log no longer held, while the rest of the
+  data looked complete. Now a start puts the day set aside back before it
+  applies the log, so the hub opens with every committed event. A day
+  already replaced is never overwritten by the one set aside, and a partly
+  written replacement is never used, and only the leftovers of a rewrite are
+  removed: anything else in the `events` directory stays. A day an earlier version left aside
+  and never replaced since is put back too: its events return, but a change
+  or removal of one of them committed just before that interruption can be
+  undone.
+- **A review only the author's nodes could run is the lead's to take over (#411).**
+  When the only free nodes that would take an open review of a pull request
+  are its author's, `lead_actions` now says `author-excluded` (before:
+  `no-eligible-node`, as for a missing toolchain), with the task, head,
+  author, the excluded nodes, the role's prior findings and the required
+  roles. The lead claims it with `review_claim {task, head}` (a lead token
+  with a linked GitHub login other than the author's; no node is given it
+  while claimed, across restarts; a cancelled review that never ran is
+  resumed) and completes the same task with `review_complete {task,
+  review_id}`: a submitted APPROVED or CHANGES_REQUESTED GitHub review at the
+  live head by the lead's account or a maintainer, never the author, that
+  disposes of each prior finding. No second task, nothing posted to GitHub;
+  holds, required roles and checks are unchanged.
+  A push past the claimed head releases the claim and tells the lead; a
+  claimed review is not counted as takeable work in `capacity`.
+- **Writers whose paths overlap are introduced to each other (#412).** Before,
+  two writers at work at once in one project on files that touch learned of
+  each other only if the lead introduced them. Now each gets one private hub
+  note in its own room, when the second starts or when a checkpoint first
+  reaches the other's paths. The note names the other's `@agent:TASK`, its
+  issue and only the shared paths. The two then write to each other directly
+  with `room_post`. Reconnects and hub restarts do not repeat a note. When an
+  introduced writer ends or is replaced, its peer is told once. Nothing blocks
+  and dispatch is unchanged. The other task's instructions, context and patch
+  are never shown.
+- **How to resume an interrupted draft review (#413).** HUB.md now describes
+  how a draft review continues after every node is lost or the hub restarts.
+  No hub behaviour changes. While no node is online, the review waits and the
+  draft stays not ready. The next paired node gets the same task with its
+  journal, latest checkpoint and revision, and only one attempt can complete
+  it. To keep the review off the writer's machine, hold that node with
+  `node_hold` before it reconnects. Known limits: the hub checks independence
+  by machine, not by GitHub account. An approve from the writer's account on
+  another machine still counts, and `capacity` has no note while no node is
+  online. A review superseded by a newer revision ends, and a fresh review of
+  the new revision starts without its journal or verdict. Its journal stays on
+  the old task (`task_get`). Before publishing, a maintainer who needs a
+  reviewer from another account holds the draft (`draft_hold`) so that it does
+  not publish by itself, then compares the logins in `draft_status` and
+  `task_get`.
+
+## 1.11.28
+
+- **The board opens on three things: the lead, what needs you, and the nodes.**
+  Everything else (tasks, projects, rooms, people, roles and the old front page,
+  now `/everything`) is folded under *More*. On a phone the navigation is a bar
+  at the bottom of the screen. Nodes are a line or two each, all their details
+  on the node's page or with *In full*. Signed out, the public board is as before.
+- **The board no longer slows down on a busy hub.** Each event drew the whole
+  page again, with every message of the room; now the page is drawn at most four
+  times a second, a room draws its newest messages (*Show earlier* for the rest),
+  and the list of nodes is asked for every few seconds at most.
+- **A room scrolls where it should.** A link to a message goes to that message;
+  a new message moves the page only for a reader at its end; Back returns to the
+  place one left; on a phone the end of the page is the end of the conversation.
+- A same-second pull request metadata webhook no longer redirects reviews to a previous
+  commit or clears the current commit’s checks (#365).
+- `item_get` now shows the latest 30 inline pull request comments, including
+  reply links and review IDs, separately from submitted reviews (#367). An
+  unavailable read is distinct from an empty discussion. This adds no new
+  webhook subscription or automatic review.
+- Migration note pages no longer scan all proposals for every retirement.
+  Repeated proposals still appear in the review and retire each pin only once.
+
+## 1.11.27
+
+**Upgrade the hub first, then nodes.** Before upgrading the hub, use `draft_hold`
+for any approved draft you want to keep back after recovery of a closed pull
+request (see #285 below). The assignment change (#346) takes effect on the hub;
+process cleanup (#355) requires updated nodes.
+
+- **The node attempts to stop leftover work in an agent’s process group
+  (#355).** A process the agent's CLI left running in its own process group outlived
+  a successful, failed or quota-stopped run, and one that ignores SIGTERM also a
+  cancel or a stop, while the node gave the slot to the next task. Now the node tries to end
+  the rest of that group before it reads the workspace for the last time and
+  reports: SIGTERM, 2 seconds later SIGKILL, about 3 seconds of cleanup after up to
+  2 seconds draining output. Without pidfds the node cannot signal remaining
+  processes after the CLI exits. On older kernels with pidfds it can signal
+  only verified members. It no
+  longer signals by process number once the CLI or Git has ended, which could
+  reach a stranger's process. If it cannot show that the group is gone, the result
+  is sent as before, the private temp directory stays unsealed, and the journal says
+  so. **A process in a session of its own (`setsid`, probably also jobs of Claude
+  Code's Bash tool) is still left alone**: whoever starts one has to stop it. See
+  HUB.md, *Processes an attempt leaves behind*.
+- **A hub refused for its settings leaves nothing running (#347).** In a process
+  that catches the error and goes on, `createHub` with an invalid operator
+  verifier or a malformed GitHub client ID left the timers of a hub nobody could
+  stop, four for each try. Both are now checked before any timer starts. The
+  messages, and which of several bad settings is named, stay the same.
+- **A superseded draft is not brought up to its base by itself (#351).** A
+  held draft whose pull request another one replaced still got automatic
+  conflict rounds on every base push, from auto-fill and at start, starting
+  builds with stale instructions beside the replacement's writer. Now a
+  `supersedes` edge drawn from the replacement to the draft's pull request
+  stops those rounds, whether the replacement is open, merged or closed
+  without merging, until the last such edge is unlinked; the hub then looks at the
+  draft again. The lead is told once per closing, merged or not, with both
+  pull requests and how to unlink, and the backlog counts a conflicting draft as
+  `superseded`. A hold alone keeps its rounds, a fix the lead gives still
+  opens, and nothing is closed, held or released. See HUB.md, *Superseded
+  drafts*.
+- **Work a stopped node handed back no longer waits for a full one (#346).** A
+  node that stopped cleanly (a shutdown, a restart, an update) and came back with
+  free slots did not get its tasks back while another eligible account was online,
+  however full. Now a free account that did not try the task still goes first, and
+  when none is free, an account whose only attempts ended in clean stops can
+  resume the task with its journal and patch, even on another node. Work that failed, was handed on, released by an operator, or yielded for
+  quota, a pause or a limit waits for a busy account as before, and a review still
+  waits for another node if one is eligible online. `capacity` decides by the same rule as
+  the hub hands out work: it counted such waiting tasks as takeable, which also kept
+  `hub.idle`, `hub.underused` and auto-fill silent. They are now in a note and in
+  `deficit.by_node` (`reasons.waits_for_other_account`), and the deficit counts a
+  task's model and effort too. See HUB.md, *Assignment*.
+- **A late or renewed yes from GitHub counts and alerts as one in time
+  (#319).** A maintainer whose board opened before GitHub answered, after a
+  failed lookup, or with a no that later turned to yes had every earlier
+  message of the private room counted as unread, in the hub's own counts too,
+  and old mentions alerted as new, also by Web Push. Now a first look also
+  keeps where it was, and such a room counts from there; what was there before
+  the board opened is on "Needs you" without an alert (a question put aside for
+  later that came back before too, and also when the connection ends before the
+  rooms come or GitHub cannot be asked again then), and a question whose lead
+  time ends, or that comes back, after that alerts once. So does an answer or
+  approval reply to the maintainers or the login that came after the board
+  opened, in public rooms too. A no now takes the private rooms and their
+  counts from the open board at its next refresh or reconnect, as from a fresh
+  snapshot; a contributor keeps the rooms they may read, and a failed lookup
+  takes nothing. Accounts that looked before keep their counts. See HUB.md,
+  *When GitHub is slow to say who you are*.
+- **Pull requests an earlier version left open are repaired at start (#285).** When
+  1.11.25 or older recovered a lost pull request that was merged or closed by
+  then, it linked it to its task as open, for good: an operator could not waive
+  the merged one, and a dead one blocked its issue. Now each start records the outcome from the
+  webhook the hub has on record, once, with one `result.merged` or `result.closed`
+  whose `recorded` points to that event, and closes the draft it published. GitHub
+  is not asked, no event is changed and nothing is waived. A closing counts only
+  while no record shows the pull request open or merged since, what the hub itself
+  did there included (`item_reopen`, `item_merge`, a commit it pushed); without the
+  webhook or the link on record, or where records disagree, nothing changes. A draft with a newer
+  revision, a pending publication or live work is kept, and the lead told once.
+  **On upgrade, an approved newer draft that only such a closed pull request blocked
+  is published by the hub itself, where `autopublish` is on**: hold it
+  (`draft_hold`) before the upgrade to keep it back. See HUB.md, *An older hub's
+  link without its outcome*.
+- **A silent correction no longer closes work reported partial (#309).** With no
+  scope given, a writer whose report said `SCOPE: partial`, followed by an
+  automatic round whose writer left the line out, was published as "Fixes #N"
+  and closed unfinished work. Now a revision that says nothing of its scope
+  keeps the draft's last report: partial stays "Part of #N" until a later
+  writer says `SCOPE: fix` or the lead gives `scope: "fix"` after the report.
+  The report is not a scope given, and a partial scope given still wins. Writers
+  continuing such a draft are told to write `SCOPE: fix` when their revision
+  resolves the whole issue: one that leaves the line out now leaves the issue
+  open. A documentation-only or tests-only revision made under a partial scope
+  given, withdrawn since, counts as partial work too. An unpublished revision
+  an older hub, 1.11.25 included, left as a fix this way is refused at its
+  first publication, saying why, with nothing written to GitHub: give a writer
+  for a new revision. A pull request an earlier try opened is recorded as it
+  is. The merge guard of #310 agrees: a fix carried to a writer after a partial
+  report no longer stops the merge of the "Part of #N" pull request. See
+  HUB.md, *Publishing*.
+- **Clearer publication recovery (#335).** For older publications,
+  `publish-unsettled` distinguishes a request with no clear answer from one
+  the records do not show was sent. When every attempt provably stopped before
+  requesting a pull request, including a recorded Git write denied for lack of
+  permissions, the publication no longer waits as uncertain. A missing branch
+  alone proves nothing. See HUB.md, *Upgrading*.
+- **A later draft revision says on GitHub who reviewed it (#312).** The pull
+  request's description names the review of the revision that opened it, and
+  nothing named those since. For each later published revision with review
+  verdicts, the commit records them and task numbers in plain text before the
+  trailers, including the login when known: `Reviewed inside Kinetic at
+  draft revision 3: review approve (LOGIN's agent, task 3016).` The
+  description is not rewritten, no comment is posted, and reviewers are still
+  no co-authors. Commits already pushed stay as they are, and a squash merge
+  may drop the line from the base branch: look in the pull request's *Commits*
+  tab. See HUB.md, *Who reviewed what is on GitHub*.
+- **A late acknowledgement of a lead action says it ended (#336).** An action
+  settled by a plan, a round or a deferral, or cleared by a node that became
+  free, while its notice was in flight was refused as `No such active lead
+  action`, like a mistyped id. Now `lead_actions {ack: id}` answers with
+  `ack {id, state}` beside `actions`: `acknowledged`, or `ended` for an action
+  on record as over, before this version and across restarts too. An `ended`
+  answer records nothing and leaves a newer action for the same item
+  unacknowledged; settling an action needs no acknowledgement. An id that is
+  no lead action is still refused. See HUB.md, *Lead actions*.
+- **A release no longer swallows a draft's changelog note (#332).** When a
+  release renamed the heading a draft's note was under, or both added the same
+  section, git and the hub merged the root `CHANGELOG.md` cleanly, with the
+  note in released text or the section there twice. The hub now finds that by
+  comparing the `#` and `##` headings, and gives the draft its usual round on
+  the new base, which takes none of its writer rounds and is told to keep the
+  base's text. A heading renamed for another reason costs such a round too.
+- **What is published decides a merge (#332).** `pr_status` said a draft's
+  pull request was ready, and auto-merge merged it, while the hub knew of a
+  conflict or had a corrected revision still to publish. For draft pull requests the hub now tests
+  what is at the pull request's head into the base as it is then:
+  `pr_status` has a `base-conflict` blocker, and `item_merge` (with `force`
+  too) and auto-merge refuse until the published head merges cleanly
+  with the current base. When GitHub does not give what the check needs, nothing is
+  merged. See HUB.md, *Pull request status*.
+- **A writer can retire an obsolete migration line before the first publication
+  (#343).** On Rayforce `dev` the first commit carries the `BREAKING CHANGE:`
+  lines of every revision, and with `autopublish` on, a line a later revision
+  had made wrong went out beside its replacement before a lead could correct it.
+  Now a writer that continues an unpublished draft is told the earlier lines with
+  their pins, and may end its report with `SUPERSEDES: <revision>:<index>@<sha256>
+  BY: <n>`, naming the line and which of its own `BREAKING CHANGE:` lines replaces
+  it. The review sees the exact notes that would ship, ahead of each proposal, and
+  the publication of that revision applies it, recorded as
+  `draft.breaking_corrected`. What an assignment has no room for, the agent reads
+  whole, in pages of at most 16 KiB, with the new tool `migration_notes`; no node
+  update is needed.
+  Lines not named, credits and reports stay as they are, a lead's correction is
+  never overwritten, and nothing published is rewritten. A proposal that does not
+  hold refuses the first publication with nothing written: `draft_status` has the
+  new blocker `supersession-invalid` with the pin, the reason and how to settle
+  it. See HUB.md, *What a change breaks for users*.
+- **Subtask prompts and acceptance criteria are no longer cut before they are
+  given (#337).** A subtask's role and prompt were cut at 32 KiB without a
+  word, so its last instructions could be missing, and each `ACCEPT` line at
+  500 characters, even in the middle of an emoji. Now `task_spawn` refuses a
+  role and prompt over 32,768 UTF-8 bytes together, with both sizes and the
+  bytes to remove. **On upgrade, a subtask stored too long waits instead of
+  running cut**, as does one whose role grew since: no attempt is used, and a
+  `brief-too-large` lead action gives both sizes (`role_prompt`,
+  `subtask_prompt`) and the step that helps. Criteria reach writers and
+  reviews whole, or make the task wait. Of more than 20, the first 20 are used
+  as before, and the prompt, the backlog's `why` and the evidence of a merged
+  part (`accept_left_out`) say how many were left out. A report that quotes
+  only the beginning of a long criterion no longer claims it, and
+  `unclaimed_accept` marks a shortened one with ` […]`. No limit changed. See
+  HUB.md, *Room for the instructions*.
+
+## 1.11.26
+
+### Upgrade and recovery
+
+**Upgrade the hub first, then the nodes (#225).** An older hub ignores a
+new node's warning that a checkpoint left out a nested Git repository and
+can accept an incomplete result. A run that leaves an untracked Git repository in
+its checkout now fails, where one with a commit used to finish: keep scratch
+clones under `$TMPDIR`, outside the checkout, or remove them, move them out or
+ignore them before the run finishes.
+
+- **Original attempt still running:** do not cancel it. Ask the agent to
+  move the clone outside the checkout before finishing. The next complete
+  checkpoint or result replaces the partial one. `omitted` alone does not
+  mean the original workspace is gone.
+- **Original workspace gone:** a later attempt cannot restore the omitted
+  files. Inspect `task_patch_read` and `task_get` (`omitted`). Preserve useful
+  changes, cancel the task (`task_cancel`) if still live, even if it is open
+  between attempts. Then use `item_give`
+  with recovery instructions. Reopening does not clear the omission.
+
+- **Temporary directories (#279).** The private temp directory of each new
+  attempt (`$TMPDIR`) has a hidden name; checkouts keep their visible ones.
+  This reduces accidental matches by shell wildcards, not access: `find` and
+  explicit paths can still reach sibling workspaces. Use your own `$TMPDIR`.
+  Existing directories stay in place. Older nodes may leave hidden managed
+  records on disk until upgraded again.
+- **Resumed attempts (#255).** Updated nodes record `kinetic.launch` after
+  spawning the CLI. Its `recovery` field is null without a continuation
+  section. Otherwise it reports how many earlier events the node put in
+  `.kinetic/journal.jsonl` and whether saved work was applied. This does not
+  prove the CLI read the prompt or the model used it. No receipt means unknown.
+- **Inbox delivery (#294, #298).** Follow the exact message pointer when a
+  preview ends early. Updated nodes deliver smaller batches and leave messages
+  for the main agent when they recognize a child hook. A hook receipt means
+  handoff to the CLI. Naming a path or showing only part of a message does
+  not count as a full file read.
+
+### Changes for contributors and leads
+
+- **The hub answers while it works out the backlog.** A pass over the backlog, which
+  `lead_actions`, `capacity`, `backlog` and auto-fill all make, asked the database
+  about each open item by itself, and each question went over the whole event log on
+  the hub's one thread: with a hundred open items everyone waited, a click under
+  *Waiting on you* too, and longer with every event the hub kept. Now what a pass
+  needs of all items is read once and kept until it changes, and of the log only the
+  events since. The hub also re-read its lead actions 1.5 seconds after every
+  event, started over whenever something happened meanwhile, and with events coming
+  steadily never finished. It now reads them again at most every 15 seconds, and
+  `lead_actions` always answers: when things change during three reads in a row the
+  third counts, and nothing begins or ends for an item that changed during it.
+- **Blocked merges (#233, #235, #236, #241, #243).** An unexplained GitHub
+  block no longer implies a missing review. The hub rechecks readiness and
+  reads the whole dependency list, including the last entry
+  after a serial comma. It checks at most five named dependencies besides
+  the base. If you name more, automatic merging waits for a shorter list.
+  If it cannot check a base branch, automatic merging
+  waits. Retarget work based on a merged or missing `kinetic/task-N` branch.
+- **Delayed events (#240, #247, #259, #260, #283).** A later metadata update
+  no longer hides a merge. An opening review can still run when the new head
+  arrived first, respecting applicable skips and deferrals. Publication checks
+  the reviewed revision again before writing. A recovered merge can support
+  a waiver; this does not repair earlier records automatically.
+- **Holds and notifications (#273, #275, #277, #278, #301, #304, #315).**
+  Closing an item silences reminders without releasing the hold. Pending
+  decisions about a hold that stands remain discoverable beyond 30 days. The board captures counts
+  and the event cursor together and refreshes after a slow permission lookup.
+  A lead-first question can trigger push when it reaches people. If the board
+  already alerted you at the deadline, a later handoff does not alert you again.
+- **Briefs and evidence (#291, #292, #293, #302, #317).** Automatic corrections
+  retain selected references within the context limit. Replacement writers
+  keep their evidence and partial scope. A selected source supplying carried
+  findings counts once. Long briefs leave space for acceptance criteria.
+  Shorten a live update if its formatted message exceeds the limit.
+- **Other changes.** Hub queries reuse engine names (#269). Updated Claude
+  reviewer instructions ask for checks to finish before the final report;
+  this is guidance, not an enforcement mechanism (#270).
+
+### Publication, review and checkpoint details
+
+- **A lost pull request found merged or closed is recorded so, for an open draft
+  too (#284).** When the reply to the request that opened a draft's pull request
+  was lost, and it was merged or closed before the hub found it, the hub recorded
+  it as open: an operator could not waive the merged one after the issue was closed
+  and reopened, a dead one blocked the issue, and a consolidation closed unmerged
+  could close the pull requests it was to replace. Now the retry timer, a start and
+  `draft_publish`, of the same revision or a newer one, record the outcome with the
+  pull request and close its draft in one write, as the webhook does, whenever that
+  webhook comes. The next writer on an open issue starts a new draft; a newer
+  revision of the old one is refused as `closed (merged)`, where it said the pull
+  request `is merged`. A merge the hub was told of holds against GitHub's list,
+  also when another revision has a pull request: neither is taken before a person
+  decides, and once one was taken, a merge told later of the other stops every
+  further write to it. When it is not known what became of one, as when two
+  webhooks of one second disagree, nothing is recorded, opened, closed or waived. One whose head or base is in another repository is refused.
+  Pull requests an earlier version recorded wrongly are not corrected. See HUB.md,
+  *What became of it*.
+- **A scope that changes after the pull request opened stops its merge (#310).**
+  A draft opened as a fix and then given `partial` still said `Fixes #N` and
+  closed unfinished work; the reverse left a finished issue open. Now `pr_status`
+  has a `scope-mismatch` blocker and `draft_status` a `scope_mismatch`, each with
+  the way on, and neither `item_merge` (with `force` too) nor auto-merge sends
+  the merge, also after a restart and for a mismatch from before the upgrade. A
+  scope that agrees again clears it only once a revision made under it is on
+  GitHub. A writer reopened (`task_reopen`) with the other scope stops the merge
+  again. Otherwise edit the title and description on GitHub, which the hub never
+  does, and settle it with the new `draft_scope` (the lead or an operator): it
+  holds for that head, base branch and revision. Partial work whose commits still
+  close the issue is merged only as a squash that closes nothing, with every
+  co-author and migration note. A merge made on GitHub itself is not stopped. See
+  HUB.md, *A scope that changed*.
+- **A review at work hears of a retired role's findings (#296).** When `review`
+  was given while one was running, the hub stored the carried findings and the
+  request for a `DISPOSITION`, but never sent them: the review finished without
+  knowing and still counted as asked. Now both go to the agent once saved, once
+  per source task, from `item_give` and the board. Repeating an `item_give`,
+  also with `instructions` or `context`, says nothing more to the agent, and no
+  longer takes from a writer the section of its conflict round; a changed one
+  does not send the findings again. Instructions with no room for the request no
+  longer fail the give, or keep a rule's review from opening: the related work
+  asks instead, after the lead's own note on a source task. A note too long
+  names the source tasks it leaves out, each with the `room_read` that returns
+  its report, or `@lead` when the review may not read it (a draft and its pull
+  request have separate rooms). A task with no room for either refuses the give,
+  saying what to shorten. See HUB.md, *Pull request status*.
+- **A newer mention stays unread when an earlier reading reaches the hub late
+  (#290).** You read a message, left the room, and another came before the hub
+  had heard of the reading: every open board then dropped the new one from its
+  unread count, until a reload or the next look at Rooms. Now the hub tells the
+  boards what the room still has after the message read (`room.seen` also
+  carries `last`, `unread` and `new`), and each keeps that. A reading never raises
+  a count or notifies, and says nothing of a room the person may not read. An
+  open page from before the upgrade works as it did until it is reloaded.
+- **No second pull request for an open draft an older hub had moved on (#272).**
+  Up to 1.11.25, and in the first builds after it, a newer revision took over a
+  draft while an earlier one's request, accepted with its answer lost, was still
+  open: the draft then got a second pull request, from `draft_publish`,
+  `task_republish`, a start or the hub's own publication. Now the hub settles
+  what every revision of the draft had sent before it records or writes anything,
+  one publication of a draft at a time. The one pull request it finds is recorded
+  at its own revision and the latest revision goes on it. While any attempt is not
+  known nothing is written, also when another attempt's pull request is found;
+  that one is kept as evidence (`draft.pull_seen`). A hold released while a start
+  or a retry reads GitHub does not get around this. Two pull requests of two
+  revisions are both named to the lead, once, and neither is taken nor closed.
+  A pull request is taken only when Kinetic's App opened it, into the target
+  branch, and, like a leftover branch, only at the commit the hub recorded or,
+  from an older hub, with exactly the reviewed patch on its base, file modes too.
+  Someone else's, or a head someone replaced, is refused and left alone, and
+  closes nothing. When GitHub cannot be read for ten minutes the lead is told,
+  once. An empty list no longer lets the same revision open another when the hub or
+  GitHub knows of an earlier one, such as one merged since. After an upgrade this can hold back a draft until a person
+  settles an old request; no time that passes does. Closing and reopening the
+  issue is not a safe way around it. See HUB.md, *Left to a person*.
 - **A closed issue or a hold stops a publication under way (#261).** Closing the
   issue while its draft was being published still let the rest go out, up to the
   pull request, and `draft_hold` did not stop a later revision's push. Now the
@@ -123,12 +1015,6 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   checkpoint. An attempt that undoes everything the patch did and then yields
   now sends that empty checkpoint, so the next one does not get the removed
   files back.
-- **Migration: update the hub before the nodes.** An older hub ignores what a
-  newer node says it left out, and takes the next attempt's incomplete
-  result. A run that leaves an untracked Git repository in its checkout now
-  fails, where one with a commit used to finish: clone other repositories
-  under `$TMPDIR`, or remove them, move them out or ignore them before the run
-  finishes.
 - **Late pull request webhooks no longer undo newer ones or open work the pull
   request excludes (#242).** A webhook, comment or read of the API older than
   what the hub knows leaves the title, labels and draft it has, and rules judge
@@ -138,6 +1024,20 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   be established, nothing opens. A `task.done` chain follows a retargeted pull
   request to its new base. `item.*` events carry up to 100 labels (was 30). See
   HUB.md, *Rules*.
+- **Partial work stays partial through a draft's corrections (#306).** A writer
+  given `scope: "partial"` and followed by an automatic round (requested
+  changes, a conflict, failed checks, a person's review), or by a writer given
+  no scope, could be published as "Fixes #N" and close unfinished work. Now the
+  scope last given goes to every later writer of the draft until another is
+  given; one given to a writer withdrawn since does not count, also where a
+  round carried it. A reopened writer that only carried its scope is assigned
+  the one that counts then. To let such a draft close its issue, give `scope: "fix"`
+  before it is first published. Revisions and pull requests made before keep
+  the scope they have. On a pull request opened as a fix, a carried `partial`
+  keeps the `scope-mismatch` (#310) also when the writer's report says
+  `SCOPE: fix`: give `scope: "fix"` and publish that revision, or settle it with
+  `draft_scope`. A carried scope never clears one. See HUB.md, *Instructions and
+  context* and *A scope that changed*.
 
 ## 1.11.25
 

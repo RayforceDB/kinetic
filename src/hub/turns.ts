@@ -1,6 +1,6 @@
 import type {BacklogEntry} from './backlog';
 import {liveDraft} from './drafts';
-import type {Store} from './store';
+import type {HubEvent,Store} from './store';
 import {ci,ge,gt,le,ne,notNull,oneOf} from './rdb';
 
 // Whose turn a backlog entry is (HUB.md, The lead's turn). Choosing what to do next is the lead's: an
@@ -22,6 +22,9 @@ import {ci,ge,gt,le,ne,notNull,oneOf} from './rdb';
 // apart (capacity.ts), and only when it stays silent for the lead's wait does auto-fill take the routine ones.
 //
 // backlog.decided  subject OWNER/REPO#N, data {repo, number, role, decision, until, why, by}
+
+// Keep the classified step with the commit for the receipt listener, without changing backlog.decided on the wire.
+export const decidedStep=new WeakMap<HubEvent,string>();
 
 export type Decision='defer'|'skip';
 // What a deferred lead-decides rested on: each pull request of its chain as last read (null: not read yet, so
@@ -58,7 +61,8 @@ export function turns(store:Store,o:{
  // The head a pull request was at when its status was last read; null when it was not read.
  headRead:(repo:string,number:number)=>HeadRead|null}){
  const {db}=store;
- const row=(e:Pick<Keyed,'repo'|'number'|'next_role'>)=>db.get<Row>('backlog_turn',{repo:e.repo.toLowerCase(),number:e.number,role:e.next_role});
+ const rows=()=>db.memo('turns',['backlog_turn'],()=>new Map(db.find<Row>('backlog_turn').map(r=>[`${r.repo}#${r.number}:${r.role}`,r])));
+ const row=(e:Pick<Keyed,'repo'|'number'|'next_role'>):Row|null=>{const r=rows().get(key(e.repo,e.number,e.next_role));return r?{...r}:null};
  const closed=(repo:string,number:number)=>{const s=db.get<{state:string}>('item',{repo:ci(repo),number},{cols:['state']})?.state;return s!==undefined&&s!=='open'};
  // Work in flight on an item: a live task on it or on its draft's pull request, or a live draft (published ones too, until merged or closed).
  const inFlight=(repo:string,number:number)=>!!liveDraft(db,repo,number)||db.exists('task',{repo:ci(repo),number,parent:null,state:oneOf(live)});
@@ -133,7 +137,7 @@ export function turns(store:Store,o:{
   return out;
  }
 
- function decide(e:Keyed,d:{decision:unknown,until?:unknown,why:unknown},by:{token:string,scope:string}){
+ function decide(e:Keyed&Pick<BacklogEntry,'identity'>,d:{decision:unknown,until?:unknown,why:unknown},by:{token:string,scope:string}){
   if(d.decision!=='defer'&&d.decision!=='skip')throw Error('decision is defer or skip; to give it, item_give; to ask a person, ask');
   const why=typeof d.why==='string'?d.why.trim():'';
   if(!why||why.length>500)throw Error('why is 1 to 500 characters');
@@ -144,7 +148,8 @@ export function turns(store:Store,o:{
   store.write(emit=>{
    db.upsert('backlog_turn',{repo:e.repo.toLowerCase(),number:e.number,role:e.next_role,waiting_since:now,first_asked_at:null,asked_at:null,asked:0,
     decision:d.decision as string,until:until?JSON.stringify(until):null,why,by:by.token,decided_at:now,...headThen(e.repo,e.number)},['decision','until','why','by','decided_at','head','head_at']);
-   emit('backlog.decided',`${e.repo}#${e.number}`,{repo:e.repo,number:e.number,role:e.next_role,decision:d.decision,...until?{until:untilSaid(until)}:{},why,by},false);
+   const event=emit('backlog.decided',`${e.repo}#${e.number}`,{repo:e.repo,number:e.number,role:e.next_role,decision:d.decision,...until?{until:untilSaid(until)}:{},why,by},false);
+   if(e.identity)decidedStep.set(event,e.identity.id);
   });
   return {repo:e.repo,number:e.number,next_role:e.next_role,decision:d.decision,...until?{until:untilSaid(until)}:{}};
  }

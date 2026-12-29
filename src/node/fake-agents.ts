@@ -4,6 +4,11 @@
 // codex-cli 0.177, gemini-cli 0.73 and opencode 1.19). The agent is argv[2]:
 //   bun fake-agents.ts codex|gemini|opencode ARGS...
 // FAKE_MODE (or FAKE_MODE_<AGENT> for one agent): edit (default) · slow (edits, then waits to be stopped) · quota · quota-bare (OpenCode: no reset time) · fail · approval · handoff
+// · inbox (OpenCode: calls that name the inbox, a part of inbox.md, then all of it, each step once the file FAKE_GO/N is there)
+// · subagent (Gemini: its AfterTool hook run as for a subagent's call, for invoke_agent and for a call after it, what each
+//   printed in FAKE_LOG/hook.json; it waits for a message first)
+// · finals (Codex: two final answers, the first replayed, commentary between; then finals-failed: the turn fails,
+//   finals-exit: exits 1, finals-quota: a usage limit) · legacy (Codex: messages without a phase) · commentary (Codex: only commentary)
 // FAKE_RETRY_AFTER: the retry-after header OpenCode's quota sends (default 3600).
 import {appendFileSync,existsSync,mkdirSync,readFileSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
@@ -23,6 +28,7 @@ function edit(){
  mkdirSync('notes',{recursive:true});writeFileSync('notes/new-file.txt','new\n');
 }
 const ts=()=>new Date().toISOString();
+const until=async(f:()=>boolean)=>{while(!f())await Bun.sleep(20)};
 
 if(agent==='codex'){
  out({type:'thread.started',thread_id:'01a27996-093d-7b42-9d7b-05170c5293cb'});
@@ -41,9 +47,26 @@ if(agent==='codex'){
  if(mode==='approval'){mcp('item_2','approval_request',{text:'May I delete the CI config?'});appendFileSync('README.md','waiting\n');await forever()}
  if(mode==='handoff'){const it=mcp('item_3','task_handoff',{to:'agent:t9',note:'needs Rust'});out({type:'item.completed',item:{...it,result:{content:[{type:'text',text:'handed off to agent:t9'}],structured_content:null},status:'completed'}});await forever()}
  if(mode==='slow'){const it=mcp('item_4','room_post',{room:'#lobby',text:'working on it'});out({type:'item.completed',item:{...it,result:{content:[{type:'text',text:'posted'}],structured_content:null},status:'completed'}});await forever()}
- out({type:'item.completed',item:{id:'item_5',type:'agent_message',text:'Done: README updated and a note added.',phase:'final_answer'}});
+ if(mode.startsWith('finals')){
+  // As one turn of codex-cli 0.177 gave them in a review (#381): a report, commentary, a correction; an item is replayed.
+  const say=(id:string,phase:string,text:string)=>out({type:'item.completed',item:{id,type:'agent_message',text,phase}});
+  // FAKE_PHASE_A: the first answer's phase (partial_answer, say).
+  const phaseA=process.env.FAKE_PHASE_A??'final_answer';
+  say('item_6',phaseA,process.env.FAKE_FINAL_A??'A first answer.\nVERDICT: changes');
+  say('item_7','commentary','Checking the empty filter again.');
+  say('item_6',phaseA,process.env.FAKE_FINAL_A??'A first answer.\nVERDICT: changes');
+  say('item_8','final_answer',process.env.FAKE_FINAL_B??'A second answer.\nVERDICT: changes');
+  if(mode==='finals-failed'){out({type:'turn.failed',error:{message:'stream disconnected before completion'}});process.exit(1)}
+  if(mode==='finals-quota'){
+   const msg="You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/codex/settings/usage to purchase more credits or try again at 3:45 PM.";
+   out({type:'error',message:msg});out({type:'turn.failed',error:{message:msg}});process.exit(1);
+  }
+ }else if(mode==='legacy'){
+  out({type:'item.completed',item:{id:'item_6',type:'agent_message',text:'An older answer.'}});
+  out({type:'item.completed',item:{id:'item_7',type:'agent_message',text:'Done, as an older CLI says it.'}});
+ }else if(mode!=='commentary')out({type:'item.completed',item:{id:'item_5',type:'agent_message',text:'Done: README updated and a note added.',phase:'final_answer'}});
  out({type:'turn.completed',usage:{input_tokens:36972,cached_input_tokens:33981,cache_write_input_tokens:0,output_tokens:149,reasoning_output_tokens:0}});
- process.exit(0);
+ process.exit(mode==='finals-exit'?1:0);
 }
 
 if(agent==='gemini'){
@@ -62,6 +85,19 @@ if(agent==='gemini'){
  const call=(id:string,tool:string,parameters:object)=>out({type:'tool_use',timestamp:ts(),tool_name:`mcp_kinetic_${tool}`,tool_id:id,parameters});
  if(mode==='approval'){call('mcp_kinetic_approval_request-2','approval_request',{text:'May I delete the CI config?'});appendFileSync('README.md','waiting\n');await forever()}
  if(mode==='handoff'){call('mcp_kinetic_task_handoff-3','task_handoff',{to:'agent:t9',note:'needs Rust'});out({type:'tool_result',timestamp:ts(),tool_id:'mcp_kinetic_task_handoff-3',status:'success',output:'handed off'});await forever()}
+ if(mode==='subagent'){
+  const command=JSON.parse(read(join(process.env.GEMINI_CLI_HOME!,'.gemini','settings.json'))!).hooks.AfterTool[0].hooks[0].command as string,printed:string[]=[];
+  // As gemini-cli 0.74.1 calls it: nothing in the input tells a subagent's call from the main agent's.
+  const hook=(tool_name:string)=>printed.push(Bun.spawnSync(['sh','-c',command],{stdin:new Blob([JSON.stringify({session_id:'41d78231',transcript_path:'/t.jsonl',cwd:process.cwd(),hook_event_name:'AfterTool',timestamp:ts(),tool_name,tool_input:{},tool_response:{llmContent:'ok'}})])}).stdout.toString());
+  const use=(tool_name:string,id:string)=>out({type:'tool_use',timestamp:ts(),tool_name,tool_id:id,parameters:{}}),result=(id:string)=>out({type:'tool_result',timestamp:ts(),tool_id:id,status:'success',output:'ok'});
+  await until(()=>!!read('.kinetic/inbox.md'));
+  use('invoke_agent','a1');
+  await until(()=>existsSync('.kinetic/inbox/subagent')); // the subagent's first call comes a model request later
+  hook('list_directory');hook('invoke_agent');result('a1');
+  await until(()=>!existsSync('.kinetic/inbox/subagent')&&!!read('.kinetic/inbox.md')?.includes('message #42 '));
+  use('list_directory','l1');hook('list_directory');result('l1');
+  writeFileSync(join(log!,'hook.json'),JSON.stringify(printed));
+ }
  if(mode==='slow'){call('mcp_kinetic_room_post-4','room_post',{room:'#lobby',text:'working on it'});out({type:'tool_result',timestamp:ts(),tool_id:'mcp_kinetic_room_post-4',status:'success',output:'posted'});await forever()}
  out({type:'message',timestamp:ts(),role:'assistant',content:'Done: README updated ',delta:true});
  out({type:'message',timestamp:ts(),role:'assistant',content:'and a note added.',delta:true});
@@ -89,6 +125,21 @@ finish('1','tool-calls',{input:18651,output:44,reasoning:67,read:1792},0.0021);
 step('2');
 if(mode==='approval'){appendFileSync('README.md','waiting\n');await forever()} // opencode reports a tool once it finished
 if(mode==='handoff'){tool('2','kinetic_task_handoff',{to:'agent:t9',note:'needs Rust'},'handed off to agent:t9');await forever()}
+if(mode==='inbox'){
+ const go=(n:number)=>until(()=>existsSync(join(process.env.FAKE_GO!,String(n)))),file={filePath:join(process.cwd(),'.kinetic/inbox.md')};
+ // OpenCode's read numbers the lines.
+ const numbered=(s:string)=>`<path>${file.filePath}</path>\n<type>file</type>\n<content>\n${s.split('\n').map((l,i)=>`${i+1}: ${l}`).join('\n')}\n</content>`;
+ await go(1);
+ const text=read('.kinetic/inbox.md')!;
+ tool('i1','bash',{command:'ls .kinetic/inbox/new'},'000000000000041.txt\n000000000000042.txt\n');
+ tool('i2','read',file,text,'error');
+ tool('i3','write',{filePath:'notes/n.txt',content:`${text}see .kinetic/inbox.md`},'Wrote file successfully.');
+ tool('i4','read',{...file,limit:1},numbered(text.split('\n')[0]!));
+ await go(2);
+ tool('i5','read',file,numbered(text)); // as it was before a message that came since
+ await go(3);
+ tool('i6','bash',{command:'cat .kinetic/inbox.md'},read('.kinetic/inbox.md')!);
+}
 if(mode==='slow'){tool('3','kinetic_room_post',{room:'#lobby',text:'working on it'},'posted');await forever()}
 out({type:'text',timestamp:now(),sessionID:session,part:{id:'prt_x',messageID:'msg_2',sessionID:session,type:'text',text:'Done: README updated and a note added.',time:{start:now(),end:now()}}});
 finish('2','stop',{input:209,output:3,reasoning:1,read:20480},0.0004);

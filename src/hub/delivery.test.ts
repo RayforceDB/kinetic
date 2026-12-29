@@ -361,6 +361,21 @@ test('a fence at column zero straight after a list item addresses nobody; mentio
  }finally{await h.stop()}
 });
 
+test('a reading of a room the person may not read, or that is not there, says nothing of what it holds (#290)',async()=>{
+ const {h,people}=await world();
+ try{
+  const boss=await h.board(people.boss),maint=await h.board(people.maint),stranger=await h.board(people.stranger);
+  for(const b of [maint,stranger]){await b.request('snapshot');await b.request('subscribe',{topics:['rooms']})}
+  const a=await boss.request('room.post',{room:thread(0),text:'@reader @maint one'}),b=await boss.request('room.post',{room:thread(0),text:'@reader @maint two'});
+  for(const who of [maint,stranger])expect(await who.request('room.seen',{room:thread(0),seq:a.seq})).toEqual({room:thread(0),seq:a.seq});
+  expect(await maint.next('room.seen')).toEqual({room:thread(0),seq:a.seq,last:b.seq,unread:1,new:true});
+  expect(await stranger.next('room.seen')).toEqual({room:thread(0),seq:a.seq});
+  await stranger.request('room.seen',{room:'#octo/project/404',seq:a.seq});
+  expect(await stranger.next('room.seen')).toEqual({room:'#octo/project/404',seq:a.seq});
+  expect(maint.seen('room.seen')).toEqual([]);
+ }finally{await h.stop()}
+});
+
 test('read cursors: a first look reads everything; unread counts what addresses you, other news is only new; cursors only move forward',async()=>{
  const {h,people}=await world();
  try{
@@ -386,9 +401,14 @@ test('read cursors: a first look reads everything; unread counts what addresses 
   const again=await h.board(people.maint);
   await again.request('subscribe',{topics:['rooms']});
   expect(await maint.request('room.seen',{room:'#lobby',seq:a.seq})).toEqual({room:'#lobby',seq:a.seq});
-  expect(await again.next('room.seen')).toEqual({room:'#lobby',seq:a.seq});
+  // With what the room still has after it, as a fresh snapshot counts it.
+  const last=(await unread('#lobby')).last;
+  expect(await again.next('room.seen')).toEqual({room:'#lobby',seq:a.seq,last,unread:1,new:true});
   expect((await maint.request('room.seen',{room:'#lobby',seq:1})).seq).toBe(a.seq);
+  expect(await again.next('room.seen')).toEqual({room:'#lobby',seq:a.seq,last,unread:1,new:true});
   expect((await maint.request('room.read',{room:'#lobby',last:10})).seen).toBe(a.seq);
+  await maint.request('room.seen',{room:'#lobby',seq:last});
+  expect(await again.next('room.seen')).toEqual({room:'#lobby',seq:last,last,unread:0,new:false});
   // Anonymous boards keep theirs in the browser.
   await expect((await h.board()).request('room.seen',{room:'#lobby',seq:a.seq})).rejects.toMatchObject({code:codes.denied});
   expect((await (await h.board()).request('snapshot')).board.rooms[0].unread).toBeUndefined();

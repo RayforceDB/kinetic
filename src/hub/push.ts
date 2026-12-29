@@ -1,6 +1,6 @@
 import {createCipheriv,createECDH,createPrivateKey,generateKeyPairSync,hkdfSync,randomBytes,sign,type KeyObject} from 'node:crypto';
 import type {Access,Who} from './access';
-import type {Need} from './board';
+import {readTo,type Need} from './board';
 import {closedRow} from './item-events';
 import {gt,le,lt,oneOf,raw,type Params,type Rdb} from './rdb';
 import {itemOf,itemRoom,passedMs,taskOf} from './rooms';
@@ -271,7 +271,7 @@ export function pushes(store:Store,board:Board,o:PushOptions){
   if(!due.length)return;
   // Put aside for later (back): theirs to come back to, not news.
   const listed=new Map(board.needs(who).filter(n=>n.back===undefined).map(n=>[n.request,n]));
-  const seen=new Map(db.find<{room:string,seq:number}>('room_read',{account:who.account,room:oneOf([...new Set(due.map(m=>m.room))])},{cols:['room','seq']}).map(r=>[r.room,r.seq]));
+  const seen=readTo(db,who.account,[...new Set(due.map(m=>m.room))]);
   // As the lead worded it (the newest, if more than once) before as it was asked, where several are there now: one push.
   for(const m of [...due.filter(m=>m.passes!==null).reverse(),...due.filter(m=>m.passes===null)]){
    const n=listed.get(m.seq);

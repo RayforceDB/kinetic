@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 import {PatchError} from './patch';
-import {neutralTitle,references,type Scope} from './scope';
+import {closingDirective,neutralTitle,references,type Scope} from './scope';
 import type {Task} from './coordinator';
 
 // A writer's report says what its change breaks for users: each BREAKING CHANGE: line (plain or in Markdown), at most
@@ -33,6 +33,20 @@ export function migrationLines(output:string|null|undefined):MigrationLine[]{
   const raw=m?.[1]?.trim(),text=(raw&&/^`[^`]+`$/.test(raw)?raw.slice(1,-1):raw)?.replace(/\s+/g,' ').trim()??'';
   const bad=!text||text.length>500||/^(?:tbd|todo|yes|true|none|n\/a|[-.\x60*_ ]+)$/i.test(text);
   out.push({index:out.length+1,digest:createHash('sha256').update(line).digest('hex'),length:text.length,text:bad?null:text,...bad?{invalid:migrationRule}:{}});
+ }
+ return out;
+}
+// The SUPERSEDES: lines of a report (#343): each names a migration line of an earlier revision by its pins, and which of the
+// report's own, by its place among them, replaces it (supersession.ts). A line that starts so and is not of that form is
+// malformed (no pin): never ignored. Prose that begins with the word, not in capitals with a colon, and names no pin is none.
+export type SupersedesLine={index:number,pin?:{revision:number,index:number,digest:string},by?:number};
+export function supersedesLines(output:string|null|undefined):SupersedesLine[]{
+ const out:SupersedesLine[]=[];
+ for(const line of String(output??'').split('\n')){
+  const said=/^[\s>*+\-#_`\d.)]*SUPERSEDES(?![a-z\d])([^]*)$/i.exec(line);
+  if(!said||!/^[\s>*+\-#_`\d.)]*SUPERSEDES[*_`]*\s*:/.test(line)&&!/^[\s:*_`]*\d+\s*:\s*\d|@\s*[\da-fA-F]{12}|\bBY\s*:/.test(said[1]!))continue;
+  const m=/^\s*(?:[-*>]\s*)?(`?)(?:\*\*|__)?SUPERSEDES(?:\*\*|__)?\s*:(?:\*\*|__)?\s*([1-9]\d{0,5}):([1-9]\d{0,5})@([\da-f]{64})\s+BY:\s*([1-9]\d{0,5})\1\s*$/.exec(line);
+  out.push({index:out.length+1,...m?{pin:{revision:Number(m[2]),index:Number(m[3]),digest:m[4]!},by:Number(m[5])}:{}});
  }
  return out;
 }
@@ -71,8 +85,9 @@ export function correctedBreaking(output:string|null|undefined,revision:number,f
 export const breakingTrailer=(text:string)=>`BREAKING CHANGE: ${text}`;
 export const trailer=(p:{login:string,account:number})=>`Co-authored-by: ${p.login} <${p.account}+${p.login}@users.noreply.github.com>`;
 
-export const rayforceDev=(repo:string,base:string|null)=>repo.toLowerCase()==='rayforcedb/rayforce'&&base==='dev';
-const conventional=/^(?:fix|feat|docs|test|refactor|perf|build|ci|chore|style|revert)(?:\([^()]+\))?(!)?: \S/;
+export const rayforceRepo=(repo:string)=>repo.toLowerCase()==='rayforcedb/rayforce';
+export const rayforceDev=(repo:string,base:string|null)=>rayforceRepo(repo)&&base==='dev';
+export const conventional=/^(?:fix|feat|docs|test|refactor|perf|build|ci|chore|style|revert)(?:\([^()]+\))?(!)?: \S/;
 export function raySubject(t:Task,scope:Scope,format:'current'|'legacy'='current'){
  const type=scope.partial&&scope.what==='Tests'?'test':scope.partial&&scope.what.startsWith('Docs')?'docs':'fix';
  const description=neutralTitle(t.title.replace(/\s+/g,' ').trim());
@@ -86,28 +101,96 @@ export function raySubject(t:Task,scope:Scope,format:'current'|'legacy'='current
 }
 
 type Person={login:string,account:number};
-export function commitMessage(t:Task,subject:string,people:Person[],notes=breakingOf(t.output),link?:string){
- return [subject.slice(0,200),'',`Kinetic ${t.role} task ${t.id}, written by volunteer coding agents.`,'',
+// review: the reviews of the revision this commit publishes (reviewLine), a paragraph of its own: never among the trailers.
+export function commitMessage(t:Task,subject:string,people:Person[],notes=breakingOf(t.output),link?:string,review?:string){
+ return [subject.slice(0,200),'',`Kinetic ${t.role} task ${t.id}, written by volunteer coding agents.`,'',...review?[review,'']:[],
   ...link?[link]:[],...notes.map(breakingTrailer),...people.map(trailer)].join('\n');
 }
 
 // COMMIT_OR_PR_TITLE / COMMIT_MESSAGES. GitHub adds the PR number and may
 // append a credit-only block, ignored by Rayforce's release_notes.message_end.
 // Validate the exact input strings, not a second rendering of the proposal.
-export function previewSquash(t:Task,scope:Scope,title:string,body:string,messages:string[],notes:string[],people:Person[]){
+export function squashMessage(title:string,messages:string[]){
  const single=messages.length===1;
  const [first,...rest]=messages[0].split('\n');
  const subject=single?first:title;
  const message=single?rest.join('\n').trim():messages.map(m=>`* ${m}`).join('\n\n');
+ return {subject,message};
+}
+
+// Rayforce .github/release_notes.py (582d0cd1), unfenced and message_end.
+// A fence leaves a paragraph boundary. GitHub may add several credit paragraphs.
+export function unfenced(body:string){
+ const out:string[]=[];
+ let fence='';
+ for(const line of body.split('\n')){
+  const mark=/^[ \t]*(`{3,}|~{3,})/.exec(line)?.[1];
+  if(!fence){
+   if(mark){fence=mark;out.push('')}
+   else out.push(line);
+  }else if(mark?.startsWith(fence)&&line.trim()===mark)fence='';
+ }
+ return out.join('\n');
+}
+const credit=/^(?:[a-z]+-)+by[ \t]*:/i;
+const ends=/^(?:BREAKING[ -]CHANGE[ \t]*:|[A-Z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)+[ \t]*:|(?:Fixes|Fixed|Closes|Closed|Resolves|Resolved|Refs|Part of)[ \t]*:?[ \t]+(?:[\w./-]*#\d|https?:\/\/))/;
+export function rayFooter(message:string){
+ const paragraphs=unfenced(message).trim().split(/\n[ \t]*\n/);
+ while(paragraphs.length>1&&paragraphs.at(-1)!.trim().split('\n').every(l=>credit.test(l)||/^-{3,}[ \t]*$/.test(l)))paragraphs.pop();
+ const lines=paragraphs.at(-1)!.replace(/^\n+|\n+$/g,'').split('\n');
+ // trailers(): continuing prose changes the migration even when its first line
+ // looks right. Continuations don't count towards the one-quarter threshold.
+ let own=0,closing=0;
+ const trailers:{key:string,value:string,breaking:boolean}[]=[];
+ let last:typeof trailers[number]|undefined;
+ for(const line of lines){
+  if(last?.breaking&&!ends.test(line)||/^[ \t]/.test(line)){
+   if(last)last.value+=' '+line.trim();
+   continue;
+  }
+  own++;
+  const m=/^(BREAKING CHANGE|[a-zA-Z0-9-]+)[ \t]*:[ \t]*(.*)$/.exec(line);
+  last=undefined;
+  if(m){
+   last={key:m[1]!,value:m[2]!.trim(),breaking:/^BREAKING[ -]CHANGE$/i.test(m[1]!)};
+   trailers.push(last);
+  }else if(/^(?:Fixes|Fixed|Closes|Closed|Resolves|Resolved|Refs|Part of)\b/i.test(line))closing++;
+ }
+ if(4*(trailers.length+closing)<own)trailers.length=0;
+ return {lines,notes:trailers.filter(t=>t.breaking).map(t=>t.value.trim().replace(/\s+/g,' ')).filter(Boolean),
+  credits:trailers.filter(t=>t.key==='Co-authored-by').map(t=>'Co-authored-by: '+t.value)};
+}
+
+// History is read line by line (breakingOf 'history', credits), but trailers()
+// joins continuation lines onto the trailer they follow, as rayFooter does.
+// Join them first so a carried-forward trailer keeps its complete value; one
+// that no longer fits a single line is then refused, never shortened.
+export function declarations(message:string){
+ const out:string[]=[];
+ let last:{at:number,breaking:boolean}|undefined;
+ for(const line of unfenced(message).split('\n')){
+  if(!line.trim()){last=undefined;out.push(line);continue}
+  if(last&&(last.breaking&&!ends.test(line)||/^[ \t]/.test(line))){out[last.at]+=' '+line.trim();continue}
+  const m=/^(BREAKING CHANGE|[a-zA-Z0-9-]+)[ \t]*:/.exec(line);
+  last=m?{at:out.length,breaking:/^BREAKING[ -]CHANGE$/i.test(m[1]!)}:undefined;
+  out.push(line);
+ }
+ return out.join('\n');
+}
+
+export function unexpectedClosing(scope:Scope,link:string,title:string,body:string,messages:string[]){
+ const text=[title,body,...messages].join('\n');
+ return (scope.partial?text:text.replaceAll(link,'')).match(closingDirective);
+}
+
+export function previewSquash(t:Task,scope:Scope,title:string,body:string,messages:string[],notes:string[],people:Person[],additional:string[]=[]){
+ const {subject,message}=squashMessage(title,messages);
  const fail=(why:string)=>{throw new PatchError(`Rayforce dev squash: ${why}`)};
  const match=conventional.exec(subject);
  if(!match||/[\r\n]/.test(subject))fail('use a conventional subject (type: description)');
  if(title!==subject)fail('PR title must match the single commit subject');
  const link=references(t,scope).body;
- const text=[subject,body,message].join('\n');
-
- const other=scope.partial?text:text.replaceAll(link,'');
- if(neutralTitle(other)!==other)fail(`unexpected closing directive; expected ${link}`);
+ if(unexpectedClosing(scope,link,title,body,messages))fail(`unexpected closing directive; expected ${link}`);
  const footer=message.trim().split(/\n[ \t]*\n/).at(-1)!.split('\n');
  if(match?.[1]&&!notes.length)fail('supply BREAKING CHANGE: <migration text>');
  for(const note of notes)if(!footer.includes(breakingTrailer(note)))fail('missing BREAKING CHANGE migration text in final paragraph');
@@ -118,5 +201,13 @@ export function previewSquash(t:Task,scope:Scope,title:string,body:string,messag
   if(!/^[a-z\d-]{1,39}$/i.test(person.login)||!Number.isSafeInteger(person.account)||person.account<=0||
    !footer.includes(line))fail(`missing or invalid Co-authored-by credit for ${person.login}`);
  }
+ // A fence in an earlier message can hide even a well-formed last paragraph.
+ const effective=rayFooter(message);
+ if(effective.notes.length!==notes.length||notes.some(n=>!effective.notes.includes(n)))
+  fail('missing BREAKING CHANGE migration text or unexpected notes in effective footer');
+ if(!effective.lines.includes(link))fail(`expected scope linkage: ${link}`);
+ const credits=[...people.map(trailer),...additional];
+ if(credits.length!==effective.credits.length||credits.some(c=>!effective.credits.includes(c)))
+  fail('missing or unexpected Co-authored-by credit in effective footer');
  return {subject,message};
 }

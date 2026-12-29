@@ -92,7 +92,8 @@ test('drain: one private hub.reconcile and one @lead note with the residual and 
   const [A,B]=mine;
   // The existing episode is the same one, with the same reason; the evidence is added.
   expect(A.id).toBe(residualId);
-  expect(A.evidence).toEqual({part_pulls:[2],unclaimed_accept:['shallow case fast'],accept_total:2});
+  expect(A.evidence).toMatchObject({part_pulls:[2],unclaimed_accept:['shallow case fast'],accept_total:2});
+  expect(A.evidence.criteria.map((c:any)=>c.status)).toEqual(['unknown','unknown']);
   expect(A.next).toContain('scoped writer');
   expect(B.evidence).toMatchObject({merged:[5],revision:1});
   expect(B.detail).toContain('#5 merged after the hold');
@@ -109,6 +110,7 @@ test('drain: one private hub.reconcile and one @lead note with the residual and 
   const n=ns.find(x=>x.subject===`#lead/follow-ups/${repo}`)!;
   expect(n).toMatchObject({for:LEAD_WIRE,mentions:['lead'],kind:'note',reconcile:rec.seq});
   expect(n.text).toContain(`#1: lead-decides (new), lead_actions #${A.id}. #2 merged as a part; 1 of 2 ACCEPT lines`);
+  expect(n.text).toContain('Writer reports (unverified): 0 covered, 0 partial, 0 remaining, 2 unknown, 0 conflict');
   expect(n.text).toContain(`#3: hold-overtaken (new), lead_actions #${B.id}. #5 merged since`);
   expect(n.text).toContain('Next: ');
   expect(n.text).toContain('Upstream: none');
@@ -488,3 +490,28 @@ test('a quiet window holding hub.idle back: what was told while agents sat free 
   await a.close();
  }finally{await h.stop()}
 },15_000);
+
+test('part merged (#337): a report claims a long criterion only when it quotes it whole; shown shortened, marked and valid; the lines past 20 are counted, in the backlog before a writer too',async()=>{
+ const gh=fakeGitHub();
+ gh.addRepo(9,{id:100,full_name:repo});
+ const h=await startHub(opts(gh));
+ try{
+  await h.hub.start();
+  // Cut at 500 characters each would end within the emoji.
+  const quoted='q'.repeat(499)+'😀 with its last condition',cut='c'.repeat(495)+'😀'.repeat(5)+' and its last condition';
+  const output=['PATHS: src/a.c',quoted,cut,...Array.from({length:21},(_,i)=>`line ${i}.`)].map((l,i)=>i?`ACCEPT: ${l}`:l).join('\n');
+  const id=residual(h,gh,repo,1,2).id;
+  gh.items.get(repo)!.push({number:3,title:'Triaged',labels:[],user});
+  h.db.update('task',{repo,number:1,role:'triage'},{output});
+  h.db.insert('task',{repo,kind:'issue',number:3,ref:'main',role:'triage',title:'t',state:'done',created_at:Date.now()-9000,ended_at:Date.now()-8000,output});
+  h.db.update('task',{id},{output:`Holds: ${quoted}\nHolds: ${cut.slice(0,500)}\n${Array.from({length:18},(_,i)=>`line ${i}.`).join('\n')}`});
+  const r=await h.tool(h.token(),'backlog',{accounted:true}),a=r.accounted.find((a:any)=>a.number===1);
+  expect(a.evidence).toMatchObject({part_pulls:[2],unclaimed_accept:['c'.repeat(495)+' […]'],accept_total:20,accept_left_out:3});
+  expect(a.evidence.criteria).toHaveLength(20);
+  expect(a.evidence.criteria[1]).toMatchObject({text:'c'.repeat(495)+' […]',status:'unknown',claims:[]});
+  expect(a.evidence.unclaimed_accept[0].isWellFormed()).toBe(true);
+  expect(a.detail).toContain('1 of its triage\'s');
+  expect(a.detail).toContain('(3 more ACCEPT lines past the first 20 left out of this count)');
+  expect(r.entries.find((e:any)=>e.number===3)).toMatchObject({accept:20,why:expect.stringContaining('20 ACCEPT (3 more left out: only the first 20 are used); no writer since')});
+ }finally{await h.stop()}
+});

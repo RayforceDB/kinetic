@@ -1,7 +1,7 @@
 import {ci,ne,oneOf,type Rdb} from './rdb';
 import type {HubEvent,Store} from './store';
 import {itemOf,itemRoom,roomsOfTask,taskOf} from './room-names';
-import {isLeadAddress,isLeadKind} from '../shared/bus';
+import {isLeadKind,isNoPerson} from '../shared/bus';
 // Which of these messages have a reply: a later message in the same room that answers it. The lead's own word under a
 // question, not given as its answer, is none, nor is one by somebody who does not decide it (undecided, rooms.ts):
 // the question stays open. Read in one query over the rooms' messages.
@@ -35,7 +35,7 @@ export const settles=(name:string)=>taskOf(name)!==null||itemOf(name)!==null;
 // @brain or an agent). A token's name is no address: it is shown, never written to.
 export function addressesPerson(_db:Rdb,mentions:unknown):boolean{
  if(!Array.isArray(mentions)||!mentions.length)return false;
- return mentions.some(m=>typeof m==='string'&&!m.startsWith('agent:')&&!isLeadAddress(m));
+ return mentions.some(m=>typeof m==='string'&&!isNoPerson(m));
 }
 
 // What decides whether rooms are active, read for many rooms at once: their tasks, drafts and

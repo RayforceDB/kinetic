@@ -167,10 +167,10 @@ export async function admin(db:Rdb,command:string,args:string[],flags:Map<string
    const repoOk=(r:string|undefined):r is string=>!!r&&/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/.test(r);
    if(sub==='show'&&repoOk(repo)&&args.length===2){
     const st=settingsOf(db,repo);
-    io.out(`autopublish\t${st.autopublish?'on':'off'}\nautomerge\t${st.automerge}\nreview_delivery\t${st.review_delivery}\nlead_merges_people_prs\t${st.lead_merges_people_prs?'on':'off'}\nlead_merges_own_prs\t${st.lead_merges_own_prs?'on':'off'}${st.rules_off.length?`\nrules off\t${st.rules_off.join(', ')}`:''}`);
+    io.out(`autopublish\t${st.autopublish?'on':'off'}\nautomerge\t${st.automerge}\nreview_delivery\t${st.review_delivery}\nlead_merges_people_prs\t${st.lead_merges_people_prs?'on':'off'}\nlead_merges_own_prs\t${st.lead_merges_own_prs?'on':'off'}\nimportance\t${st.importance}${st.rules_off.length?`\nrules off\t${st.rules_off.join(', ')}`:''}`);
     return 0;
    }
-   const keys:Record<string,[string,string[]]>={autopublish:['autopublish',['on','off']],automerge:['automerge',['off','kinetic']],reviews:['review_delivery',['comment','request_changes','off']],'lead-merges':['lead_merges_people_prs',['on','off']],'lead-merges-own':['lead_merges_own_prs',['on','off']]};
+   const keys:Record<string,[string,string[]]>={autopublish:['autopublish',['on','off']],automerge:['automerge',['off','kinetic']],reviews:['review_delivery',['comment','request_changes','off']],'lead-merges':['lead_merges_people_prs',['on','off']],'lead-merges-own':['lead_merges_own_prs',['on','off']],importance:['importance',['low','normal','high']]};
    const k=keys[sub??''];
    if(k&&repoOk(repo)&&args.length===3&&k[1].includes(args[2]!)){
     const r=await change('project_set',{repo,[k[0]]:args[2]},()=>makeSettings(s).apply(repo,{[k[0]]:args[2]},{cli:true}));
@@ -186,17 +186,17 @@ export async function admin(db:Rdb,command:string,args:string[],flags:Map<string
     io.err(`${String(r.repo??repo)}: rule ${args[2]} ${changed?'is now':'is already'} ${args[3]}.`);
     return 0;
    }
-   return usage('project list | project on OWNER/NAME | project off OWNER/NAME | project ci OWNER/NAME on|off | project autofill OWNER/NAME on|off | project show OWNER/NAME | project autopublish OWNER/NAME on|off | project automerge OWNER/NAME off|kinetic | project reviews OWNER/NAME comment|request_changes|off | project lead-merges OWNER/NAME on|off | project lead-merges-own RayforceDB/kinetic on|off | project rule OWNER/NAME RULE on|off');
+   return usage('project list | project on OWNER/NAME | project off OWNER/NAME | project ci OWNER/NAME on|off | project autofill OWNER/NAME on|off | project show OWNER/NAME | project autopublish OWNER/NAME on|off | project automerge OWNER/NAME off|kinetic | project reviews OWNER/NAME comment|request_changes|off | project lead-merges OWNER/NAME on|off | project lead-merges-own RayforceDB/kinetic on|off | project importance OWNER/NAME low|normal|high | project rule OWNER/NAME RULE on|off');
   }
   if(command==='token'){
    const [sub,name]=args;
    if(sub==='create'&&name){
     // --lead makes a lead token (--brain, its name before 1.2.0, too).
-    const scope=flags.has('lead')||flags.has('brain')?'lead' as const:'operator' as const;
+    const scope=flags.has('lead')||flags.has('brain')?'lead' as const:flags.has('advisor')?'advisor' as const:'operator' as const;
     // --github LOGIN: the lead's GitHub login, only for the avatar the board shows beside what it says.
     const github=flags.get('github');
     if(github==='true')return usage('token create NAME --lead --github LOGIN');
-    if(github!==undefined&&scope!=='lead'){io.err('Only a lead token has a GitHub login: add --lead.');return 1}
+    if(github!==undefined&&scope==='operator'){io.err('Only a lead or advisor token has a GitHub login: add --lead or --advisor.');return 1}
     const r=await change('token_create',{name,scope,...github!==undefined?{github}:{}},()=>({token:createTokenLogged(s,name,scope,undefined,github)}));
     if(!r)return 1;
     const token=r.token as string;
@@ -221,7 +221,7 @@ export async function admin(db:Rdb,command:string,args:string[],flags:Map<string
     if(!r)return 1;
     io.err(`Revoked ${name}.`);return 0;
    }
-   return usage('token create NAME [--lead [--github LOGIN]] | token github NAME LOGIN|--clear | token list | token revoke NAME');
+   return usage('token create NAME [--lead|--advisor [--github LOGIN]] | token github NAME LOGIN|--clear | token list | token revoke NAME');
   }
   if(command==='mute'||command==='unmute'){
    const [who]=args;

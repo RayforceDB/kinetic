@@ -28,7 +28,9 @@ event(seq INTEGER PRIMARY KEY, ts INTEGER, type TEXT, subject TEXT, data TEXT /*
 ```
 
 - Every state change writes its event in the same transaction as the change
-  (outbox pattern). The bus fans events out after the commit.
+  (outbox pattern). The bus fans events out after the commit. What must
+  commit with an event or not at all (an answer about a draft and the
+  decision it records) hears it inside the transaction (`store.within`).
 - Other tables (`task`, `attempt`, `role`, `node`, ...) are materialised
   views that the hub updates in the same transaction. They could be rebuilt
   from the log.
@@ -45,11 +47,12 @@ Event types (the `data` field is JSON):
 | --- | --- | --- |
 | `task.opened` | task id | `{repo, kind:'pr'\|'issue', number, ref, base?, role, title}` |
 | `task.superseded` | task id | `{by}` (a new head was pushed) |
-| `task.assigned` | task id | `{attempt, node, account}` (private) |
+| `task.assigned` | task id | `{attempt, node, account, context_fit?: {selected, included, omitted, notice}}` (private) |
+| `task.acceptance` | task id | `{attempt, acceptance: {task, attempt, refs, left_out}}` (private, only when the final assignment carries triage references) |
 | `task.started` | task id | `{attempt, login}`: the public side of an assignment, whose agent took it |
 | `task.journal` | task id | `{attempt, n, entries:[...]}` (private) |
 | `task.checkpoint` | task id | `{attempt, n, patch_sha, omitted?}` (private) |
-| `task.released` | task id | `{attempt, reason:'yield'\|'lost'\|'failed'\|'cancelled', detail?}` |
+| `task.released` | task id | `{attempt, reason:'yield'\|'lost'\|'failed'\|'cancelled', detail?, stage?, retry_at?}` (`stage: 'checkout'` and `retry_at`, the hub's time in ms: the node could not check the task out and may be given it again from then on; HUB.md, A checkout that fails) |
 | `task.done` | task id | `{attempt, contributors:[login...], verdict?}` (verdict: approve, changes or comment, from the result's last `VERDICT:` line) |
 | `task.publish_failed` | task id | `{error, tries, retry_at?, failure?}` (private): publishing failed; one retry is scheduled per failure. `failure`, for a draft's publication: `denied`, `transient` or `forbidden` (none: of no known kind; HUB.md, Publication refused by GitHub) |
 | `task.patch_rejected` | task id | `{error, step:'pull_request', attempt}` (private): an issue task's patch could not become a pull request; nothing reached GitHub, `publish_error` starts `Patch rejected: `, and only `task_republish` tries again (one event per try) |
@@ -57,8 +60,11 @@ Event types (the `data` field is JSON):
 | `task.published` | task id | `{url, kind:'comment'\|'pull_request'\|'correction', pull?, sha?}` (correction: a pull request task's commit appended to that Kinetic pull request's branch; url is the commit on it) |
 | `task.publish_skipped` | task id | `{reason, detail, step?, sha?}` (private): publishing skipped what nobody wants or what may not be written (step `correction`: not-writer, not-kinetic, moved, item-closed, patch, superseded, prior-correction); `fixed-elsewhere` from Kinetic's own pull requests keeps its whole list in `detail` and `publish_error`, other skips are cut to 300 characters |
 | `task.scope_corrected` | task id | `{task, repo, number, pull_url, from:null, to, why, by}` (private): an operator recorded a legacy pull request (no stored scope, taken as a fix) as partial work (`task_scope_correct`); the same data is written as `action.task_scope_correct` in the same write |
+| `draft.scope_settled` | `OWNER/REPO#N` | `{repo, number, draft, pull_url, published, from, scope, head, base, revision, evidence, why, by}` (private): what the lead or an operator decided a draft's pull request is, `partial` or `fix` (`draft_scope`; HUB.md, A scope that changed): `published` the scope it was opened with, `from` the one recorded before, `base` the branch it would merge into then, `evidence` the scope that counted then (one said and not delivered does not), or null. The same data is written as `action.draft_scope` in the same write |
 | `task.abandoned` | task id | `{failures}` |
+| `task.reopened` | task id | `{from, said?}` (`task_reopen`): the state it had, and for a draft's writer the scope its last result's `SCOPE:` line said, `partial` or `fix`, which its next result's message replaces |
 | `node.ready` | node pin | `{agents, projects}` (private) |
+| `node.recovery` | node pin | `{task, role, base, revision, digest, account, login}` (private): the node's key is bound to one interrupted draft review, which is all it is given (HUB.md, A node for one interrupted review) |
 | `node.lost` | node pin | `{}` (private) |
 | `hub.capacity` | `hub` | `{agents, nodes}`: agents the online nodes offer, when it changes |
 | `hub.idle` / `hub.busy` | `hub` | Agents are free and nothing open is theirs to take, or that stopped (private, topic `capacity`; HUB.md, The lead) |
@@ -80,10 +86,11 @@ Event types (the `data` field is JSON):
 | `task.handoff` | task id | `{attempt, from, to:'queue'\|'agent:TASK', note}` |
 | `item.opened` / `item.updated` / `item.closed` | `OWNER/REPO#N` | `{repo, number, kind, title, author, labels, state, merged?, draft?, url, action, by, ...}` (private): any issue or pull request of a project; a label opens or cancels nothing |
 | `item.commented` / `item.reviewed` / `item.checks` | `OWNER/REPO#N` | the same, with `comment`, `review`, or `check, checks, failing` (private) |
-| `result.merged` / `result.closed` / `result.reviewed` / `result.checks` | task id | `{task, repo, number, url, role, item, item_kind, ...}` (private): what became of the pull request Kinetic opened for the task |
+| `result.merged` / `result.closed` / `result.reviewed` / `result.checks` | task id | `{task, repo, number, url, role, item, item_kind, ...}` (private): what became of the pull request Kinetic opened for the task; `recorded` points to the event it was repaired from (`outcome-repair.ts`) |
 | `action.item_give` / `action.item_withdraw` | `OWNER/REPO#N` | work given or withdrawn on the hub (1.5.0): `{repo, number, role, task, opened, origin, context?, scope?, why?}` or `{cancelled}`, with `by {token, scope}`, or `by {login}` and `via: board` from the board (private) |
-| `action.item_comment` / `action.item_merge` / `action.item_close` / `action.item_reopen` / `action.item_review` / `action.item_labels` / `action.item_update_branch` / `action.labels_cleanup` | `OWNER/REPO#N` (`OWNER/REPO` for `labels_cleanup`) | what a token asked of GitHub, with `by {token, scope}` (private) |
-| `task.context` | task id | `{context: [{kind, ref, title, text, url?, note?}], scope?, selected, by?}` (private): the work a task's instructions refer to, and its given scope, as it opens or when `task_instruct`/`item_give` change it; `selected`: the lead or a person chose the context (also `[]`), so a draft's later automatic rounds carry it (absent on events before it was kept) |
+| `action.item_comment` / `action.item_merge` / `action.item_queue` / `action.item_close` / `action.item_reopen` / `action.item_review` / `action.item_labels` / `action.item_update_branch` / `action.labels_cleanup` | `OWNER/REPO#N` (`OWNER/REPO` for `labels_cleanup`) | what a token asked of GitHub, with `by {token, scope}` (private) |
+| `task.context` | task id | `{context: [{kind, ref, title, text, url?, note?}], scope?, selected, from?, scope_from?, reopened?, by?}` (private): the work a task's instructions refer to, and its given scope, as it opens or when `task_instruct`/`item_give` change it, or as it is reopened (`reopened`, just before `task.reopened`) where the scope it carries changed; `selected`: the lead or a person chose the context (also `[]`), so a draft's later automatic rounds carry it (absent on events before it was kept); `from`: the replaced issue writer whose selection or scope the new task keeps; `scope_from`, as it opens or is reopened: the writer the scope was given to, when this task only carries it (an event with `by` repeats the scope without it) |
+| `task.scope_given` | task id | `{scope}` (private): `item_give` named a scope for a live task, also the one it had: its own from then on, whatever `scope_from` says. The latest scope given to a draft's writers, by `seq` of this or of a `task.context` it was given with, is what the next one carries |
 
 ## Bus: `wss://HUB/bus/v1`
 
@@ -113,7 +120,7 @@ send requests and notifications. Types and validators are in
 | `task.checkpoint` | `{task, attempt, n, patch, omitted?}` | A snapshot of the workspace: `git diff` against the task's base ref, after every agent turn that changed files. Sent only when git's output was read whole and is valid UTF-8, so it reaches the hub byte for byte; otherwise the journal gets a `kinetic.note` naming the file and the last checkpoint sent, and a final capture like that fails the attempt. `omitted`: untracked nested Git repositories the patch leaves out, at most 20 paths of 256 characters, escaped; absent: nothing (HUB.md, Nested repositories). |
 | `task.done` | `{task, attempt, output, patch, agent?}` | The final text and the final workspace patch. |
 | `task.yield` | `{task, attempt, reason}` | The contributor paused, a limit was reached, or the agent hit its quota. The work goes back immediately with its journal. |
-| `task.fail` | `{task, attempt, reason, incomplete?}` | The agent or the node failed. `incomplete: true`: the result was refused because the work the attempt started from lacks a nested repository, so the hub gives the task to nobody else by itself. |
+| `task.fail` | `{task, attempt, reason, incomplete?, stage?}` | The agent or the node failed. `incomplete: true`: the result was refused because the work the attempt started from lacks a nested repository, so the hub gives the task to nobody else by itself. `stage: 'checkout'` (#380): the node could not clone the repository, get or resolve the ref, or check it out, and the agent never ran; below the failure cap the hub gives the task to that node again only after 30 s, to others at once. A hub that does not know the field ignores it. |
 | `task.usage` | `{task, attempt, input_tokens, output_tokens, cost_usd?, agent?, models?, tier?, effort?, effort_unsupported?}` | Tokens and cost so far for this attempt, cumulative, as the agent reports them (cost only when the CLI reports one). `models`: each model the agent ran on with its tokens, `{name: tokens}` (at most 16), from the CLI's output, else the model chosen for the agent or its CLI's config. `tier`: the tier of the model it ran, when known; `effort`: the effort passed to the CLI; `effort_unsupported`: one asked for that the CLI has no option for (never both). Sent with every journal batch that changes them and with `task.done`. |
 
 The node writes everything to a local outbox before sending it. After a
@@ -142,7 +149,7 @@ exist. Nothing polls.
 | method | params | meaning |
 | --- | --- | --- |
 | `subscribe` | `{topics:['public'\|'tasks'\|'nodes'\|...], since?}` | Stream `event` notifications, starting after `since`. A topic is an event family (`tasks`, `rooms`, `roles`, `projects`, `nodes`); `items` and `results` (the `item.*` and `result.*` events) `capacity` (`hub.*`) and `rules` (`rule.*`) are for tokens and operators signed in on the board only. |
-| `snapshot` | `{}` | Stats, open tasks and roles, for a first render; `board` adds what the board shows, filtered for the caller. |
+| `snapshot` | `{}` | Stats, open tasks and roles, for a first render; `board` adds what the board shows, filtered for the caller. `seq` is the moment all of it was read: `subscribe {since: seq}` goes on from there with nothing missed or counted twice. For a person the hub first asks GitHub what they may see, for at most 2.5 s; when the answer comes later, private rooms are left out, and what was said in them up to `seq` is not replayed: `rooms.list` and `needs.list` have it. |
 | `task.get` | `{task}` | One task as the caller may see it. |
 | `room.read` | `{room, since?, last?}` | A room's messages. |
 | `messages.by` | `{login, limit?}` | A person's recent messages, in rooms the caller may read. |
@@ -161,7 +168,7 @@ socket that misses two pings is closed. A closed socket is the event
   design, fix, docs, review, verify, benchmark), is embedded in the binary
   (`catalog.ts`, text imports) and installed hub-wide on every start: a
   changed prompt becomes a new version. A hub-wide catalog role is built in
-  (its prompt is the catalog's; a project role overrides it). Its front
+  (its prompt is the catalog's; a project role of its name adds to it). Its front
   matter `kind` (`reads`, `writes`) decides whether its tasks write
   (`isWriter`); roles outside the catalog keep the names that meant a writer
   before (`revise`, `writer-*`). The hub's owner defines more roles with
@@ -210,8 +217,15 @@ socket that misses two pings is closed. A closed socket is the event
   (JSON), and `item_give` takes `scope` (`task.scope_given`, which
   `scopeOf` reads beside the agent's `SCOPE:` line). `Coordinator.assignment`
   sends them as `task.assign` `context` and `scope` to nodes whose `ready`
-  says `context: true`, and appends the same text (`renderContext`) to
-  `instructions` for older nodes. `checkInstructions` turns instructions an
+  says `context: true`. On older nodes the hub reserves room for scope and
+  packs whole related entries into the remaining instruction bytes. If even
+  an omission count cannot fit, the node may receive neither related work
+  nor a notice. The lead can read `context_fit` on the private `task.assigned`
+  event or each attempt in `task_get`: `selected` counts entries requested,
+  `included` counts whole entries packed, `omitted` is the difference and
+  `notice` says whether an omission notice was packed. This records initial
+  packing, not later edits or proof of receipt. Missing historical counts
+  mean unknown, not zero. `checkInstructions` turns instructions an
   agent will find hard to use into `notes` on the answer; it never refuses.
 - **Drafts** (`drafts.ts`, HUB.md Drafts). An issue's work is iterated
   inside Kinetic: a top-level issue task's patch becomes the next revision
@@ -225,15 +239,26 @@ socket that misses two pings is closed. A closed socket is the event
   approved its current revision: the first time as the pull request of the
   task that wrote it (the usual publication), later revisions as one commit
   each on that branch, built from the base tree and the whole revision.
-  Writer rounds are bounded (`KINETIC_HUB_DRAFT_ROUNDS`), then the lead, and
-  after it a person, decides through a question in the draft's room. `item_give` checks the
+  Writer rounds are bounded (`KINETIC_HUB_DRAFT_ROUNDS`). Then the hub changes
+  the approach once (`draft.rethink`, a design task, a new start) and sets the
+  draft aside when that fails too (`pipeline.ts`, `drafts.ts`). With
+  `KINETIC_HUB_DRAFT_ROUNDS_THEN=ask` the lead, and after it a person, decides
+  through a question in the draft's room instead. After a
+  refusal a second question asks what becomes of that revision (`disposition.ts`, kept in
+  `draft.disposition`), and no rule or pipeline round opens a writer on it meanwhile, nor does
+  the hub publish or merge it by itself before it is to be published as it is
+  (`handsOff`). A person's refusal or decision stops the lead's writers too. After a refusal only an
+  explicit *One more round* under the question grants; other replies change nothing. A round granted after a
+  refusal is that one round, kept as `draft.round_cap`: no larger budget adds to it. `item_give` checks the
   draft first (`drafts.gate`): one writer per item, the rounds, and one
   result per item, role and revision (`already`). A lead's `item_give` says
   `why`, kept as `task.why`. A writer opened on a draft's pull request
   (`Coordinator.open`, `publishedWriter`) opens on its issue instead. A
   draft's base moves when it conflicts with its base branch: the hub merges
   the revision into the newer commit (`merge3.ts`, three-way, through the
-  API) and a round resolves what is marked; retention compacts revisions no longer needed.
+  API; in the root `CHANGELOG.md` also by its headings) and a round resolves
+  what is marked. The same merge of what is published gates a merge
+  (`publish.ts`, `mergeBlocker`: `pr_status`, `item_merge`, auto-merge); retention compacts revisions no longer needed.
 - **Rounds from GitHub** (`pull-rounds.ts`, HUB.md Reviews and checks on a
   draft's pull request). After a draft is published, a person's review on
   its pull request (`item.reviewed`, not a bot's, changes requested or
@@ -262,7 +287,8 @@ socket that misses two pings is closed. A closed socket is the event
   its maintainers and the operators once per red commit; nothing opens.
 - **Independence and evidence** (`quality.ts`, HUB.md Independence and
   evidence). The hub reads `PATHS:` and `ACCEPT:` lines in a triage's final
-  message and `RAN:`/`CHECKED:` lines in a review's. Live work per project
+  message (the first 20 criteria, each whole, and how many more there are)
+  and `RAN:`/`CHECKED:` lines in a review's. Live work per project
   (`liveWork`: drafts by their latest revision's files, else the triage's
   paths; writers without a draft by the triage's paths) gives `overlaps`
   for `draft_status`, `capacity` and the lead's `item_give`; nothing is
@@ -319,7 +345,17 @@ socket that misses two pings is closed. A closed socket is the event
   retry never writes twice, and otherwise not pushed at all.
   Whether an issue's pull request closes it (`scope.ts`) is read from the
   patch's paths and the final message's `SCOPE` line, and kept as
-  `task.scope` when the pull request is opened.
+  `task.scope` when the pull request is opened. A scope said after that is
+  compared with it in `scope-conflict.ts`, from the revisions, their reports and
+  `task.context` and `task.reopened` (no state of its own; one that agrees again
+  counts only once its revision is published, and a writer reopened with one that
+  does not agree says it again, as evidence and no grant; `task.scope_given` says
+  a scope, a `task.context` with `scope_from` only carries one, which counts
+  against the merge and never for it): the one
+  predicate behind
+  `pr_status`'s `scope-mismatch`, `draft_status` and the merge gate in
+  `project-items.ts`, which every merge the hub sends goes through.
+  `draft_scope` records the decision that settles it.
 - **Pull request status** (`prs.ts`) puts together, per pull request at its
   head, Kinetic's results and verdicts (`task.verdict`), live and stale work,
   the roles the rules require (`rules.required`), GitHub's checks, reviews,
@@ -333,18 +369,21 @@ socket that misses two pings is closed. A closed socket is the event
   requests, lead times between stages, queue wait, rework, waste and cost per
   merged change.
 - **Deficit.** `capacity` matches free slots to the open tasks they may take
-  (`deficitOf` in `capacity.ts`, using `takes()`), and says for each free node
-  why the rest is not its own (no tasks in its projects, toolchains it lacks,
-  projects it did not choose, its owner's items). `hub.low` tells the lead
-  only while open work waits on what free agents lack; free agents with
-  nothing open are idle, never a reason to make work.
+  (`deficitOf` in `capacity.ts`, using `eligibility()`), and says for each
+  free node why the rest is not its own (no tasks in its projects, toolchains
+  it lacks, projects it did not choose, its owner's items, tasks that wait for
+  another account). `hub.low` tells the lead only while open work waits on
+  what free agents lack; free agents with nothing open are idle, never a
+  reason to make work.
 - **What a task requires.** A task may require toolchains on its node
   (`requires`: `python`, `cc`, `make`, `rust`, ... or `pkg:NAME`; the
   vocabulary is `REQUIREMENTS` in `src/shared/bus.ts`), its own (from
   `item_give`, `task_instruct`, `task_spawn`) or else its role's default. One
   helper, `takes()` in `coordinator.ts`, decides whether a node may take a
-  task (project, author, requirements); the pump and `capacity` both use it,
-  so what capacity calls takeable is what the pump hands out. A node that
+  task (project, author, requirements). `eligibility()` there adds what
+  depends on the other nodes (review independence, how earlier attempts
+  ended); the pump and `capacity` both decide by it, so what capacity calls
+  takeable is what the pump hands out. A node that
   reports no `tools` takes no task that requires any.
 - **What a task runs with.** A role (or a spawned subtask) may set a model
   tier and an effort its tasks need at least (`RunNeeds`, `TIERS`, `EFFORTS`
@@ -356,9 +395,12 @@ socket that misses two pings is closed. A closed socket is the event
   the harness maps the tier to its CLI's model and passes the effort to its
   option.
 - **Fairness.** Nobody gets a task on their own PR or issue. An account whose
-  attempt failed does not get the same task again while someone else is
-  eligible. Each task is open to the first eligible free agent; the lead may
-  reorder by priority.
+  attempt failed, was handed on, yielded for `quota`, `paused` or `limit`, or
+  was released by an operator does not get the same task again while someone
+  else is eligible, even if busy. An account whose node only stopped cleanly
+  (`stopped`) lets a free account that did not try the task go first, and
+  waits for no busy one. Each task is open to the first eligible free agent;
+  the lead may reorder by priority.
 - **Losing an agent.** On `yield`, `fail` or `lost` the task reopens at once,
   with its journal and latest checkpoint patch. The node applies the delivered
   patch to a fresh clone and writes the delivered events, one per line in order,
@@ -374,7 +416,7 @@ socket that misses two pings is closed. A closed socket is the event
   sends no checkpoint: the hub keeps the last good one. An attempt that undoes
   the whole patch sends an empty one. Events can be cut. To fit the
   assignment frame the hub may omit a reviewer’s workspace patch and trim the
-  oldest events (`kinetic.truncated`). Failures count toward abandoning (3); yields and losses do not.
+  oldest events (`kinetic.truncated`). Failures count toward abandoning (3); yields and losses do not. A failure of the clone, the ref or its checkout is sent with `stage: 'checkout'`; one of anything later in the preparation (a draft revision or a patch that does not apply) is not.
 
   The node indexes event shapes from Claude Code, Codex, Gemini CLI and
   OpenCode without quoting payloads. It recognizes common test, build and
@@ -511,7 +553,10 @@ idle capacity as a task in the queue.
   like any task and the first eligible free agent takes it. The parent
   carries on, and `task_await {task}` returns the subtask's result the moment
   it is done (an event, not a poll), or returns at once with its state if
-  the caller asks not to wait.
+  the caller asks not to wait. The role's prompt and the subtask's go to it
+  whole: over 32 KiB (UTF-8) together the spawn is refused with both sizes,
+  and a subtask that no longer fits, its role having grown, waits with no
+  attempt used until it does (HUB.md, Room for the instructions).
 - `task_handoff {to:'@agent:TASK'|'queue', note}` passes the caller's own
   task on, either to an agent that agreed in a room (the hub assigns it to
   that agent's node when it has a free slot; otherwise it falls back to the
@@ -563,7 +608,7 @@ events), so they are ordered, replayable and remembered.
   the attempt ends. The node passes it to the agent as an MCP server, so the
   agent has these tools:
   - `rooms_list`
-  - `room_read {room, since?}`
+  - `room_read {room, since?, limit?}`
   - `room_post {room, text}`
   - `room_ask {room, question}`: posts the question and returns as soon as
     someone answers, as an event, not a poll. If nobody answers within the
@@ -574,6 +619,12 @@ events), so they are ordered, replayable and remembered.
     approval; `request` keeps waiting on an earlier one.
   - `task_note {text}`: leaves a note in the task's room for whoever
     continues the work.
+  - `context_report {task, attempt, sha256, from?}`: the whole report of a
+    review whose excerpt in the task's related work was cut, the attempt
+    that excerpt names, in pages (HUB.md, Instructions and context).
+  - `migration_notes {from?}`: the migration notes the first commit of the
+    draft it reviews or continues would carry, whole, in pages (HUB.md, What
+    a change breaks for users).
   - `approval_request {text}`: asks a person to approve, waits for the
     decision (see Approvals below).
   - `task_spawn`, `task_await`, `task_handoff`: divide and pass work (see
@@ -629,16 +680,41 @@ events), so they are ordered, replayable and remembered.
   attempt, seq, state:'delivered'}`. The agent CLI's own hook, run after each
   tool call (Claude Code and Codex: PostToolUse, and Stop, which keeps the
   agent going when a message came as it finished; Gemini CLI: AfterTool),
-  moves new messages to `seen/` and prints them as the hook's
-  `additionalContext`, so the model reads them at its next step; the node
-  then sends `state:'read'`. An agent without such a hook (OpenCode) is told
-  to read `.kinetic/inbox.md`. The hub records both as private
-  `room.delivered {seq, task, attempt, state}` events in the room. A node
+  claims the oldest new messages into `showing/`, prints them as the hook's
+  `additionalContext`, so the model reads them at its next step, and moves
+  them to `seen/`; the node then sends `state:'read'`. One run prints at most
+  9,500 bytes of escaped text (AfterTool: 30,000), which these CLIs show
+  whole, or one longer message alone; the rest waits for the next call or
+  Stop, for which Claude Code's cap on Stop blocks in a row is raised
+  (`CLAUDE_CODE_STOP_HOOK_BLOCK_CAP`). Gemini CLI has no Stop hook here: what
+  comes after its last tool call stays `delivered`. What a hook could not
+  print, or had claimed when it was killed, goes back to `new/`.
+  A subagent's tool calls run the hook too, but show and claim nothing: the
+  messages are the main agent's. Claude Code and Codex name the subagent in
+  the hook's input (`agent_id`). Gemini CLI does not, so the node holds the
+  messages back while its stream has an `invoke_agent` call open; that call
+  itself shows them as it ends.
+  An agent without such a hook (OpenCode) is told to read
+  `.kinetic/inbox.md`; a message is `read` once the output of a tool that
+  completed has its first line and whole text, or `room_read`'s answer has it.
+  Above 8,000 UTF-16 units, only a structured result matching the room,
+  sequence and full original text counts for OpenCode.
+  What a tool call names marks nothing as read, for any agent, and for one
+  with a hook neither does `room_read`: a message waiting in the inbox is
+  still shown. So `read` says the message was handed to the CLI, within what
+  it shows; not that the model understood it. A text over 8,000 UTF-16 units
+  is cut there in both places, never inside a surrogate pair, and followed by
+  the call that returns that message alone and whole:
+  `room_read {room, since: SEQ-1, limit: 1}`. A shorter one of more than 9,500
+  bytes as shown is not cut, but ends with that call, as Codex drops the
+  middle of what is over 10,000. For an agent without a hook a cut text is
+  `read` only once `room_read` returned it whole. The hub records both states
+  as private `room.delivered {seq, task, attempt, state}` events in the room. A node
   ignores a `room.message` whose text is over 16 KiB. So `Coordinator.instruct`
   and `setContext` refuse a change whose note, heading included, would be
   longer, when their caller pushes it (`push`: `task_instruct`, `item_give`).
   Those tools make all of a call's changes in one `store.write` and push its
-  notes (`rooms.deliver`) after the commit; their `delivered` is that push's
+  notes (`rooms.push`) after the commit; their `delivered` is that push's
   answer: sent to the node, not yet in the inbox or read.
 - **Someone always answers.** A `room.message` event carries `for` when the
   lead is the one expected to answer: a person's message (a message, question
@@ -674,7 +750,9 @@ events), so they are ordered, replayable and remembered.
   for an operator, `@maintainers` for a maintainer of the room's project, an
   approval request they decide); other news is `new`. `needs.list` gives
   their approvals, questions and mentions until answered, decided or
-  dismissed (`needs.dismiss`, the `need_dismissed` table).
+  dismissed (`needs.dismiss`, the `need_dismissed` table). A question the lead
+  passed on names the original (`passes`): a board that showed the person a
+  notification of that one (`notify.ts`) shows no other.
 - **Approvals.** An agent can ask a person to approve before it does
   something (`approval.request {text}` with the MCP tool
   `approval_request`). The task enters the state `waiting`
@@ -690,7 +768,8 @@ events), so they are ordered, replayable and remembered.
 The bus carries the same thing for clients that are not agents:
 `room.post`, `room.read` (with `deliveries` and, for a signed-in person, `seen`),
 `room.route` (also whether the room has `settled`), `room.seen {room, seq}` (a
-person's read cursor, kept in the `room_read` table), `room.ask`, `needs.list`,
+person's read cursor, kept in the `room_read` table; their boards are sent
+`{room, seq, last, unread, new}`), `room.ask`, `needs.list`,
 `needs.dismiss`, and the `rooms` topic in `subscribe` (`room.message`,
 `room.created`, `room.settled`, `room.active`, `room.delivered`).
 
@@ -747,11 +826,57 @@ People are peers in the rooms: they post, answer and approve in place.
   five minutes, once for all that happens within a second. On `project.items`
   (an item may have closed) it asks `needs.list` alone, and `rooms.list` only
   if that list changed; the same for the hub's note in a room where a question
-  waits (its hold was released, perhaps). A room of which the hub has newer
-  messages than the board is taken whole; one the board has newer messages of,
-  or that was read there since, stays, and is asked for again. How far a room
+  waits (its hold was released, perhaps). A snapshot waits at most 2.5 s for
+  GitHub to say what the person maintains and names the projects still open
+  (`viewer.unconfirmed`, `access.certain`). The board then asks the same two once
+  it has subscribed: `needs.list` waits for the lookup and says who the viewer
+  is, which the board takes before it asks for the rooms, so that a message
+  between the answers counts; the lists bring the private rooms and what was said
+  in them meanwhile, which no event does. The cursor stays where it is. Each
+  later answer of `needs.list` sets the viewer too: a project still unconfirmed
+  stays as the board had it for the same person, one GitHub refused goes, and
+  with it each private item or task room the board showed that the hub's
+  `rooms.list` no longer has: not while either answer has its project
+  unconfirmed (`rooms.list` asks GitHub again when its answer expired, and
+  says so in its own `viewer`), one of no known project only while nothing is,
+  and never a room that does not depend on GitHub (`#lead/LOGIN`). That
+  is for counting and showing only; the hub filters by its own answer. A first
+  look keeps the log's head at its snapshot beside its cursors (a `room_read`
+  row with no room): a room the person could not read then has no cursor of
+  its own, or one older than that (`room.seen` of an older seq), and counts
+  from there, in the snapshot, `rooms.list`, `room.seen`, `room.read`'s
+  `seen` and Web Push. The board's notifications take its first paint as
+  what was there already: the change that brings a late yes (`granted`) does
+  not alert an entry of "Needs you" that came before that paint, whoever it
+  addresses, unless its lead time ended after it (`lead_until` in
+  `needs.list`, the snapshot's `now`) or it came back after being put aside
+  after it (`back_since`; from an older hub, which does not say, any that is
+  back). An entry on that list that alerts tells its room too, once. A room
+  otherwise alerts for its newest unread message that came after that paint and
+  the board has not told or looked at yet (`unread_seqs`, from the hub: a
+  room's last three messages may not have it): a person's answer or approval
+  reply counts as unread and is never on "Needs you". What the person took off
+  that list is not in `unread_seqs`, nor is what was the lead's first. A yes
+  whose rooms the connection ended before, or whose next answer was again
+  unconfirmed, is still owed, by project: the next `rooms.list` or snapshot that
+  has GitHub's word on it (not in its `viewer.unconfirmed`) brings it. So does
+  the first snapshot after a connection without a session, for the same person.
+  When `rooms.list` has another word of GitHub than the `needs.list` before it,
+  the board takes neither list and asks for both again. A room that left and
+  comes back is compared with how the board last had it. A board
+  that reconnects with another session, or none, starts from a snapshot. A room
+  of which the hub has newer messages than the board is taken whole; one the
+  board has newer messages of, or that was read there since, stays, and is asked
+  for again. How far a room
   is read is the hub's word (`room.seen`) or a reading on the board, never
-  taken from the viewer's own messages. An open room is read only as far as its
+  taken from the viewer's own messages. Messages may have come before the hub
+  heard of a reading, so `room.seen` says what the room still has after `seq`:
+  `unread` and `new` as the snapshot counts them (one query of that room), up to
+  its message `last`. The board takes the lower of that and its own count. The
+  hub leaves the three out in a room the person may not read, and where the count
+  hangs on GitHub's word that they maintain the project and that has run out;
+  then, or when `last` is a message the board does not have, the board keeps what
+  came after `seq` and asks for the rooms as above. An open room is read only as far as its
   thread lacks nothing (`followRoom`): a maintainer's board may not have been
   sent a message, and nothing in the next one says so, so in an item's or a
   task's room it asks `room.read` for what came since, while somebody looks, at

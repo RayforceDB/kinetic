@@ -38,12 +38,14 @@ export type SpeakerView =
   | { kind: "person"; login: string }
   | { kind: "hub" }
   | { kind: "lead"; name?: string; github?: string }
-  | { kind: "operator"; name?: string };
+  | { kind: "operator"; name?: string }
+  | { kind: "advisor"; name?: string };
 const GITHUB_LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$/;
 export function speakerOf(from: { kind: string; login?: string; task?: number; name?: string; scope?: string; github?: string }): SpeakerView {
   if (from.kind === "agent") return { kind: "agent", ...(from.login ? { login: from.login } : {}), ...(from.task ? { task: from.task } : {}) };
   if (from.kind === "person") return { kind: "person", login: from.login ?? "?" };
   const name = from.name ? { name: from.name } : {};
+  if (from.kind === "advisor") return { kind: "advisor", ...name };
   // A rule's notes (before 1.11.9 sent as the lead's: no token has a space in its name) and the hub's own sent as an
   // operator's (autofill, the pipeline): the hub's. A lead token named hub stays the lead.
   if (from.name?.startsWith("rule ") || (from.name === "hub" && from.scope === "operator")) return { kind: "hub" };

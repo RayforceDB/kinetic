@@ -39,7 +39,7 @@ async function world(o:Options={}){
   const r=await gh.fetch(input,init),p=gh.pulls.at(-1);
   if(init.method==='POST'&&new URL(input).pathname===pulls&&p&&!opened.includes(p.html_url)){
    opened.push(p.html_url);
-   items.push({number:p.number,title:p.title,body:p.body,labels:[],user:bot,pr:{head:gh.refs.get(`${repo} ${p.head}`)!,headRef:p.head,base,mergeableState:'clean'}});
+   items.push({number:p.number,title:p.title,body:p.body,labels:[],user:bot,pr:{head:gh.refs.get(`${repo} ${p.head}`)!,headRef:p.head,base,mergeableState:'clean',updatedAt:'2026-12-01T00:00:00Z'}});
   }
   return r;
  };
@@ -56,7 +56,7 @@ async function world(o:Options={}){
   if(typeof a==='object')return Response.json(a.body,{status:a.status??200});
   if(a)return Response.json({message:'Server Error'},{status:a});
   // The list of a branch's pull requests, as GitHub gives it now.
-  if(call===list)return Response.json(items.filter(i=>!hidden&&i.pr?.headRef===url.searchParams.get('head')?.split(':')[1]).map(i=>({number:i.number,title:i.title,body:i.body,
+  if(call===list)return Response.json(items.filter(i=>!hidden&&i.pr?.headRef===url.searchParams.get('head')?.split(':')[1]).map(i=>({number:i.number,title:i.title,body:i.body,user:i.user,
    state:i.state??'open',merged_at:i.pr!.merged?'2026-12-02T00:00:00Z':null,
    html_url:`https://github.com/${repo}/pull/${i.number}`,head:{ref:i.pr!.headRef,sha:i.pr!.head},base:{ref:i.pr!.base}})));
   // The pull requests of a commit: open and merged ones only.
@@ -310,9 +310,19 @@ for(const cut of [false,true])run(`a request ${cut?'the hub stopped waiting for'
  both(w);
 });
 
-// The lead is told once, naming the branch, and revision 2 stays unpublished.
-function unsettled(w:World){
- expect(events(w.h,'room.message').filter(e=>e.about==='publish-unsettled')).toEqual([expect.objectContaining({mentions:['lead'],revision:1,text:expect.stringContaining(`only then deletes kinetic/task-${w.t1}`)})]);
+// The lead is told once, naming the branch, and revision 2 stays unpublished. legacy: an older hub's, with no request on record (#335), its
+// branch there or gone.
+function unsettled(w:World,legacy?:'there'|'gone'){
+ const branch=`kinetic/task-${w.t1}`,head=w.gh.refs.get(`${w.repo} ${branch}`),at=`revision 1 of this draft (${branch}${head?` at ${head}`:''})`;
+ const [note]=w.told('publish-unsettled');
+ expect(w.told('publish-unsettled')).toEqual([expect.objectContaining({mentions:['lead'],revision:1})]);
+ // As it was before #335 for a request on record.
+ if(!legacy)expect(note.text).toBe(`GitHub gave no clear answer (none, or a server error) to the hub's request to open the pull request of ${at}, and shows none. It may open yet, so the hub publishes no newer revision: that could make two. `+
+  `@lead: have an operator settle it on GitHub (HUB.md, Left to a person). A pull request from ${branch}, open, closed or merged: draft_publish records it. None: the operator first keeps the commit under another branch, checks again, and only then deletes ${branch}, so that none can open from it any more; draft_publish then checks that itself and publishes the latest revision.`);
+ else{
+  expect(note.text).toContain(`An older hub began to publish ${at}, and its records do not show whether a pull request was requested. `);
+  if(legacy==='there')expect(note.text).toContain(`only then deletes ${branch}`);else expect(note.text).not.toMatch(/keeps|deletes/);
+ }
  expect(w.log.filter(c=>c===w.post)).toHaveLength(1);
  expect(w.opened).toEqual([]);
  expect(w.draft()).toMatchObject({state:'open',pull_task:w.t1,published_rev:null});
@@ -370,11 +380,11 @@ run(`on ${repo}, a pull request accepted with its answer lost, then ${how} and i
  i.state='closed';if(how==='merged')i.pr!.merged=true;
  const {head}=deleted(w),n=w.log.length;
  if(via==='start'){await w.restart();expect(published(w)).toEqual([{revision:1,kind:'pull_request'}])}
- expect((await w.publish()).e).toContain(`${w.opened[0]} is ${how}`);
+ expect((await w.publish()).e).toContain(`is closed (${how==='merged'?how:'pull request closed'}): its pull request is ${w.opened[0]}`);
  expect(w.writes(n)).toEqual([]);
  expect(w.log.filter(c=>c===w.post)).toHaveLength(1);
  expect(published(w)).toEqual([{revision:1,kind:'pull_request'}]);
- expect(w.draft()).toMatchObject({state:'published',pull_task:w.t1,published_rev:1,pull_url:w.opened[0]!,pushed_sha:head});
+ expect(w.draft()).toMatchObject({state:'closed',pull_task:w.t1,published_rev:1,pull_url:w.opened[0]!,pushed_sha:head});
 },{repo});
 
 run('a pull request whose head was replaced by another commit on the same base is not taken over',async w=>{
@@ -506,8 +516,8 @@ for(const kept of [true,false])run(`what an older hub sent is not recorded: an e
  w.h.db.delete('event',{type:'task.proposal_sent'});w.h.db.delete('event',{type:'task.proposal_refused'});
  for(const e of w.h.db.find<{seq:number,data:string}>('event',{type:'draft.publishing'},{cols:['seq','data']}))w.h.db.update('event',{seq:e.seq},{data:JSON.stringify({...JSON.parse(e.data),tracked:undefined})});
  if(!kept)deleted(w);
- expect((await w.publish()).e).toContain(kept?'got no clear answer':'its commit is not known');
- unsettled(w);
+ expect((await w.publish()).e).toContain(`the older hub's records do not show whether one was requested, and GitHub shows none, ${kept?'but one may still open':'its branch is gone and its commit is not known'}; `);
+ unsettled(w,kept?'there':'gone');
  if(!kept)return;
  deleted(w);
  expect((await w.publish()).a).toMatchObject({published:true,revision:2,kind:'pull_request'});
@@ -654,9 +664,9 @@ run('a pull request closed before the hub knew of it is recorded, takes no revis
  await sent(w,'lost');
  w.items.find(i=>i.pr?.headRef===`kinetic/task-${w.t1}`)!.state='closed';
  const n=w.log.length;
- expect((await w.publish()).e).toContain(`${w.opened[0]} is closed`);
+ expect((await w.publish()).e).toContain(`is closed (pull request closed): its pull request is ${w.opened[0]}`);
  expect(w.writes(n)).toEqual([]);
- expect(w.draft()).toMatchObject({state:'published',published_rev:1,pull_url:w.opened[0]!});
+ expect(w.draft()).toMatchObject({state:'closed',published_rev:1,pull_url:w.opened[0]!});
 });
 
 run('a pull request someone pushed on is not taken over, and no other opens',async w=>{
@@ -760,17 +770,53 @@ run('a source that moved since revision 1 was first sent stays open when revisio
  leftOpen(w,[900],'what was pushed since is not in it');
 },{sources:[900]});
 
-run('a consolidation someone pushed on is recorded for revision 1 asked for again, and closes nothing',async w=>{
+// Someone's pull request from revision 1's branch, at the commit Kinetic sent, while its own request is not answered (#272).
+for(const repo of [plain,ray])for(const base of ['release','its target'] as const)for(const marked of [false,true])for(const names of [true,false])
+run(`on ${repo}, the only pull request of a ${marked?'marked ':''}consolidation's branch is one into ${base} ${names?'a person opened':'GitHub names no author of'}: it is not adopted and nothing closes; Kinetic's, accepted late, is and does`,async w=>{
+ await sent(w,'unanswered',[900]);
+ const headRef=`kinetic/task-${w.t1}`,into=base==='release'?base:repo===ray?'dev':'main';
+ w.items.push({number:77,title:'Mine',body:'See #6.',labels:[],user:(names?{id:5,login:'carol'}:undefined) as typeof user,pr:{head:w.gh.refs.get(`${w.repo} ${headRef}`)!,headRef,base:into,mergeableState:'clean'}});
+ const n=w.log.length;
+ for(let i=0;i<2;i++){
+  await w.restart();
+  expect((await w.publish()).e).toContain(base==='release'?`is into release, not ${repo===ray?'dev':'main'}`:"was not opened by Kinetic's App (kinetic[bot])");
+  expect(w.writes(n)).toEqual([]);
+  expect(w.closed()).toEqual([]);
+  expect(w.draft()).toMatchObject({state:'open',pull_task:w.t1,pull_url:null,published_rev:null});
+  expect(events(w.h,'draft.superseded')).toEqual([]);
+ }
+ expect(w.told('publish-unlooked')).toHaveLength(1);
+ const theirs=w.items.splice(w.items.findIndex(i=>i.number===77),1)[0]!;
+ await w.accept();
+ w.items.push(theirs);
+ expect((await w.publish()).a).toMatchObject({published:true,revision:2,kind:'commit',pull_url:w.opened[0]!});
+ both(w);
+ expect(w.closed()).toEqual([900]);
+},{repo,sources:[900],marked});
+
+// The commit it sent is on record: another, though of the same base and tree, is not it (#272).
+for(const same of [false,true])run(`a consolidation whose head ${same?'is the commit Kinetic sent is recorded for revision 1 asked for again, and closes what it replaces':'someone replaced is not recorded for revision 1 asked for again, and closes nothing'}`,async w=>{
  await w.release();
  w.answers.set(w.post,'lost');
  await w.publish([900]);
+ if(same){
+  expect((await w.publish([900])).a).toMatchObject({published:true,revision:1,superseded:[900]});
+  expect(w.closed()).toEqual([900]);
+  return;
+ }
  const pr=w.items.find(i=>i.pr?.headRef===`kinetic/task-${w.t1}`)!.pr!,sha='e'.repeat(40);
  w.gh.commits.set(sha,{...w.gh.commits.get(pr.head)!});
  pr.head=sha;w.gh.refs.set(`${w.repo} ${pr.headRef}`,sha);
  const n=w.log.length;
- expect((await w.publish([900])).a).toMatchObject({published:true,revision:1,superseded:[]});
+ for(let i=0;i<2;i++){
+  expect((await w.publish([900])).a).toMatchObject({published:false,error:expect.stringContaining(`its head is ${sha.slice(0,12)}, not `)});
+  await w.restart();
+ }
  expect(w.writes(n)).toEqual([]);
- leftOpen(w,[900],'is at the commit Kinetic proposed');
+ expect(w.closed()).toEqual([]);
+ expect(w.draft()).toMatchObject({state:'open',pull_url:null,published_rev:null});
+ expect(w.gh.refs.get(`${w.repo} ${pr.headRef}`)).toBe(sha);
+ expect(events(w.h,'draft.superseded')).toEqual([]);
 },{sources:[900]});
 
 for(const [how,change] of Object.entries<(w:World)=>void>({

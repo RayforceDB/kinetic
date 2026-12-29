@@ -7,9 +7,11 @@ import {graph,itemOf,itemRef,planRef,type Ref} from './graph';
 import {unresolvedRefusal,type Plan} from './plans';
 import {overlap,pathsSaid,triageOf} from './quality';
 import {ci,gt,like,lt,oneOf} from './rdb';
+import {pausedRepos} from './registry';
+import {countedNodes,drainsForUpdate,exclusion,priorFindings} from './review-claim';
 import {isWriter} from './rules';
 import {createRoom,itemRoom} from './rooms';
-import type {Store} from './store';
+import type {HubEvent,Store} from './store';
 import type {Until} from './turns';
 
 const steps={
@@ -19,11 +21,12 @@ const steps={
  'held-green':'Verify pr_status and the hold reason; ask the holder to release or explain the wait.',
  'plan-refused':'Inspect the refusal and replace the plan if still needed.',
  'no-eligible-node':'Restore a compatible worker or correct the task requirements.',
+ 'author-excluded':'Only nodes of the pull request\'s author would take this review, and a review never runs on them. Wait for another account\'s node, or take it over: review_claim {task, head}, have it reviewed on GitHub at that head by your linked account or a maintainer (never the author), disposing of each prior finding (DISPOSITION: <task> addressed|obsolete — why), then review_complete {task, review_id}.',
  'node-updating':'Nothing to repair: a compatible node is draining for an update and takes the task when it is back with slots. It is update-stalled if the update lasts longer than 3 hours.',
  'update-stalled':'A compatible node has drained for an update for more than 3 hours: check it (node_get) or ask its owner. The task needs no change.',
  'brief-too-large':'Make it fit as said: nothing was cut and no attempt was used. The task stays open and is given as soon as it fits.',
  'hold-overtaken':'Check the held draft against the default branch as it is now, then release it, give a round that brings it up (draft_round), or keep the hold and say why.',
- 'draft-blocked':'Check the approved draft against the default branch as it is now and settle what keeps it from publication (a review, a waiver, a consolidation), or give a round that brings it up.',
+ 'draft-blocked':'Check the approved draft against the default branch as it is now and settle what keeps it from publication (a review, a waiver, a consolidation, a proposal to retire a migration line), or give a round that brings it up.',
  'deferred-overlap':'The deferral still stands and the hub gave nothing. Compare the published pull request\'s hunks in the shared paths with what this item needs: give it (item_give) if they are independent, defer it again with why (backlog_decide), or keep it as it is.',
  'pair-testable':'The hub gave nothing and the hold or blocker stands. To test the pair, give this item a read role not yet used at this revision (item_give) with the public head pinned in its instructions, or keep it as it is.',
 };
@@ -36,19 +39,25 @@ const earlierMost=20;
 // before it hands its work back (update.ts drainMs), and the host's updater replaces it then. Heartbeats do not move it.
 export const updateStallMs=3*3600_000;
 const updateStates=new Set(['draining','updating']);
+const nameOf=(detail:string):string|null=>{try{const d=JSON.parse(detail);return typeof d?.name==='string'?d.name:null}catch{return null}};
 const updateOf=(detail:string|null|undefined):{state:string,to?:string}|null=>{
  try{const u=JSON.parse(detail||'{}')?.update;return u&&typeof u==='object'&&typeof u.state==='string'?u:null}catch{return null}
 };
 // lead-decides after a part of the issue merged (evidence): what is left is a decision, not a writer by default.
-const residual='Read the merged part and the unclaimed ACCEPT lines; give a scoped writer (item_give scope), plan it (item_plan), skip or defer it with why (backlog_decide), or close the issue.';
+const residual='Read the merged part and check writer claims, residuals, unknowns and conflicts against the reports; give a scoped writer (item_give scope), plan it (item_plan), skip or defer it with why (backlog_decide), or close the issue.';
 // What keeps an approved draft from publication that no agent settles by itself (drafts.ts blockers).
-const leadBlockers=new Set(['approval-before-reopen','consolidation-unreviewed','verdict-unclear','verdict-missing','timeline-unread','publish-refused']);
+const leadBlockers=new Set(['approval-before-reopen','consolidation-unreviewed','verdict-unclear','verdict-missing','timeline-unread','publish-refused','supersession-invalid']);
 // What may block the waiting side of a pair to test (pair-testable): the same, or another pull request recorded as
 // fixing the issue (a legacy scope record included), which the lead or an operator settles too.
 const pairBlockers=new Set([...leadBlockers,'fixed-elsewhere','fixed-elsewhere-github']);
+// out-of-rounds once more rounds were refused (undecided): what is left to say, and where.
+const undecidedNext=(question:number|null)=>question===null?'Nothing to do yet: the hub asks what becomes of the draft (take it over, publish it as it is, close it), one draft of the project at a time.'
+ :`Answer question ${question} in the item's room (room_post kind answer, reply_to it) with one of its three options and why: "Take it over: REASON", "Publish it as it is: REASON" or "Close it: REASON". It grants no round and does nothing by itself.`;
 type Reason=keyof typeof steps;
 type Episode={id:number,since:number,acknowledged:boolean};
 type Source={repo:string,number:number,reason:Reason,detail:string,task?:number,plan?:number,head?:string|null,revision?:number|null,role?:string,stamp?:number,question?:number,
+ // What becomes of a draft after "No more rounds" is open (backlog.ts): since when, and whether it was asked about yet.
+ undecided?:{since:number,asked:boolean},
  evidence?:Record<string,unknown>};
 
 // Read only evidence the hub actually has. In particular a closed vertex is not proof
@@ -79,12 +88,16 @@ function upstream(store:Store,root:Ref){
  return paths;
 }
 
-export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line:Record<string,unknown>)=>void){
+export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line:Record<string,unknown>)=>void,
+ // Read again by itself settleMs after a change, at most every everyMs while changes keep coming: a pass goes over every
+ // project's items and holds the hub's one thread. Whoever asks (lead_actions) is answered from a read made for it.
+ {settleMs=1500,everyMs=15_000}:{settleMs?:number,everyMs?:number}={}){
  const {db}=store;
  // A cold status cache (read budget or GitHub outage) isn't evidence that a
- // decision cleared. Keep its receipt privately until we can classify again.
- const decision=(a:Source)=>a.reason==='lead-decides'?itemRef(a.repo,a.number):null;
- let active=new Map<string,{episode:Episode,decision:Ref|null}>();
+ // decision cleared. Keep its receipt privately until we can classify again. The same holds for a spent draft's
+ // alert while a rule's read of its findings is under way: unrelated reads must not end and reopen it (#375).
+ const decision=(a:Source)=>a.reason==='lead-decides'||a.reason==='out-of-rounds'?itemRef(a.repo,a.number):null;
+ let active=new Map<string,{episode:Episode,decision:Ref|null,item:Ref,question?:number}>();
  // The latest episode ids opened per key of a stable reason, oldest first, across restarts.
  const opened=new Map<string,number[]>();
  // The opening event's sequence is the episode id. A resolved condition recurring at
@@ -92,7 +105,7 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
  for(const e of eventsOf(db,{type:oneOf(['hub.actionable','hub.action_ack','hub.action_end'])})){
   const {key,id,since}=e.data;
   if(e.type==='hub.actionable'){
-   active.set(key,{episode:{id:e.seq,since,acknowledged:false},decision:decision(e.data)});
+   active.set(key,{episode:{id:e.seq,since,acknowledged:false},decision:decision(e.data),question:e.data.question,item:itemRef(e.data.repo,e.data.number)});
    if(stable.has(e.data.reason))opened.set(key,[...opened.get(key)??[],e.seq].slice(-earlierMost-1));
   }
   else if(active.get(key)?.episode.id===id){
@@ -101,22 +114,33 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
   }
  }
  let stopped=false,generation=0;
- async function scan(){
+ // The items something happened to while a scan reads the backlog.
+ let touched=new Set<Ref>();
+ // settled: a change while the backlog is read makes the scan void (null), and it is made anew. Otherwise what it read
+ // stands, but for the items that changed meanwhile: nothing about them begins or ends before the next scan.
+ async function scan(settled:boolean){
   const start=generation;
+  touched=new Set();
   const report=await work.list(); // before match/report truncation and regardless of idle agents
-  if(stopped||start!==generation)return null;
+  if(stopped||settled&&start!==generation)return null;
+  const changed=touched;
   const projects=new Set(report.projects.map(p=>p.repo.toLowerCase()));
+  const paused=pausedRepos(db);
   const live=db.find<Task>('task',{state:oneOf(['open','assigned','waiting'])});
   const busy=new Set(live.map(t=>itemRef(t.repo,t.number)));
   const plans=db.find<Plan>('plan',{}, {order:'id'});
   const planned=new Set(plans.filter(p=>p.state==='planned').map(p=>itemRef(p.repo,p.number)));
-  const nodes=db.find<{projects:string,account:number|null,detail:string}>('node',{online:1,hold:0,agents:gt(0)})
-   .map(n=>({chosen:JSON.parse(n.projects),account:n.account,tools:toolsOf(n.detail),ready_agents:agentsOf(n.detail),drafts:draftsOf(n.detail),context:contextOf(n.detail)}));
+  const claimed=new Set(db.find<{task:number}>('review_claim',{completed_at:null},{cols:['task']}).map(c=>c.task));
+  // The nodes review_claim reads too (review-claim.ts, countedNodes), so a takeover offered here is one it accepts.
+  const counted=countedNodes(db);
+  // Not a node bound to one interrupted review (coordinator, recovery): it takes nothing else.
+  const nodes=db.find<{pin:string,projects:string,account:number|null,detail:string}>('node',{online:1,hold:0,agents:gt(0)}).filter(n=>!db.exists('recovery_node',{pin:n.pin}))
+   .map(n=>({pin:n.pin,name:nameOf(n.detail),chosen:JSON.parse(n.projects),account:n.account,tools:toolsOf(n.detail),ready_agents:agentsOf(n.detail),drafts:draftsOf(n.detail),context:contextOf(n.detail)}));
   // Online and not held, with no slot because it drains for an update (update.state draining or updating; not paused
   // by its owner): compatibility is checked as for any node, and the task waits for it (node-updating), never assigned.
   // since: its first node.ready of this drain, ready by ready back to one that did not drain.
   const draining=db.find<{pin:string,projects:string,account:number|null,detail:string}>('node',{online:1,hold:0,agents:0},{cols:['pin','projects','account','detail']})
-   .filter(n=>{const u=updateOf(n.detail);return !!u&&updateStates.has(u.state)&&JSON.parse(n.detail)?.paused!==true})
+   .filter(n=>drainsForUpdate(n.detail)&&!db.exists('recovery_node',{pin:n.pin}))
    .map(n=>{
     const u=updateOf(n.detail)!,d=JSON.parse(n.detail);
     let since:number|null=null,before:number|null=null;
@@ -138,7 +162,9 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
   function add(a:Source){
    const {repo,number,reason}=a,ref=itemRef(repo,number);
    // A refused step is itself what the planned steps on its item may be waiting for: planning does not hide it.
-   if(!projects.has(repo.toLowerCase())||(!a.task&&(busy.has(ref)||planned.has(ref)&&reason!=='plan-refused')))return;
+   // A subtask is given in a paused project too (coordinator.pump), so one that waits for the lead is told there.
+   const served=projects.has(repo.toLowerCase())||reason==='brief-too-large'&&a.evidence?.subtask_prompt!==undefined&&paused.has(repo.toLowerCase());
+   if(!served||(!a.task&&(busy.has(ref)||planned.has(ref)&&reason!=='plan-refused')))return;
    const item=db.get<{head:string|null,state:string}>('item',{repo:ci(repo),number});
    if(!a.task&&item?.state==='closed')return;
    const d=liveDraft(db,repo,number);
@@ -337,10 +363,13 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
      const current=db.get<{head:string|null}>('item',{repo:ci(repo),number:a.ref??number})?.head;
      if(!a.head||current&&current!==a.head)continue;
     }
-    add({repo,number,reason,detail,head:a.head,...a.evidence?{evidence:a.evidence}:{}});
+    add({repo,number,reason,detail,head:a.head,...a.evidence?{evidence:a.evidence}:{},
+     ...a.undecided?{stamp:a.undecided.since,undecided:{since:a.undecided.since,asked:a.undecided.question!==null},...a.undecided.question!==null?{question:a.undecided.question}:{}}:{}});
    }
   }
   for(const t of live)if(t.state==='open'){
+   // The lead claimed it (review-claim.ts): it waits for the lead's review_complete, nothing for a node.
+   if(claimed.has(t.id))continue;
    const needs=coord.needs(t),run=coord.runNeeds(t),able={...t,needs,run,reviews:reviewsDraft(t)},job={...able,fits:coord.fits(t)};
    const role=!!coord.role(t.role,t.repo);
    // What it must be told fits in no assignment (coordinator.ts, oversize): the lead's to shorten, whatever nodes are online.
@@ -365,6 +394,22 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
    }
    // It fits only on nodes that render the scope themselves, and those that would take it do not.
    if(role&&[...nodes,...draining].some(n=>takes(n,able))&&tooLarge(false))continue;
+   // A review of a pull request that only its author's nodes with a slot would take (they never review their author's
+   // work): the lead's to take over (review-claim.ts), not a toolchain or project shortage. A node of another account
+   // that would take it, busy or draining, was a wait above.
+   const excluded=role?exclusion(coord,t,counted).excluded:[];
+   if(excluded.length){
+    const item=db.get<{author:string|null,head:string|null}>('item',{repo:ci(t.repo),number:t.number},{cols:['author','head']});
+    const status=work.peek(t.repo,t.number)?.s;
+    add({repo:t.repo,number:t.number,task:t.id,role:t.role,reason:'author-excluded',
+     detail:`Task ${t.id} (${t.role}) at ${t.ref.slice(0,12)} waits: only ${excluded.length===1?'a node':`${excluded.length} nodes`} of the pull request's author${item?.author?` (${item.author})`:''} would take it (${excluded.map(n=>n.name??n.pin).join(', ')})`,
+     evidence:{task:String(t.id),role:t.role,head:t.ref,author:{account:t.author_id,login:status?.author??item?.author??null},
+      excluded_nodes:excluded.map(n=>({pin:n.pin,name:n.name})),
+      prior_findings:priorFindings(db,t.repo,t.number,t.role,item?.head??t.ref),
+      required_roles:status&&status.head.sha===t.ref?status.required_roles:null},
+     head:t.ref,revision:t.draft_rev});
+    continue;
+   }
    add({repo:t.repo,number:t.number,task:t.id,role:t.role,reason:'no-eligible-node',detail:`Task ${t.id} (${t.role}) needs ${needs.join(', ')||'a compatible agent'}`,
     head:t.kind==='pr'?t.ref:null,revision:t.draft_rev});
   }
@@ -390,17 +435,21 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
   const now=store.now();
   const updated=new Map(active);
   const rows=store.write(emit=>{
-   for(const [key,{episode:{id},decision}] of active)if(!pending.has(key)&&!(decision&&unknown.has(decision))){
+   for(const [key,{episode:{id},decision,item,question}] of active){
+    if(changed.has(item)||decision&&unknown.has(decision))continue;
+    // A rounds question may arrive before a scan retires an older alert on the same revision.
+    const next=pending.get(key);
+    if(next&&!(next.reason==='out-of-rounds'&&next.question&&next.question!==question))continue;
     emit('hub.action_end',String(id),{key,id});updated.delete(key);
    }
-   return Array.from(pending,([key,a])=>{
+   return Array.from(pending).filter(([key,a])=>active.has(key)||!changed.has(itemRef(a.repo,a.number))).map(([key,a])=>{
     const {repo,number,reason}=a,room=itemRoom(repo,number);
     const root=a.plan?planRef(a.plan):itemRef(repo,number);
-    const action={...a,owner:'lead',next:a.reason==='lead-decides'&&a.evidence?residual:steps[reason],upstream:upstream(store,root)};
-    let episode=active.get(key)?.episode;
+    const action={...a,owner:'lead',next:a.undecided?undecidedNext(a.question??null):a.reason==='lead-decides'&&a.evidence?residual:steps[reason],upstream:upstream(store,root)};
+    let episode=updated.get(key)?.episode;
     if(!episode){
      const e=emit('hub.actionable',root,{key,since:now,...action});
-     episode={id:e.seq,since:now,acknowledged:false};updated.set(key,{episode,decision:decision(a)});
+     episode={id:e.seq,since:now,acknowledged:false};updated.set(key,{episode,decision:decision(a),question:a.question,item:itemRef(repo,number)});
      if(stable.has(reason))opened.set(key,[...opened.get(key)??[],e.seq].slice(-earlierMost-1));
      // plans already directs its refusal; prs directs the transition to only a lead hold.
      const told=reason==='held-green'&&eventsOf(db,{type:'room.message',subject:room}).some(m=>m.data.hold_at===a.stamp&&m.data.head===a.head)
@@ -411,6 +460,8 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
       ||reason==='deferred-overlap'||reason==='pair-testable'
       // A node draining for an update is a wait with nothing to repair: told only if it stalls (update-stalled).
       ||reason==='node-updating'
+      // Refused more rounds and not asked about yet: the hub's question tells, when it comes.
+      ||!!a.undecided
       // The same sizes again (a node that went and came back): that was told.
       ||reason==='brief-too-large'&&eventsOf(db,{type:'hub.actionable',subject:root}).some(m=>m.data.key===key&&m.seq<e.seq);
      if(!a.question&&!told&&!a.plan){
@@ -428,33 +479,65 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
   active=updated;
   return rows;
  }
- let running:ReturnType<typeof scan>|null=null;
+ // A busy hub changes during every read: after two void scans the third one's answer stands.
+ let running:Promise<Awaited<ReturnType<typeof scan>>>|null=null,read=-Infinity;
  async function list(){
-  for(;;){
-   const rows=await (running??=scan().finally(()=>{running=null}));
+  for(let n=1;;n++){
+   const rows=await (running??=scan(n<3).finally(()=>{running=null;read=Date.now()}));
    if(rows||stopped)return rows??[];
   }
  }
- let timer:ReturnType<typeof setTimeout>|undefined;
+ let timer:ReturnType<typeof setTimeout>|undefined,due=Infinity;
+ // The next read by itself, unless one comes sooner; never sooner than everyMs after the last.
  function schedule(ms:number){
   if(stopped)return;
+  const now=Date.now(),at=Math.max(now+ms,read+everyMs);
+  if(timer&&due<=at)return;
   if(timer)clearTimeout(timer);
-  timer=setTimeout(()=>{timer=undefined;void list().catch(error=>log({level:'warn',job:'lead-actions',error:String(error)}))
-   .finally(()=>{if(!timer)schedule(60_000)})},ms);
+  due=at;
+  timer=setTimeout(()=>{
+   timer=undefined;due=Infinity;
+   // A read ended since this was set (a change came during it, or somebody asked): the interval counts from that one.
+   if(Date.now()<read+everyMs)return schedule(0);
+   void list().catch(error=>log({level:'warn',job:'lead-actions',error:String(error)}))
+    .finally(()=>schedule(60_000));
+  },at-now);
   timer.unref();
+ }
+ // The items an event is about: named in it, its subject's, or its task's.
+ function itemsIn(e:HubEvent):Ref[]{
+  const d=e.data??{},out:Ref[]=[];
+  if(typeof d.repo==='string'&&Number.isSafeInteger(Number(d.number)))out.push(itemRef(d.repo,Number(d.number)));
+  const m=/^(?:item:|#)?([\w.-]+\/[\w.-]+)[#/](\d+)$/.exec(e.subject);
+  if(m)out.push(itemRef(m[1]!,Number(m[2])));
+  const id=e.type.startsWith('task.')?/^\d+$/.exec(e.subject)?.[0]:/^#task\/(\d+)$/.exec(e.subject)?.[1];
+  const t=id?db.get<{repo:string,number:number}>('task',{id:Number(id)},{cols:['repo','number']}):null;
+  if(t)out.push(itemRef(t.repo,t.number));
+  return out;
  }
  const off=store.listen(e=>{
   if(!/^(task|node|project|role|plan|item|pr|draft|graph|backlog|room)\./.test(e.type)||
    /^(task\.(journal|usage|checkpoint)|room\.created)$/.test(e.type)||(e.data?.action||e.data?.reconcile)&&e.type==='room.message')return;
-  generation++;schedule(1500);
+  generation++;
+  if(running)for(const r of itemsIn(e))touched.add(r);
+  schedule(settleMs);
  });
- schedule(1500);
- return {list,ack(id:number,by:string){
+ schedule(settleMs);
+ // An id that is not active: whether its episode is on record as ended, by the exact pair of events (the hub.actionable
+ // it is the sequence of, and a later hub.action_end for that id and key). Never by item or key alone: a successor
+ // has an id of its own. Read from the log each time, so nothing is kept for it.
+ const ended=(id:number)=>{
+  if(!Number.isSafeInteger(id))return false;
+  const key=eventsOf(db,{seq:id,type:'hub.actionable'})[0]?.data.key;
+  return typeof key==='string'&&eventsOf(db,{type:'hub.action_end',subject:String(id),seq:gt(id)}).some(e=>e.data.id===id&&e.data.key===key);
+ };
+ // null: no lead action has this id. An ended one is left as it is: nothing is written.
+ return {list,ack(id:number,by:string):'acknowledged'|'ended'|null{
   for(const [key,{episode:e}] of active)if(e.id===id){
    if(!e.acknowledged){store.write(emit=>emit('hub.action_ack',String(id),{id,key,by}));e.acknowledged=true}
-   return true;
+   return 'acknowledged';
   }
-  return false;
+  return ended(id)?'ended':null;
  },stop(){stopped=true;off();if(timer)clearTimeout(timer)}};
 }
 export type LeadActions=ReturnType<typeof leadActions>;

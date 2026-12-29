@@ -401,3 +401,30 @@ run('autopublish on release held while it reads GitHub writes nothing and record
  expect(w.gh.pulls).toHaveLength(1);
  expect(w.draft()).toMatchObject({state:'published'});
 },{delays:[60_000]});
+
+test('an issue is held before it has a draft: the hub starts no writer on it, one the lead gives works, and its draft waits for the release',async()=>{
+ const gh=fakeGitHub();
+ gh.addRepo(9,{id:100,full_name:repo,default_branch:'main',files:{'src/a.ts':'export const a=1;\n'}});
+ gh.items.get(repo)!.push({number:6,title:'Crash on empty input',labels:[],user});
+ const h=await startHub({githubApp:githubApp({appId:1,privateKey:gh.key,fetch:gh.fetch}),operators:['boss'],catalog:true,rules:true,autopublish:true,prStatus:{delayMs:0}});
+ try{
+  await h.hub.start();await settle(h);
+  const lead=createToken(h.db,'claude',Date.now(),'lead');
+  h.db.upsert('item',{repo,number:6,kind:'issue',title:'Crash on empty input',state:'open',url:`https://github.com/${repo}/issues/6`,updated_at:Date.now()});
+  await expect(h.tool(lead,'draft_hold',{repo,number:77,why:'Wait.'})).rejects.toThrow('no open issue the hub knows');
+  await h.tool(lead,'draft_hold',{repo,number:6,why:'boss: nothing goes out before Friday.'});
+  expect(events(h,'draft.held').at(-1)).toMatchObject({subject:`${repo}#6`,by_kind:'lead'});
+  const c=await h.connect(h.pairNode({login:'alice',id:7}));
+  await c.request('ready',{agents:1,projects:'all',drafts:true});
+  await give(h,repo,6,'fix');
+  await finish(h,c,'Fixed.',rev1);
+  await finish(h,c,approve);
+  await Bun.sleep(50);await settle(h);
+  expect(h.db.get('draft',{},{cols:['state','pull_url']})).toEqual({state:'open',pull_url:null});
+  expect(gh.pulls).toEqual([]);
+  await h.tool(lead,'draft_release',{repo,number:6});
+  await until(h,()=>gh.pulls.length===1);
+  // Held and released with no draft at all.
+  await expect(h.tool(lead,'draft_release',{repo,number:6})).rejects.toThrow('is not held');
+ }finally{await h.stop()}
+},30_000);

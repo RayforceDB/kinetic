@@ -80,7 +80,12 @@ export function proposals(store:Store,coord:Coordinator,rooms:Rooms,access?:Acce
   if(p.effort!=null&&!isEffort(p.effort))throw new Refused('invalid','effort is low, medium, high, xhigh or max');
   const builtin=builtinRefusal(db,p.name,p.project,p.prompt);
   if(builtin)throw new Refused('invalid',builtin);
-  const proposal:RoleProposal={name:p.name,prompt:p.prompt,...p.project?{project:p.project}:{},...p.requires!==undefined?{requires:p.requires}:{},
+  // A copy is no role of its own: of the same name, only what it adds is proposed; under another name it is refused.
+  const same=coord.copiedRole(p.name,p.prompt,p.project);
+  if(same)throw new Refused('invalid',`This is largely the role ${same} under another name. Give ${same}: what one task needs goes in its instructions, and what one project always needs is an addition to ${same} there (role_define {name: "${same}", project, prompt: only what it adds}).`);
+  const prompt=coord.roleAdds(p.name,p.prompt,p.project,p.requires!==undefined||p.model!==undefined||p.effort!==undefined);
+  const adds=!!p.project&&coord.addsTo(p.name);
+  const proposal:RoleProposal={name:p.name,prompt,...p.project?{project:p.project}:{},...p.requires!==undefined?{requires:p.requires}:{},
    ...p.model!==undefined?{model:p.model}:{},...p.effort!==undefined?{effort:p.effort}:{},...p.why?{why:p.why.slice(0,500)}:{}};
   const had=open(proposal);
   if(had!==null)return {proposed:true,request:had,room:PROPOSALS_ROOM,already:true};
@@ -88,11 +93,11 @@ export function proposals(store:Store,coord:Coordinator,rooms:Rooms,access?:Acce
   const current=coord.roleIn(p.name,p.project??'');
   const scope=p.project?`for ${p.project}`:'hub-wide';
   const clip=(t:string,n:number)=>t.length>n?t.slice(0,n)+'\n… (cut; the whole prompt is in the proposal)':t;
-  const text=[`The lead (${who.kind==='lead'?who.name:'a token'}) proposes ${current?`a new version of the role ${p.name} (now version ${current.version})`:`a new role, ${p.name},`} ${scope}.`,
+  const text=[`The lead (${who.kind==='lead'?who.name:'a token'}) proposes ${adds?`${current?'another':'an'} addition to the role ${p.name}`:current?`a new version of the role ${p.name} (now version ${current.version})`:`a new role, ${p.name},`} ${scope}.`,
    p.why?`Why: ${p.why.slice(0,500)}`:'',
-   catalogRole(p.name)?'':'Roles are lasting ways of working; what one task needs goes in its instructions. Approve only a role worth keeping.',
+   adds?`Its tasks there get the hub-wide role, then this${current?`, in place of the addition of version ${current.version}`:''}:`:catalogRole(p.name)?'':'Roles are lasting ways of working; what one task needs goes in its instructions. Approve only a role worth keeping.',
    [p.requires?.length?`requires ${p.requires.join(', ')}`:'',p.model?`model ${p.model}`:'',p.effort?`effort ${p.effort}`:''].filter(Boolean).join(', '),
-   '','```',clip(p.prompt.replace(/```/g,"'''"),12_000),'```','','Answer approve to define it, or deny.'].filter((l,i,a)=>l!==''||a[i-1]!=='').join('\n');
+   ...prompt?['','```',clip(prompt.replace(/```/g,"'''"),12_000),'```']:[],'','Answer approve to define it, or deny.'].filter((l,i,a)=>l!==''||a[i-1]!=='').join('\n');
   const q=rooms.ask(who,PROPOSALS_ROOM,'operators',text,{options:['approve','deny'],proposal});
   return {proposed:true,request:q.seq,room:PROPOSALS_ROOM};
  }

@@ -13,7 +13,8 @@ jobs:
   suite:
     name: Kinetic suite
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # The tests alone took 14 minutes in December 2026, and runs on main were cancelled at 15.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -40,6 +41,12 @@ jobs:
           bun run test
       - name: Packaging fixtures
         run: sh packaging/test.sh
+      # Its tests run with the others; the SDK's own binary is not needed here.
+      - name: The lead typechecks
+        run: |
+          cd lead
+          bun install --frozen-lockfile --ignore-scripts --omit optional
+          bun run typecheck
       - name: Board and Pages assets match web sources
         run: |
           cd web

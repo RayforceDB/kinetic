@@ -1,4 +1,5 @@
 import {Refused,type Task} from './coordinator';
+import {draftEvents} from './kept-events';
 import {ci,gt,ne,noneOf,notNull,oneOf,type Rdb,type Where} from './rdb';
 import {createRoom,itemRoom} from './rooms';
 import {isWriter} from './rules';
@@ -23,9 +24,11 @@ export function fixingPulls(db:Rdb,repo:string,number:number,except:number[]):Fi
 }
 // A legacy pull request corrected after corrections were pushed to it (issue #118) is partial work at the head
 // the operator pinned only: once its head is another (a later push, or a merge at another head), it is a legacy
-// one again (scope legacy, moved: the pinned head). Null while it holds, and for any other record.
+// one again (scope legacy, moved: the pinned head). Null while it holds, and for any other record. So is one opened as a
+// fix that draft_scope settled as partial (#310): its decision was made at a head too.
 function movedSince(db:Rdb,t:{id:number,pull_url:string}):string|null{
- const pin=eventsOf(db,'task.scope_corrected',String(t.id)).at(-1);
+ const settled=eventsOf(db,'draft.scope_settled').filter(e=>e.pull_url===t.pull_url).at(-1);
+ const pin=settled?.published==='fix'&&settled.scope==='partial'?settled:eventsOf(db,'task.scope_corrected',String(t.id)).at(-1);
  if(typeof pin?.head!=='string')return null;
  const pull=pullOf(t.pull_url);
  const now=pull&&db.get<{head:string|null}>('item',{repo:ci(pull.repo),number:pull.number},{cols:['head']})?.head;
@@ -64,7 +67,7 @@ export function listFixing(repo:string,all:FixingPull[]){
 // corrections is corrected exactly as before; head and review are for these.
 export const correctableScopes=['tests','docs','docs-tests','part'] as const;
 export type CorrectableScope=typeof correctableScopes[number];
-const eventsOf=(db:Rdb,type:string,subject?:string)=>db.find<{data:string}>('event',subject===undefined?{type}:{type,subject},{order:'seq',cols:['data']})
+const eventsOf=(db:Rdb,type:string,subject?:string)=>readEvents(db,subject===undefined?{type}:{type,subject})
  .map(e=>JSON.parse(e.data) as Record<string,any>);
 export const pullOf=(url:string)=>{
  const m=/^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)$/i.exec(url);
@@ -187,7 +190,8 @@ export function correctScope(store:Store,a:Ask&{why:string,by:Record<string,unkn
 //
 // draft.waived  subject OWNER/REPO#N, data {repo, number, draft, task, pull_url, merged {seq, ts, at, found?}, reopened {seq, ts, by}, why, by}
 type Seen={seq:number,ts:number,data:Record<string,any>};
-const seen=(db:Rdb,where:Where):Seen[]=>db.find<{seq:number,ts:number,data:string}>('event',where,{order:'seq',cols:['seq','ts','data']})
+const readEvents=(db:Rdb,where:Where)=>draftEvents(db,where)??db.find<{seq:number,ts:number,data:string}>('event',where,{order:'seq',cols:['seq','ts','data']});
+const seen=(db:Rdb,where:Where):Seen[]=>readEvents(db,where)
  .map(e=>({seq:e.seq,ts:e.ts,data:JSON.parse(e.data) as Record<string,any>}));
 export type ReopenWaiver={repo:string,number:number,draft:number,task:string,pull_url:string,merged:{seq:number,ts:number,at:number,found?:true},
  reopened:{seq:number,ts:number,by:string|null},why:string,by:Record<string,unknown>};
@@ -201,12 +205,14 @@ export function lastReopen(db:Rdb,repo:string,number:number):{seq:number,ts:numb
 }
 // The hub's records of the merge of a pull request, in the order it wrote them (#283). A pull request merges once, so the first
 // is the one that says before what it merged. mergeTold: the webhook's own (item.closed), also of a pull request no task had yet.
-// mergeResults: the task's result.merged, but one that names another pull request.
+// mergeResults: the task's result.merged, but one that names another pull request. closeResults: its result.closed, the same way.
 export const mergeTold=(db:Rdb,repo:string,number:number)=>seen(db,{type:'item.closed',subject:ci(`${repo}#${number}`)}).filter(e=>e.data.kind==='pr'&&e.data.merged===true);
 type Pulled={id:number,pull_url:string|null};
-export function mergeResults(db:Rdb,t:Pulled):Seen[]{
+export const mergeResults=(db:Rdb,t:Pulled)=>resultsOf(db,t,'result.merged');
+export const closeResults=(db:Rdb,t:Pulled)=>resultsOf(db,t,'result.closed');
+function resultsOf(db:Rdb,t:Pulled,type:string):Seen[]{
  const pull=pullOf(t.pull_url??'');
- return seen(db,{type:'result.merged',subject:String(t.id)}).filter(e=>!pull||e.data.number===undefined||e.data.number===pull.number&&same(e.data.repo,pull.repo));
+ return seen(db,{type,subject:String(t.id)}).filter(e=>!pull||e.data.number===undefined||e.data.number===pull.number&&same(e.data.repo,pull.repo));
 }
 function mergesOf(db:Rdb,t:Pulled):Seen[]{
  const pull=pullOf(t.pull_url??'');

@@ -16,11 +16,11 @@ afterAll(()=>rmSync(root,{recursive:true,force:true}));
 const {gitBase}=fixtureRepo(root);
 const bins=fakeAgents(root),state=join(root,'state');
 const mcp={url:'https://hub.example/mcp',token:'tok-123'};
-function run(agent:AgentName,mode:string,a=assignment({mcp}),now?:()=>Date){
+function run(agent:AgentName,mode:string,a=assignment({mcp}),now?:()=>Date,env:Record<string,string>={}){
  const log=mkdtempSync(join(root,'log-')),sent:{method:string,params:any}[]=[];
- const r=runAgent(a,{work:join(root,'work'),agent,bin:bins[agent],state,gitBase,now,env:{FAKE_MODE:mode,FAKE_LOG:log},send:(method,params)=>{sent.push({method,params})}});
+ const r=runAgent(a,{work:join(root,'work'),agent,bin:bins[agent],state,gitBase,now,env:{FAKE_MODE:mode,FAKE_LOG:log,...env},send:(method,params)=>{sent.push({method,params})}});
  const calls=()=>readdirSync(log).map(f=>JSON.parse(readFileSync(join(log,f),'utf8')));
- return {run:r,sent,calls,of:(m:string)=>sent.filter(s=>s.method===m).map(s=>s.params)};
+ return {run:r,sent,calls,log,of:(m:string)=>sent.filter(s=>s.method===m).map(s=>s.params)};
 }
 const until=(f:()=>boolean)=>new Promise<void>(r=>{const t=setInterval(()=>{if(f()){clearInterval(t);r()}},20)});
 
@@ -112,6 +112,81 @@ for(const agent of ['codex','gemini','opencode'] as const)describe(agent,()=>{
   expect((await h.run.end).outcome).toBe('failed');
   expect(h.of('task.fail')[0].reason).toContain('something broke');
  });
+});
+
+// #381: a Codex turn's final answers reach the hub in order, once, without its commentary; a failure after them is one.
+describe('codex final answers',()=>{
+ const A='## Findings\n\n1. A.\n2. B.\n3. C.\n4. D.\n5. E.\n\nRAN: bun test (5 failing)\nVERDICT: changes',B='The empty filter is a sixth case.\nVERDICT: changes';
+ test('both answers are the task output, the earlier verdict line left out',async()=>{
+  const h=run('codex','finals',assignment({mcp}),undefined,{FAKE_FINAL_A:A,FAKE_FINAL_B:B});
+  expect((await h.run.end).outcome).toBe('done');
+  const out=h.of('task.done')[0].output as string;
+  expect(out).toBe('## Findings\n\n1. A.\n2. B.\n3. C.\n4. D.\n5. E.\n\nRAN: bun test (5 failing)\n\n'+B);
+  expect(out).not.toContain('Checking the empty filter');expect(out).not.toContain('Reading the journal');
+ });
+ test('a partial answer then a final one: both are the task output',async()=>{
+  const h=run('codex','finals',assignment({mcp}),undefined,{FAKE_FINAL_A:A,FAKE_PHASE_A:'partial_answer',FAKE_FINAL_B:B});
+  expect((await h.run.end).outcome).toBe('done');
+  expect(h.of('task.done')[0].output).toBe('## Findings\n\n1. A.\n2. B.\n3. C.\n4. D.\n5. E.\n\nRAN: bun test (5 failing)\n\n'+B);
+ });
+ test('a later answer without a verdict withholds an earlier approval',async()=>{
+  const h=run('codex','finals',assignment({mcp}),undefined,{FAKE_FINAL_A:'Fine.\nVERDICT: approve',FAKE_FINAL_B:'One more note.'});
+  expect((await h.run.end).outcome).toBe('done');
+  const out=h.of('task.done')[0].output as string;
+  expect(out).toStartWith('Fine.\n\nOne more note.');expect(out).not.toContain('VERDICT');
+ });
+ test('older messages without a phase: the last is the output; commentary alone is none',async()=>{
+  let h=run('codex','legacy');
+  expect((await h.run.end).outcome).toBe('done');
+  expect(h.of('task.done')[0].output).toBe('Done, as an older CLI says it.');
+  h=run('codex','commentary');
+  expect((await h.run.end).outcome).toBe('done');
+  expect(h.of('task.done')[0].output).toBe('');
+ });
+ for(const mode of ['finals-failed','finals-exit'])test(`${mode}: no report after final answers`,async()=>{
+  const h=run('codex',mode,assignment({mcp}),undefined,{FAKE_FINAL_B:'Fine.\nVERDICT: approve'});
+  expect((await h.run.end).outcome).toBe('failed');
+  expect(h.of('task.done')).toEqual([]);
+  expect(h.of('task.fail')).toHaveLength(1);
+ });
+ test('finals-quota: a usage limit after final answers yields',async()=>{
+  const h=run('codex','finals-quota',assignment({mcp}),()=>new Date(2026,11,15,10,0),{FAKE_FINAL_B:'Fine.\nVERDICT: approve'});
+  expect((await h.run.end).outcome).toBe('yielded');
+  expect(h.of('task.done')).toEqual([]);
+  expect(h.of('task.yield')).toEqual([{task:'t1',attempt:1,reason:'quota'}]);
+ });
+});
+
+// #298: what an agent without a hook was shown is what its completed tools returned, not what its calls name.
+const room=(seq:number,text:string)=>({task:'t1',attempt:1,seq,room:'#task/t1',from:{kind:'person',login:'maint'},kind:'message' as const,text});
+test('opencode: a message is read once a completed tool returned the whole of it',async()=>{
+ const go=mkdtempSync(join(root,'go-')),h=run('opencode','inbox',undefined,undefined,{FAKE_GO:go});
+ const states=()=>h.of('room.delivered').map(d=>`${d.seq} ${d.state}`),step=(n:number)=>writeFileSync(join(go,String(n)),'');
+ const returned=(id:string)=>until(()=>h.of('task.journal').some(j=>j.entries.some((e:any)=>e.part?.callID===`call_${id}`)));
+ await until(()=>h.run.progress().phase==='running');
+ h.run.deliver(room(41,'ok'));h.run.deliver(room(42,'Also cover the "empty" input.\n1: 漢😀'));
+ step(1);await returned('i4');
+ expect(states()).toEqual(['41 delivered','42 delivered']);
+ h.run.deliver(room(43,'ok'));
+ step(2);await returned('i5');
+ expect(states()).toEqual(['41 delivered','42 delivered','43 delivered','41 read','42 read']);
+ step(3);
+ expect((await h.run.end).outcome).toBe('done');
+ expect(states().slice(5)).toEqual(['43 read']);
+});
+
+test("gemini: a message that waits while a subagent works is the main agent's, shown and read once",async()=>{
+ const h=run('gemini','subagent');
+ await until(()=>h.run.progress().phase==='running');
+ h.run.deliver(room(41,'for the main agent'));
+ await until(()=>h.of('task.journal').some(j=>j.entries.some((e:any)=>e.type==='tool_result'&&e.tool_id==='a1')));
+ h.run.deliver(room(42,'and one more'));
+ expect((await h.run.end).outcome).toBe('done');
+ const [child,agent,later]=JSON.parse(readFileSync(join(h.log,'hook.json'),'utf8')) as string[];
+ expect(child).toBe('');
+ expect([...agent!.matchAll(/message #(\d+) in/g)].map(m=>m[1])).toEqual(['41']);
+ expect([...later!.matchAll(/message #(\d+) in/g)].map(m=>m[1])).toEqual(['42']);
+ for(const seq of [41,42])expect(h.of('room.delivered').filter(d=>d.seq===seq).map(d=>d.state)).toEqual(['delivered','read']);
 });
 
 for(const agent of ['codex','gemini'] as const)test(`${agent}: an approval request shows the attempt as waiting`,async()=>{

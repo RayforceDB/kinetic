@@ -21,7 +21,7 @@ import {stats} from './api';
 import {ci,oneOf} from './rdb';
 import {graph,itemOf as graphItem,planOf,planRef} from './graph';
 import type {Access,Who} from './access';
-import {backAfterMs,type Board} from './board';
+import {backAfterMs,readTo,type Board} from './board';
 import {ItemsError,type ProjectItems} from './project-items';
 import type {PrStatus,PrStatusApi} from './prs';
 import type {MetricsApi} from './metrics';
@@ -51,15 +51,22 @@ export type Peer={
 // and it goes on from the cursor. Public events wait behind the private one: a client's cursor is the last event it got,
 // so one sent ahead would lose the private one for good. All its waits together take at most renewMs; after that, as after
 // a refusal or a failed lookup, private events are passed over and the public ones go on.
-type Feed={topics:Set<string>,at:number,sent:number,more:boolean,
+type Feed={topics:Set<string>,at:number,sent:number,read:number,more:boolean,
  repo:string,            // whose lookup it waits on
  asked:number,           // the event it waited for last: one wait per event
  budget:Budget|null,     // from its first wait
  done:Promise<void>};
 type Budget={spent:boolean,over:Promise<void>,timer?:ReturnType<typeof setTimeout>};
 export type BusOptions={pingMs?:number,renewMs?:number,
+ // Runs fn after ms, returning what cancels it (by default setTimeout): the wakeup when a node may retry a task it could not check out (#380). Tests pass their own.
+ after?:(ms:number,fn:()=>void)=>()=>void,
  // A lead token began or stopped listening for what the hub asks it (capacity.ts).
  onLead?:(listens:boolean)=>void,
+ // A checkout deadline can free capacity even with an empty queue.
+ onRetry?:()=>void,
+ // An assignment went to its node: called after its task.assign frame (in a pump, after every frame of the batch), so what
+ // it pushes to any of them reaches the node after their assign (peers.ts).
+ onAssigned?:(assign:TaskAssign)=>void,
  proposals?:Proposals,projects?:ProjectSwitch,log?:(line:Record<string,unknown>)=>void,
  // The newest Kinetic release (releases.ts): told to every node in hello; asked again when a node connects.
  releases?:{latest():string|null,touch():void},
@@ -93,8 +100,8 @@ const roleEvents=new Set(['role.defined','role.removed']);
 // What a task's maintainers and contributors alone see of it, beside its room.
 const taskPrivate=new Set(['task.journal','task.checkpoint','task.instructed']);
 // Events after which an assignment may have become possible. task.instructed, task.context and draft.consolidation: what the
-// task must be told may fit now (coordinator.ts, oversize).
-const triggers=new Set(['task.opened','task.released','task.reopened','task.prioritized','task.required','task.done','task.cancelled','task.superseded','node.ready','role.defined','project.resumed','task.instructed','task.context','draft.consolidation']);
+// task must be told may fit now (coordinator.ts, oversize). review.released: a lead's claim of a review ended (review-claim.ts).
+const triggers=new Set(['node.checked_out','task.opened','task.released','task.reopened','task.prioritized','task.required','task.done','task.cancelled','task.superseded','node.ready','role.defined','project.resumed','task.instructed','task.context','draft.consolidation','review.released']);
 
 export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions={}){
  const {db}=store,log=options.log??(()=>{});
@@ -111,17 +118,36 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
  };
 
  const queries=nodeRequests(nodes,send);
+ const assigned=(assign:TaskAssign)=>{try{options.onAssigned?.(assign)}catch(e){log({level:'error',job:'assigned',error:String((e as Error)?.message??e).slice(0,500)})}};
 
  function pump(){
   if(scheduled)return;
   scheduled=true;
   queueMicrotask(()=>{
    scheduled=false;
+   // The time this pass starts: a deadline after it may have kept a task back, even one the clock passed meanwhile (wake).
+   const since=store.now();
+   // onAssigned runs only once the whole batch is sent: every attempt of it is live from the start, so a push to another of
+   // them made at the first frame would reach its node before its own task.assign, which drops it (#412).
+   const sent:TaskAssign[]=[];
    for(const {pin,assign} of coord.pump()){
     const ws=nodes.get(pin);
     if(!ws||!send(ws,notify('task.assign',assign)))coord.lost(pin);
+    else sent.push(assign);
    }
+   for(const assign of sent)assigned(assign);
+   wake(since);
   });
+ }
+ // One wakeup for the earliest task retry or node cooldown, recomputed at start and after every pump.
+ // since: deadlines after it count, so one the clock passed while the pump ran still arms the wakeup (at once) and is not lost.
+ const after=options.after??((ms:number,fn:()=>void)=>{const t=setTimeout(fn,ms);(t as {unref?:()=>void}).unref?.();return ()=>clearTimeout(t)});
+ let wakeAt:number|null=null,cancelWake:(()=>void)|null=null,stopped=false;
+ function wake(since=store.now()){
+  const at=stopped?null:coord.nextRetry(since);
+  if(at===wakeAt)return;
+  cancelWake?.();cancelWake=null;wakeAt=at;
+  if(at!==null)cancelWake=after(Math.min(Math.max(1,at-store.now()),2**31-1),()=>{cancelWake=null;wakeAt=null;pump();options.onRetry?.()});
  }
 
  // Who a peer is, for permissions (access.ts).
@@ -264,6 +290,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   if('token' in a){
    const name=tokenName(db,a.token);
    if(!name)throw new Refused('denied','Unknown token');
+   if(tokenScope(db,name)==='advisor')throw new Refused('denied','An advisor token works over MCP only');
    Object.assign(p,{kind:'token',name,tokenHash:hashToken(a.token)});
    return {kind:'token',name};
   }
@@ -291,7 +318,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   return db.get<Row>('device_pair_keys',{public_key:device},{cols});
  }
 
- const feed=(topics:Set<string>,at:number,budget:Budget|null=null):Feed=>({topics,at,sent:0,more:false,repo:'',asked:0,budget,done:Promise.resolve()});
+ const feed=(topics:Set<string>,at:number,budget:Budget|null=null):Feed=>({topics,at,sent:0,read:0,more:false,repo:'',asked:0,budget,done:Promise.resolve()});
  function budget():Budget{
   let end!:()=>void;
   const b:Budget={spent:false,over:new Promise(r=>{end=r})};
@@ -315,9 +342,10 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
       if(repo!==null)leave(p,repo);
      }
     }
-    f.at=e.seq;
+    f.at=e.seq;f.read++;
    }
-   if(f.sent>=replayLimit){f.more=true;return null}
+   // By what is read, not what is sent: a client few events are for would have the hub read its whole history, and answer nobody meanwhile.
+   if(f.read>=replayLimit){f.more=true;return null}
   }
  }
  // Not waited for any more: its private events are passed over until the lookup, still shared, answers.
@@ -380,11 +408,15 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
  }
 
  async function snapshot(p:Peer){
+  const w=who(p);
+  await options.board?.prepare(w);
+  // No await from here on: subscribe {since: seq} replays what came after seq, so everything here must be as old as seq.
+  // Read later than seq, an event is counted here and replayed; read earlier, it is in neither.
   const tasks=db.find<Record<string,unknown>>('task',{state:oneOf(['open','assigned'])},{order:[['priority','desc'],['id','asc']],limit:500,
    cols:['id','repo','kind','number','role','title','state','priority','attempts','created_at']});
   const roles=coord.roles().map(r=>p.kind==='token'?r:{name:r.name,version:r.version});
   const seq=store.head();
-  const extra=options.board?{board:await options.board.snapshot(who(p))}:{};
+  const extra=options.board?{board:options.board.snapshot(w)}:{};
   return {seq,stats:stats(db),tasks,roles,lead:{online:leadOnline(),...leadWho(),...leadActivity?{activity:leadActivity}:{},...leadStatus?{status:leadStatus}:{}},brain:{online:leadOnline()},...extra};
  }
 
@@ -398,13 +430,18 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   const item=itemOf(room);
   return Promise.all([...[...tasks].slice(0,16).map(id=>access.prepareTask(who(p),id)),...item?[access.prepare(who(p),[item.repo])]:[]]).then(()=>{});
  }
- // A person's read cursor of a room moves forward only; their other boards hear it.
+ // A person's read cursor of a room moves forward only; their boards hear it, and what the room still has for them after it:
+ // messages may have come since the board said this. Without that word where the hub may not or cannot say it (board.ts, unread).
  function seen(p:Peer,room:string,seq:number){
   const head=store.head();
   const at=Math.min(seq,head);
   db.upsert('room_read',{account:p.account!,room,seq:at,at:store.now()},(old,row)=>({seq:Math.max(old.seq,row.seq),at:row.at}));
-  const now=db.get<{seq:number}>('room_read',{account:p.account!,room},{cols:['seq']})!.seq;
-  for(const ws of sockets)if(ws.data.kind==='person'&&ws.data.account===p.account&&ws.data.topics)send(ws,notify('room.seen',{room,seq:now}));
+  const now=readTo(db,p.account!,[room]).get(room)!;
+  const boards=[...sockets].filter(ws=>ws.data.kind==='person'&&ws.data.account===p.account&&ws.data.topics);
+  if(boards.length){
+   const m=notify('room.seen',{room,seq:now,...options.board?.unread(who(p),room,now)});
+   for(const ws of boards)send(ws,m);
+  }
   return now;
  }
 
@@ -445,7 +482,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   if(method==='rooms.list'){
    if(!check['rooms.list'](params)||!options.board)throw new Refused('invalid','rooms.list takes no arguments');
    const w=who(p);
-   return (w.kind==='person'&&options.access?options.access.prepare(w):Promise.resolve()).then(()=>({rooms:options.board!.rooms(w)}));
+   return (w.kind==='person'&&options.access?options.access.prepare(w):Promise.resolve()).then(()=>({rooms:options.board!.rooms(w),viewer:options.board!.viewer(w)}));
   }
   if(method==='work.counts'){
    if(!check['work.counts'](params)||!options.board)throw new Refused('invalid','work.counts takes no arguments');
@@ -632,7 +669,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   // (with the rules that apply there); operators change them, signed in or with an operator token.
   if(method==='project.settings'||method==='project.configure'){
    const r=check[method](params) as {repo:string}&Record<string,unknown>|null;
-   if(!r||!options.settings)throw new Refused('invalid',method==='project.settings'?'project.settings takes {repo}':'project.configure takes {repo, autopublish?, automerge?, review_delivery?, lead_merges_people_prs?, lead_merges_own_prs?, rules?}');
+   if(!r||!options.settings)throw new Refused('invalid',method==='project.settings'?'project.settings takes {repo}':'project.configure takes {repo, autopublish?, automerge?, review_delivery?, lead_merges_people_prs?, lead_merges_own_prs?, importance?, rules?}');
    const w=who(p),access=options.access;
    const operator=p.kind==='token'?tokenScope(db,p.name!)==='operator':p.kind==='person'&&!!access?.operator(w);
    if(method==='project.configure'){
@@ -725,7 +762,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
     const read=()=>{
      const messages=rooms.read(speaker??{kind:'anonymous'},r.room,r.since,200,r.last);
      if(!speaker||p.kind==='node')return {messages};
-     const seen=p.kind==='person'?db.get<{seq:number}>('room_read',{account:p.account??-1,room:r.room},{cols:['seq']})?.seq??null:null;
+     const seen=p.kind==='person'?readTo(db,p.account??-1,[r.room]).get(r.room)??null:null;
      return {messages,deliveries:deliveries(r.room,messages),...p.kind==='person'?{seen}:{},lead:{online:leadOnline()},brain:{online:leadOnline()}};
     };
     if(options.access&&speaker?.kind==='person'&&(task!==null||item))return (item?options.access.prepare(who(p),[item.repo]):options.access.prepareTask(who(p),task!)).then(read);
@@ -850,7 +887,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
    if(method==='needs.list'){
     if(!check['needs.list'](params))throw new Refused('invalid','needs.list takes no arguments');
     const w=who(p);
-    return (w.kind==='person'&&options.access?options.access.prepare(w):Promise.resolve()).then(()=>({needs:options.board!.needs(w)}));
+    return (w.kind==='person'&&options.access?options.access.prepare(w):Promise.resolve()).then(()=>({needs:options.board!.needs(w),viewer:options.board!.viewer(w)}));
    }
    const r=check['needs.dismiss'](params);
    if(!r)throw new Refused('invalid','needs.dismiss takes {seq}');
@@ -904,6 +941,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
    case 'task.done':{const r=check['task.done'](params);if(!r)throw new Refused('invalid','Invalid task.done');return {ok:true,...coord.done(pin,r)}}
    case 'task.yield':{const r=check['task.yield'](params);if(!r)throw new Refused('invalid','Invalid task.yield');return {ok:true,...coord.yield(pin,r)}}
    case 'task.usage':{const r=check['task.usage'](params);if(!r)throw new Refused('invalid','Invalid task.usage');return {ok:true,...coord.usage(pin,r)}}
+   case 'task.checked_out':{const r=check['task.checked_out'](params);if(!r)throw new Refused('invalid','Invalid task.checked_out');return {ok:true,...coord.checkedOut(pin,r)}}
    case 'task.fail':{const r=check['task.fail'](params);if(!r)throw new Refused('invalid','Invalid task.fail');return {ok:true,...coord.fail(pin,r)}}
    case 'room.delivered':{
     const r=check['room.delivered'](params);if(!r)throw new Refused('invalid','Invalid room.delivered');
@@ -980,6 +1018,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
  }
  const timer=setInterval(pingTick,options.pingMs??20_000);
  timer.unref?.();
+ wake();
 
  // An issue or pull request of a project changed: open boards reload that project's list.
  function itemsChanged(repo:string){
@@ -1014,10 +1053,11 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   // A newer release: every node hears it at once (hub.latest).
   leadListens,leadHears,
   announce(latest:string){for(const ws of nodes.values())send(ws,notify('hub.latest',{latest}))},
-  send:(pin:string,assign:TaskAssign)=>{const ws=nodes.get(pin);return !!ws&&send(ws,notify('task.assign',assign))},
+  send:(pin:string,assign:TaskAssign)=>{const ws=nodes.get(pin),sent=!!ws&&send(ws,notify('task.assign',assign));if(sent)assigned(assign);return sent},
   stop(){
    if(activityTimer){clearTimeout(activityTimer);activityTimer=null}
    clearInterval(timer);
+   stopped=true;cancelWake?.();cancelWake=null;wakeAt=null;
    for(const ws of sockets){queries.drop(ws);ws.close(1001,'shutdown')}
   },
  };

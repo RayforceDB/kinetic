@@ -1,3 +1,4 @@
+import {withAddition} from '../shared/role-adds';
 import {test,expect} from 'bun:test';
 import {codes} from '../shared/bus';
 import {createToken} from './tokens';
@@ -412,7 +413,7 @@ test('mass mentions are neutralised',()=>{
  expect(quiet('mail me@example.org')).toBe('mail me@example.org');
 });
 
-test('project roles: valid in their project only, win over the hub-wide role; no labels made',async()=>{
+test('project roles: valid in their project only, add to the hub-wide role; no labels made',async()=>{
  const {gh,h}=await world();
  try{
   const op=h.token('op');
@@ -424,8 +425,9 @@ test('project roles: valid in their project only, win over the hub-wide role; no
   expect(gh.labels.get(repo)??[]).toEqual([]);
   expect(gh.labels.get(other)??[]).toEqual([]);
   expect(events(h,'role.defined').at(-1)).toMatchObject({subject:'fix',project:repo,version:1});
-  // The project's fix wins there; elsewhere the hub-wide one; docs exists in its project only.
-  expect(h.hub.coord.role('fix',repo)!.prompt).toBe('Fix it the octo way.');
+  // The project's fix adds to the hub-wide one there; docs exists in its project only.
+  const both=withAddition(h.hub.coord.role('fix',other)!.prompt,'Fix it the octo way.',repo);
+  expect(h.hub.coord.role('fix',repo)!.prompt).toBe(both);
   expect(h.hub.coord.role('fix',other)!.prompt).toStartWith('You are fixing a GitHub issue');
   expect(h.hub.coord.role('docs',other)).toBeNull();
   gh.items.get(other)!.push({number:1,title:'Docs please',labels:['kinetic:docs'],user});
@@ -436,7 +438,7 @@ test('project roles: valid in their project only, win over the hub-wide role; no
   const n=h.pairNode({login:'alice',id:7}),c=await h.connect(n);
   await c.request('ready',{agents:1,projects:[repo]});
   const assign=await c.next('task.assign');
-  expect(assign).toMatchObject({repo,number:5,role:{name:'fix',prompt:'Fix it the octo way.'}});
+  expect(assign).toMatchObject({repo,number:5,role:{name:'fix',prompt:both}});
   // Its agent may split off a subtask with a role of the project.
   expect(await h.tool(assign.mcp.token,'task_spawn',{role:'docs',title:'Docs too',prompt:'x'})).toEqual({task:expect.any(String)});
   // The board lists both scopes; an operator sets the scope there too.
@@ -445,13 +447,16 @@ test('project roles: valid in their project only, win over the hub-wide role; no
   expect(list.projects).toEqual([other,repo]);
   expect(list.roles.map((r:any)=>[r.name,r.project])).toEqual([['docs',repo],['fix',null],['fix',repo],['review',null]]);
   expect(list.roles.find((r:any)=>r.name==='fix'&&r.project===repo)).toMatchObject({builtin:false,default_for:[],tasks:{total:1,live:1}});
-  expect(list.roles.find((r:any)=>r.name==='fix'&&r.project===null).tasks).toEqual({total:0,live:0});
+  expect(list.roles.find((r:any)=>r.name==='fix'&&r.project===null).tasks).toEqual({total:1,live:1});   // the project's adds to it
   expect(await boss.request('role.define',{name:'triage',prompt:'Sort.',base:0,project:other})).toEqual({name:'triage',version:1,project:other});
   await expect(boss.request('role.define',{name:'triage',prompt:'Sort again.',base:0,project:other})).rejects.toMatchObject({code:codes.stale});
   expect(await boss.request('role.define',{name:'triage',prompt:'Hub-wide.',base:0})).toEqual({name:'triage',version:1});
   expect((await boss.request('role.history',{name:'triage',project:other})).versions).toEqual([expect.objectContaining({version:1,prompt:'Sort.',by:'boss'})]);
-  // Removing: a project's role with live tasks is refused; the hub-wide one of that name is not in use there.
-  await expect(h.tool(op,'role_remove',{name:'fix',project:repo})).rejects.toThrow(`Role fix of ${repo} has open tasks`);
+  // Removing: a project's own role, or the hub-wide one, with live tasks is refused; an addition leaves its tasks the hub-wide role.
+  await expect(h.tool(op,'role_remove',{name:'docs',project:repo})).rejects.toThrow(`Role docs of ${repo} has open tasks`);
+  await expect(h.tool(op,'role_remove',{name:'fix'})).rejects.toThrow('Role fix has open tasks');
+  expect(await h.tool(op,'role_remove',{name:'fix',project:repo})).toEqual({removed:'fix',project:repo});
+  expect(h.hub.coord.role('fix',repo)!.prompt).toStartWith('You are fixing a GitHub issue');
   expect(await h.tool(op,'role_remove',{name:'triage',project:other})).toEqual({removed:'triage',project:other});
   expect(h.hub.coord.roleIn('triage','')).toMatchObject({prompt:'Hub-wide.'});
   await expect(h.tool(op,'role_remove',{name:'triage',project:other})).rejects.toThrow(`No role triage in ${other}`);

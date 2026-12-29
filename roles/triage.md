@@ -17,5 +17,7 @@ When a choice belongs to a person (scope, behaviour, compatibility), do not gues
 
 End your report with these lines, which the hub reads; writers and reviews get the ACCEPT lines with their task, and the lead compares the PATHS with other live work to keep parallel work independent:
 
-- `PATHS: <path>, <directory>/` the files and directories the fix is expected to touch, comma separated, a trailing `/` for a directory; `PATHS: none` when no change is needed (e.g. `PATHS: src/io.c, test/io/`)
+- `SAME CAUSE: #<issue>` only when the cause you found is the cause of that open issue too, so that one change fixes both. Yours then waits for it, and the work there must satisfy your ACCEPT lines. A likeness of title or area is not enough: name the code both go through. Choose the issue where the cause itself is best fixed.
+- `IMPACT: high`, `normal` or `low`: high for a crash, lost data or a wrong answer in ordinary use; low for what needs an unusual combination that nobody is known to use; normal for the rest. It orders the work, and nothing is left out because of it.
+- `PATHS: <path>, <directory>/` the files and directories the fix is expected to touch, comma separated, a trailing `/` for a directory (e.g. `PATHS: src/io.c, test/io/`). Use `PATHS: unknown` when implementation is needed but filenames are uncertain. Use `PATHS: none` alone on its line when the issue needs no repository change (for example, a completed design). This completes triage without an automatic writer even with acceptance criteria. Give only the criteria after it.
 - `ACCEPT: <criterion>` one line per acceptance criterion (e.g. `ACCEPT: a short read is retried until the buffer is full or the input ends`)

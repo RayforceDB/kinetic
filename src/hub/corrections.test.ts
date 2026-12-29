@@ -20,18 +20,20 @@ type Hook=(input:string,init:RequestInit,real:typeof fetch)=>Promise<Response>|n
 // GitHub calls that write to the repository or open a pull request.
 const writes=(gh:ReturnType<typeof fakeGitHub>)=>gh.calls.filter(c=>/^(POST|PATCH|DELETE) \/repos\/octo\/project\/(git\/|pulls$)/.test(c));
 const commitsMade=(gh:ReturnType<typeof fakeGitHub>)=>gh.calls.filter(c=>c==='POST /repos/octo/project/git/commits').length;
+// Comment writes Kinetic attempted, answered or not; reads of comments (background or concurrent) are not writes.
+const commentWrites=(gh:ReturnType<typeof fakeGitHub>)=>gh.calls.filter(c=>/^(POST|PUT|PATCH|DELETE) \/[^?]*\/comments(\/|\?|$)/.test(c));
 
 // A project whose issue #6 Kinetic fixed with pull request #1000 on its kinetic/task-N branch, as hubs did
 // before drafts: the draft it was published from is closed, so the pull request is an ordinary Kinetic one
 // (a draft's own pull request gets its later revisions with draft_publish, drafts.test.ts). hook sees every
 // GitHub call first (null: GitHub answers as usual).
-async function kineticPull(o:{db?:Rdb,hook?:{fn:Hook|null}}={}){
+async function kineticPull(o:{db?:Rdb,hook?:{fn:Hook|null},delays?:number[]}={}){
  const gh=fakeGitHub();
  gh.addRepo(9,{id:100,full_name:repo,files:{'README.md':'# Project\n','src/a.ts':'export const a=1;\n','NOTES.md':'notes\n'}});
  gh.items.get(repo)!.push({number:6,title:'Crash on empty input',labels:[],user});
  const hook=o.hook??{fn:null};
  const fetch=((input:string,init:RequestInit={})=>hook.fn?.(String(input),init,gh.fetch)??gh.fetch(input,init)) as typeof globalThis.fetch;
- const h=await startHub({fake:{...gh,fetch},publish:{delays:[30,30,30,30]},...o.db?{db:o.db}:{}});
+ const h=await startHub({fake:{...gh,fetch},publish:{delays:o.delays??[30,30,30,30]},...o.db?{db:o.db}:{}});
  await h.hub.start();
  const c=await h.connect(h.pairNode({login:'alice',id:7}));
  await c.request('ready',{agents:1,projects:'all'});
@@ -166,31 +168,62 @@ test('a push before or during the correction is never overwritten, no pull reque
  }finally{await h.stop()}
 });
 
-test('a lost answer, a crash before the branch moved and a restart never write a second commit; work pushed on top of the correction stays',async()=>{
+test('comment writes count failed attempts, not reads',async()=>{
+ const gh=fakeGitHub(),api='https://api.github.com/repos/octo/project/issues/1000/comments';
+ gh.addRepo(9,{id:100,full_name:repo});
+ await gh.fetch(api,{headers:{Authorization:'token ghs_9'}});
+ expect(commentWrites(gh)).toEqual([]);
+ gh.limits.fail={call:'POST /repos/octo/project/issues/1000/comments',status:502,times:1};
+ expect((await gh.fetch(api,{method:'POST',headers:{Authorization:'token ghs_9'},body:JSON.stringify({body:'x'})})).status).toBe(502);
+ expect(gh.comments.size).toBe(0);
+ expect(commentWrites(gh)).toEqual(['POST /repos/octo/project/issues/1000/comments']);
+});
+
+// The publisher's retry may come at once (delay 0) or after the test looked away (pause after task.done): neither the
+// lost answer nor the stopping hub leaves it a window, since the retry or the branch update is held where the test looks.
+for(const [delay,pause] of [[30,0],[30,80],[0,0],[0,80]] as const)
+test(`a lost answer, a crash before the branch moved and a restart never write a second commit; work pushed on top of the correction stays (retry after ${delay} ms, ${pause} ms pause)`,async()=>{
  const db=new Rdb();
  const hook:{fn:Hook|null}={fn:null};
- const k=await kineticPull({db,hook});
+ const k=await kineticPull({db,hook,delays:Array(4).fill(delay)});
  const {gh,c,branch}=k;let h=k.h;
+ // Holds still closed when an assertion fails are opened, so stopping the hub doesn't wait on them.
+ const holds:(()=>void)[]=[];
  try{
+  // Only the publisher reads the pull request here: the hub's background checks (pull request status, actions)
+  // would read it too and could take the hold meant for the retry.
+  h.hub.prs.stop();h.hub.actions.stop();
   // The branch moves, but the answer is lost; before the retry, somebody pushes on top.
   await label(h,gh,'kinetic:fix');
+  // The automatic retry waits at its first GitHub read, held before the lost answer is told.
   let lost=0;
-  hook.fn=(input,init,real)=>init.method==='PATCH'&&!lost++?real(input,init).then(()=>Response.json({message:'Bad Gateway'},{status:502})):null;
+  const held=new Promise<ReturnType<typeof gh.hold>>(told=>{
+   hook.fn=(input,init,real)=>init.method==='PATCH'&&!lost++?real(input,init).then(()=>{
+    const retry=gh.hold(`GET /repos/${repo}/pulls/1000`);
+    holds.push(retry.release);told(retry);
+    return Response.json({message:'Bad Gateway'},{status:502});
+   }):null;
+  });
   const fix=await finishNext(c,'Done.',readme);
-  await h.hub.publish.idle();
+  if(pause)await Bun.sleep(pause);
+  const retry=await held;
+  await retry.reached;
   hook.fn=null;
   const made=h.hub.coord.task(fix)!.correction_sha!;
   expect(h.hub.coord.task(fix)).toMatchObject({correction:'pending',corrected_at:null,publish_tries:1,publish_error:expect.stringContaining('502')});
   expect(gh.refs.get(`${repo} ${branch}`)).toBe(made);
   const onTop=gh.push(repo,branch,{'NOTES.md':'on top\n'});
-  for(let i=0;i<100&&h.hub.coord.task(fix)!.correction!=='pushed';i++)await Bun.sleep(10);
-  await h.hub.publish.idle();
+  // A read of the comments while the retry runs (as the hub's background checks do) is no comment write.
+  const read=k.fetch(`https://api.github.com/repos/${repo}/issues/1000/comments`,{headers:{Authorization:'token ghs_9'}});
+  retry.release();
+  await Promise.all([read,h.hub.publish.idle()]);
   // Reconciled: the stored commit is the correction, and the branch is not moved back.
   expect(h.hub.coord.task(fix)).toMatchObject({correction:'pushed',correction_sha:made,corrected_at:expect.any(Number),publish_error:null});
   expect(gh.refs.get(`${repo} ${branch}`)).toBe(onTop);
   expect(gh.commits.get(onTop)!.parents).toEqual([made]);
   expect(commitsMade(gh)).toBe(2);
   expect(gh.calls.filter(c=>c.startsWith('PATCH '))).toHaveLength(1);
+  expect(commentWrites(gh)).toEqual([]);
   expect(gh.comments.size).toBe(0);
 
   // A legacy pull request task (finished before an upgrade, publication pending; the old publisher had
@@ -201,20 +234,31 @@ test('a lost answer, a crash before the branch moved and a restart never write a
   const a=await c.next('task.assign');
   const legacy=Number(a.task),legacyRef=gh.push(repo,'main',{'LEGACY.md':'old\n'});
   gh.refs.set(`${repo} kinetic/task-${legacy}`,legacyRef);
-  gh.limits.fail={call:`PATCH /repos/${repo}/git/refs/heads/${branch}`,status:502,times:1};
+  // The branch update is held until the hub is stopping, then fails: no retry can come before the restart.
+  const update=`PATCH /repos/${repo}/git/refs/heads/${branch}`,updating=gh.hold(update);
+  holds.push(updating.release);
+  gh.limits.fail={call:update,status:502,times:1};
   await c.request('task.done',{task:a.task,attempt:a.attempt,output:'More.',patch:notes.replace('-notes','-on top')});
-  await h.hub.publish.idle();
+  if(pause)await Bun.sleep(pause);
+  await updating.reached;
+  await c.close();
+  const stopping=h.stop();
+  updating.release();
+  await stopping;
   const kept=h.hub.coord.task(legacy)!.correction_sha!;
   expect(kept).toMatch(/^[0-9a-f]{40}$/);
-  expect(h.hub.coord.task(legacy)).toMatchObject({correction:'pending',published_at:null,publish_tries:1});
+  expect(h.hub.coord.task(legacy)).toMatchObject({correction:'pending',published_at:null,publish_tries:1,publish_error:expect.stringContaining('502')});
+  expect(gh.calls.filter(c=>c===update)).toHaveLength(2);   // the lost answer's and this one
+  expect(gh.refs.get(`${repo} ${branch}`)).toBe(onTop);
   expect(commitsMade(gh)).toBe(3);
   // The hub restarts (an upgrade) on the same database; it resumes, reuses the commit and moves the branch once.
-  await c.close();await h.stop();
-  h=await startHub({fake:gh,publish:{delays:[30,30,30,30]},db});
+  h=await startHub({fake:gh,publish:{delays:Array(4).fill(delay)},db});
   await h.hub.start();
   await h.hub.publish.idle();
   expect(h.hub.coord.task(legacy)).toMatchObject({correction:'pushed',correction_sha:kept,published_at:null});
   expect(gh.refs.get(`${repo} ${branch}`)).toBe(kept);
+  expect(gh.commits.get(kept)!.parents).toEqual([onTop]);
+  expect(gh.calls.filter(c=>c===update)).toHaveLength(3);
   expect(gh.fileAt(repo,branch,'NOTES.md')).toBe('more notes\n');
   expect(commitsMade(gh)).toBe(3);
   // Never a child pull request; the legacy branch is left as it was.
@@ -229,9 +273,9 @@ test('a lost answer, a crash before the branch moved and a restart never write a
   expect(commitsMade(gh)).toBe(3);
   expect(gh.pulls).toHaveLength(1);
   for(const id of [fix,legacy])expect(events(h,"room.message").filter(e=>e.report===id)).toHaveLength(1);
-  expect(gh.calls.filter(c=>c.includes("/comments"))).toEqual([]);
+  expect(commentWrites(gh)).toEqual([]);
   expect(gh.comments.size).toBe(0);
- }finally{await h.stop()}
+ }finally{for(const release of holds)release();await h.stop()}
 });
 
 test('two of Kinetic\'s writers on the same head: the first correction lands, the other is kept, not stacked or forced',async()=>{

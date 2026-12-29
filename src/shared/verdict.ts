@@ -6,6 +6,11 @@ export type Verdict='approve'|'changes'|'comment';
 // gives none (a signature after it, say): that fails closed. null when it gives none.
 const lastVerdict=/^[*_`]*verdict[*_`]*[ \t]*:[*_`]*[ \t]*[*_`]*(approve|changes|comment)[*_`]*[ \t]*(?:[.!]|\([^()]*\))?[ \t]*[*_`]*$/i;
 const asksChanges=/^[\s>*_`-]*verdict[*_`]*[ \t]*:[*_`]*[ \t]*[*_`]*changes\b/im;
+// Any line that gives a verdict as verdictOf reads one, at its start, Markdown emphasis or a code span on either side
+// of the word (so `__VERDICT: approve__` too): what a report that must give one verdict leaves out of its other lines.
+export const verdictLine=/^[\s>*_`-]*verdict[*_`]*[ \t]*:[*_`]*[ \t]*[*_`]*(approve|changes|comment)(?![a-z0-9])/i;
+/** Every verdict a text's lines give (verdictLine), whichever of them verdictOf takes. */
+export const verdictsIn=(text:string)=>new Set(text.split('\n').map(l=>verdictLine.exec(l)?.[1]?.toLowerCase()).filter(Boolean) as Verdict[]);
 export function verdictOf(output:string|null|undefined):Verdict|null{
  const text=output?.trimEnd()??'';
  const last=lastVerdict.exec(text.slice(text.lastIndexOf('\n')+1).trim());

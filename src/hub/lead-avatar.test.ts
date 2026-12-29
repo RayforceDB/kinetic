@@ -41,7 +41,7 @@ test('the command line sets and clears a lead token\'s GitHub login, keeping the
   expect(listTokens(h.db).find(t=>t.name==='pilot')).toMatchObject({scope:'lead',github:LOGIN});
   expect(events(h.db,'token.created').at(-1)).toEqual({subject:'pilot',scope:'lead',github:LOGIN});
   // Refused: an operator token, a URL, an image, a missing value; nothing is written.
-  expect(await cli(h.db,['create','admin2'],{github:LOGIN})).toMatchObject({code:1,err:['Only a lead token has a GitHub login: add --lead.']});
+  expect(await cli(h.db,['create','admin2'],{github:LOGIN})).toMatchObject({code:1,err:['Only a lead or advisor token has a GitHub login: add --lead or --advisor.']});
   for(const bad of [`https://github.com/${LOGIN}`,`https://avatars.githubusercontent.com/${LOGIN}`,`${LOGIN}.png`,'-dash','a--b','x'.repeat(40)]){
    const r=await cli(h.db,['create','bad'],{lead:'true',github:bad});
    expect(r.code).toBe(1);
@@ -53,7 +53,7 @@ test('the command line sets and clears a lead token\'s GitHub login, keeping the
   createToken(h.db,'admin');
   const op=await cli(h.db,['github','admin',LOGIN]);
   expect(op.code).toBe(1);
-  expect(op.err.at(-1)).toBe('admin is an operator token: only a lead token has a GitHub login');
+  expect(op.err.at(-1)).toBe('admin is an operator token: only a lead or advisor token has a GitHub login');
   expect((await cli(h.db,['github','nobody',LOGIN])).err.at(-1)).toBe('No token nobody');
   expect((await cli(h.db,['github','pilot'])).code).toBe(2);
   expect((await cli(h.db,['github','pilot',LOGIN],{clear:'true'})).code).toBe(2);
@@ -72,7 +72,7 @@ test('the command line sets and clears a lead token\'s GitHub login, keeping the
   for(;;){const e=await watcher.next('event');if(e.type==='token.github'){expect(e).toMatchObject({subject:'pilot',data:{github:LOGIN,by:{scope:'operator'}}});break}}
   expect((await cli(h.db,['create','pilot2'],{lead:'true',github:OTHER},via(h))).code).toBe(0);
   expect(listTokens(h.db).find(t=>t.name==='pilot2')).toMatchObject({scope:'lead',github:OTHER});
-  expect((await cli(h.db,['github','admin',LOGIN],{},via(h))).err.at(-1)).toContain('only a lead token has a GitHub login');
+  expect((await cli(h.db,['github','admin',LOGIN],{},via(h))).err.at(-1)).toContain('only a lead or advisor token has a GitHub login');
   expect(hashOf(h.db,'pilot')).toBe(hash);
   const lead=await h.connect(bearer);
   await lead.request('subscribe',{topics:['rooms']});
@@ -86,13 +86,13 @@ test('MCP: token_create {github} for lead tokens only, token_github for operator
   const op=h.token('admin'),lead=createToken(h.db,'pilot',Date.now(),'lead');
   expect(await h.tool(op,'token_create',{name:'second',scope:'lead',github:LOGIN})).toMatchObject({name:'second',scope:'lead',github:LOGIN,token:expect.stringMatching(/^kht_/)});
   expect(await h.tool(lead,'token_create',{name:'third',scope:'lead',github:OTHER})).toMatchObject({scope:'lead',github:OTHER});
-  await expect(h.tool(op,'token_create',{name:'ops',scope:'operator',github:LOGIN})).rejects.toThrow('Only a lead token has a GitHub login');
+  await expect(h.tool(op,'token_create',{name:'ops',scope:'operator',github:LOGIN})).rejects.toThrow('Only a lead or advisor token has a GitHub login');
   await expect(h.tool(op,'token_create',{name:'url',scope:'lead',github:`https://github.com/${LOGIN}`})).rejects.toThrow('A GitHub login is');
   expect(events(h.db,'token.created').filter(e=>e.subject==='second')).toEqual([{subject:'second',scope:'lead',github:LOGIN,by:{token:'admin',scope:'operator'}}]);
   const hash=hashOf(h.db,'pilot');
   expect(await h.tool(op,'token_github',{name:'pilot',github:LOGIN})).toEqual({name:'pilot',github:LOGIN,changed:true});
   expect(await h.tool(op,'token_github',{name:'pilot',github:null})).toEqual({name:'pilot',github:null,changed:true});
-  await expect(h.tool(op,'token_github',{name:'admin',github:LOGIN})).rejects.toThrow('only a lead token has a GitHub login');
+  await expect(h.tool(op,'token_github',{name:'admin',github:LOGIN})).rejects.toThrow('only a lead or advisor token has a GitHub login');
   await expect(h.tool(lead,'token_github',{name:'pilot',github:LOGIN})).rejects.toThrow('Operator scope required');
   expect(events(h.db,'token.github')).toEqual([{subject:'pilot',github:LOGIN,by:{token:'admin',scope:'operator'}},{subject:'pilot',github:null,by:{token:'admin',scope:'operator'}}]);
   expect(hashOf(h.db,'pilot')).toBe(hash);

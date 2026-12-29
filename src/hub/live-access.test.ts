@@ -35,6 +35,7 @@ async function world(o:{renewMs?:number}={}){
  const post=(async(url:string,init:RequestInit)=>{pushed.push(`${url.slice('https://push.test/'.length)} ${new Headers(init.headers).get('topic')}`);return new Response(null,{status:201})}) as unknown as typeof fetch;
  let skew=0;
  const h=await startHub({push:{fetch:post,allowed:()=>true},operators:['boss'],githubApp:githubApp({appId:1,privateKey:gh.key,fetch:fetcher}),now:()=>Date.now()+skew,...o});
+ h.hub.actions.stop();   // its notes on tasks no node takes would count as events here
  [repo,other].forEach((full_name,i)=>{
   h.db.insert('projects',{repo_id:100+i,full_name,installation_id:7,active:1,synced_at:0});
   h.hub.coord.addProject(full_name);

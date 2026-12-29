@@ -2,7 +2,7 @@ import { useSyncExternalStore } from "react";
 import { needsYou, tabTitle } from "./attention";
 import { callWhenLive, currentState, watchState, type State } from "./hub";
 import { go, roomPath } from "./route";
-import type { From } from "./types";
+import type { From, RoomInfo } from "./types";
 
 // What is new for the person, outside the page they look at: the tab says how many entries of "Needs you"
 // wait on them (in its title and with a dot on its icon; unread rooms and the lead's replies are counted
@@ -144,20 +144,43 @@ export const senderName = (f: From | undefined): string =>
 
 const clip = (t: string, n = 180) => { const s = t.replace(/\s+/g, " ").trim(); return s.length > n ? s.slice(0, n - 1) + "…" : s; };
 
-// What was told already, so a reconnect or a second change of the same thing tells nothing again.
+// What was told already, by person, so a reconnect or a second change of the same thing tells nothing again.
 const told = new Set<string>();
+const whom = () => currentState().viewer.login?.toLowerCase() ?? "";
+
+// The questions this browser showed a person a notification of, newest last: one the lead passes on after that (passes) tells
+// them nothing again. Kept over a reload, which may find only the passed one listed; in the page too, for when storing fails.
+const ASKED_KEY = "kinetic.notify.asked";
+const askedMax = 500;
+let askedHere: string[] = [];
+function askedOf(): string[] {
+  try { const v = JSON.parse(localStorage.getItem(ASKED_KEY) ?? "[]"); return Array.isArray(v) ? v : []; } catch { return []; }
+}
+function keepAsked(question: number) {
+  const key = `${whom()} ${question}`, and = (had: string[]) => [...had.filter((k) => k !== key), key].slice(-askedMax);
+  askedHere = and(askedHere);
+  try { localStorage.setItem(ASKED_KEY, JSON.stringify(and(askedOf()))); } catch { /* private mode, or full */ }
+}
+const wasAsked = (question: number) => { const key = `${whom()} ${question}`; return askedHere.includes(key) || askedOf().includes(key); };
 let primed = false;
 let prev: State | null = null;
+// The first paint (its seq, the hub's clock then): what was there before it is not news, also when GitHub's yes comes later.
+let painted = { seq: 0, at: 0 };
+// The rooms the board showed and no longer does, as it last showed them, by person: when they come back, what they had then
+// is not news.
+const away = new Map<string, RoomInfo>();
 
-/** Tells the system, unless the person looks at it now. */
-function tell(tag: string, title: string, body: string, to: string) {
-  if (told.has(tag)) return;
-  told.add(tag);
+/** Tells the system, unless the person looks at it now. question: the message, when it is one the lead may pass on later. */
+function tell(tag: string, title: string, body: string, to: string, question?: number) {
+  const key = `${whom()} ${tag}`;
+  if (told.has(key)) return;
+  told.add(key);
   if (!notifyOn() || pushing) return;
   if (!document.hidden && location.pathname === to) return;
   try {
     const n = new Notification(title, { body, tag, icon: favicon ?? undefined });
     n.onclick = () => { window.focus(); go(to); n.close(); };
+    if (question !== undefined) keepAsked(question);
   } catch { /* some browsers only notify from a service worker: the title and the dot still say it */ }
 }
 
@@ -169,8 +192,9 @@ function check(s: State) {
     primed = true;
     // Notifications on here: the subscription is given to the hub again (it may have dropped a gone one).
     void preparePush().then(() => { if (notifyOn()) void subscribePush(); });
-    for (const w of s.waiting) told.add(`need-${w.request}`);
-    for (const r of s.rooms.values()) if (r.last) told.add(`room-${r.room}-${r.last}`);
+    for (const w of s.waiting) told.add(`${whom()} need-${w.request}`);
+    for (const r of s.rooms.values()) if (r.last) told.add(`${whom()} room-${r.room}-${r.last}`);
+    painted = s.painted;
     prev = s;
     return;
   }
@@ -186,19 +210,50 @@ function check(s: State) {
   if (was.waiting === s.waiting && was.rooms === s.rooms) return;
   const me = s.viewer.login?.toLowerCase();
   const asked = new Set<string>();
+  // GitHub's yes came after the first paint (late, after a failed lookup, or again after a no): what it brings that a
+  // first paint with the yes would have had already is not news, whoever it addresses. A question whose lead time ended
+  // after that paint is, and so is one put aside that came back after it (as it would be on a board open since; from an
+  // older hub, which does not say when, any that is back).
+  const granted = s.granted !== was.granted;
   for (const w of s.waiting) {
     if (was.waiting.some((x) => x.request === w.request)) continue;
+    const since = w.back === undefined ? undefined : w.back_since ?? Infinity;
+    const old = w.request <= painted.seq && !(since !== undefined && since > painted.at) && !(w.lead_until !== undefined && w.lead_until > painted.at);
+    // Nor does one that is not told keep its room quiet: something else there may be news.
+    if (granted && (old || told.has(`${whom()} need-${w.request}`))) {
+      told.add(`${whom()} need-${w.request}`);
+      continue;
+    }
     asked.add(w.room);
+    // Passed on by the lead after they were told of the question it came from: its words are on the list, with no second alert (as push.ts).
+    if (w.passes !== undefined && wasAsked(w.passes)) { told.add(`${whom()} need-${w.request}`); continue; }
     const what = w.kind === "approval" ? "asks you to approve" : w.kind === "question" ? "asks you" : "mentions you";
-    tell(`need-${w.request}`, `${senderName(w.from)} ${what}`, clip(w.text), roomPath(w.room));
+    tell(`need-${w.request}`, `${senderName(w.from)} ${what}`, clip(w.text), roomPath(w.room), w.kind === "question" && w.passes === undefined ? w.request : undefined);
   }
+  for (const [room, r] of was.rooms) if (!s.rooms.has(room)) away.set(`${whom()} ${room}`, r);
   for (const r of s.rooms.values()) {
-    const before = was.rooms.get(r.room);
-    // With no new message, a higher count is the hub's correction (a question now people's, or theirs again): its entry of "Needs you" tells it.
-    if (!r.last || r.last === before?.last || (r.unread ?? 0) <= (before?.unread ?? 0) || asked.has(r.room)) continue;
-    const m = r.recent.at(-1);
+    const before = was.rooms.get(r.room) ?? away.get(`${whom()} ${r.room}`);
+    away.delete(`${whom()} ${r.room}`);
     const lead = !!me && r.room === `#lead/${me}`;
-    tell(`room-${r.room}-${r.last}`, lead ? "The lead answered you" : `${senderName(m?.from)} in ${r.room}`, clip(m?.text ?? ""), lead ? "/lead" : roomPath(r.room));
+    // With GitHub's yes the count alone does not say what is news, the messages do: one posted after the first paint that this
+    // board has not looked at yet. One that waits on "Needs you" is told above; a person's answer is never on that list.
+    const byMessage = granted && !lead && r.unread_seqs !== undefined;
+    const seqs = r === was.rooms.get(r.room) ? [] : r.unread_seqs ?? [], looked = (q: number) => `${whom()} room-${r.room}-${q}`;
+    if (byMessage) {
+      const news = seqs.filter((q) => q > painted.seq && !told.has(`${whom()} need-${q}`) && !told.has(looked(q))), seq = news.at(-1);
+      if (seq !== undefined && !asked.has(r.room)) {
+        const m = r.recent.find((x) => x.seq === seq);
+        tell(`room-${r.room}-${seq}`, m ? `${senderName(m.from)} in ${r.room}` : `New for you in ${r.room}`, clip(m?.text ?? ""), roomPath(r.room));
+        // Told with it: "Needs you" may have one of them only later.
+        for (const q of news) told.add(`${whom()} need-${q}`);
+      }
+    }
+    // With no new message, a higher count is the hub's correction (a question now people's, or theirs again): its entry of "Needs you" tells it.
+    else if (r.last && r.last !== before?.last && (r.unread ?? 0) > (before?.unread ?? 0) && !asked.has(r.room)) {
+      const m = r.recent.at(-1);
+      tell(`room-${r.room}-${r.last}`, lead ? "The lead answered you" : `${senderName(m?.from)} in ${r.room}`, clip(m?.text ?? ""), lead ? "/lead" : roomPath(r.room));
+    }
+    for (const q of seqs) told.add(looked(q));
   }
 }
 

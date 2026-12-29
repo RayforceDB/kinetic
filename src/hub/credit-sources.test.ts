@@ -1,4 +1,5 @@
-import {previewSquash} from './squash';
+import {rayFooter} from './live-squash';
+import {previewSquash,squashMessage} from './squash';
 import {test,expect} from 'bun:test';
 import {createToken} from './tokens';
 import {fakeGitHub,give as giveItem,startHub,type StartedHub} from './testing';
@@ -17,7 +18,7 @@ const diff=(path:string,from:string,to:string)=>`diff --git a/${path} b/${path}\
 const rev1=diff('src/a.ts','export const a=1;','export const a=2;');
 const trailers=(message:string)=>message.split('\n').filter(l=>l.startsWith('Co-authored-by: '));
 const co=(login:string,id:number)=>`Co-authored-by: ${login} <${id}+${login}@users.noreply.github.com>`;
-const writes=(gh:ReturnType<typeof fakeGitHub>)=>gh.calls.filter(c=>!c.startsWith('GET ')&&!c.endsWith('/access_tokens'));
+const writes=(gh:ReturnType<typeof fakeGitHub>)=>gh.writes;
 const commitPosts=(gh:ReturnType<typeof fakeGitHub>)=>gh.calls.filter(c=>c===`POST /repos/${repo}/git/commits`).length;
 const state=(gh:ReturnType<typeof fakeGitHub>,n:number)=>gh.items.get(repo)!.find(i=>i.number===n)!.state??'open';
 const pushedSha=(h:StartedHub)=>h.db.get<{pushed_sha:string}>('draft',{},{cols:['pushed_sha']})!.pushed_sha;
@@ -85,6 +86,37 @@ async function review(w:World){
  await w.h.tool(w.lead,'item_give',{repo:w.repo,number:6,role:'review',why:'Check the coverage of the recorded sources.'});
  return solo(w.h,'erin',11,`${events(w.h,'draft.credit_sources').at(-1).sources.map((s:{number:number,head:string})=>checked(s.number,s.head)).join('\n')}\nVERDICT: approve`,'');
 }
+
+test('#338: the status checks\' GraphQL reads are no writes; mutations, documents not known to only read and REST writes are',async()=>{
+ const {gh,h,pull}=await published();
+ try{
+  const calls=gh.calls.length,before=writes(gh).length;
+  for(const n of [900,pull.number])await h.hub.prs.check(repo,n);
+  // At least: a check the hub runs by itself may read meanwhile.
+  expect(gh.calls.slice(calls).filter(c=>c==='POST /graphql').length).toBeGreaterThanOrEqual(2);
+  expect(writes(gh).slice(before)).toEqual([]);
+  const post=(path:string,body:unknown)=>gh.fetch(`https://api.github.com${path}`,{method:'POST',body:JSON.stringify(body)});
+  const thread={id:'T1',isResolved:false,isOutdated:false,path:null,line:null,comments:[]};
+  gh.threads.set(`${repo}#900`,[thread]);
+  const resolve='mutation($thread:ID!){resolveReviewThread(input:{threadId:$thread}){thread{id}}}',read='query Read{viewer{login}}';
+  for(const body of [
+   {query:resolve,variables:{thread:'T1'}},
+   {query:`# query\n${resolve}`,variables:{thread:'T1'}},
+   {query:`${read}\n${resolve}`,variables:{thread:'T1'}},
+   {query:'fragment F on User{login}'},{query:'queryless'},{},
+  ]){
+   const at=writes(gh).length,all=gh.calls.length;
+   await post('/graphql',body);
+   expect(writes(gh).slice(at),JSON.stringify(body)).toEqual(['POST /graphql']);
+   expect(gh.calls.slice(all)).toContain('POST /graphql');
+  }
+  expect(thread.isResolved).toBe(true);
+  const at=writes(gh).length;
+  await post(`/repos/${repo}/issues/6/labels`,{labels:['bug']});
+  expect(writes(gh).slice(at)).toEqual([`POST /repos/${repo}/issues/6/labels`]);
+  expect(gh.calls).toContain(`POST /repos/${repo}/issues/6/labels`);
+ }finally{await h.stop()}
+});
 
 test('#116: a published consolidation without recorded sources cannot be repaired by draft_credit, draft_consolidate or draft_publish supersedes',async()=>{
  const w=await published();
@@ -353,6 +385,27 @@ test('cannot record when the published revision is not the latest',async()=>{
  }finally{await w.h.stop()}
 });
 
+test('#296: a review at work on the published draft revision is told of a retired role\'s findings, once',async()=>{
+ const w=await published();
+ const {gh,h,lead,pull}=w;
+ try{
+  await h.webhook('pull_request',gh.payload('opened',repo,pull.number));
+  const c=await h.connect(h.pairNode({login:'erin',id:11}));
+  await c.request('ready',{agents:1,projects:'all',drafts:true,context:true});
+  h.hub.coord.reopen(w.early);
+  expect(await c.next('task.assign')).toMatchObject({task:String(w.early),kind:'issue',draft:{revision:1}});
+  const id=h.db.insert('task',{repo,kind:'issue',number:6,ref:'main',role:'old-check',title:'old',state:'done',created_at:1,ended_at:2,
+   output:'Missing test.\nVERDICT: changes',verdict:'changes',draft:h.hub.drafts.live(repo,6)!.id,draft_rev:1}).id;
+  for(let i=0;i<2;i++)expect(await h.tool(lead,'item_give',{repo,number:6,role:'review',why:'Its findings.'})).toMatchObject({task:String(w.early),opened:false});
+  const got=[await c.next('room.message'),await c.next('room.message')];
+  expect(got.map(m=>[m.task,m.attempt])).toEqual([[String(w.early),2],[String(w.early),2]]);
+  expect(got[0].text).toContain(`### task ${id}: old`);
+  expect(got[1].text).toContain(`DISPOSITION: ${id} addressed|obsolete|outstanding — why`);
+  await Bun.sleep(30);
+  expect(c.seen('room.message')).toEqual([]);
+ }finally{await h.stop()}
+});
+
 test('coverage approval cannot dispose of a retired role’s carried finding, even after credit',async()=>{
  const w=await published();
  const {h,lead,pull}=w;
@@ -563,6 +616,14 @@ test('Rayforce dev: draft_breaking on a consolidation published with supersedes 
   await h.tool(lead,'draft_breaking',{repo,number:6,text:'errors name the column',why:'Release notes.'});
   const messages=[head,gh.refs.get(key)!].map(sha=>gh.commits.get(sha)!.message);
   previewSquash(h.hub.coord.task(Number(last.task))!,{partial:false},pull.title,pull.body,messages,['migrate vectors.','errors name the column'],[{login:'alice',account:7},{login:'dave',account:10}]);
+  const pr=gh.items.get(repo)!.find(i=>i.number===pull.number)!.pr!;
+  pr.head=gh.refs.get(key)!;
+  const live=async()=>(await h.hub.prs.get(repo,pull.number,true)).blockers.filter(b=>b.kind.startsWith('squash-'));
+  expect(await live()).toEqual([]);
+  const parent=pr.head;
+  pr.head='e'.repeat(40);
+  gh.commits.set(pr.head,{...gh.commits.get(parent)!,parents:[parent],message:messages[1]!.replace(/^Co-authored-by: dave .*$/m,'')});
+  expect(await live()).toMatchObject([{kind:'squash-credit',detail:expect.stringContaining('dave')}]);
  }finally{await h.stop()}
 });
 
@@ -593,8 +654,8 @@ test('a coverage review that waits for lack of room for two sources still waits 
   const give=async()=>Number((await h.tool(lead,'item_give',{repo,number:6,role:'review',why:'Coverage.',instructions})).task);
   const id=await give();
   // The longest role prompt with room for both sources, and a byte more.
-  let n=32_200;do h.hub.coord.defineRole('review','p'.repeat(n--),undefined,repo);while(h.hub.coord.oversize(h.hub.coord.task(id)!,false));
-  h.hub.coord.defineRole('review','p'.repeat(n+2),undefined,repo);
+  let n=32_200;do h.hub.coord.defineRole('review','p'.repeat(n--));while(h.hub.coord.oversize(h.hub.coord.task(id)!,false));
+  h.hub.coord.defineRole('review','p'.repeat(n+2));
   const c=await h.connect(h.pairNode({login:'erin',id:11}));
   await c.request('ready',{agents:1,projects:'all',drafts:true});
   const waits=async(id:number)=>{await Bun.sleep(30);expect(h.hub.coord.task(id)).toMatchObject({state:'open',attempts:0});expect(c.seen('task.assign')).toEqual([])};
@@ -617,4 +678,86 @@ test('a coverage review that waits for lack of room for two sources still waits 
   expect(a.instructions+a.role.prompt).toContain(`- ${repo}#900 (https://github.com/${repo}/pull/900) at ${s900}\n`);
   expect(a.instructions+a.role.prompt).not.toContain('#901');
  }finally{await h.stop()}
+});
+
+test('Rayforce dev: published retirement survives draft_credit, another revision and draft_breaking',async()=>{
+ const w=await published(false,ray),{repo,h,gh,lead,pull,key,head}=w;
+ try{
+  const args={repo,number:6,why:'Checked migration scope.'};
+  const revise=async(n:number,output:string)=>{
+   await giveItem(h,repo,6,'fix');
+   await solo(h,'bob',8,output,rev1+diff('README.md','# Project','# Project'+'!'.repeat(n)));
+   await h.tool(lead,'item_give',{...args,role:'review'});
+   await solo(h,'carol',9,'Sound.\nRAN: bun test\nVERDICT: approve','');
+  };
+  await revise(2,'Scoped.\nBREAKING CHANGE: migrate only typed vectors.\nBREAKING CHANGE: rename sep.');
+  const st=await h.tool(lead,'draft_status',{repo,number:6});
+  const pin=(revision:number)=>({revision,index:1,digest:st.revisions[revision-1].migration[0].digest});
+  const fix={...args,revision:2,head,tree:gh.commits.get(head)!.tree,replaces:[{...pin(1),superseded_by:pin(2)}]};
+  await expect(h.tool(lead,'draft_breaking',fix)).rejects.toThrow('latest revision');
+  expect(await h.tool(lead,'draft_publish',args)).toMatchObject({published:true,revision:2});
+  const current=()=>gh.commits.get(gh.refs.get(key)!)!;
+  const pins=()=>({head:gh.refs.get(key)!,tree:current().tree});
+  await h.tool(lead,'draft_breaking',{...args,text:'Update config.'});
+  const success={name:'ci',status:'completed',conclusion:'success'};
+  gh.checkRuns.set(pins().head,[success]);
+  const manual='Co-authored-by: Pat Example <pat@example.org>';
+  current().message+='\n'+manual;
+  await h.tool(lead,'draft_breaking',{...fix,...pins()});
+  const notes=['migrate only typed vectors.','rename sep.','Update config.'];
+  const credits=[co('alice',7),co('bob',8),manual];
+  const check=async()=>{
+   const messages=[];
+   for(let sha=pins().head;;){
+    const commit=gh.commits.get(sha)!;
+    messages.unshift(commit.message);
+    if(sha===head)break;
+    sha=commit.parents[0]!;
+   }
+   expect(rayFooter(squashMessage(pull.title,messages).message)).toMatchObject({notes,credits});
+   expect(await h.hub.publish.mergeBlocker(repo,pull.number,pins().head,'dev')).toBeNull();
+   const live=await h.hub.prs.get(repo,pull.number,true);
+   expect(live.blockers.filter(b=>b.kind.startsWith('squash-'))).toEqual([]);
+  };
+  await check();
+  const intact=current().message;
+  current().message=intact.replace('\n'+manual,'');
+  expect((await h.hub.prs.get(repo,pull.number,true)).blockers.map(b=>b.kind)).toContain('squash-credit');
+  current().message=intact;
+  await expect(h.tool(lead,'draft_breaking',{...fix,...pins(),replaces:[{...pin(2),superseded_by:pin(1)}]})).rejects.toThrow('retired');
+  current().message=current().message.replace('Fixes #6.','~~~\nBREAKING CHANGE: migrate vectors.\n'+co('eve',12)+'\n~~~\n\nFixes #6.');
+  await record(w,{head:pins().head});
+  await review(w);
+  expect(await credit(w)).toMatchObject({credited:['dave']});
+  credits.splice(2,0,co('dave',10));
+  await check();
+  const blockers=async()=> (await h.hub.prs.get(repo,pull.number,true)).blockers.map(b=>b.kind);
+  expect(await blockers()).toContain('checks-pending');
+  gh.checkRuns.set(pins().head,[success]);
+  expect(await blockers()).not.toContain('checks-pending');
+  await revise(3,'Docs.');
+  expect(await h.tool(lead,'draft_publish',args)).toMatchObject({published:true,revision:3});
+  await check();
+  await h.tool(lead,'draft_breaking',{...args,text:'Rename delimiter.'});
+  notes.push('Rename delimiter.');
+  await check();
+ }finally{await h.stop()}
+});
+
+test('Rayforce dev: fenced credit cannot satisfy draft_credit',async()=>{
+ const w=await published(false,ray),{gh,head,key,pull}=w;
+ try{
+  const source=gh.commits.get(w.s900)!;
+  source.message+='\n\n~~~\n'+co('eve',12)+'\n~~~';
+  const original=gh.commits.get(head)!;
+  original.message=original.message.replace('Fixes #6.','~~~\n'+co('dave',10)+'\n~~~\n\nFixes #6.');
+  const messages=[original.message];
+  const joined=()=>rayFooter(squashMessage(pull.title,messages).message);
+  expect(joined().credits).toEqual([co('alice',7)]);
+  await record(w);
+  await review(w);
+  expect(await credit(w)).toMatchObject({credited:['dave']});
+  messages.push(gh.commits.get(gh.refs.get(key)!)!.message);
+  expect(joined()).toMatchObject({credits:[co('alice',7),co('dave',10)],notes:['migrate vectors.']});
+ }finally{await w.h.stop()}
 });

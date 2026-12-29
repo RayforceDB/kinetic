@@ -1,5 +1,5 @@
 import {test,expect,afterAll} from 'bun:test';
-import {mkdtempSync,readdirSync,readFileSync,existsSync,rmSync} from 'node:fs';
+import {mkdtempSync,readdirSync,readFileSync,existsSync,rmSync,chmodSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {check,limits} from '../shared/bus';
@@ -200,6 +200,60 @@ test('a failing agent fails the attempt with what it said',async()=>{
  expect(h.of('task.fail')[0].reason).toContain('something broke');
 });
 
+// The checkout stage (#380): only the clone, the ref and its checkout mark a failure, so the hub waits before it gives that node
+// the task again. Every other failure, the agent's own words about a clone included, is sent as before.
+test('a clone or a ref that fails marks the failure as the checkout\'s; the agent never runs',async()=>{
+ for(const [over,said] of [[{repo:'octo/missing'},'could not clone octo/missing'],[{ref:'no-such-branch'},'could not find no-such-branch in octo/demo']] as const){
+  const h=harness('edit',assignment(over));
+  expect((await h.run.end).outcome).toBe('failed');
+  const [fail]=h.of('task.fail');
+  expect(fail.stage).toBe('checkout');
+  expect(fail.reason).toContain(said);
+  expect(check['task.fail'](fail)).not.toBeNull();
+  expect(h.calls()).toEqual([]);
+ }
+});
+
+test('a failure after the checkout, or of the agent, carries no checkout stage, whatever its text says',async()=>{
+ const bad='diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-# something else\n+# changed\n';
+ const patch=harness('edit',assignment({patch:bad}));
+ const draft=harness('edit',assignment({role:{name:'review',prompt:'You review.'},draft:{revision:2,patch:bad}}));
+ const agent=harness('fail');
+ const missing=harness('edit',assignment(),{bin:join(root,'no-such-cli')});
+ for(const h of [patch,draft,agent,missing]){
+  expect((await h.run.end).outcome).toBe('failed');
+  const [fail]=h.of('task.fail');
+  expect(fail.reason).toBeTruthy();
+  expect('stage' in fail).toBe(false);
+ }
+ expect(draft.of('task.fail')[0].reason).toContain('could not apply draft revision 2');
+ expect(missing.of('task.fail')[0].reason).toContain('could not start');
+});
+
+// A git that cannot be started is the checkout's failure while the checkout runs, and nobody's after it: the hub tells them
+// apart by the stage alone. Here git is missing from PATH from the start, or removes itself once the checkout is done.
+test('a git that cannot start marks the failure as the checkout\'s only while the checkout runs',async()=>{
+ const real=Bun.which('git')!;
+ const bins=(gone:boolean)=>{
+  const d=mkdtempSync(join(root,'git-bin-'));
+  if(!gone){writeFileSync(join(d,'git'),`#!/bin/sh\n${JSON.stringify(real)} "$@"; c=$?\n[ "$1" = checkout ] && ${JSON.stringify(Bun.which('rm')!)} -f "$0"\nexit $c\n`);chmodSync(join(d,'git'),0o755)}
+  return d;
+ };
+ const bad='diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-# something else\n+# changed\n';
+ const none=harness('edit',assignment(),{env:{FAKE_MODE:'edit',PATH:bins(true)}});
+ const later=harness('edit',assignment({patch:bad}),{env:{FAKE_MODE:'edit',PATH:bins(false)}});
+ expect((await none.run.end).outcome).toBe('failed');
+ const [first]=none.of('task.fail');
+ expect(first.stage).toBe('checkout');
+ expect(first.reason).toContain('could not prepare the workspace');
+ expect(check['task.fail'](first)).not.toBeNull();
+ expect((await later.run.end).outcome).toBe('failed');
+ const [fail]=later.of('task.fail');
+ expect(fail.reason).toContain('could not prepare the workspace');
+ expect('stage' in fail).toBe(false);
+ for(const h of [none,later])expect(h.of('task.assign')).toEqual([]);
+});
+
 test('quota reset times and batching',()=>{
  const now=new Date(2026,11,15,10,0);
  expect(quotaReset('Claude AI usage limit reached|1900000000',now)).toBe(1900000000000);
@@ -323,6 +377,49 @@ test('a room message the hub pushes reaches the running agent through its hook, 
  const settings=JSON.parse(call.argv[call.argv.indexOf('--settings')+1]);
  expect(Object.keys(settings.hooks)).toEqual(['PostToolUse','Stop']);
  expect(call.prompt).toContain('[Kinetic room message]');
+});
+
+// #294: a call of the hub's own tools is no receipt of the inbox, whatever it names and whatever it returned, also when a
+// room_read's result holds the very message that waits. Nor is any other call that names the inbox (#298), whatever it
+// returned: this agent has a hook, which shows each message once.
+const waiting='Also cover the empty input.';
+for(const [what,call] of [
+ ['the exact pointer, its result the waiting message',{name:'mcp__kinetic__room_read',input:{room:'#task/t1',since:40,limit:1},result:JSON.stringify([{seq:41,room:'#task/t1',text:waiting}])}],
+ ['another room',{name:'mcp__kinetic__room_read',input:{room:'#lobby'},result:JSON.stringify([{seq:12,room:'#lobby',text:'hello'}])}],
+ ['an empty result',{name:'mcp__kinetic__room_read',input:{room:'#task/t1',since:90},result:'[]'}],
+ ['a failed read',{name:'mcp__kinetic__room_read',input:{room:'#task/t2'},result:'Not allowed in this room',error:true}],
+ ['a room named like the inbox',{name:'mcp__kinetic__room_read',input:{room:'#ops/.kinetic/inbox',since:40,limit:1},result:JSON.stringify([{seq:41,room:'#ops/.kinetic/inbox',text:waiting}])}],
+ ['a failed read of a room named like the inbox',{name:'mcp__kinetic__room_read',input:{room:'#ops/.kinetic/inbox'},result:'Not allowed in this room',error:true}],
+ ['a post that mentions the inbox file',{name:'mcp__kinetic__room_post',input:{room:'#task/t1',text:'I will check .kinetic/inbox.md later'},result:'{"seq":43}'}],
+ ['the inbox file read',{name:'Read',input:{file_path:'.kinetic/inbox.md'},result:waiting}],
+ ['a listing of the inbox',{name:'Bash',input:{command:'ls .kinetic/inbox/new'},result:'000000000000041.txt'}],
+ ['a failed read of the inbox file',{name:'Read',input:{file_path:'.kinetic/inbox.md'},result:'EACCES: permission denied',error:true}],
+ ['a note written that names the inbox',{name:'Write',input:{file_path:'notes/inbox.md',content:'See .kinetic/inbox.md'},result:'File created'}],
+] as const)test(`messages waiting during a tool call: ${what}`,async()=>{
+ const log=mkdtempSync(join(root,'log-')),go=mkdtempSync(join(root,'go-'));
+ const h=harness('room-read',assignment(),{env:{FAKE_MODE:'room-read',FAKE_LOG:log,FAKE_GO:go,FAKE_ROOM_READ:JSON.stringify(call)}});
+ const until=async(f:()=>boolean)=>{const end=Date.now()+15000;while(!f()){if(Date.now()>end)throw Error('timed out');await Bun.sleep(20)}};
+ const states=(seq:number)=>h.of('room.delivered').filter(d=>d.seq===seq).map(d=>d.state);
+ const results=()=>h.of('task.journal').flatMap(j=>j.entries).filter((e:any)=>e.message?.content?.[0]?.tool_use_id==='toolu_r').length;
+ const d={task:'t1',attempt:1,seq:41,room:'#task/t1',from:{kind:'person',login:'maint'},kind:'message' as const,text:waiting};
+ await until(()=>h.run.progress().phase==='running');
+ h.run.deliver(d);
+ writeFileSync(join(go,'call'),'');
+ await until(()=>h.run.progress().lastTool===call.name);
+ // Another arrives between the call and its result.
+ h.run.deliver({...d,seq:42,room:'#lobby',text:'And the last line.'});
+ writeFileSync(join(go,'result'),'');
+ await until(()=>results()===1);
+ // The agent has its result, and no hook has run since.
+ expect(states(41)).toEqual(['delivered']);
+ expect(states(42)).toEqual(['delivered']);
+ writeFileSync(join(go,'hook'),'');
+ expect((await h.run.end).outcome).toBe('done');
+ const shown=readdirSync(log).filter(f=>f.startsWith('shown-')).map(f=>readFileSync(join(log,f),'utf8')).join('');
+ expect(shown.split('[Kinetic room message #41 ').length-1).toBe(1);
+ expect(shown.split(waiting).length-1).toBe(1);
+ expect(shown.split('[Kinetic room message #42 ').length-1).toBe(1);
+ for(const seq of [41,42])expect(states(seq)).toEqual(['delivered','read']);
 });
 
 test('an agent without a hook is told to read the inbox file',()=>{
@@ -666,4 +763,13 @@ test('a refused capture with no checkpoint sent says so',async()=>{
  expect((await h.run.end).outcome).toBe('yielded');
  expect(h.of('task.checkpoint')).toEqual([]);
  expect(h.notes().at(-1)).toEndWith('No checkpoint was sent in this attempt: the hub keeps what it had before it.');
+});
+
+test('only a requested, completed checkout reports success, before a later model failure',async()=>{
+ const a=assignment({confirm_checkout:true});
+ const ok=harness('fail',a),bad=harness('edit',{...a,ref:'no-such-branch'});
+ for(const h of [ok,bad])expect((await h.run.end).outcome).toBe('failed');
+ expect(ok.of('task.checked_out')).toEqual([{task:a.task,attempt:a.attempt}]);
+ expect(ok.sent[0]!.method).toBe('task.checked_out');
+ expect(bad.of('task.checked_out')).toEqual([]);
 });

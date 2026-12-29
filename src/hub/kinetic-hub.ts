@@ -18,12 +18,13 @@ const usage=`Usage: kinetic-hub [serve] [--config=FILE] [--option=VALUE ...]
        kinetic-hub health [--config=FILE]
        kinetic-hub role list | role show NAME | role set NAME --prompt-file=FILE [--model=fast|standard|strong|none] [--effort=low|medium|high|xhigh|max|none] | role rm NAME  (each with --project=OWNER/NAME for a project's role)
        kinetic-hub rule list | rule show NAME | rule set NAME --file=RULE.json | rule rm NAME | rule on|off NAME  (each with --project=OWNER/NAME for a project's rule)
-       kinetic-hub token create NAME [--lead [--github LOGIN]] | token github NAME LOGIN|--clear
+       kinetic-hub token create NAME [--lead|--advisor [--github LOGIN]] | token github NAME LOGIN|--clear
        kinetic-hub token list | token revoke NAME
        kinetic-hub mute [LOGIN|TOKEN] | unmute LOGIN|TOKEN
        kinetic-hub project list | project on OWNER/NAME | project off OWNER/NAME | project ci OWNER/NAME on|off
                          | project autofill OWNER/NAME on|off | project autopublish OWNER/NAME on|off
                          | project automerge OWNER/NAME off|kinetic | project reviews OWNER/NAME comment|request_changes|off
+                         | project importance OWNER/NAME low|normal|high
                          | project lead-merges OWNER/NAME on|off | project rule OWNER/NAME RULE on|off
        kinetic-hub waiting | approve SEQ [TEXT] | deny SEQ [TEXT]
        kinetic-hub labels clean OWNER/NAME [--apply]  (Kinetic's labels from before 1.5.0: dry run unless --apply)
@@ -45,8 +46,10 @@ over the --config env file):
   --github-client-secret=SECRET | --github-client-secret-file=FILE  sign in to the board
   --operators=LOGIN,...         GitHub logins that see and decide everything
   --operator-verifier=HEX | --operator-verifier-file=FILE
-  --draft-rounds=N              writer rounds a draft gets after its first revision (default 3)
-  --lead-wait=MINUTES           how long the lead has to answer a backlog entry before the hub gives it itself (default 30)
+  --draft-rounds=N              writer rounds a draft gets after its first revision (default 1)
+  --draft-rounds-then=THEN      once they are spent: design (default) changes the approach by itself, ask waits for people
+  --lead-wait=MINUTES           how long a question to people waits for the lead to answer it first (default 30)
+  --fill-wait=MINUTES           how long a routine step of the backlog waits for the lead before a free agent takes it (default 0)
   --projects-default=active|paused  whether a repository the GitHub App newly reaches is worked on at once (default active)
 Without a verifier option, serve reads the verifier on stdin. See HUB.md.`;
 
@@ -78,7 +81,7 @@ export async function main(argv:string[]):Promise<number>{
  const spaced=['--prompt-file','--file','--model','--effort',...command==='token'?['--github']:[]];
  const joined=args.flatMap((a,i)=>spaced.includes(a)&&args[i+1]!==undefined?[`${a}=${args[i+1]}`]:spaced.includes(args[i-1]!)?[]:[a]);
  const {flags,rest,errors}=parseFlags(joined);
- const extra=({serve:[],init:['force'],check:['offline'],backup:[],health:[],role:['prompt-file','project','model','effort'],rule:['file','project'],token:['lead','brain','github','clear'],labels:['apply']} as Record<string,string[]>)[command]??(adminCommands.includes(command)?[]:undefined);
+ const extra=({serve:[],init:['force'],check:['offline'],backup:[],health:[],role:['prompt-file','project','model','effort'],rule:['file','project'],token:['lead','brain','advisor','github','clear'],labels:['apply']} as Record<string,string[]>)[command]??(adminCommands.includes(command)?[]:undefined);
  if(!extra){say(`Unknown command ${command}.\n\n${usage}`);return 2}
  if(!adminCommands.includes(command)&&rest.length!==(command==='backup'?1:0)){say(usage);return 2}
  const env={...process.env};
@@ -161,7 +164,7 @@ async function serve(config:NonNullable<ReturnType<typeof resolve>['config']>,ra
  try{
   const github=config.github&&{clientId:config.github.clientId,clientSecret:config.github.clientSecret,policy:{minAgeDays:config.github.minAgeDays,allow:config.github.allow}};
   handle=createHub({db,updates:config.updaterDir?{dir:config.updaterDir}:undefined,origin:config.origin,verifier,trustProxy:config.trustProxy,github,operators:config.operators,githubApp,webhookSecret:config.webhookSecret,log,
-   drafts:{rounds:config.draftRounds},projects:{default:config.projectsDefault},retro:config.retro,autofill:config.autofill,idle:{leadWaitMs:config.leadWaitMs},autopublish:config.autopublish,...config.releaseCheck?{releases:{}}:{}});
+   drafts:{rounds:config.draftRounds,then:config.draftRoundsThen},projects:{default:config.projectsDefault},retro:config.retro,autofill:config.autofill,idle:{leadWaitMs:config.leadWaitMs,fillWaitMs:config.fillWaitMs},autopublish:config.autopublish,...config.releaseCheck?{releases:{}}:{}});
  }catch(e){
   db.close();
   const m=(e as Error).message;

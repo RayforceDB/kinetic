@@ -1,7 +1,7 @@
-import {contextOf,draftsOf,reviewers,takes,toolsOf,type Coordinator,type Task} from './coordinator';
-import {reviewsDraft} from './drafts';
+import {contextOf,draftsOf,eligibility,takes,toolsOf,type Coordinator,type Task} from './coordinator';
+import {latestRevision,reviewsDraft} from './drafts';
 import type {Nudges} from './nudges';
-import {provides,runsNeeds,unmet} from '../shared/bus';
+import {provides,runsNeeds,runsNeedsNow,unmet} from '../shared/bus';
 import type {HubEvent,Store} from './store';
 import {lastModelsOf} from './nodes';
 import {newer} from '../shared/version';
@@ -21,10 +21,12 @@ import {reconciler} from './reconcile';
 // held by an operator, with fewer attempts running than the agents it offers; a task is takeable by
 // a free node that chose its project, whose owner did not ask for the work, and that has the toolchains
 // the task requires (its own requires, else its role's), and what the task must be told fits in an
-// assignment (coordinator.fits): one that does not is the lead's to shorten (lead_actions, brief-too-large).
+// assignment (coordinator.fits): one that does not is the lead's to shorten (lead_actions, brief-too-large). Nor does
+// it wait for another node (coordinator.eligibility, the pump's own decision): a review for one that is not its writer's,
+// work an account failed or handed back for a busy account that did not.
 
-type NodeRow={pin:string,account:number|null,login:string|null,agents:number,projects:string,hold:number,detail:string,running:number};
-type AgentDetail={name:string,state:string,until?:number,running?:number,model?:string};
+type NodeRow={pin:string,account:number|null,login:string|null,agents:number,projects:string,hold:number,detail:string,seen_at:number,running:number};
+type AgentDetail={name:string,state:string,until?:number,running?:number,max?:number,model?:string};
 // models: on the nodes it is enabled on, the models their owners chose for it (configured, 'default':
 // the CLI decides) and the ones its latest attempt there actually ran on (actual), each with how many nodes.
 type AgentKind={enabled_on:number,ready_on:number,quota_on:number,running:number,free:number,quota_until?:number,models:{configured:Record<string,number>,actual:Record<string,number>}};
@@ -41,14 +43,16 @@ const askMost=30;
 
 type Online={pin:string,name:string|null,account:number|null,free:number,hold:number,chosen:'all'|string[],tools:ReturnType<typeof toolsOf>,drafts?:boolean,context?:boolean};
 type Fits=ReturnType<Coordinator['fits']>;
+type Eligible={candidates:{pin:string}[],may:{pin:string}[]};
 // Free slots against open tasks (those with a role): the most slots the open tasks can fill, each task
 // one slot of a node that may take it (a matching, so ten free slots and ten tasks only one two-slot node
 // may take leave a deficit of eight), and for each free node why the rest is not its to take.
-// heldBack: a review of a draft revision and the writer's node it is not given to (coordinator.reviewers).
-// fits: whether what each task must be told fits in an assignment (coordinator.fits).
-export function deficitOf(online:Online[],open:Task[],needs:Map<number,string[]>,projects:string[],heldBack:Map<number,string>=new Map(),fits:Map<number,Fits>=new Map()){
+// who: which nodes may take each task (coordinator.eligibility); by default those that meet its needs.
+export function deficitOf(online:Online[],open:Task[],needs:Map<number,string[]>,projects:string[],
+ who:(t:Task)=>Eligible=t=>eligibility(online,{...t,needs:needs.get(t.id)},null,[])){
  const free=online.filter(n=>n.free>0);
- const eligible=free.map(n=>open.map((t,i)=>heldBack.get(t.id)!==n.pin&&takes(n,{...t,needs:needs.get(t.id),reviews:reviewsDraft(t),fits:fits.get(t.id)})?i:-1).filter(i=>i>=0));
+ const nodesOf=open.map(who).map(e=>({may:new Set(e.may.map(n=>n.pin)),candidates:new Set(e.candidates.map(n=>n.pin))}));
+ const eligible=free.map(n=>nodesOf.flatMap((e,i)=>e.may.has(n.pin)?[i]:[]));
  const slots:number[]=[];free.forEach((n,i)=>{for(let k=0;k<n.free;k++)slots.push(i)});
  const owner=new Array<number>(open.length).fill(-1);
  const assign=(slot:number,seen:Set<number>):boolean=>{
@@ -65,8 +69,9 @@ export function deficitOf(online:Online[],open:Task[],needs:Map<number,string[]>
  const lower=(r:string)=>r.toLowerCase();
  const chose=(n:Online,repo:string)=>n.chosen==='all'||n.chosen.includes(lower(repo));
  const by_node=free.map((n,i)=>{
-  const reasons={no_tasks_for_projects:[] as string[],missing_tools:{} as Record<string,number>,project_not_chosen:0,author_excluded:0};
-  for(const t of open){
+  const reasons={no_tasks_for_projects:[] as string[],missing_tools:{} as Record<string,number>,project_not_chosen:0,author_excluded:0,waits_for_other_account:0};
+  for(const [j,t] of open.entries()){
+   if(nodesOf[j]!.candidates.has(n.pin)&&!nodesOf[j]!.may.has(n.pin))reasons.waits_for_other_account++;
    if(!chose(n,t.repo))reasons.project_not_chosen++;
    else if(n.account!==null&&n.account===t.author_id)reasons.author_excluded++;
    else for(const r of unmet(n.tools,needs.get(t.id)))reasons.missing_tools[r]=(reasons.missing_tools[r]??0)+1;
@@ -113,22 +118,49 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
   // Attempts running on each node.
   const running=new Map<string,number>();
   for(const a of db.find<{node:string}>('attempt',{outcome:null},{cols:['node']}))running.set(a.node,(running.get(a.node)??0)+1);
-  return db.find<Omit<NodeRow,'running'>>('node',{online:1},{order:'pin',cols:['pin','account','login','agents','projects','hold','detail']})
+  const pins=coord.boundPins();
+  const list=db.find<Omit<NodeRow,'running'>>('node',{online:1},{order:'pin',cols:['pin','account','login','agents','projects','hold','detail','seen_at']})
    .map((x):NodeRow=>({...x,running:running.get(x.pin)??0}))
    .map(n=>{
     const detail=JSON.parse(n.detail||'{}') as Record<string,unknown>;
-    const free=n.hold?0:Math.max(0,n.agents-n.running);
+    // A node bound to one interrupted review (coordinator, recovery) is free for nothing else: notes below say how it stands.
+    const bound=pins.has(n.pin);
+    const {limit,checkout}=coord.checkoutStatus(n.pin);
+    const free=n.hold||bound?0:Math.min(limit,Math.max(0,n.agents-n.running));
+    const ready_agents=(Array.isArray(detail.agents_detail)?detail.agents_detail:[]) as AgentDetail[];
     const version=typeof detail.version==='string'?detail.version:null,update=detail.update as {state?:unknown}|undefined;
-    return {...n,chosen:JSON.parse(n.projects) as 'all'|string[],free,name:typeof detail.name==='string'?detail.name:null,tools:toolsOf(n.detail),drafts:draftsOf(n.detail),context:contextOf(n.detail),
+    return {...n,bound,checkout,chosen:JSON.parse(n.projects) as 'all'|string[],free,name:typeof detail.name==='string'?detail.name:null,tools:toolsOf(n.detail),drafts:draftsOf(n.detail),context:contextOf(n.detail),
      version,outdated:newer(latest(),version),updating:update?.state==='draining'||update?.state==='updating',
-     agents_detail:(Array.isArray(detail.agents_detail)?detail.agents_detail:[]) as AgentDetail[],last:lastModelsOf(db,n.pin)};
+     agents_detail:ready_agents,ready_agents,last:lastModelsOf(db,n.pin)};
    });
+  // What the pump sent since a node's last ready counts as its agent's, as the pump counts it.
+  coord.claimSent(list);
+  return list;
+ }
+ // Why a review of a draft's current revision waits, as far as accounts go (HUB.md, Recovering an interrupted draft
+ // review; #413): no node online (not held) may take it; those that may are all of its writers' accounts or of none; or
+ // those of another account are busy. Its writers are the accounts draft_status lists in the revision's by
+ // (contributors). A review that had an attempt is called interrupted. Reporting only: the pump compares nodes, not
+ // accounts, and gives the review to a node of the writers' account or of none once one is free. null: not such a review,
+ // or none of these.
+ function waitingReview(t:Task,takers:{pin:string,account:number|null,free:number}[]):string|null{
+  const r=latestRevision(db,t.draft!);
+  if(!r||r.n!==t.draft_rev)return null;
+  const writers=new Set(coord.contributors(r.task).map(c=>c.account));
+  const what=`review of ${t.repo}#${t.number} (task ${t.id}) at revision ${r.n},${db.exists('attempt',{task:t.id})?' interrupted,':''}`;
+  if(!takers.length)return `${what} waits: no node online and not held may take it`;
+  const others=takers.filter(n=>n.account!==null&&!writers.has(n.account));
+  if(!others.length)return `${what} has no node of an account other than its writers' online, only of theirs or without an account; the hub does not compare accounts and gives it to one of those once it is free`;
+  if(others.every(n=>n.free===0))return `${what} waits for a busy node of an account other than its writers'`;
+  return null;
  }
  function report(){
   const online=nodes(),free=online.filter(n=>n.free>0);
   // A paused project's queued tasks are not for anyone until it is on again (coordinator.pump).
   const paused=pausedRepos(db);
-  const open=db.find<Task>('task',{state:'open'},{order:[['priority','desc'],['id','asc']]}).filter(t=>t.parent!==null||!paused.has(t.repo.toLowerCase()));
+  // Nor is a review the lead claimed (review-claim.ts): the pump never gives it.
+  const claimed=new Set(db.find<{task:number}>('review_claim',{},{cols:['task']}).map(c=>c.task));
+  const open=db.find<Task>('task',{state:'open'},{order:[['priority','desc'],['id','asc']]}).filter(t=>(t.parent!==null||!paused.has(t.repo.toLowerCase()))&&!claimed.has(t.id));
   const roles=new Map<string,boolean>();
   const hasRole=(t:Task)=>{const k=t.role+'\n'+t.repo.toLowerCase();if(!roles.has(k))roles.set(k,!!coord.role(t.role,t.repo));return roles.get(k)!};
   // Takeable: a free node may take it now (the pump hands it out at once, so after it this is 0 unless agents are short).
@@ -136,17 +168,12 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
   // And the model tier and effort each runs with at least (its own or its role's): only a node with a ready agent that runs them takes it.
   const runs=new Map(open.map(t=>[t.id,coord.runNeeds(t)]));
   const fits=new Map(open.map(t=>[t.id,coord.fits(t)]));
-  const can=(n:typeof online[number],t:Task,fit:Fits|undefined=fits.get(t.id))=>takes({...n,ready_agents:n.agents_detail},{...t,needs:needs.get(t.id),run:runs.get(t.id),reviews:reviewsDraft(t),fits:fit});
-  // A review of a draft revision is not the writer's node's to take while another node online (not held)
-  // may take it, as the pump hands it out: it waits for that node.
-  const heldBack=new Map<number,string>();
-  for(const t of open){
-   const writer=coord.reviewWriter(t);
-   if(writer===null)continue;
-   const eligible=online.filter(n=>!n.hold&&n.agents>0&&can(n,t));
-   if(reviewers(eligible,writer).every(n=>n.pin!==writer))heldBack.set(t.id,writer);
-  }
-  const takeable=open.filter(t=>hasRole(t)&&free.some(n=>heldBack.get(t.id)!==n.pin&&can(n,t)));
+  const jobOf=(t:Task,fit:Fits|undefined=fits.get(t.id))=>({...t,needs:needs.get(t.id),run:runs.get(t.id),reviews:reviewsDraft(t),fits:fit});
+  const can=(n:typeof online[number],t:Task,fit:Fits|undefined=fits.get(t.id))=>takes(n,jobOf(t,fit));
+  // Who may take each task, busy nodes too, as the pump decides it.
+  const offering=online.filter(n=>!n.hold&&!n.bound&&n.agents>0),prior=coord.prior(open);
+  const who=new Map(open.map(t=>[t.id,eligibility(offering,jobOf(t),coord.reviewWriter(t),prior.get(t.id)??[])]));
+  const takeable=open.filter(t=>hasRole(t)&&who.get(t.id)!.may.some(n=>n.free>0&&runsNeedsNow(n.agents_detail,runs.get(t.id))));
   // Each requirement open tasks have: how many need it, how many of those a free node could take now,
   // and how many nodes online (not held) and free have it. A note says when none free has it.
   const reqs=new Map<string,{requires:string,open:number,takeable:number,nodes:number,free_nodes:number}>();
@@ -165,19 +192,43 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
    const r=runs.get(t.id)!;
    if(!r.model&&!r.effort)continue;
    const k=[r.model&&`model ${r.model}`,r.effort&&`effort ${r.effort}`].filter(Boolean).join(', ');
-   const e=runReqs.get(k)??{needs:k,open:0,takeable:0,nodes:online.filter(n=>!n.hold&&runsNeeds(n.agents_detail,r)).length,free_nodes:free.filter(n=>runsNeeds(n.agents_detail,r)).length};
+   const e=runReqs.get(k)??{needs:k,open:0,takeable:0,nodes:online.filter(n=>!n.hold&&runsNeeds(n.agents_detail,r)).length,free_nodes:free.filter(n=>runsNeedsNow(n.agents_detail,r)).length};
    e.open++;if(takeableIds.has(t.id))e.takeable++;runReqs.set(k,e);
   }
   const run_needs=[...runReqs.values()].sort((a,b)=>b.open-a.open||a.needs.localeCompare(b.needs));
   for(const r of run_needs)if(r.free_nodes===0&&r.takeable<r.open)
    notes.push(`${r.open} open task${r.open===1?' needs':'s need'} ${r.needs}; ${r.nodes?'no free node runs it':'no node online runs it'}`);
   for(const t of open){
-   const writer=heldBack.get(t.id);
-   if(writer&&!takeableIds.has(t.id)&&free.some(n=>n.pin===writer&&can(n,t)))
+   const writer=coord.reviewWriter(t);
+   if(writer&&!takeableIds.has(t.id)&&!who.get(t.id)!.candidates.some(n=>n.pin===writer)&&free.some(n=>n.pin===writer&&can(n,t)))
     notes.push(`review of ${t.repo}#${t.number} (task ${t.id}) waits for a node other than its writer's`);
+   // A free node held back by its account's failure is in the count note below instead.
+   else if(writer&&!takeableIds.has(t.id)&&hasRole(t)&&!who.get(t.id)!.candidates.some(n=>n.free>0)){
+    const n=waitingReview(t,offering.filter(n=>can(n,t)));
+    if(n)notes.push(n);
+   }
    // Compatible nodes, and none that what it must be told fits on.
-   const able=takeableIds.has(t.id)||!hasRole(t)?[]:online.filter(n=>!n.hold&&n.agents>0&&can(n,t,()=>true));
+   const able=takeableIds.has(t.id)||!hasRole(t)?[]:offering.filter(n=>can(n,t,()=>true));
    if(able.length&&!able.some(n=>can(n,t)))notes.push(`${t.role} of ${t.repo}#${t.number} (task ${t.id}) waits: what it must be told does not fit in an assignment (lead_actions, brief-too-large)`);
+  }
+  // Each node bound to one interrupted review, online and not held, that does not run it: why not (HUB.md, A node for one
+  // interrupted review). It takes nothing else, so this is all it waits for.
+  for(const n of online.filter(n=>n.bound&&!n.hold)){
+   const b=coord.recovery(n.pin)!;
+   if(db.exists('attempt',{task:b.task,node:n.pin,outcome:null}))continue;
+   const why=n.agents-n.running<=0?'it has no free agent':coord.recoveryRefusal(n,b);
+   if(why)notes.push(`node ${n.name??n.pin} is bound to ${b.role} task ${b.task} at revision ${b.revision} and takes no other work; it does not take it: ${why}`);
+  }
+  // Work a free node could take, had its account not failed it or handed it back: it waits for a busy one that did not.
+  const waiting=open.filter(t=>hasRole(t)&&!takeableIds.has(t.id)&&who.get(t.id)!.candidates.some(n=>n.free>0)).length;
+  if(waiting)notes.push(`${waiting} open task${waiting===1?' waits':'s wait'} for a busy node of another account: the accounts with free agents failed ${waiting===1?'it or handed it':'them or handed them'} back`);
+  // A node that could not check a task out may take it again only from retry_at on (#380); the others may meanwhile.
+  const named=new Map(online.map(n=>[n.pin,n.name]));
+  const retries=open.filter(hasRole).flatMap(t=>[...who.get(t.id)!.waiting].map(([pin,until])=>({task:t.id,repo:t.repo,number:t.number,node:pin,name:named.get(pin)??null,retry_at:until})))
+   .sort((a,b)=>a.retry_at-b.retry_at||a.task-b.task);
+  for(const t of open.filter(t=>hasRole(t)&&!takeableIds.has(t.id))){
+   const mine=retries.filter(x=>x.task===t.id&&named.has(x.node));
+   if(mine.length)notes.push(`${t.role} of ${t.repo}#${t.number} (task ${t.id}) waits after a checkout failure: ${mine.map(x=>`${x.name??x.node} may retry it at ${new Date(x.retry_at).toISOString()}`).join(', ')}`);
   }
   const count=(list:Task[],key:(t:Task)=>string)=>{const o:Record<string,number>={};for(const t of list)o[key(t)]=(o[key(t)]??0)+1;return o};
 
@@ -204,7 +255,8 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
     k.models.configured[chosen]=(k.models.configured[chosen]??0)+1;
     if(ran)k.models.actual[ran]=(k.models.actual[ran]??0)+1;
    }
-   if(d.state==='ready'){k.ready_on++;k.free+=n.free}
+   // An agent with a limit of its own (max) has no more free than its room under it.
+   if(d.state==='ready'){k.ready_on++;k.free+=typeof d.max==='number'?Math.min(n.free,Math.max(0,d.max-(typeof d.running==='number'?d.running:0))):n.free}
    if(d.state==='quota'){
     k.quota_on++;
     // The earliest a quota ends; 0 means until the person resumes it.
@@ -215,7 +267,7 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
   }
   const sum=(f:(n:typeof online[number])=>number)=>online.reduce((s,n)=>s+f(n),0);
   const withRole=open.filter(hasRole);
-  const short=deficitOf(online,withRole,needs,projects.map(p=>p.repo),heldBack,fits);
+  const short=deficitOf(online,withRole,needs,projects.map(p=>p.repo),t=>who.get(t.id)!);
   const r={
    nodes_online:online.length,
    nodes_held:online.filter(n=>n.hold).length,
@@ -227,12 +279,15 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
    running:sum(n=>n.running),
    free:sum(n=>n.free),
    waiting_for_person:db.count('task',{state:'waiting'}),
-   queue:{open:open.length,takeable:takeable.length,by_project:count(open,t=>t.repo),by_role:count(open,t=>t.role),requirements,run_needs,notes},
+   queue:{open:open.length,takeable:takeable.length,by_project:count(open,t=>t.repo),by_role:count(open,t=>t.role),requirements,run_needs,notes,
+    // Nodes that wait to retry a task they could not check out (#380): until retry_at, the hub's time in ms.
+    checkout_retries:retries},
    by_agent,
    projects,
    // Projects an operator paused: no work is taken in or handed out there (their queued tasks wait).
    paused:db.find<{full_name:string}>('projects',{active:1,paused:1},{cols:['full_name']}).map(p=>p.full_name).sort((a,b)=>a.toLowerCase()<b.toLowerCase()?-1:a.toLowerCase()>b.toLowerCase()?1:0),
    nodes:online.map(n=>({pin:n.pin,name:n.name,login:n.login,version:n.version,outdated:n.outdated,updating:n.updating,agents:n.agents,running:n.running,free:n.free,hold:n.hold===1,projects:n.chosen,
+    ...n.checkout?{checkout:n.checkout}:{},
     agents_ready:n.agents_detail.filter(d=>d?.state==='ready').map(d=>d.name),
     // The toolchains it reported (null: it did not say, so it takes no task that requires any) and the requirements they meet.
     tools:n.tools,provides:provides(n.tools).concat(Object.keys(n.tools??{}).filter(k=>k.startsWith('pkg:'))),
@@ -298,11 +353,11 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
  // minutes after; at most one question per askMs, so that what comes up together is asked together. The
  // routine ones nobody answered for leadWaitMs after the lead was first asked go to auto-fill. Without a lead
  // (none connected for graceMs, or no lead token at all) auto-fill does not wait.
- function watch(w:{delayMs?:number,quietMs?:number,lowMs?:number,leadWaitMs?:number,askMs?:number,graceMs?:number,
+ function watch(w:{delayMs?:number,quietMs?:number,lowMs?:number,leadWaitMs?:number,fillWaitMs?:number,askMs?:number,graceMs?:number,
   // A minute of the spacing between questions (tests make it short).
   minuteMs?:number}={}){
   const delayMs=w.delayMs??5000,quietMs=w.quietMs??60_000,lowMs=w.lowMs??30_000;
-  const minuteMs=w.minuteMs??60_000,leadWaitMs=w.leadWaitMs??30*60_000,askMs=w.askMs??5*60_000,graceMs=w.graceMs??5*60_000;
+  const minuteMs=w.minuteMs??60_000,leadWaitMs=w.fillWaitMs??w.leadWaitMs??30*60_000,askMs=w.askMs??5*60_000,graceMs=w.graceMs??5*60_000;
   // A lead that reconnects, or a hub that just started, is no hub without a lead.
   let goneSince:number|null=null;
   const leadThere=()=>{
@@ -355,6 +410,8 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
    let r=report();
    // Free agents and nothing in the queue for them: what the backlog has for them.
    let b:BacklogReport|null=null;
+   // The last event before the backlog was read: what came after may not be in it (hub.answered checks from here).
+   const asOf=store.head();
    if(r.free>0&&r.queue.takeable===0&&o.backlog){
     b=await backlogFor(r,{all:true,accounted:true});
     if(stopped)return;
@@ -372,7 +429,10 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
    const now=store.now();
    // With a lead, its time runs from the first question about an entry, so nothing is given that it was not asked about.
    // Finishing what is begun (Kinetic's own pull requests) is the hub's, lead or not.
-   const opensAt=(e:MatchedEntry)=>lead&&!fill?.finishing(e)?(waits?.get(e)?.first_asked_at??Infinity)+leadWaitMs:-Infinity;
+   // So are the routine steps where they wait for nobody (KINETIC_HUB_FILL_WAIT 0): free agents take them, and the lead
+   // says where things go by importance, priority, holds and decisions, not one task at a time.
+   const unasked=(e:MatchedEntry)=>!!fill&&(fill.finishing(e)||leadWaitMs===0&&fill.routine(e));
+   const opensAt=(e:MatchedEntry)=>lead&&!unasked(e)?(waits?.get(e)?.first_asked_at??Infinity)+leadWaitMs:-Infinity;
    let left:(MatchedEntry|Left)[]=open;
    if(fill&&open.length){
     // Auto-fill first, for what the lead's time has passed on: what it opens is handed out by the pump, whose
@@ -390,7 +450,7 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
      open=unanswered();
     }
     left=open.flatMap((e):Left[]=>{
-     if(lead&&fill.finishing(e))return [];
+     if(lead&&unasked(e))return [];
      const why=fill.reason(e);
      if(why)return [{...e,not_autofilled:why.not,...why.detail?{detail:why.detail}:{}}];
      // Neither opened nor refused: no longer there.
@@ -452,7 +512,7 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
       lastUnder=now;under=sig;
       // ask: the lead is to answer these entries; again: how many of them it was asked about before. null: news, not a question.
       const asks={ask:ask?{entries:top.length,again:top.filter(e=>(turnOf(e)?.asked??0)>0).length}:null};
-      store.write(emit=>emit('hub.underused','hub',{free:r.free,takeable_backlog:b!.takeable,fillable:b!.fillable,backlog_total:b!.total,...asks,top},false));
+      store.write(emit=>emit('hub.underused','hub',{free:r.free,takeable_backlog:b!.takeable,fillable:b!.fillable,backlog_total:b!.total,...asks,top,as_of:asOf},false));
       if(ask){
        turns!.asked(top);
        // The next question and the end of the lead's time are worked out from what was just asked.

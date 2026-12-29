@@ -12,8 +12,8 @@ export const authMessage = (nonce: string) => `${PROTOCOL}\n${nonce}`;
 export const limits = Object.freeze({ frame: 4 * 1024 * 1024, entries: 200, patch: 2 * 1024 * 1024, output: 256 * 1024, prompt: 32 * 1024, agents: 32, instructions: 16 * 1024 });
 
 // Legacy nodes require empty node.resources params but ignore extra envelope fields.
-// A hub opts into the extended reply per request; absence means exactly four fields.
-export type ResourceOptions = { managed_temp?: true };
+// A hub opts into each extended field per request; absence means exactly four fields.
+export type ResourceOptions = { managed_temp?: true; cgroup_memory?: true };
 export type Request = ResourceOptions & { jsonrpc: '2.0'; id: number | string; method: string; params?: unknown };
 export type Notification = { jsonrpc: '2.0'; method: string; params?: unknown };
 export type Response = { jsonrpc: '2.0'; id: number | string; result?: unknown; error?: { code: number; message: string; data?: unknown } };
@@ -70,13 +70,17 @@ export type Auth = { device: string; signature: string } | { token: string } | {
 // that do not know of tiers do not say, and get no task whose role sets model or effort. effort: the highest effort it
 // runs with (its contributor's cap, else its CLI's highest); absent beside tiers, its CLI has no effort
 // option, so a role's effort is not applied there (and the run reports it unsupported).
+// max: the most tasks it runs at once, when its contributor gave it a limit of its own below the node's;
+// a hub sends a task only such an agent can run only while running is below it. Older nodes do not say.
 export type AgentState = 'ready' | 'quota' | 'disabled' | 'missing' | 'signed-out';
-export type AgentDetail = { name: string; state: AgentState; until?: number; running?: number; model?: string; tiers?: Tier[]; effort?: Effort };
+export type AgentDetail = { name: string; state: AgentState; until?: number; running?: number; max?: number; model?: string; tiers?: Tier[]; effort?: Effort };
 // Whether an agent a node reported runs a task that needs this: a role without model or effort needs
 // nothing; otherwise the agent must say its tiers (a node that knows of them), offer the tier, and run
 // the effort unless its CLI has no effort option.
 // (Takes what a hub kept of an older ready too: anything else in tiers or effort meets nothing.)
-export type Offer = { state?: unknown; tiers?: unknown; effort?: unknown };
+export type Offer = { state?: unknown; tiers?: unknown; effort?: unknown; running?: unknown; max?: unknown };
+// Whether an agent a node reported has room for one more task under a limit of its own (max), if it gave one.
+const hasRoom = (a: Offer): boolean => typeof a.max !== 'number' || (typeof a.running === 'number' ? a.running : 0) < a.max;
 // A value this hub does not know (a newer node's tier or effort) is kept out of the match, never trusted.
 export const meets = (a: Offer, need: RunNeeds | null | undefined): boolean =>
   !need || (!need.model && !need.effort) || (Array.isArray(a.tiers)
@@ -85,6 +89,17 @@ export const meets = (a: Offer, need: RunNeeds | null | undefined): boolean =>
 // Whether a node's ready agents_detail has a ready agent that meets it.
 export const runsNeeds = (agents: readonly Offer[] | null | undefined, need: RunNeeds | null | undefined): boolean =>
   !need || (!need.model && !need.effort) || (agents ?? []).some(a => a.state === 'ready' && meets(a, need));
+// Whether it has such an agent with room now: one at a limit of its own (max) takes no task only it can run.
+export const runsNeedsNow = (agents: readonly Offer[] | null | undefined, need: RunNeeds | null | undefined): boolean =>
+  !need || (!need.model && !need.effort) || (agents ?? []).some(a => a.state === 'ready' && hasRoom(a) && meets(a, need));
+// A task that needs a model tier or effort, just sent to a node: the agent that will run it, as the node chooses
+// (the least busy of those that run it with room), counts it as running until the node's next ready says so itself.
+const runningOf = (a: Offer): number => (typeof a.running === 'number' ? a.running : 0);
+export const claim = (agents: readonly Offer[] | null | undefined, need: RunNeeds | null | undefined): void => {
+  if (!need || (!need.model && !need.effort)) return;
+  const a = (agents ?? []).filter(a => a.state === 'ready' && hasRoom(a) && meets(a, need)).sort((x, y) => runningOf(x) - runningOf(y))[0];
+  if (a) a.running = runningOf(a) + 1;
+};
 // tools: the build toolchains its agents can run, by command, with the version each reports
 // (python3, gcc, make, cargo, go, node, ...; see TOOLS), and the Debian packages its agents added
 // (kinetic-install), as pkg:NAME. A task that requires one goes only to a node that has it
@@ -96,7 +111,14 @@ export const runsNeeds = (agents: readonly Offer[] | null | undefined, need: Run
 // given no task that reviews a draft, since it would take the draft's changes for its own.
 // context: the node renders TaskAssign.context and scope itself (1.5.0); for a node that does not say,
 // the hub appends them to the instructions as text.
-export type Ready = { agents: number; projects: 'all' | string[]; name?: string; version?: string; limit?: number; paused?: boolean; reason?: string; agents_detail?: AgentDetail[]; tools?: Tools; update?: UpdateState; machine?: string; drafts?: boolean; context?: boolean };
+// recover: the node opts into one interrupted review of a draft's current revision and nothing else (HUB.md, A node for
+// one interrupted review; #413). The hub binds the node's key to it at the first ready that says it, for good: it gives
+// this node that task only, and only while task, role, base (the ref the review starts from), revision and digest
+// (SHA-256 hex of the revision's patch) all hold and its GitHub account is none of the draft's writers'.
+export type Recover = { task: string; role: string; base: string; revision: number; digest: string };
+export type Ready = { agents: number; projects: 'all' | string[]; name?: string; version?: string; limit?: number; paused?: boolean; reason?: string; agents_detail?: AgentDetail[]; tools?: Tools; update?: UpdateState; machine?: string; drafts?: boolean; context?: boolean; recover?: Recover };
+export const isRecover = (v: unknown): v is Recover => isObj(v) && Object.keys(v).length === 5 && typeof v.task === 'string' && /^[1-9][0-9]{0,14}$/.test(v.task)
+  && isRoleName(v.role) && typeof v.base === 'string' && /^[0-9A-Za-z._\/-]{1,256}$/.test(v.base) && pos(v.revision) && typeof v.digest === 'string' && /^[0-9a-f]{64}$/.test(v.digest);
 export const isMachine = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v);
 export type Tools = Record<string, string>;
 // The commands a node looks for and reports in ready's tools.
@@ -138,14 +160,19 @@ export type TaskJournal = { task: string; attempt: number; n: number; entries: J
 export type TaskCheckpoint = { task: string; attempt: number; n: number; patch: string; omitted?: string[] };
 // paths and path bound what is sent and kept, text the characters of paths one message shows.
 export const omittedLimits = Object.freeze({ paths: 20, path: 256, text: 1200 });
-export type TaskDone = { task: string; attempt: number; output: string; patch: string; usage?: Omit<TaskUsage, 'task' | 'attempt' | 'agent'>; agent?: string };
+// checks (1.13.0): a writer's own CHECK commands, as its node ran them on a clean checkout (checks.ts). Older hubs ignore the field.
+export type TaskDone = { task: string; attempt: number; output: string; patch: string; usage?: Omit<TaskUsage, 'task' | 'attempt' | 'agent'>; agent?: string; checks?: unknown };
 export type YieldReason = 'paused' | 'limit' | 'quota' | 'stopped';
 export type TaskYield = { task: string; attempt: number; reason: YieldReason };
 // incomplete (optional, #225): the attempt finished, and its result was refused because the work it started from
 // lacks what an earlier capture left out (TaskAssign.omitted). Another attempt would end the same way, so the hub
 // gives the task to nobody else by itself. An older hub ignores the field.
-export type TaskFail = { task: string; attempt: number; reason: string; incomplete?: true };
+// stage (optional, #380): 'checkout' when the node could not clone the repository, get or resolve the ref, or check it
+// out, so the agent never ran. The hub waits before it gives the task to that node again. An older hub ignores the field,
+// and a failure without it is any other.
+export type TaskFail = { task: string; attempt: number; reason: string; incomplete?: true; stage?: 'checkout' };
 export type TaskAssign = {
+  confirm_checkout?: true;
   task: string; attempt: number; role: Role;
   repo: string; kind: Kind; number: number; ref: string; base?: string; title: string; body?: string;
   journal: JournalEntry[]; patch: string;
@@ -199,6 +226,11 @@ export const MESSAGE_KINDS: readonly MessageKind[] = ['message', 'question', 'an
 // reaches the lead in 1.2 (the hub suggests @lead where it is used).
 export const OPERATORS = 'operators', MAINTAINERS = 'maintainers', LEAD = 'lead';
 export const LEAD_ADDRESSES: readonly string[] = [LEAD, 'brain'];
+/** Who the lead consults before a person (HUB.md, The advisor): an address, not a login, and no person. */
+export const ADVISOR = 'advisor';
+export const isAdvisorAddress = (v: unknown): boolean => typeof v === 'string' && v.toLowerCase() === ADVISOR;
+/** An address that means no person: the lead, the advisor or an agent. */
+export const isNoPerson = (v: unknown): boolean => isLeadAddress(v) || isAdvisorAddress(v) || (typeof v === 'string' && v.startsWith('agent:'));
 export const isLeadAddress = (v: unknown): boolean => typeof v === 'string' && LEAD_ADDRESSES.includes(v.toLowerCase());
 export const isMention = (v: unknown): v is string => typeof v === 'string' && /^([A-Za-z0-9-]{1,39}|agent:[A-Za-z0-9._-]{1,128})$/.test(v);
 // choice (1.4): an answer that picks one of the question's options, by its label; text may then be
@@ -256,7 +288,7 @@ export type ProjectWithdraw = { repo: string; number: number };
 export type PrRepo = { repo: string };
 export type ProjectSet = { repo: string; active: boolean };
 /** The built-in pipeline's settings of a project (settings.ts): read by operators and maintainers, changed by operators. */
-export type ProjectConfigure = { repo: string; autopublish?: 'on' | 'off'; automerge?: 'off' | 'kinetic'; review_delivery?: 'comment' | 'request_changes' | 'off'; lead_merges_people_prs?: 'on' | 'off'; lead_merges_own_prs?: 'on' | 'off'; rules?: Record<string, 'on' | 'off'> };
+export type ProjectConfigure = { repo: string; autopublish?: 'on' | 'off'; automerge?: 'off' | 'kinetic'; review_delivery?: 'comment' | 'request_changes' | 'off'; lead_merges_people_prs?: 'on' | 'off'; lead_merges_own_prs?: 'on' | 'off'; importance?: 'low' | 'normal' | 'high'; rules?: Record<string, 'on' | 'off'> };
 // Findings and recommendations on the board (HUB.md, Findings; Retrospective).
 export type FindingsQuery = { repo?: string; state?: 'open' | 'filed' | 'dismissed' | 'merged' | 'all' };
 export type FindingAct = { id: number; why?: string };
@@ -290,7 +322,7 @@ export const FOR_BRAIN = LEAD_WIRE;
 // Methods each side may call, with their params.
 export type NodeToHub = {
   auth: Auth; ready: Ready; subscribe: Subscribe; snapshot: Record<string, never>;
-  'task.journal': TaskJournal; 'task.checkpoint': TaskCheckpoint; 'task.done': TaskDone; 'task.yield': TaskYield; 'task.fail': TaskFail;
+  'task.journal': TaskJournal; 'task.checkpoint': TaskCheckpoint; 'task.done': TaskDone; 'task.yield': TaskYield; 'task.fail': TaskFail; 'task.checked_out': {task:string;attempt:number};
   'room.post': RoomPost; 'room.read': RoomRead; 'task.usage': TaskUsage;
   'task.get': TaskGet; 'messages.by': MessagesBy;
   'project.items': ProjectItemsQuery; 'project.give': ProjectGive; 'project.withdraw': ProjectWithdraw; 'project.set': ProjectSet; 'project.settings': PrRepo; 'project.configure': ProjectConfigure; 'project.backlog': PrRepo; 'hub.backlog': Record<string, never>;
@@ -345,7 +377,7 @@ const isUpdate = (v: unknown): v is UpdateState => isObj(v) && (v.mode === 'auto
   && UPDATE_STATES.includes(v.state as string) && (v.to === undefined || isVersion(v.to));
 const AGENT_STATES: readonly string[] = ['ready', 'quota', 'disabled', 'missing', 'signed-out'];
 const isAgentDetail = (v: unknown): v is AgentDetail => isObj(v) && isAgent(v.name) && AGENT_STATES.includes(v.state as string)
-  && (v.until === undefined || nat(v.until)) && (v.running === undefined || nat(v.running)) && (v.model === undefined || (typeof v.model === 'string' && v.model.length <= 120))
+  && (v.until === undefined || nat(v.until)) && (v.running === undefined || nat(v.running)) && (v.max === undefined || (nat(v.max) && (v.max as number) >= 1)) && (v.model === undefined || (typeof v.model === 'string' && v.model.length <= 120))
   // tiers, effort: names this hub may not know yet (a newer node's) pass, so its ready is not refused; meets ignores them.
   && (v.tiers === undefined || (Array.isArray(v.tiers) && v.tiers.length <= 8 && v.tiers.every(t => str(t, 32))))
   && (v.effort === undefined || str(v.effort, 32));
@@ -373,7 +405,8 @@ export const check = {
     && (p.reason === undefined || (typeof p.reason === 'string' && p.reason.length <= 120))
     && (p.agents_detail === undefined || (Array.isArray(p.agents_detail) && p.agents_detail.length <= 8 && p.agents_detail.every(isAgentDetail)))
     && (p.tools === undefined || isTools(p.tools)) && (p.update === undefined || isUpdate(p.update))
-    && (p.machine === undefined || isMachine(p.machine)) && (p.drafts === undefined || typeof p.drafts === 'boolean') && (p.context === undefined || typeof p.context === 'boolean') ? p as Ready : null,
+    && (p.machine === undefined || isMachine(p.machine)) && (p.drafts === undefined || typeof p.drafts === 'boolean') && (p.context === undefined || typeof p.context === 'boolean')
+    && (p.recover === undefined || isRecover(p.recover)) ? p as Ready : null,
   'nodes.list': (p: unknown): NodesList | null => p === undefined || p === null ? {} : isObj(p) && (p.replaced === undefined || typeof p.replaced === 'boolean') ? p as NodesList : null,
   'node.forget': (p: unknown): NodeRef | null => isObj(p) && typeof p.pin === 'string' && /^[0-9a-f]{64}$/.test(p.pin) ? p as NodeRef : null,
   'node.get': (p: unknown): NodeRef | null => isObj(p) && typeof p.pin === 'string' && /^[0-9a-f]{64}$/.test(p.pin) ? p as NodeRef : null,
@@ -388,6 +421,7 @@ export const check = {
     && (p.omitted === undefined || (Array.isArray(p.omitted) && p.omitted.length <= 64 && p.omitted.every(x => str(x, 1024)))) ? p as TaskCheckpoint : null,
   'task.done': (p: unknown): TaskDone | null => isObj(p) && task(p) && text(p.output, limits.output) && text(p.patch, limits.patch) && agent(p) ? p as TaskDone : null,
   'task.yield': (p: unknown): TaskYield | null => isObj(p) && task(p) && ['paused', 'limit', 'quota', 'stopped'].includes(p.reason as string) ? p as TaskYield : null,
+  'task.checked_out': (p: unknown) => isObj(p) && task(p) ? {task:p.task as string,attempt:p.attempt as number} : null,
   'task.fail': (p: unknown): TaskFail | null => isObj(p) && task(p) && text(p.reason, 4096) ? p as TaskFail : null,
   'room.post': (p: unknown): RoomPost | null => isObj(p) && isRoom(p.room) && (str(p.text, 16 * 1024) || (str(p.choice, 200) && (p.text === undefined || p.text === ''))) && (p.reply_to === undefined || pos(p.reply_to))
     && (p.choice === undefined || (str(p.choice, 200) && p.kind === 'answer' && pos(p.reply_to)))
@@ -430,7 +464,7 @@ export const check = {
   'project.backlog': (p: unknown): PrRepo | null => isObj(p) && isRepo(p.repo) && Object.keys(p).length === 1 ? p as PrRepo : null,
   'hub.backlog': (p: unknown): Record<string, never> | null => p === undefined || p === null || (isObj(p) && !Object.keys(p).length) ? {} : null,
   'project.configure': (p: unknown): ProjectConfigure | null => isObj(p) && isRepo(p.repo) && Object.keys(p).length >= 2
-   && Object.keys(p).every(k => ['repo', 'autopublish', 'automerge', 'review_delivery', 'lead_merges_people_prs', 'lead_merges_own_prs', 'rules'].includes(k))
+   && Object.keys(p).every(k => ['repo', 'autopublish', 'automerge', 'review_delivery', 'lead_merges_people_prs', 'lead_merges_own_prs', 'importance', 'rules'].includes(k))
    && (p.rules === undefined || (isObj(p.rules) && Object.values(p.rules).every(v => v === 'on' || v === 'off'))) ? p as ProjectConfigure : null,
   'project.set': (p: unknown): ProjectSet | null => isObj(p) && isRepo(p.repo) && typeof p.active === 'boolean' && Object.keys(p).length === 2 ? p as ProjectSet : null,
   'role.history': (p: unknown): RoleName | null => isObj(p) && isRoleName(p.name) && (p.project === undefined || isRepo(p.project)) ? p as RoleName : null,

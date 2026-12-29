@@ -1,4 +1,4 @@
-import {gt,oneOf,type Rdb,type Where} from './rdb';
+import {gt,oneOf,range,type Rdb,type Where} from './rdb';
 import {messageRow} from './messages';
 
 // The event log (ARCHITECTURE.md). Every state change runs in write(), which
@@ -24,6 +24,9 @@ export type Store={
  now:()=>number,
  write<T>(fn:(emit:Emit)=>T):T,
  listen(fn:Listener):()=>void,
+ // Hears each event as it is emitted, inside its write's transaction: what it writes commits with the event, and what it
+ // throws undoes the whole write (an answer and the decision it records are one, drafts.ts).
+ within(fn:Listener):()=>void,
  since(seq:number,limit?:number,filter?:{types?:string[],subject?:string}):HubEvent[],
  head():number,
 };
@@ -32,7 +35,7 @@ type Row={seq:number,ts:number,type:string,subject:string,data:string,public:num
 export const toEvent=(r:Row):HubEvent=>({seq:r.seq,ts:r.ts,type:r.type,subject:r.subject,data:JSON.parse(r.data),public:r.public===1});
 
 export function store(db:Rdb,now:()=>number=Date.now,log:(line:Record<string,unknown>)=>void=()=>{}):Store{
- const listeners=new Set<Listener>();
+ const listeners=new Set<Listener>(),inside=new Set<Listener>();
  const queue:HubEvent[]=[];let delivering=false,depth=0,pending:HubEvent[]=[];
  const deliver=()=>{
   if(delivering)return;
@@ -64,11 +67,14 @@ export function store(db:Rdb,now:()=>number=Date.now,log:(line:Record<string,unk
    return result;
   },
   listen(fn){listeners.add(fn);return ()=>listeners.delete(fn)},
+  within(fn){inside.add(fn);return ()=>inside.delete(fn)},
   since(seq,limit=1000,filter={}){
    const where:Where={seq:gt(seq)};
    if(filter.types?.length)where.type=oneOf(filter.types);
    if(filter.subject!==undefined)where.subject=filter.subject;
-   return db.find<Row>('event',where,{order:'seq',limit}).map(toEvent);
+   // The keys first, then only the rows they reach: read whole, every event after seq would be brought into memory for its first few.
+   const last=db.lastKey('event',where,'seq',limit);
+   return last===null?[]:db.find<Row>('event',{...where,seq:range(seq,last)},{order:'seq'}).map(toEvent);
   },
   head:()=>db.num('(max (at $event \'seq))')??0,
  };
@@ -79,6 +85,7 @@ export function store(db:Rdb,now:()=>number=Date.now,log:(line:Record<string,unk
   // A room's message by column too (messages.ts), in the same transaction.
   if(type==='room.message')db.insert('message',messageRow(e));
   pending.push(e);
+  for(const l of [...inside])l(e);
   return e;
  }
 }

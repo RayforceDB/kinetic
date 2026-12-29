@@ -17,7 +17,7 @@ const rev2=rev1+diff('README.md','# Project','# Project!');
 const trailers=(message:string)=>message.split('\n').filter(l=>l.startsWith('Co-authored-by: '));
 const co=(login:string,id:number)=>`Co-authored-by: ${login} <${id}+${login}@users.noreply.github.com>`;
 // Writes to repositories (the App's installation token is no write).
-const writes=(gh:ReturnType<typeof fakeGitHub>)=>gh.calls.filter(c=>!c.startsWith('GET ')&&!c.endsWith('/access_tokens'));
+const writes=(gh:ReturnType<typeof fakeGitHub>)=>gh.writes;
 const settle=async(h:StartedHub)=>{for(let i=0;i<6;i++){await h.hub.publish.idle();await h.hub.pipeline.idle();await h.hub.pullRounds.idle();await h.hub.prs.idle();await Bun.sleep(10)}};
 const state=(gh:ReturnType<typeof fakeGitHub>,n:number)=>gh.items.get(repo)!.find(i=>i.number===n)!.state??'open';
 const options=(gh:ReturnType<typeof fakeGitHub>,o:{delays?:number[],db?:Rdb})=>({fake:gh,operators:['boss'],catalog:true,rules:true,autopublish:true,reviewDelivery:false,
@@ -240,14 +240,27 @@ for(const path of ['timer','explicit','restart'] as const)test(`a marked draft w
   await reviewed(w);
   const pulls=`POST /repos/${repo}/pulls`;
   gh.limits.fail={call:pulls,status:502,times:1};
-  expect(await ask(h,lead,{supersedes:[900]})).toMatchObject({published:false,retrying:true});
-  expect(gh.pulls).toEqual([]);
-  expect(state(gh,900)).toBe('open');
-  // In progress: the mark cannot change.
-  await expect(h.tool(lead,'draft_consolidate',{repo,number:6,supersedes:[900],why:'Again.'})).rejects.toThrow('is in progress');
+  // The fake consumes holds before injecting the 502. Let the first POST through and
+  // hold the timer's POST even if it arrives before draft_publish returns.
+  if(path==='timer')gh.hold(pulls).release();
+  const retry=path==='timer'?gh.hold(pulls):null;
+  try{
+   expect(await ask(h,lead,{supersedes:[900]})).toMatchObject({published:false,retrying:true});
+   if(retry){
+    let timeout:ReturnType<typeof setTimeout>|undefined;
+    try{
+     await Promise.race([retry.reached,new Promise<never>((_,reject)=>{
+      timeout=setTimeout(()=>reject(new Error('timer did not retry POST /pulls')),3000);
+     })]);
+    }finally{clearTimeout(timeout)}
+   }
+   expect(gh.pulls).toEqual([]);
+   expect(state(gh,900)).toBe('open');
+   // In progress: the mark cannot change.
+   await expect(h.tool(lead,'draft_consolidate',{repo,number:6,supersedes:[900],why:'Again.'})).rejects.toThrow('is in progress');
+  }finally{retry?.release()}
   if(path==='timer'){
-   for(let i=0;i<300&&!events(h,'draft.superseded').length;i++)await Bun.sleep(10);
-   await settle(h);
+   await h.hub.publish.idle();
   }else if(path==='explicit'){
    // Explicit: the sources are named again, and nothing else is taken.
    await expect(ask(h,lead)).rejects.toThrow('is marked as a consolidation of #900');
@@ -406,8 +419,8 @@ test('a review that waits for lack of room for two sources runs once the draft i
   const give=(o={})=>h.tool(lead,'item_give',{repo,number:6,role:'review',why:'Its sources.',...o});
   const id=Number((await give({instructions:'b'.repeat(16_384)})).task);
   // The longest role prompt with room for both sources, and a byte more.
-  let n=32_200;do h.hub.coord.defineRole('review','p'.repeat(n--),undefined,repo);while(h.hub.coord.oversize(h.hub.coord.task(id)!,false));
-  h.hub.coord.defineRole('review','p'.repeat(n+2),undefined,repo);
+  let n=32_200;do h.hub.coord.defineRole('review','p'.repeat(n--));while(h.hub.coord.oversize(h.hub.coord.task(id)!,false));
+  h.hub.coord.defineRole('review','p'.repeat(n+2));
   const c=await h.connect(h.pairNode({login:'carol',id:9}));
   await c.request('ready',{agents:1,projects:'all',drafts:true});
   const waits=async()=>{await Bun.sleep(30);expect(h.hub.coord.task(id)).toMatchObject({state:'open',attempts:0});expect(c.seen('task.assign')).toEqual([])};

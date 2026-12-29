@@ -21,6 +21,11 @@ export type State = {
   counts: Counts;
   /** Bumped by each snapshot: the views ask for their cards again. */
   generation: number;
+  /** The snapshot the board shows: its seq and the hub's clock then (this computer's, from an older hub). */
+  painted: { seq: number; at: number };
+  /** Bumped by the change that brings what a project the viewer was not known to maintain opens to them: GitHub's
+   * late yes. What was there before the first paint comes with it, not as news (notify.ts). */
+  granted: number;
   projects: string[];
   /** Projects an operator paused (lowercase): Kinetic takes in no work there until it is on again. */
   paused: Set<string>;
@@ -49,6 +54,8 @@ const empty = (): State => ({
   work: new Map(),
   counts: { todo: 0, doing: 0, waiting: 0, done: 0, working: [], by_repo: {} },
   generation: 0,
+  painted: { seq: 0, at: 0 },
+  granted: 0,
   projects: [],
   paused: new Set(),
   rooms: new Map(),
@@ -99,22 +106,42 @@ let ws: WebSocket | null = null;
 let ids = 0;
 let seq = 0;
 let backoff = 500;
+let loadedFor: string | null = null; // whose session the last snapshot was loaded with
 let sessionRefused = false; // the hub refused this page's session: carry on signed out
 const pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
 
 function set(next: Partial<State>) {
   state = { ...state, ...next };
   for (const w of watchers) w();
+  draw();
+}
+
+// What is on the screen follows the state a few times a second, however many events a busy hub sends: each event drew the
+// whole page anew, and a phone did little else. The first change after a quiet moment is drawn at once.
+const drawMs = 250;
+const views = new Set<() => void>();
+let drawing: ReturnType<typeof setTimeout> | null = null;
+let drawn = 0;
+function draw() {
+  if (!views.size) return;
+  drawing ??= setTimeout(() => {
+    drawing = null;
+    drawn = Date.now();
+    for (const v of [...views]) v();
+  }, Math.min(drawMs, Math.max(0, drawn + drawMs - Date.now())));
+}
+/** Called after changes, at most every drawMs: what React draws by. */
+export function watchViews(fn: () => void) {
+  views.add(fn);
+  return () => { views.delete(fn); };
 }
 
 export function useHub(): State {
-  return useSyncExternalStore(
-    (cb) => {
-      watchers.add(cb);
-      return () => watchers.delete(cb);
-    },
-    () => state,
-  );
+  return useSyncExternalStore(watchViews, () => state);
+}
+/** One thing of the state: the component is drawn again only when that changed. pick gives what the state holds, or a plain value. */
+export function usePick<T>(pick: (s: State) => T): T {
+  return useSyncExternalStore(watchViews, () => pick(state));
 }
 
 /** The board's state now, and a call after each change (notify.ts: outside React). */
@@ -391,6 +418,19 @@ let retries = 0;
 const gone = new Set<number>(); // entries taken off since the list was asked for: an answer on its way may still hold them
 let roomsAsked = 0; // rooms.list calls and snapshots, in the order asked
 let roomsTaken = 0; // the newest of them the board shows
+// The projects of a late yes the board knows of and has not shown the rooms of yet (the connection ended between needs.list
+// and rooms.list, or the hub's next answer was again not GitHub's word): the change that shows them still brings it
+// (granted), by ask() or by a snapshot (load), for the same person. A project is settled once an answer has GitHub's word on it.
+let owed: { login: string; repos: Set<string> } | null = null;
+let lastLogin: string | null = null; // the last person the board was for: a connection without a session may come between two of theirs
+const owes = (login?: string) => !!owed && owed.login === login && owed.repos.size > 0;
+/** Takes from owed the projects these answers of the hub know GitHub's word on (not unconfirmed in any of them). */
+function settle(...viewers: (Viewer | undefined)[]) {
+  if (!owed) return;
+  const unsure = new Set(viewers.flatMap((v) => v?.unconfirmed ?? []).map((r) => r.toLowerCase()));
+  for (const r of owed.repos) if (!unsure.has(r)) owed.repos.delete(r);
+  if (!owed.repos.size) owed = null;
+}
 
 /** Asks the hub soon what waits on the viewer. Without rooms, their unread counts (a heavy answer) only if the list changed. */
 function reconcile(rooms = true) {
@@ -410,6 +450,26 @@ function deadlines(r: RoomInfo, after = 0) {
   for (const m of r.recent) if (m.seq > after && m.lead_until && m.lead_until > Date.now() + skew && addressing(m, repoOfRoom(r))) atDeadline(m.lead_until);
 }
 
+/**
+ * The hub's word on who the viewer is. A project GitHub has not answered about stays as the board had it for the same
+ * person: only a yes or a no changes it. This is what the board counts and offers; what it may see the hub decides.
+ */
+function confirmed(v: Viewer): Viewer {
+  const had = state.viewer.kind === v.kind && state.viewer.login === v.login ? state.viewer.maintains : [];
+  const kept = had.filter((r) => v.unconfirmed?.includes(r) && !v.maintains.includes(r));
+  return kept.length ? { ...v, maintains: [...v.maintains, ...kept] } : v;
+}
+
+/** Whether a room is one the viewer reads only as GitHub allows it, and GitHub has not answered about its project (unsure;
+ * one of no project known: about any): the hub leaves it out then, which is no refusal. Null: not such a room. */
+function unanswered([room, r]: [string, RoomInfo], ...viewers: Viewer[]): boolean | null {
+  if (r.public || !(itemOfRoom(room) || r.task !== null)) return null;
+  const unsure = viewers.flatMap((v) => v.unconfirmed ?? []).map((x) => x.toLowerCase()), repo = repoOfRoom(r)?.toLowerCase();
+  return repo ? unsure.includes(repo) : unsure.length > 0;
+}
+
+const liveRooms = 40; // as many of the newest live rooms as a snapshot has (the hub's board.ts, roomList)
+
 async function ask() {
   // Not signed in to the hub (yet, or any more): a reconnect asks again.
   if (state.status !== "live" || state.viewer.kind !== "person") return;
@@ -419,28 +479,57 @@ async function ask() {
   roomsToo = false;
   gone.clear();
   try {
-    const { needs } = await call<{ needs: Waiting[] }>("needs.list");
+    // The hub waits for GitHub here as long as it takes, unlike for a snapshot. An older one does not say who the viewer is.
+    const { needs, viewer } = await call<{ needs: Waiting[]; viewer?: Viewer }>("needs.list");
+    const maintained = state.viewer.maintains;
+    // At once, before the rooms: a message that comes before they do is counted by it.
+    if (viewer) set({ viewer: confirmed(viewer) });
+    const login = state.viewer.login, more = state.viewer.maintains.filter((r) => !maintained.includes(r));
+    if (more.length && login) {
+      if (owed?.login !== login) owed = { login, repos: new Set() };
+      for (const r of more) owed.repos.add(r.toLowerCase());
+    }
+    const gained = owes(login);
+    const lost = maintained.some((r) => !state.viewer.maintains.includes(r));
     const moved = needs.length !== had.size || needs.some((n) => !had.has(n.request));
-    if (!full && !moved) return;
-    const nth = ++roomsAsked;
-    const { rooms } = await call<{ rooms: RoomInfo[] }>("rooms.list");
+    if (!full && !moved && !gained && !lost) return;
+    const nth = ++roomsAsked, shown = new Set(state.rooms.keys());
+    // The hub asks GitHub again here when its answer has expired meanwhile: what it cannot say then, it says (viewer).
+    const { rooms, viewer: again } = await call<{ rooms: RoomInfo[]; viewer?: Viewer }>("rooms.list");
     // A snapshot came meanwhile: it is newer.
     if (generation !== state.generation) return;
+    // GitHub's word changed between the two answers: what waits on the viewer is from before it. Both are asked for again.
+    const { maintains } = state.viewer;
+    if (viewer && again && (again.maintains.some((r) => !maintains.includes(r)) || maintains.some((r) => !again.maintains.includes(r) && !again.unconfirmed?.includes(r)))) return reconcile();
     const listed = new Set(needs.map((n) => n.request));
     // What came or went while the hub was answering stays so.
     const waiting = [...needs.filter((n) => !gone.has(n.request)), ...state.waiting.filter((w) => !had.has(w.request) && !listed.has(w.request))];
     const next = new Map(state.rooms);
     let passing = false; // a room moved on: this answer is not about what the board shows
+    let live = 0;
     for (const r of rooms) {
       const mine = next.get(r.room);
       if (r.seen === undefined) continue; // answered as to somebody signed out
-      if ((r.last ?? 0) > (mine?.last ?? 0)) deadlines(r, mine?.last ?? 0);
-      if (!mine) { if (r.unread && !r.settled) next.set(r.room, r); }
+      // What came before the board knew them for a maintainer did not address them then: its deadlines are new, too.
+      const after = gained ? 0 : mine?.last ?? 0;
+      if ((r.last ?? 0) > after) deadlines(r, after);
+      const top = !r.settled && live++ < liveRooms; // newest first
+      if (!mine) { if (top || (r.unread && !r.settled)) next.set(r.room, r); }
       else if (newer(r, mine, nth)) next.set(r.room, r);
       else passing = true;
     }
+    // A private item's or task's room the board showed when it asked and the hub no longer lists is one GitHub said no
+    // about: it goes, with its count, as from a fresh snapshot. Not while GitHub has not answered about its project, by
+    // either answer (one of no project known: about any), for then the hub leaves out what it cannot say yet; nor by an
+    // older hub's word, which does not tell that. Other rooms (the viewer's own with the lead) do not depend on GitHub.
+    if (viewer && again) {
+      const listed = new Set(rooms.map((r) => r.room));
+      for (const e of next) if (shown.has(e[0]) && !listed.has(e[0]) && unanswered(e, state.viewer, again) === false) next.delete(e[0]);
+    }
     roomsTaken = Math.max(roomsTaken, nth);
-    set({ waiting, rooms: next });
+    // A room kept as the board has it is not shown as of the yes: that is still owed, to the answer asked for next.
+    if (gained && !passing) settle(viewer, again);
+    set({ waiting, rooms: next, ...(gained ? { granted: state.granted + 1 } : {}) });
     if (!passing) retries = 0;
     else if (retries++ < 3) reconcile();
     else retries = 0;
@@ -493,6 +582,19 @@ export function markRead(room: string, seq: number | null | undefined) {
   setRoom(room, { seen: Math.max(seq, r.seen ?? 0), unread: 0, new: false });
   if (state.viewer.kind === "person") sayRead(room, seq);
   else remember(room, seq, r.messages);
+}
+
+/**
+ * The hub's word that the viewer read a room up to seq, on this board or another. What came after that stays unread: as many
+ * as the hub counts (unread, new, up to its message last), never more than the board has, for a reading adds nothing. Where the
+ * hub does not say, or counted a message this board does not have, the board asks for the rooms.
+ */
+function seenTo(p: { room: string; seq: number; last?: number; unread?: number; new?: boolean }) {
+  const r = state.rooms.get(p?.room);
+  if (!r || p.seq < (r.seen ?? 0)) return;
+  const told = typeof p.unread === "number", all = p.seq >= (r.last ?? 0);
+  setRoom(r.room, { seen: p.seq, ...(all ? { unread: 0, new: false } : told ? { unread: Math.min(r.unread ?? 0, p.unread!), new: !!r.new && !!p.new } : {}) });
+  if (told ? (p.last ?? 0) > Math.max(p.seq, r.last ?? 0) : !all && (r.unread || r.new)) reconcile();
 }
 
 /** A room as its view shows it. */
@@ -618,6 +720,8 @@ export function useAllRooms(): boolean {
         const mine = next.get(x.room);
         // Something this board was not sent: its count and its entry of "Needs you" come in one change, told once.
         if (state.viewer.kind === "person" && (mine ? (x.last ?? 0) > (mine.last ?? 0) : x.unread && !x.settled)) { reconcile(); continue; }
+        // So do those of what it was sent and did not know to be for the viewer: a yes this answer knows of first.
+        if (state.viewer.kind === "person" && mine && newer(x, mine, nth) && (x.unread ?? 0) > (mine.unread ?? 0)) { reconcile(); continue; }
         // What was read or came here meanwhile stays (reconcile).
         next.set(x.room, !mine || newer(x, mine, nth) ? x : (x.last ?? 0) === (mine.last ?? 0) ? { ...x, seen: mine.seen, unread: mine.unread, new: mine.new } : mine);
       }
@@ -630,25 +734,37 @@ export function useAllRooms(): boolean {
   return got === generation;
 }
 
-function load(s: Snapshot) {
+function load(s: Snapshot, asked: number) {
   const b = s.board;
   const rooms = asSeen(b.rooms, b.viewer);
+  const viewer = confirmed(b.viewer);
+  // A later snapshot of the same person that knows them for a maintainer of more: what that opens comes with it.
+  // One after a connection without a session brings back all they had, too.
+  const here = state.ready && state.viewer.login === viewer.login, same = !!viewer.login && lastLogin === viewer.login;
+  const gained = same && (!here || viewer.maintains.some((r) => !state.viewer.maintains.includes(r)) || owes(viewer.login));
+  // What it has GitHub's word on it shows; what it has not is still owed, to the next answer that has.
+  if (same) settle(b.viewer); else if (viewer.login) owed = null;
+  if (viewer.login) lastLogin = viewer.login;
+  // Nor does a lookup that failed for this snapshot take a room the board showed them (ask).
+  const kept = here && viewer.kind === "person" ? [...state.rooms].filter((e) => !b.rooms.some((r) => r.room === e[0]) && unanswered(e, b.viewer)) : [];
   set({
     ready: true,
     lead: !!s.lead?.online,
     leadWho: { ...(s.lead?.name ? { name: s.lead.name } : {}), ...(s.lead?.github ? { github: s.lead.github } : {}) },
     leadActivity: s.lead?.activity ?? null,
     leadStatus: s.lead?.status ?? null,
-    viewer: b.viewer,
+    viewer,
     agents: b.agents,
     today: b.today,
     // The cards are the views' to ask for again (useCards): a new snapshot may follow a gap in the events.
     work: new Map(),
     counts: b.counts,
     generation: state.generation + 1,
+    painted: { seq: s.seq, at: b.now ?? asked },
+    granted: state.granted + (gained ? 1 : 0),
     projects: b.projects.map((p) => p.repo),
     paused: new Set(b.projects.filter((p) => p.paused).map((p) => p.repo.toLowerCase())),
-    rooms: new Map(rooms.map((r) => [r.room, r])),
+    rooms: new Map([...rooms.map((r): [string, RoomInfo] => [r.room, r]), ...kept]),
     waiting: b.waiting,
   });
   roomsTaken = ++roomsAsked;
@@ -689,11 +805,7 @@ async function open() {
     if (m.method === "presence") return set({ lead: !!(m.params?.lead ?? m.params?.brain) });
     if (m.method === "lead.status" && (m.params?.state === "ok" || m.params?.state === "unavailable")) return set({ leadStatus: m.params as LeadStatus });
     if (m.method === "lead.activity" && typeof m.params?.at === "number") return set({ leadActivity: { at: m.params.at, tool: String(m.params.tool ?? "") } });
-    if (m.method === "room.seen") {
-      const r = state.rooms.get(m.params?.room);
-      if (r && m.params.seq >= (r.seen ?? 0)) setRoom(r.room, { seen: m.params.seq, unread: 0, new: false });
-      return;
-    }
+    if (m.method === "room.seen") return seenTo(m.params);
     // Another of this person's boards took an entry off their "Needs you".
     if (m.method === "needs.dismissed") {
       gone.add(m.params?.seq);
@@ -713,26 +825,30 @@ async function open() {
         }
       }
       for (const [room, at] of unsaid) sayRead(room, at);
-      const resume = state.ready && seq > 0;
+      // Somebody else's now (signed out, perhaps): nothing the board has is for them.
+      const me = sess.user?.login ?? null;
+      const resume = state.ready && seq > 0 && loadedFor === me;
       if (!resume) {
-        const snap = await call<Snapshot>("snapshot");
-        load(snap);
+        const asked = Date.now() + skew, snap = await call<Snapshot>("snapshot");
+        load(snap, asked);
         seq = snap.seq;
+        loadedFor = me;
       }
       // Signed in, also the nodes this person may see (their own; an operator's, all).
       const topics = ["public", "rooms", "tasks", "roles", ...(state.viewer.kind === "person" ? ["nodes"] : [])];
       const r = await call<{ seq: number; more: boolean }>("subscribe", { topics, since: seq });
       if (r.more) {
         // Too much was missed to replay: start from a fresh snapshot.
-        const snap = await call<Snapshot>("snapshot");
-        load(snap);
+        const asked = Date.now() + skew, snap = await call<Snapshot>("snapshot");
+        load(snap, asked);
         seq = snap.seq;
         await call("subscribe", { topics, since: seq });
       }
       backoff = 500;
       set({ status: "live", error: null });
       // The replay has the messages missed, not what else changed: an item closed, a room read on another board.
-      if (resume && !r.more) reconcile();
+      // Nor has a snapshot that did not wait for GitHub what its answer opens, and no event brings that: the board asks once more.
+      if ((resume && !r.more) || state.viewer.unconfirmed?.length) reconcile();
     } catch (e) {
       set({ error: (e as Error).message });
     }
