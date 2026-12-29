@@ -1664,7 +1664,9 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    });
   });
  }
- // A published correction cannot change a prior decision or retire its survivor.
+ // A published correction cannot change a prior decision, with one exception (#457): a survivor of earlier retirements is retired
+ // itself together with every line retired in its favour, all named here, all to one line that stays. So no line is left without
+ // a successor, none comes back, and what stays was never retired.
  function validateRetirement(d:Draft,revision:number,replaces:Replaces,fixes:ReadonlyMap<string,MigrationFix>){
   const key=(r:Replaces[number])=>`${r.revision}:${r.index}`;
   const survivor=replaces[0]?.superseded_by,old=new Set(replaces.map(key));
@@ -1673,9 +1675,12 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   for(const r of [...replaces,survivor]){
    const rev=r.revision<=revision&&revisionAt(db,d.id,r.revision);
    const l=rev&&migrationLines(outputOf(db,rev))[r.index-1];
-   if(!l||!l.text||l.digest!==r.digest||fixes.has(key(r)))throw new Refused('invalid','Migration pin is invalid, retired or replaced');
+   const was=fixes.get(key(r)),redirect=r!==survivor&&!!was?.superseded_by&&old.has(key(was.superseded_by));
+   if(!l||!l.text||l.digest!==r.digest||was&&!redirect)throw new Refused('invalid','Migration pin is invalid, retired or replaced');
   }
-  for(const f of fixes.values())if(f.superseded_by&&old.has(key(f.superseded_by)))throw new Refused('invalid','A retired line would have no successor');
+  if(!replaces.some(r=>!fixes.has(key(r))))throw new Refused('invalid','Migration pin is invalid, retired or replaced');
+  const lost=[...fixes].filter(([k,f])=>f.superseded_by&&old.has(key(f.superseded_by))&&!old.has(k)).map(([k])=>k);
+  if(lost.length)throw new Refused('invalid',`A retired line would have no successor: name ${lost.join(', ')} (revision:index) in replaces too, with the same superseded_by`);
  }
 
  // Published migration corrections and footer repairs share the same branch and reviewed-tree pins.

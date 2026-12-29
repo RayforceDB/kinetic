@@ -976,7 +976,11 @@ off](#projects-on-and-off)). With the App ID, key and webhook secret set:
     `replaces` must name the same `superseded_by` line. For example, to
     keep revision 2's narrower advice, pin lines from revisions 1 and 3
     in `replaces` and give both the line from revision 2 as `superseded_by`.
-    All three must still be active.
+    All three must still be active, with one exception: a line that earlier
+    corrections retired others in favour of can be retired too, when
+    `replaces` names it and every one of those lines, all with the same
+    `superseded_by`. The refusal names the ones missing. The new correction
+    then holds for all of them; the earlier ones stay on record.
 
     The hub appends one commit with the same tree and a complete corrected
     footer. It rereads the branch and open pull request, then uses GitHub's

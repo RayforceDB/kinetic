@@ -281,6 +281,42 @@ test('published correction appends one same-tree footer and retires only pinned 
  }finally{await h.stop()}
 });
 
+test('a line that earlier corrections kept is retired with every line retired in its favour, all to one that stays (#457)',async()=>{
+ const w=await world(),{gh,h,lead}=w;
+ try{
+  const last='All aggregates return a typed null on empty input.',apart='Rename sep to delimiter.';
+  const {key,item,fix}=await publishedThree(w,`${advice[2]}\nBREAKING CHANGE: ${last}\nBREAKING CHANGE: ${apart}`);
+  const st=await status(h,lead),pin=(revision:number,index=1)=>({revision,index,digest:st.revisions[revision-1].migration[index-1].digest});
+  const a=pin(1),b=pin(2),c=pin(3),to=pin(3,2),messages=[gh.commits.get(fix.head)!.message];
+  const at=()=>gh.refs.get(key)!,send=(replaces:unknown[])=>h.tool(lead,'draft_breaking',{...fix,head:at(),replaces});
+  // Two retirements in favour of b, each its own correction.
+  for(const r of [a,c]){await send([{...r,superseded_by:b}]);item.pr.head=at();messages.push(gh.commits.get(at())!.message)}
+  expect(extracted(messages)).toEqual([advice[1],last,apart]);
+  const head=at(),before=gh.writes.length,over=(...l:any[])=>l.map(r=>({...r,superseded_by:to}));
+  await expect(send(over(b))).rejects.toThrow('name 1:1, 3:1 (revision:index)');
+  await expect(send(over(a,b))).rejects.toThrow('name 3:1 (revision:index)');
+  // Only together with what it was retired in favour of; never back, never in a circle, and with its own pins.
+  await expect(send(over(a,c))).rejects.toThrow('retired or replaced');
+  await expect(send([a,c,b].map(r=>({...r,superseded_by:a})))).rejects.toThrow();
+  await expect(send([{...b,superseded_by:a}])).rejects.toThrow('retired or replaced');
+  await expect(send(over(a,{...c,digest:'a'.repeat(64)},b))).rejects.toThrow('invalid');
+  expect(gh.writes.slice(before)).toEqual([]);
+  const all={...fix,head,replaces:over(a,c,b)},r=await h.tool(lead,'draft_breaking',all);
+  item.pr.head=at();messages.push(gh.commits.get(at())!.message);
+  expect(gh.commits.get(at())!).toMatchObject({parents:[head],tree:fix.tree});
+  expect(gh.writes.slice(before).filter(x=>x==='POST /graphql')).toHaveLength(1);
+  expect(extracted(messages)).toEqual([last,apart]);
+  expect(footer(messages.at(-1)!)).toContain('Co-authored-by: alice');
+  expect(await h.tool(lead,'draft_breaking',all)).toMatchObject({already:true,sha:r.sha});
+  // What was recorded before stays; the merge gate reads the same map.
+  expect(events(h,'draft.breaking_corrected')).toHaveLength(3);
+  expect(await h.hub.publish.mergeBlocker(repo,item.number,item.pr.head,'dev')).toBeNull();
+  await expect(h.tool(lead,'draft_breaking',{...publish,text:advice[1]})).rejects.toThrow('retired');
+  // Once more on from there: the three and the one that stayed.
+  await expect(h.tool(lead,'draft_breaking',{...fix,head:at(),replaces:[{...to,superseded_by:pin(3,3)}]})).rejects.toThrow('name 1:1, 3:1, 2:1');
+ }finally{await h.stop()}
+});
+
 test('published correction refuses stale or invalid pins, closed pulls and a move during commit creation',async()=>{
  const w=await world(),{gh,h,lead}=w;
  try{
