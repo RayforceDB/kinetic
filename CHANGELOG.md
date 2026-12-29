@@ -5,6 +5,31 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+## 1.11.32
+
+- **Updates pull only the image layers that changed (#403).** Before, each
+  release's node image was built without the previous release's layers, so a
+  node updating downloaded almost all of it again (1.29 GB of 1.40 GB from
+  1.11.26 to 1.11.28). Now the release reuses unchanged layers: a usual update
+  pulls Rayforce's library and Kinetic's sources, tens of MB. Claude Code's
+  layer changes when its stable version does, a small layer of Debian security
+  updates once a month, and the packages and toolchains once a year. The first
+  release after this one still pulls the whole image once.
+- **The dashboard reconnects after an automatic update (#432).** Previously,
+  replacing the background node dropped you back at the shell. The dashboard
+  now waits up to a minute for the new node and reopens in the same terminal,
+  discarding keys typed during the wait. Ctrl-C leaves the update running.
+- **Completed designs no longer trigger automatic fixes (#434).** A triage
+  ending with `PATHS: none` now keeps its acceptance criteria without opening
+  a writer. Use `PATHS: unknown` when a fix is needed but its files are
+  uncertain. A later request can still bring the issue back for another look.
+- **Repeated checkout failures pause a node briefly (#435).** The hub used
+  to delay only the failing task. After checkout failures on three distinct
+  tasks across multiple projects in 15 minutes, the node now waits two
+  minutes, then takes one eligible task to check recovery. Other nodes keep
+  working. Capacity shows the deadline and recovery state for each affected
+  node.
+
 ## 1.11.31
 
 - **A writer given a review's report has its findings, and can read the whole report (#425).**
