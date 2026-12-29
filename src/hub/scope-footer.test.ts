@@ -6,6 +6,7 @@ import {test,expect} from 'bun:test';
 import {rayFooter} from './live-squash';
 import {squashMessage} from './squash';
 import {createToken} from './tokens';
+import type {Later} from './prs';
 import {fakeGitHub,give,startHub,type BusClient,type StartedHub} from './testing';
 
 const repo='RayforceDB/rayforce',user={id:42,login:'maintainer'};
@@ -34,9 +35,18 @@ const effective=(messages:string[])=>rayFooter(squashMessage('fix: empty inputs'
 // "Fixes #6." and draft_scope settled the pull request as a fix at that head.
 async function world(o:{settled?:boolean,gh?:ReturnType<typeof fakeGitHub>}={}){
  const gh=o.gh??fakeGitHub();
+ // The hub's own pull request checks run on these timers; paused, one that comes due waits until resumed, so a test
+ // can be sure no check of the hub's reads GitHub alongside the call it holds.
+ const checks={paused:false,due:[] as (()=>void)[]};
+ const later:Later=(run,ms)=>{
+  let live=true;
+  const go=()=>{if(live)run()};
+  const t=setTimeout(()=>checks.paused?checks.due.push(go):go(),ms);
+  return {cancel(){live=false;clearTimeout(t)}};
+ };
  gh.addRepo(9,{id:100,default_branch:'dev',full_name:repo,files:{'src/a.ts':'export const a=1;\n','README.md':'# Project\n'}});
  gh.items.get(repo)!.push({number:6,title:'Crash on empty input',labels:[],user});
- const h=await startHub({fake:gh,operators:['boss'],catalog:true,rules:true,autopublish:false,reviewDelivery:true,prStatus:{delayMs:0}});
+ const h=await startHub({fake:gh,operators:['boss'],catalog:true,rules:true,autopublish:false,reviewDelivery:true,prStatus:{delayMs:0,later}});
  await h.hub.start();
  const lead=createToken(h.db,'morsel',Date.now(),'lead','morsel-ray'),op=createToken(h.db,'ops',Date.now(),'operator');
  const c=await h.connect(h.pairNode({login:'alice',id:7}));
@@ -70,7 +80,7 @@ async function world(o:{settled?:boolean,gh?:ReturnType<typeof fakeGitHub>}={}){
  if(o.settled!==false)expect(await scope(item.pr.head)).toMatchObject({scope:'fix',head:item.pr.head});
  const pins={repo,number:6,revision:2,head:item.pr.head,tree:tree(),scope:'fix',why:'Settled as a fix; the footer still says partial.'};
  const blockers=async()=>(await h.hub.prs.get(repo,item.number,true)).blockers;
- return {gh,h,lead,op,c,item,key,pins,green,scope,blockers};
+ return {gh,h,lead,op,c,item,key,pins,green,scope,blockers,checks};
 }
 type World=Awaited<ReturnType<typeof world>>;
 const run=(name:string,f:(w:World)=>Promise<void>,o?:Parameters<typeof world>[0])=>test(`partial → fix footer: ${name}`,async()=>{
@@ -391,12 +401,20 @@ test('partial → fix footer: lost creation response recovers the exact object w
 
 run('a branch rewind during history retrieval with a lagging PR prevents even object creation',async w=>{
  const {gh,key,item,pins}=w,before=gh.writes.length;
- const history=gh.hold(`GET /repos/${repo}/pulls/${item.number}/commits`);
+ // The live squash check of the hub's pull request checks reads the same commits: none may run, and take the hold, before
+ // the recovery has read the branch and the pull request at the pinned head and reaches its own read of the history.
+ w.checks.paused=true;
+ await settle(w.h);
+ const reads=gh.calls.length,history=`GET /repos/${repo}/pulls/${item.number}/commits`;
+ const held=gh.hold(history);
  const attempt=recover(w);
- await history.reached;
+ await held.reached;
+ const seen=gh.calls.slice(reads);
+ expect(seen.filter(c=>c.startsWith(history))).toEqual([seen.at(-1)!]);
+ expect(seen).toContain(`GET /repos/${repo}/git/ref/heads/${item.pr.headRef}`);
  const parent=gh.commits.get(pins.head)!.parents[0]!;
  gh.refs.set(key,parent);
- history.release();
+ held.release();
  await expect(attempt).rejects.toThrow('moved');
  expect(gh.writes.slice(before)).toEqual([]);
  expect(gh.refs.get(key)).toBe(parent);
