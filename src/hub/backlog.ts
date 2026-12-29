@@ -220,7 +220,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
  let cleared=0;
  // Whether the hub published to the pull request since a read that began at generation from.
  const republished=(k:string,from:number)=>(published.get(k)??cleared)>from;
- const headWritten=new Set(['draft.publishing','draft.published','draft.credited']);
+ const headWritten=new Set(['draft.publishing','draft.published','draft.credited','draft.footer']);
  store.listen(e=>{
   if(!headWritten.has(e.type)||typeof e.data?.sha!=='string'||!Number.isSafeInteger(e.data?.draft))return;
   const d=db.get<{repo:string,pull_url:string|null}>('draft',{id:e.data.draft},{cols:['repo','pull_url']});

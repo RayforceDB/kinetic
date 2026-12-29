@@ -553,7 +553,19 @@ export function fakeGitHub(){
    const entries=[...base.values()],s=sha1('tree '+JSON.stringify(entries));trees.set(s,entries);
    return json({sha:s},201);
   }
-  if(rest==='/git/commits'&&method==='POST'){const s=sha1('commit '+JSON.stringify(body));commits.set(s,{tree:body.tree,parents:body.parents,message:body.message,author:{login:'kinetic[bot]',type:'Bot',id:99},verified:true});return json({sha:s},201)}
+  if(rest==='/git/commits'&&method==='POST'){
+   let s=sha1('commit '+JSON.stringify(body));
+   // With explicit signatures, use Git itself so tests can look up an object after losing the response.
+   if(body.author&&body.committer){
+    const who=(p:{name:string,email:string,date:string})=>`${p.name} <${p.email}> ${Date.parse(p.date)/1000} +0000`;
+    const lines=['tree '+body.tree,...body.parents.map((p:string)=>'parent '+p),'author '+who(body.author),'committer '+who(body.committer),'',body.message];
+    const git=Bun.spawnSync(['git','hash-object','-t','commit','--stdin'],{stdin:Buffer.from(lines.join('\n'))});
+    if(!git.success)throw Error(git.stderr.toString());
+    s=git.stdout.toString().trim();
+   }
+   commits.set(s,{tree:body.tree,parents:body.parents,message:body.message,author:{login:'kinetic[bot]',type:'Bot',id:99},verified:!body.author&&!body.committer});
+   return json({sha:s},201);
+  }
   if(rest==='/git/refs'&&method==='POST'){refs.set(`${name} ${String(body.ref).replace('refs/heads/','')}`,body.sha);return json({ref:body.ref},201)}
   // Moving a branch: only forward unless forced (GitHub: 422 "Update is not a fast forward"); a pull
   // request on that branch moves with it.

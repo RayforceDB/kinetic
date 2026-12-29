@@ -4,8 +4,8 @@ import {PatchError} from './patch';
 import type {Blocker} from './prs';
 import type {ProjectItems} from './project-items';
 import type {Rdb} from './rdb';
-import {closingDirective,references,scopeStored} from './scope';
-import {rayFooter,declarations as historyDeclarations,breakingOf,breakingTrailer,conventional,correctedBreaking,squashMessage,trailer,type MigrationFix} from './squash';
+import {references,scopeStored} from './scope';
+import {unexpectedClosing,rayFooter,declarations as historyDeclarations,breakingOf,breakingTrailer,conventional,correctedBreaking,squashMessage,trailer,type MigrationFix} from './squash';
 
 export const pullCommitsMax=250;
 
@@ -100,8 +100,7 @@ export async function liveSquash(db:Rdb,coord:Coordinator,items:ProjectItems,d:D
  const blockers:Blocker[]=[];
  const match=conventional.exec(subject);
  if(!match||/[\r\n]/.test(subject)||subject!==pr.title)blockers.push({kind:'squash-subject',detail:'Rayforce dev needs a conventional squash subject matching the PR title'});
- const text=[pr.title,pr.body,...messages].join('\n');
- if(!pr.body?.startsWith(link)||!footer.lines.includes(link)||(scope.partial?text:text.replaceAll(link,'')).match(closingDirective))
+ if(!pr.body?.startsWith(link)||!footer.lines.includes(link)||unexpectedClosing(scope,link,pr.title,pr.body,messages))
   blockers.push({kind:'squash-scope',detail:`Rayforce dev: expected ${link} in description and final footer, no other closing directive`});
  let notes:Set<string>,through:Map<string,number>;
  try{

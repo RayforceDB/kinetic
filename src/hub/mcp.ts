@@ -86,6 +86,7 @@ export type McpOptions={origin:string,
   creditDraft?:(repo:string,number:number,why:string,by:Record<string,unknown>)=>Promise<Record<string,unknown>>,
   breakingDraft?:(repo:string,number:number,text:string|undefined,why:string,by:Record<string,unknown>,
    correction?:{revision:number,head?:string,tree?:string,replaces:{revision:number,index:number,digest:string,superseded_by?:{revision:number,index:number,digest:string}}[]})=>Promise<Record<string,unknown>>,
+  footerDraft?:(repo:string,number:number,pins:{revision:number,head:string,tree:string,scope:string},why:string,by:Record<string,unknown>)=>Promise<Record<string,unknown>>,
   markConsolidation?:(repo:string,number:number,supersedes:number[],why:string,by:Record<string,unknown>)=>Promise<Record<string,unknown>>,
   recordCreditSources?:(repo:string,number:number,head:string,sources:{number:number,head:string}[],why:string,by:Record<string,unknown>)=>Promise<Record<string,unknown>>},
  prs?:PrStatusApi,updates?:UpdateControl,metrics?:MetricsApi,drafts?:Drafts,proposals?:Proposals,projects?:ProjectSwitch,findings?:Findings,retro?:Retro,pullRounds?:PullRounds,startOf?:Pipeline['startOf'],settings?:ProjectSettings};
@@ -893,6 +894,26 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     const r=await options.publish.breakingDraft(repo,number,a.text as string|undefined,a.why.trim(),by(c)??{},correction);
     audit('action.draft_breaking',`${repo}#${number}`,correction?{repo,number,why:a.why.trim(),revision:r.revision,replaces:r.replaces,...published?{head:a.head,tree:a.tree,sha:r.sha}:{},...r.text!==undefined?{text:r.text}:{},corrected:true,...r.already?{already:true}:{}}
      :{repo,number,why:a.why.trim(),pull_url:r.pull_url,sha:r.sha,text:r.text,...r.already?{already:true}:{}},c);
+    return r;
+   }},
+  'draft_footer':{description:'Repair a published Rayforce dev draft after draft_scope settled a fix but pr_status still reports squash-scope for the partial footer. Pin the latest published revision, full head and tree SHAs and scope "fix". Appends one same-tree commit with the closing link, active migration lines and all credits. Returns sha and the draft_scope call (next) required at the new head. Merge still waits for checks there. Retry with identical pins after a lost response. number is the issue. why records what was checked. The lead or an operator.',
+   inputSchema:obj({repo:S,number:I,why:{type:'string',maxLength:whyLimit},
+    revision:{type:'integer',minimum:1,description:'The draft\'s latest revision, already published (draft_status revision)'},
+    head:{type:'string',pattern:'^[0-9a-f]{40}$',description:'The full head commit of the pull request, the one Kinetic last wrote'},
+    tree:{type:'string',pattern:'^[0-9a-f]{40}$',description:'The full tree SHA of that head, the reviewed revision\'s'},
+    scope:{type:'string',enum:['fix'],description:'The scope the draft_scope decision at head settled'}},['repo','number','revision','head','tree','scope','why']),
+   run:async(a,c)=>{
+    const repo=repoArg(a.repo),number=numberArg(a.number);
+    if(c.kind!=='brain'||(c.scope!=='operator'&&c.scope!=='lead'))throw new ToolError('Only the lead and operators repair the footer of a draft\'s pull request');
+    if(typeof a.why!=='string'||!a.why.trim()||a.why.length>whyLimit)throw new ToolError(`why is 1 to ${whyLimit} characters: what was checked`);
+    if(Object.keys(a).some(k=>!['repo','number','revision','head','tree','scope','why'].includes(k)))throw new ToolError('draft_footer received an unexpected argument');
+    const sha=(v:unknown)=>typeof v==='string'&&/^[0-9a-f]{40}$/.test(v);
+    if(!Number.isSafeInteger(a.revision)||(a.revision as number)<1)throw new ToolError('revision is the draft\'s latest revision (draft_status revision)');
+    if(!sha(a.head)||!sha(a.tree))throw new ToolError('head and tree are full 40-character SHAs: the head Kinetic last wrote and its tree');
+    if(a.scope!=='fix')throw new ToolError('scope is "fix", the scope the draft_scope decision at head settled: draft_footer never changes a scope, and partial work on Rayforce dev is given again (item_give scope partial)');
+    if(!options.publish?.footerDraft||!options.drafts)throw new ToolError('Not available');
+    const r=await options.publish.footerDraft(repo,number,{revision:a.revision as number,head:a.head as string,tree:a.tree as string,scope:a.scope},a.why.trim(),by(c)??{});
+    audit('action.draft_footer',`${repo}#${number}`,{repo,number,why:a.why.trim(),revision:a.revision,head:a.head,tree:a.tree,scope:a.scope,sha:r.sha,...r.already?{already:true}:{}},c);
     return r;
    }},
   'draft_credit':{description:'For a consolidation already published (draft_publish supersedes, before the hub credited the pull requests it replaces) whose commits lack the co-author trailers of the pull requests it replaced: add them as one commit on its pull request\'s branch that changes no file (its tree is its parent\'s, its parent the head Kinetic last wrote) and closes nothing, carrying only the missing trailers except on Rayforce dev, where it repeats the complete squash footer. The merge queue credits from commit messages, so this is the credit that counts. The writers come from the replaced pull requests\' own commits, each written by Kinetic\'s App and verified by GitHub, each trailer\'s login and account an attempt on the hub in that project; anything else is refused, naming the commit, with nothing written. Refused as stale, nothing written, when the pull request is closed or merged, or its branch or head is not where Kinetic last wrote it (someone pushed, or updated it with its base). Nothing missing, or run again after it was added (even when the answer was lost): already, no second commit. The title, description and scope stay as they are; the pull request\'s checks run again at the new head before the hub merges it. A consolidation published without draft.superseded takes the selection recorded with draft_credit_sources instead: refused until a review given after the record approved the published revision with CHECKED: #NUMBER@FULL_SHA carried: WHAT_MATCHES for each source (give another review if evidence is missing), and refused as stale when the pull request or any source moved since the record (record again, review again); it closes nothing. number is the issue. why (required) says what was checked. Recorded as draft.credited and the action.draft_credit audit, with a note in the issue\'s room.',
