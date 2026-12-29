@@ -225,6 +225,11 @@ export const MESSAGE_KINDS: readonly MessageKind[] = ['message', 'question', 'an
 // reaches the lead in 1.2 (the hub suggests @lead where it is used).
 export const OPERATORS = 'operators', MAINTAINERS = 'maintainers', LEAD = 'lead';
 export const LEAD_ADDRESSES: readonly string[] = [LEAD, 'brain'];
+/** Who the lead consults before a person (HUB.md, The advisor): an address, not a login, and no person. */
+export const ADVISOR = 'advisor';
+export const isAdvisorAddress = (v: unknown): boolean => typeof v === 'string' && v.toLowerCase() === ADVISOR;
+/** An address that means no person: the lead, the advisor or an agent. */
+export const isNoPerson = (v: unknown): boolean => isLeadAddress(v) || isAdvisorAddress(v) || (typeof v === 'string' && v.startsWith('agent:'));
 export const isLeadAddress = (v: unknown): boolean => typeof v === 'string' && LEAD_ADDRESSES.includes(v.toLowerCase());
 export const isMention = (v: unknown): v is string => typeof v === 'string' && /^([A-Za-z0-9-]{1,39}|agent:[A-Za-z0-9._-]{1,128})$/.test(v);
 // choice (1.4): an answer that picks one of the question's options, by its label; text may then be

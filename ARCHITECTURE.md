@@ -239,8 +239,11 @@ socket that misses two pings is closed. A closed socket is the event
   approved its current revision: the first time as the pull request of the
   task that wrote it (the usual publication), later revisions as one commit
   each on that branch, built from the base tree and the whole revision.
-  Writer rounds are bounded (`KINETIC_HUB_DRAFT_ROUNDS`), then the lead, and
-  after it a person, decides through a question in the draft's room. After a
+  Writer rounds are bounded (`KINETIC_HUB_DRAFT_ROUNDS`). Then the hub changes
+  the approach once (`draft.rethink`, a design task, a new start) and sets the
+  draft aside when that fails too (`pipeline.ts`, `drafts.ts`). With
+  `KINETIC_HUB_DRAFT_ROUNDS_THEN=ask` the lead, and after it a person, decides
+  through a question in the draft's room instead. After a
   refusal a second question asks what becomes of that revision (`disposition.ts`, kept in
   `draft.disposition`), and no rule or pipeline round opens a writer on it meanwhile, nor does
   the hub publish or merge it by itself before it is to be published as it is

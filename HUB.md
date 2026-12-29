@@ -258,7 +258,8 @@ silently.
 | `KINETIC_HUB_AUTOFILL` | `on` | `off`: the hub never fills free agents from the backlog by itself (each project may also turn it off); see [Auto-fill](#auto-fill) |
 | `KINETIC_HUB_AUTOPUBLISH` | `on` | `off`: the hub never publishes a ready draft by itself; the lead does (each project may also turn it off); see [The pipeline](#the-pipeline) |
 | `KINETIC_HUB_RETRO` | `off` | `on`: a retrospective (role `retro`) of every draft that ends, once per draft; see [Retrospective](#retrospective) |
-| `KINETIC_HUB_DRAFT_ROUNDS` | `3` | Writer rounds an issue's draft gets after its first revision before the lead, and past as many again a person, must grant more (see [Drafts](#drafts)) |
+| `KINETIC_HUB_DRAFT_ROUNDS` | `1` | Writer rounds an issue's draft gets after its first revision (see [Drafts](#drafts)) |
+| `KINETIC_HUB_DRAFT_ROUNDS_THEN` | `design` | What follows once those rounds are spent. `design`: the hub changes the approach by itself, once, then sets the draft aside, and nobody is waited for. `ask`: the lead, then people, are asked for another round |
 | `KINETIC_HUB_RELEASE_CHECK` | `true` | Ask GitHub for the newest Kinetic release (at start, then every 6 hours), which [nodes update to](#node-updates); the hub's own version is announced only once GitHub has published it. `false`: the hub's own version is the newest it announces |
 
 Without either verifier setting, `kinetic-hub serve` reads the verifier on
@@ -279,7 +280,7 @@ same options.
 | `kinetic-hub role list`, `role show NAME`, `role set NAME --prompt-file=FILE [--model=TIER\|none] [--effort=LEVEL\|none]`, `role rm NAME` | Manage [roles](#roles); each takes `--project=OWNER/NAME` for a project's own role |
 | `kinetic-hub project list`, `project on OWNER/NAME`, `project off OWNER/NAME`, `project ci OWNER/NAME on\|off`, `project autofill OWNER/NAME on\|off` | Every project with whether Kinetic works on it, and turning one on or off ([Projects on and off](#projects-on-and-off)); watching its default branch's checks ([Reviews and checks](#reviews-and-checks-on-a-drafts-pull-request)); filling free agents from its backlog ([Auto-fill](#auto-fill)) |
 | `kinetic-hub project show OWNER/NAME`, `project autopublish\|automerge\|reviews\|lead-merges\|lead-merges-own OWNER/NAME VALUE`, `project rule OWNER/NAME RULE on\|off`, `rule on\|off NAME [--project=OWNER/NAME]` | The project's [pipeline](#the-pipeline) settings, and rules on or off for a project or the hub |
-| `kinetic-hub token create NAME [--lead [--github LOGIN]]`, `token github NAME LOGIN\|--clear`, `token list`, `token revoke NAME` | Operator and lead [tokens](#tokens-and-mcp) for MCP and the bus. A `--lead` token (`--brain` too, its name before 1.2.0) fills the lead role (a coordinating agent such as a teneral, see [The lead](#the-lead)): every operator tool, but it says why it gives work, proposes roles and turning projects on or off for the operators to decide, and resumes only its own node holds. `--github` and `token github` set or clear a lead token's GitHub login, shown as its avatar on the board ([The lead's avatar](#the-leads-avatar)) |
+| `kinetic-hub token create NAME [--lead\|--advisor [--github LOGIN]]`, `token github NAME LOGIN\|--clear`, `token list`, `token revoke NAME` | Operator and lead [tokens](#tokens-and-mcp) for MCP and the bus. A `--lead` token (`--brain` too, its name before 1.2.0) fills the lead role (a coordinating agent such as a teneral, see [The lead](#the-lead)): every operator tool, but it says why it gives work, proposes roles and turning projects on or off for the operators to decide, and resumes only its own node holds. `--github` and `token github` set or clear a lead token's GitHub login, shown as its avatar on the board ([The lead's avatar](#the-leads-avatar)) |
 | `kinetic-hub mute [LOGIN\|TOKEN]`, `unmute LOGIN\|TOKEN` | Refuse a person's (and their agents') or a token's room messages; without an argument, list mutes |
 | `kinetic-hub waiting`, `approve SEQ [TEXT]`, `deny SEQ [TEXT]` | The approval requests waiting on you, and your decision ([approvals](#rooms-and-approvals)) |
 | `kinetic-hub labels clean OWNER/NAME [--apply]` | Kinetic's labels from before 1.5 (`kinetic`, `kinetic:*`): lists each label the repository defines with the items carrying it; `--apply` deletes those labels. Dry run without `--apply`. It works through the running hub, which reaches GitHub through the App ([Labels from before 1.5](#labels-from-before-15)) |
@@ -2631,6 +2632,32 @@ approved one, the hub's comparison of the two; see Drafts),
 `task_spawn`, `task_await` and `task_handoff`. Waiting tools hold the request
 for at most 10 minutes; a proxy in front of the hub must allow that.
 
+## The advisor
+
+The lead consults the advisor before it asks a person. An advisor token
+(`kinetic-hub token create NAME --advisor`) fills the role; its address is
+`@advisor`. It works over `/mcp` only (the bus refuses its token) and has reads
+(`tasks_list`, `task_get`, `item_get`, `pr_status`, `prs_status`,
+`draft_status`, `graph`, `findings_list`, `metrics`, rooms) and `room_post`,
+nothing that acts. `advice_wanted {wait_seconds?}` lists the questions to it
+nobody answered and waits for one; it answers with `room_post` (`kind:
+answer`).
+
+The lead asks with `ask {who: "advisor", room, text, wait_seconds}`. Such a
+question is on no person's list and holds no item up. What the advisor says
+decides nothing: it answers no question to others, records no decision,
+approves nothing, and its messages carry `from.kind: "advisor"`, which counts
+as neither the lead nor a person. Agents write to `@lead`, who consults it. It
+reads the rooms of items and tasks, public rooms and those it was asked in,
+never a person's `#lead/LOGIN`.
+
+`--github LOGIN` links the GitHub account it uses. Issues opened by an account
+linked to a lead or an advisor token count as agents' work, not a person's:
+they enter the backlog like any other, after what people wait on.
+
+An older hub knows no advisor and would read its token as an operator's:
+revoke advisor tokens before going back to an earlier version.
+
 ## The lead
 
 The lead is the agent that runs the hub on the operator's behalf: a teneral
@@ -4684,7 +4711,7 @@ rule hub-wide.
 | `draft-changes` | `draft.changes` | The next `fix` round on the draft: the reviews that asked for changes in its context, then the evidence last selected for the draft's writer, and an instruction to address each finding |
 | `draft-conflict` | `draft.conflict` | A `fix` round to merge the base branch's head (named, with its sha) into the draft and change nothing else, with the evidence last selected for the draft's writer in its context; never the lead's own work |
 | `checks-failed` | `checks.failed` | One `fix` round per red head of a draft's pull request, the failed jobs as findings |
-| `people-pr-review` | `pull_request.opened`, `when.bots: false` | `review` of every pull request a person opens in an active project, once (its result is delivered, below). A courtesy review, not a merge gate: built-in rules never make a role required in `pr_status`, and a later push gets a review only when someone gives one or a project's own rule says so |
+| `people-pr-review` | `pull_request.opened`, `when.bots: false` | `review` of every pull request a person opens in an active project, once (its result is delivered, below). A courtesy review, not a merge gate: built-in rules never make a role required in `pr_status`, and a later push gets a review only when someone gives one or a project's own rule says so. After two reviews that asked for changes at different heads, a further push gets none by itself: a comment on the pull request asks for one, or the lead gives it |
 
 Rounds respect what holds work back: none opens while any task runs on the
 item (it opens when they end), on a held draft, in a paused project, past
@@ -5820,9 +5847,36 @@ pull request when the work is ready, and later only ready revisions of it.
   revision does not carry over. Paths where the base moved, conflict
   resolutions and writer edits still need checks on the new base (a clean
   replay is no test result), and the new revision is reviewed as a whole.
-- **Rounds.** A draft gets `KINETIC_HUB_DRAFT_ROUNDS` (default 3) writer
-  revisions after its first. Then rules open no writer on it, and the hub
-  asks once, with a `question` in the draft's room (`draft.asked`), offering
+- **Repeat reviews.** A review whose role's last result on the draft (or the
+  pull request) asked for changes is told so instead: what that review found,
+  the line ranges edited since, and to check those two things only. A finding
+  elsewhere is a suggestion, and a new blocker comes with an example that
+  fails. So a change is searched whole once, then converges.
+- **Rounds.** A draft gets `KINETIC_HUB_DRAFT_ROUNDS` (default 1) writer
+  revisions after its first. Then rules open no writer on it, and what follows
+  is `KINETIC_HUB_DRAFT_ROUNDS_THEN`. With `design`, the default, nobody is
+  asked and nothing waits:
+  1. The hub opens a `design` task on the draft (`draft.rethink {draft,
+     revision, why}`), with the reviews that refused it, to find what each fix
+     had in common and settle one other approach.
+  2. Once it is done, a writer starts over with its report, and the draft gets
+     a first result and its rounds again (`draft.granted {rethink}`). That
+     happens once per draft.
+  3. When those are spent too, or the design ends without a result, the draft
+     is **set aside**: its disposition is `set-aside`, decided by the hub. No
+     writer opens on it, it is neither published nor merged by itself, and the
+     nodes take other work. An operator or a maintainer may give a writer at any
+     time, and an operator may publish it (`draft_publish`).
+  4. A draft set aside gets one more round by itself, once, when its base
+     branch changes the same files or conflicts with it, or when triage finds
+     another symptom of its cause (`draft.revived {why}`).
+
+  Each of a draft's first four publications starts its rounds anew, so what
+  people's reviews and the checks say of the pull request is not refused for
+  rounds spent before it. The lead extends no rounds. Questions about rounds
+  an earlier hub asked and nobody answered are withdrawn at start.
+
+  With `ask`, the hub asks once, with a `question` in the draft's room (`draft.asked`), offering
   *One more round* and *No more rounds*. The lead may grant as many rounds
   again as the budget, by answering it or by its own `item_give` of a writer,
   but not once a person or an operator said *No more rounds* (below);
@@ -6505,6 +6559,8 @@ few lines in final messages, one per line, plain or in Markdown
 | Line | Written by | Read as |
 | --- | --- | --- |
 | `PATHS: src/a.ts, src/b/` | triage | The paths the fix is expected to touch, comma or space separated; a trailing `/` is a directory. `PATHS: unknown` or omitted filenames allow a fix with acceptance criteria. Use `PATHS: none` as the sole unquoted path line at the end, followed only by any `ACCEPT` lines, when no repository change is needed. The hub keeps the criteria and opens no automatic writer |
+| `SAME CAUSE: #N` | triage | The open issue of the project whose cause is this one's too. The hub draws a `blocks` edge from it (`by: same-cause`), so this issue waits for that one; the work there is given this issue's title and first three `ACCEPT` lines. Once that issue closes, this one is triaged once more. A cause that itself waits for another stands for where the chain ends; a closed or unknown issue, and an edge that would close a cycle, are ignored |
+| `IMPACT: high` | triage | `high` (a crash, lost data, a wrong answer in ordinary use), `normal` or `low` (an unusual combination nobody is known to use). It orders the backlog after what people wait on; nothing is left out for it. Not said: `normal` |
 | `ACCEPT: ...` | triage | One acceptance criterion per line, read whole whatever its length; the first 20 are used, and what gives them says how many more there are |
 | `RAN: ...`, `CHECKED: ...` | a read on a pull request or draft revision | What it ran and with what outcome; what it read or verified against what. `RAN: parent ...` and `RAN: integration ...` say where (see [Integration evidence](#integration-evidence)) |
 | `FINDING: <low\|medium\|high> <path[:line]> — <title>` | any role (the node asks every task) | A problem seen outside the task; the lines right after it are its evidence (see [Findings](#findings)) |

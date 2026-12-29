@@ -1,6 +1,8 @@
 import {inTurns,loads} from './share';
 import {createHash,randomBytes} from 'node:crypto';
 import {ci,gt,ne,notNull,oneOf,type Rdb} from './rdb';
+import {refusedBefore,repeatText} from './repeat-review';
+import {openIssuesText,symptomsText} from './same-cause';
 import {effortRank,isAgent,isEffort,isRepo,isRequires,isRoleName,isTier,limits,mainModel,PROTOCOL,runsNeeds,runsNeedsNow,claim,tierRank,unmet,type AgentDetail,type Effort,type Offer,type RunNeeds,type Tier,type Tools,type JournalEntry,type Kind,type TaskAssign,type TaskCheckpoint,type TaskDone,type TaskFail,type TaskJournal,type TaskYield,type TaskUsage,type TaskSpawn,type TaskHandoff,type Recover,check,spawnLimits} from '../shared/bus';
 import {createRoom,ensureRoom,itemOf,itemRoom,projectRoom,roomOfTask,taskRoom,textLimit} from './rooms';
 import {consolidationText,coverageFor,eventsOf,type CreditSources,creditSourcesText,type Draft,draftById,latestRevision,partialReported,pinned,publishedWriter,revise,reviewsDraft,revisionAt,startFrom,type Refresh} from './drafts';
@@ -614,8 +616,15 @@ export function coordinator(store:Store,origin?:string){
   // sections and the related work left, never in place of any of them; context_fit is of the related work alone.
   // The same text goes with or without the criterion references below, which leave room for it first.
   const base=text(initial);
-  const since=assign.draft&&reviewsDraft(t)&&comparedFor(t)?sinceApproved(t.draft!,t.draft_rev!,limits.instructions-Buffer.byteLength(base)-(base?2:0)):null;
-  const withSince=(s:string)=>since?.text?joined([s,since.text]):s;
+  const all=limits.instructions-Buffer.byteLength(base)-(base?2:0),others=t.parent===null&&t.kind==='issue'&&t.role!=='triage'?symptomsText(db,t.repo,t.number):'';
+  const symptoms=Buffer.byteLength(others)<=all?others:'',left=Math.max(0,all-(symptoms?Buffer.byteLength(symptoms)+2:0));
+  // After a review that asked for changes, what it found and what was edited since instead (repeat-review.ts). A triage is
+  // shown the project's other open issues, to find one with the same cause (same-cause.ts).
+  const before=t.parent===null&&t.credit_selection==null&&kindOf(t.role)!=='writes'&&(t.kind==='pr'||reviewsDraft(t))?refusedBefore(db,t):null;
+  const repeat=before?repeatText(db,t,before,left):'';
+  const since:{text:string,unsaid:Comparison|null}|null=repeat?{text:repeat,unsaid:null}:t.role==='triage'&&t.parent===null&&t.kind==='issue'?{text:openIssuesText(db,t.repo,t.number,left),unsaid:null}
+   :assign.draft&&reviewsDraft(t)&&comparedFor(t)?sinceApproved(t.draft!,t.draft_rev!,left):null;
+  const more=joined([symptoms,since?.text??''].filter(Boolean)),withSince=(s:string)=>more?joined([s,more].filter(Boolean)):s;
   // The key is optional. Repack the criteria whole, keeping even the room already used by
   // reviews on older nodes and by the comparison. Never record refs for a key that didn't go out.
   const context_fit={selected:ctx.length,included,omitted:ctx.length-included,notice};
@@ -626,7 +635,7 @@ export function coordinator(store:Store,origin?:string){
     (assign.role.kind==='writes'?'\nFor partial work, put CLAIM lines first, before the report. Use consecutive plain lines of the form CLAIM: <reference> <covered|partial|remaining> "evidence". Copy a reference above, choose one disposition and give specific evidence as a JSON string. Keep the usual scope line at the end.':'');
    const migration=[...initial.instructions,...initial.moved].filter(s=>s.name==='migration');
    const keyed=sections.map(s=>s.name==='criteria'?{...s,text:joined([s.text,key])}:s);
-   const fit=pack([...keyed,...migration],promptOf(t,r),(related?Buffer.byteLength(related)+2:0)+(since?.text?Buffer.byteLength(since.text)+2:0));
+   const fit=pack([...keyed,...migration],promptOf(t,r),(related?Buffer.byteLength(related)+2:0)+(more?Buffer.byteLength(more)+2:0));
    if(fit)optional={prompt:fit.prompt,instructions:withSince(text(fit)),acceptance:{task:tr.id,attempt:tr.attempts,refs,left_out:over}};
   }
   const instructions=withSince(base);

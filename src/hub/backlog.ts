@@ -4,6 +4,7 @@ import type {Outcome} from './outcomes';
 import {redone,takes,type Coordinator} from './coordinator';
 import {plannedSteps} from './plans';
 import {graph,itemRef,planRef,replacementText} from './graph';
+import {agentLogins,by as causeEdge,byPerson,weightOf} from './same-cause';
 import {defaultRole} from './github-events';
 import {againstLead,defaultRounds,dispositionOf,draftOfPull,eventsOf,latestRevision,liveDraft,parseCi,repliedTo,roundsMax,roundsSpent,whereOf,type Draft,type Drafts} from './drafts';
 import {actsNext,decisionSaid,minute,type Disposition} from './disposition';
@@ -11,7 +12,7 @@ import {keptEvents} from './kept-events';
 import type {Item,ProjectItems} from './project-items';
 import {liveText,replacementIssues} from './scope-conflict';
 import {closingIssues,failedRuns,squashCurrent,type PrStatus,type PrStatusApi} from './prs';
-import {acceptanceLeftOut,acceptanceSaid,acceptanceSnapshot,assignedCriteria,claimsSaid,maxAccept,noImplementation,overlap,overlapsWith,pathsSaid,shownCriterion,triageOf} from './quality';
+import {acceptanceLeftOut,acceptanceSaid,acceptanceSnapshot,assignedCriteria,claimsSaid,maxAccept,noImplementation,overlap,overlapsWith,pathsSaid,sameCauseSaid,shownCriterion,triageOf} from './quality';
 import {itemRoom} from './room-names';
 import {isWriter} from './rules';
 import {leadMergeRepo,ruleOff,settingsOf} from './settings';
@@ -417,7 +418,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   type M={seq:number,room:string,about:string|null,mentions:string};
   // A question about a hold (nudges.ts) waits on nobody's work: the item's work goes on meanwhile.
   const open=new Map(db.find<M>('message',{kind:'question'},{cols:['seq','room','about','mentions']})
-   .filter(q=>!(q.about!==null&&nonBlocking.has(q.about))&&q.mentions.trim().split(' ').some(m=>m!==''&&m!=='lead'&&m!=='brain')).map(q=>[q.seq,q.room]));
+   .filter(q=>!(q.about!==null&&nonBlocking.has(q.about))&&q.mentions.trim().split(' ').some(m=>m!==''&&m!=='lead'&&m!=='brain'&&m!=='advisor')).map(q=>[q.seq,q.room]));
   if(open.size)for(const r of db.find<{seq:number,room:string,kind:string,from_scope:string|null,reply_to:number}>('message',{reply_to:oneOf([...open.keys()]),undecided:0},{order:'seq',cols:['seq','room','kind','from_scope','reply_to']}))
    if(r.seq>r.reply_to&&open.get(r.reply_to)===r.room&&!(r.from_scope==='lead'&&!['answer','approval.reply'].includes(r.kind)))open.delete(r.reply_to);
   if(open.size)for(const d of db.find<{seq:number}>('need_dismissed',{seq:oneOf([...open.keys()])},{cols:['seq']}))open.delete(d.seq);
@@ -662,7 +663,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   // The question about its rounds still open is asked() above; left on the draft, it was answered with no more rounds.
   if(x?.choice&&!decided)return afterDecision(d!,x,await classifyIssue(repo,i,pass,true));
   if(d?.question!=null&&!decided)return [acc('out-of-rounds','the draft asked for more writer rounds and got none: it is published, closed or taken over as it is')];
-  const people=!isBot(i.author);
+  const people=byPerson(i.author,agentLogins(db));
   if(d){
    // Only a step that actually needs a writer spends a round. Reviews and publication can still proceed. Once what becomes of
    // the draft is decided (afterDecision), its spent rounds say nothing more.
@@ -670,6 +671,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
     if(!spent(d)||decided)return {entry:exact(entry,x)};
     // A rule reading GitHub may be about to ask. Let the question open the action.
     if(pull&&o.roundPending?.(d.id))return acc('status-pending',`the hub is checking the findings on #${pull} for a round`,pull);
+    if(o.drafts?.rethinking(d))return acc('out-of-rounds','the draft used its writer rounds: the hub settles another approach by a design task, then a writer starts over');
     return acc('out-of-rounds',`the draft used its writer rounds (${roundsMax(d,rounds)}): people grant more, or it is published or closed as it is`);
    };
    const last=latestRevision(db,d.id);
@@ -813,6 +815,14 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   const takeover=newest?.state==='cancelled'&&newest.pull_url===null?replacement(repo,newest,pass):null;
   if(takeover)return [takeover];
   const complete=tr&&!writer&&noImplementation(tr.output);
+  // Its cause was worked on in another issue, closed since: does the symptom remain?
+  const cause=tr&&!writer?sameCauseSaid(tr.output):null;
+  // Once: a triage that names it again, closed, has its own say.
+  const named=cause===null?0:db.find<{output:string|null}>('task',{repo:ci(repo),number:i.number,kind:'issue',role:'triage',parent:null,state:'done'},{cols:['output']}).filter(t=>sameCauseSaid(t.output)===cause).length;
+  if(named===1&&db.exists('edge',{dst:itemRef(repo,i.number),kind:'blocks',by:causeEdge})&&hasRole('triage',repo)){
+   const ended=tasks.find(t=>t.id===tr!.id)?.ended_at??0;
+   return [{entry:exact({...base,next_role:'triage',step:'triage',people,since:ended,untriaged:true,why:`its cause was worked on in #${cause}, closed since: is anything of it left?`},{trigger:{kind:'untriaged',task:tr!.id}})}];
+  }
   if(tr&&!writer&&!complete){
    const output=db.get<{output:string|null,ended_at:number|null}>('task',{id:tr.id},{cols:['output','ended_at']})!;
    const paths=pathsSaid(output.output)??[],accept=acceptanceSaid(output.output),over=acceptanceLeftOut(output.output);
@@ -933,7 +943,12 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
    const ended=db.find<{id:number,role:string,state:string}>('task',{repo:ci(repo),number:i.number,kind:'pr',parent:null,ref:s.head.sha??'',state:noneOf(['done','open','assigned','waiting'])},
     {order:[['id','desc']],cols:['id','role','state']}).find(t=>!isWriter(t.role)&&t.role!==RETRO);
    if(ended)return [acc('lead-decides',`${by}: its ${ended.role} (task ${ended.id}) at this head ended ${ended.state} without a result: the lead decides whether to try again`,undefined,s)];
-   const last=reads.at(-1);
+   const last=reads.at(-1),refused=new Set(db.find<{ref:string}>('task',{repo:ci(repo),number:i.number,kind:'pr',role,parent:null,state:'done',verdict:'changes',credit_selection:null},{cols:['ref']}).map(t=>t.ref));
+   // Read twice and refused twice: another push is not another review by itself. Its author or a maintainer asks for one (relook), or the lead gives it.
+   if(refused.size>=2){
+    const rl=relook(base,tasks,people,r=>r,s.head.sha);
+    return [rl??acc('reviewed',`${by}: Kinetic reviewed it at ${refused.size} heads and asked for changes each time, the last in task ${last!.task}. It reviews no further push by itself: a comment on the pull request asks for one`)];
+   }
    return [{entry:exact({...base,next_role:role,step:'review',people,courtesy:true,since:lastRead(tasks)??i.created??tasks[0]!.created_at,
     why:`${by}: ${last?`Kinetic's last ${last.role} (task ${last.task}) was at ${sha12(last.ref)}, its head is ${sha12(s.head.sha)} now`:`no Kinetic review at its head ${sha12(s.head.sha)}`}`},
     {head:s.head.sha,pull:i.number,trigger:{kind:'unreviewed-head',...last?{task:Number(last.task)}:{}}})}];
@@ -1210,7 +1225,9 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
    }
    per.push({repo,entries:n,open:items.length,accounted:a,source:k.source,fetched_at:k.fetched_at,truncated:k.truncated});
   }
-  all.sort((a,b)=>Number(b.people)-Number(a.people)||(a.people?a.since-b.since:0)||a.repo.toLowerCase().localeCompare(b.repo.toLowerCase())||a.since-b.since||a.number-b.number);
+  // Among what no person waits on, what matters most (same-cause.ts, weightOf): a rare case waits for a free node, and gets one.
+  const weight=weigher();
+  all.sort((a,b)=>Number(b.people)-Number(a.people)||(a.people?a.since-b.since:weight(b)-weight(a))||a.repo.toLowerCase().localeCompare(b.repo.toLowerCase())||a.since-b.since||a.number-b.number);
   const limit=Math.max(1,Math.min(maxEntries,Math.floor(opt.limit??maxEntries)));
   const counts:Partial<Record<AccountReason,number>>={};
   const excluded:Excluded={in_flight:0,held:0,asked:0,out_of_rounds:0,decided:0};
@@ -1229,6 +1246,16 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   return {entries:all,limit,projects:per,excluded,accounted,leads,counts,decided:decided.sort((a,b)=>b.at-a.at),computed_at:now};
  }
 
+ // How much each entry matters (same-cause.ts, weightOf), read once per pass.
+ function weigher(){
+  const agents=agentLogins(db),known=new Map<string,number>();
+  return (e:Pick<BacklogEntry,'repo'|'number'|'kind'>)=>{
+   const k=`${e.repo.toLowerCase()}#${e.number}`;
+   let w=known.get(k);
+   if(w===undefined)known.set(k,w=e.kind==='issue'?weightOf(db,e.repo,e.number,agents):1);
+   return w;
+  };
+ }
  // Which free nodes may take each entry, and one assignment of entries to free slots: each entry one
  // slot of a node that may take it, one per item, fixes whose paths touch one already placed wait for it
  // (independent work only). A node may not take its owner's own item.
@@ -1238,7 +1265,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   let fillable=0,takeable=0;
   // Each slot goes to the project with the least on it for its importance (share.ts); between projects alike, what a
   // person waits on, then what has waited longest. The entries are listed in that order.
-  const load=loads(db,{queued:true}),out:MatchedEntry[]=[];
+  const load=loads(db,{queued:true}),weight=weigher(),out:MatchedEntry[]=[];
   const one=(e:BacklogEntry):MatchedEntry=>{
    const run=coord.runNeeds({role:e.next_role,repo:e.repo});
    const may=free.filter(n=>n.free>0&&!(n.login&&e.author&&n.login.toLowerCase()===e.author.toLowerCase())
@@ -1257,7 +1284,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
    m.assign={pin:n.pin,name:n.name};
    return m;
   };
-  for(const e of inTurns(entries,load,(a,b)=>Number(b.people)-Number(a.people)||a.since-b.since))out.push(one(e));
+  for(const e of inTurns(entries,load,(a,b)=>Number(b.people)-Number(a.people)||(a.people?0:weight(b)-weight(a))||a.since-b.since))out.push(one(e));
   return {entries:out,takeable,fillable};
  }
 

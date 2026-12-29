@@ -45,7 +45,8 @@ import {projectItems} from './project-items';
 import {prStatus,type Later} from './prs';
 import {metrics as makeMetrics} from './metrics';
 import {retention} from './retention';
-import {drafts as makeDrafts,defaultRounds} from './drafts';
+import {sameCause} from './same-cause';
+import {drafts as makeDrafts,defaultRounds,type RoundsThen} from './drafts';
 import {repairOutcomes} from './outcome-repair';
 import {liveText} from './scope-conflict';
 import {peers as makePeers} from './peers';
@@ -106,8 +107,9 @@ export type Options={
  // A draft's checks (pull-rounds.ts): a read GitHub failed is asked again once after retryMs; what still could not be read about
  // jobs GitHub never ran is looked at again recheckMs later.
  pullRounds?:{retryMs?:number,recheckMs?:number},
- // Writer rounds a draft gets past its first revision before a person decides (drafts.ts; KINETIC_HUB_DRAFT_ROUNDS).
- drafts?:{rounds?:number},
+ // Writer rounds a draft gets past its first revision (drafts.ts; KINETIC_HUB_DRAFT_ROUNDS), and what follows once they are
+ // spent (KINETIC_HUB_DRAFT_ROUNDS_THEN): ask waits for the lead and people, design changes the approach by itself.
+ drafts?:{rounds?:number,then?:RoundsThen},
  // Install Kinetic's role catalog hub-wide on start (catalog.ts); false leaves the roles as they are.
  catalog?:boolean,
  // Whether a repository the GitHub App newly reaches starts active or paused (KINETIC_HUB_PROJECTS_DEFAULT; registry.ts).
@@ -204,7 +206,7 @@ export function createHub(options:Options){
  const files=attachments(options.db,origin,now);
  const rounds=options.drafts?.rounds??defaultRounds;
  const pipeline=makeRules(store,coord,app,log,rounds);
- const draftsApi=makeDrafts(store,{rounds,leadFirst:leadWait,access:acl,contributors:coord.contributors,
+ const draftsApi=makeDrafts(store,{rounds,then:options.drafts?.then,leadFirst:leadWait,access:acl,contributors:coord.contributors,
   willPublish:(d,s)=>options.autopublish!==false&&willAutopublish(options.db,d.repo,s),
   required:(d,last)=>pipeline.required({...pipeline.draftItem(d,last),kinetic:false}).then(r=>r.map(x=>x.role)),
   // A waived draft (draft_waive) is also checked against GitHub's timeline, as its publication is (publish.ts).
@@ -217,6 +219,7 @@ export function createHub(options:Options){
  const prs=prStatus(store,coord,app?items:null,pipeline,{delayMs:options.prStatus?.delayMs,recheckMs:options.prStatus?.recheckMs,later:options.prStatus?.later,log});
  // The real backlog (backlog.ts): what free agents could take, read from the hub, the projects' cached item
  // lists and, for Kinetic's own pull requests, pr_status.
+ sameCause(store,{revive:(repo,number,why)=>{const d=draftsApi.live(repo,number);if(d)draftsApi.revive(d,why)}});
  const work=makeBacklog(store,coord,{items:app?items:null,drafts:draftsApi,prs:app?prs:null,publishing:task=>publish.publishing(task),roundPending:id=>githubRounds.pending(id),rounds,log,moved:(repo,pull,head)=>githubRounds.moved(repo,pull,head),...options.backlog});
  // Auto-fill (autofill.ts): the backlog's triage and fix-after-triage steps opened by the hub itself.
  const filler=makeAutofill(store,coord,{items:app?items:null,enabled:options.autofill!==false,rounds:()=>githubRounds,refresh:(repo,number,held)=>flow.refresh(repo,number,held),log});
@@ -362,7 +365,7 @@ export function createHub(options:Options){
    // What reached people while the hub was down, after the reconciliation ended the tasks that were over by then.
    if(!shutdown.signal.aborted)push.check();
    // Drafts refused more rounds by an older hub, before anything below may give them one (disposition.ts); nothing is asked here.
-   if(!shutdown.signal.aborted)draftsApi.markUndecided();
+   if(!shutdown.signal.aborted){draftsApi.markUndecided();draftsApi.retireQuestions()}
    if(!shutdown.signal.aborted)await publish.pending();
    if(!shutdown.signal.aborted)flow.sweep();
    if(!shutdown.signal.aborted)githubRounds.recheckAll();

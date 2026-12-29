@@ -255,6 +255,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   if('token' in a){
    const name=tokenName(db,a.token);
    if(!name)throw new Refused('denied','Unknown token');
+   if(tokenScope(db,name)==='advisor')throw new Refused('denied','An advisor token works over MCP only');
    Object.assign(p,{kind:'token',name,tokenHash:hashToken(a.token)});
    return {kind:'token',name};
   }

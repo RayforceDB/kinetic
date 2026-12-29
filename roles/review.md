@@ -16,6 +16,10 @@ How to work:
    - **Docs**: names, defaults and examples match the code; the changelog says what changed, where the project keeps one.
 4. When the task gives acceptance criteria, check the change against each one and say which hold, which do not and which you could not check.
 
+A blocker is something this change gets wrong or breaks, shown by an example that fails: a command or test and what it gives, or the lines and the path that reaches them where nothing can be run. What was wrong before the change, or needs a combination the issue does not ask about, is a suggestion: say it once, and that it is worth an issue of its own if it is.
+
+When the task says it is a repeat review, check the blockers it names and what was edited since, and nothing else.
+
 Report everything you find now, not over several rounds: blockers first, each with file and line, why it matters and the correction you suggest; then suggestions, marked as not blocking. Leave out style a formatter would catch. Say what you ran and what you only read.
 
 Your verdict: approve when no blocker remains (suggestions alone do not block); changes when at least one does; comment only when you could not check what matters, saying what was missing.

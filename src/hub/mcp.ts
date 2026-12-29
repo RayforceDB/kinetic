@@ -5,7 +5,7 @@ import {cleanupResult,validPlan} from '../shared/cleanup';
 import {isResources} from '../shared/resources';
 import {createHash} from 'node:crypto';
 import pkg from '../../package.json';
-import {check,EFFORTS,isEffort,isRequires,isTier,limits,MESSAGE_KINDS,REQUIREMENTS,TIERS,type Effort,type TaskAssign,type Tier} from '../shared/bus';
+import {check,EFFORTS,isAdvisorAddress,isEffort,isRequires,isTier,limits,MESSAGE_KINDS,REQUIREMENTS,TIERS,type Effort,type TaskAssign,type Tier} from '../shared/bus';
 import {hashToken,leftOut,parseContext as parseContextOf,parseRequires} from './coordinator';
 import {api as restApi} from './api';
 import {Refused,type Attempt,type Coordinator} from './coordinator';
@@ -37,7 +37,7 @@ import {approvedBefore,comparedFor,comparisonOf,comparisonText} from './revision
 import {isWriter} from './rules';
 import {expectedPaths,overlapsWith} from './quality';
 import {builtinRefusal} from './catalog';
-import {catalogLines,playbook} from './playbook';
+import {advisorPlaybook,catalogLines,playbook} from './playbook';
 import {decisionLines,decisions} from './decisions';
 import {plans as makePlans,type Plan} from './plans';
 import type {Proposals} from './proposals';
@@ -62,7 +62,7 @@ import {reviewClaims} from './review-claim';
 const versions=['2025-06-18','2025-03-26','2024-11-05'];
 const bodyLimit=1024*1024,maxWaitS=600;
 // kind brain: a token, the lead's or an operator's (scope says which).
-type Caller={kind:'brain',name:string,scope:TokenScope,tokenHash:string,plan?:Plan}|{kind:'agent',attempt:Attempt};
+type Caller={kind:'brain',name:string,scope:TokenScope,tokenHash:string,plan?:Plan}|{kind:'advisor',name:string}|{kind:'agent',attempt:Attempt};
 type Tool={description:string,inputSchema:Record<string,unknown>,run:(args:Record<string,any>,c:Caller)=>unknown|Promise<unknown>};
 const obj=(properties:Record<string,unknown>,required:string[]=[])=>({type:'object',properties,required,additionalProperties:false});
 const S={type:'string'},I={type:'integer'},B={type:'boolean'};
@@ -122,6 +122,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
  const restJson=async(path:string)=>(await rest(new Request(options.origin+path))!.json());
  const id=(v:unknown)=>{const n=typeof v==='number'?v:typeof v==='string'&&/^\d{1,15}$/.test(v)?Number(v):NaN;if(!Number.isSafeInteger(n))throw new ToolError('Give a task id');return n};
  const speaker=(c:Caller):Speaker=>c.kind==='brain'?{kind:'lead',name:c.name,key:'t:'+c.name}
+  :c.kind==='advisor'?{kind:'advisor',name:c.name,key:'t:'+c.name}
   :{kind:'agent',login:c.attempt.login,account:c.attempt.account,task:c.attempt.task,attempt:c.attempt.n,key:`a:${c.attempt.task}:${c.attempt.n}`};
  const wait=(v:unknown,fallback:number)=>Math.min(maxWaitS,Math.max(0,Number.isFinite(v)?Number(v):fallback))*1000;
  // The caller's attempt ended: stop waiting on its behalf.
@@ -378,10 +379,10 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     if(!rules().remove(String(a.name),by(c),project))throw new ToolError(`No rule ${a.name}${project?` in ${project}`:''}`);
     return {removed:a.name,...project?{project}:{}};
    }},
-  'token_create':{description:'Create a token for the bus and MCP; the token is returned only now. scope operator or lead (brain, its name before 1.2.0, is lead): a lead token fills the lead role, whose address is @lead; its name is display only. A lead may only create lead tokens and resume its own node holds. github (lead tokens only): a GitHub login, only so the board shows its avatar beside the lead\'s messages; never an address.',inputSchema:obj({name:S,scope:{type:'string',enum:['operator','lead','brain']},github:S},['name']),
+  'token_create':{description:'Create a token for the bus and MCP; the token is returned only now. scope operator or lead (brain, its name before 1.2.0, is lead): a lead token fills the lead role, whose address is @lead; its name is display only. A lead may only create lead tokens and resume its own node holds. github (lead tokens only): a GitHub login, only so the board shows its avatar beside the lead\'s messages; never an address.',inputSchema:obj({name:S,scope:{type:'string',enum:['operator','lead','advisor','brain']},github:S},['name']),
    run:(a,c)=>{try{
     const asked=a.scope===undefined?'operator':scopeOf(a.scope);
-    if(!asked)throw new ToolError('scope is operator or lead');
+    if(!asked)throw new ToolError('scope is operator, lead or advisor');
     if(c.kind!=='brain'||(c.scope!=='operator'&&asked!=='lead'))throw new ToolError('Operator scope required');
     if(a.github!==undefined&&typeof a.github!=='string')throw new ToolError('github is a GitHub login');
     const scope=asked,github=a.github as string|undefined,token=createTokenLogged(store,String(a.name),scope,by(c),github);
@@ -1068,7 +1069,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
    }},
   'room_create':{description:'Create a room, #name. Public rooms are readable by anyone and on the site.',inputSchema:obj({room:S,public:B},['room']),
    run:a=>({created:rooms.create(String(a.room),a.public!==false)})},
-  'ask':{description:'Ask a person a question and wait for the answer: the way to escalate. A plain message is never an escalation; this one goes to the person\'s "Needs you" list on the board. Write it for someone who does not know the hub\'s words: what happened, the one decision needed, and options that each say what happens after them; no tool names or bare task numbers. who: a GitHub login, operators (every operator of the hub) or maintainers (the maintainers of the room\'s project). options: when the decision is a choice between alternatives, the alternatives as {label, detail?, recommended?}: a short label, its details in detail, recommended on the one you recommend; the person answers with one click (or in their own words), and the answer says which (choice, the label). Never bury options in the text. room: where to ask (an item\'s room #owner/repo/N, a project\'s room); with task, the task\'s room by default, and that task waits on the answer as on an approval (the answer resumes it). Returns answer null when nobody answered in time: the question stays on their list; call again with question to keep waiting. Settled meanwhile (you did it yourself, it no longer matters): answer your own question (room_post kind answer, reply_to it) so it leaves their list.',
+  'ask':{description:'Ask a person, or the advisor (who: advisor), a question and wait for the answer: the way to escalate. Consult the advisor first where an opinion may settle it: it stops no work and decides nothing, you do. A plain message is never an escalation; this one goes to the person\'s "Needs you" list on the board. Write it for someone who does not know the hub\'s words: what happened, the one decision needed, and options that each say what happens after them; no tool names or bare task numbers. who: a GitHub login, operators (every operator of the hub) or maintainers (the maintainers of the room\'s project). options: when the decision is a choice between alternatives, the alternatives as {label, detail?, recommended?}: a short label, its details in detail, recommended on the one you recommend; the person answers with one click (or in their own words), and the answer says which (choice, the label). Never bury options in the text. room: where to ask (an item\'s room #owner/repo/N, a project\'s room); with task, the task\'s room by default, and that task waits on the answer as on an approval (the answer resumes it). Returns answer null when nobody answered in time: the question stays on their list; call again with question to keep waiting. Settled meanwhile (you did it yourself, it no longer matters): answer your own question (room_post kind answer, reply_to it) so it leaves their list.',
    inputSchema:obj({who:S,text:S,room:S,task:taskId,options:optionsSchema,passes:{...I,description:'The question of an agent or the hub to @operators or @maintainers (its message) that came to you first and that you put to a person here: yours is shown to them instead of it, and their answer answers both. Its options are kept unless you give your own.'},question:I,wait_seconds:waitS}),
    run:async(a,c)=>{
     let q:Message;
@@ -1216,6 +1217,27 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
  };
  plansApi.kick(); // recover pending steps after the tools are installed
  const brainTools={...operatorTools,...shared};
+ // What an advisor token may call: reads, and its word in a room. Named one by one, so a new tool is not its by accident.
+ const advisorTools:Record<string,Tool>={
+  ...shared,
+  ...Object.fromEntries(['tasks_list','task_get','item_get','pr_status','prs_status','draft_status','graph','findings_list','metrics'].map(n=>[n,operatorTools[n]!])),
+  'advice_wanted':{description:'The questions to you (@advisor) that nobody answered, oldest first, each with its room and number. With wait_seconds, waits for one when there is none. Answer each with room_post {room, kind: "answer", reply_to, text}.',
+   inputSchema:obj({wait_seconds:waitS}),
+   run:async(a,c)=>{
+    const open=()=>rooms.asksAdvisor().filter(m=>rooms.canRead(speaker(c),m.room));
+    let got=open();
+    const ms=wait(a.wait_seconds,0);
+    if(!got.length&&ms>0){
+     await new Promise<void>(resolve=>{
+      const end=()=>{clearTimeout(timer);off();resolve()},timer=setTimeout(()=>end(),ms);
+      const off=store.listen(e=>{if(e.type==='room.message'&&e.data?.kind==='question'&&Array.isArray(e.data.mentions)&&e.data.mentions.some(isAdvisorAddress))end()});
+      if(open().length)end();
+     });
+     got=open();
+    }
+    return {questions:got.map(m=>({question:m.seq,room:m.room,at:m.ts,text:m.text,...m.options?{options:m.options}:{},...m.task!==undefined?{task:String(m.task)}:{}}))};
+   }},
+ };
 
  const resources=[
   {uri:'kinetic://events',name:'events',description:'The event log; add ?since=SEQ',mimeType:'application/json'},
@@ -1245,13 +1267,14 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
   const err=(code:number,message:string)=>({jsonrpc:'2.0',id:m.id??null,error:{code,message}});
   if(!m||m.jsonrpc!=='2.0'||typeof m.method!=='string')return err(-32600,'Invalid request');
   if(m.id===undefined)return null;   // notifications, such as notifications/initialized
-  const tools=c.kind==='brain'?brainTools:agentTools;
+  const tools=c.kind==='brain'?brainTools:c.kind==='advisor'?advisorTools:agentTools;
   switch(m.method){
    case 'initialize':{
     const asked=m.params?.protocolVersion;
     return ok({protocolVersion:versions.includes(asked)?asked:versions[0],capabilities:{tools:{listChanged:false},...c.kind==='brain'?{resources:{listChanged:false}}:{}},
      serverInfo:{name:'kinetic-hub',version:pkg.version},
      instructions:c.kind==='brain'?leadPlaybook()+'\n\nWhat the tools do: run a Kinetic hub: read its event log (items.* for every issue and pull request of its projects, result.* for the pull requests Kinetic opened), tasks and rooms; read and give items to agents, comment on them, merge, close, reopen, review and label them, bring pull requests up to date, define a small set of reusable roles (hub-wide or per project) and give each task its own private instructions with the work they refer to (item_give instructions and context, task_instruct), prioritise, cancel and reopen tasks; say why you give work (item_give why). An issue\'s work stays inside Kinetic as a draft: writers revise it, rules review each revision, and the hub publishes it once every required review approved it (draft_hold keeps one back; draft_publish is for drafts the hub does not publish); answer agents in rooms (each issue or pull request has one room, #owner/repo/N; a room settles when its work is over); ask a person with ask when you need a decision or an answer (a plain message is never an escalation); see what agents are free for and the real backlog they could take (capacity, backlog, nodes_list, node_get; hub.underused, hub.idle and hub.low on the bus topic capacity); what only the lead takes further, even with an empty backlog (lead_actions, and hub.reconcile on topic capacity when agents are free with nothing to take).'
+      :c.kind==='advisor'?advisorPlaybook
       :`You are the agent on Kinetic task ${c.attempt.task}; your task's room is ${roomOfTask(db,c.attempt.task)}. Use rooms to ask and answer, room_ask with who to ask a person (your task waits on the answer), task_note for whoever continues, ${coord.task(c.attempt.task)?.draft!=null?'migration_notes for what the first commit of your draft would tell users to migrate, ':''}approval_request before risky steps, task_spawn and task_await to split work, task_handoff to pass it on.`});
    }
    case 'ping':return ok({});
@@ -1288,7 +1311,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
   let caller:Caller|null=null;
   if(bearer){
    const name=tokenName(db,bearer);
-   if(name)caller={kind:'brain',name,scope:tokenScope(db,name),tokenHash:hashToken(bearer)};
+   if(name){const scope=tokenScope(db,name);caller=scope==='advisor'?{kind:'advisor',name}:{kind:'brain',name,scope,tokenHash:hashToken(bearer)}}
    else{const a=coord.attemptByToken(bearer);if(a)caller={kind:'agent',attempt:a}}
   }
   if(!caller)return plain(401,{error:'unauthorized'},{'www-authenticate':'Bearer realm="kinetic-hub"'});

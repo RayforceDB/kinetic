@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {ci,gt,like,ne,oneOf,raw,type Rdb,type Where} from './rdb';
+import {ci,gt,like,ne,notNull,oneOf,raw,type Rdb,type Where} from './rdb';
 import {isWriter} from './rules';
 import {createRoom,itemRoom,leadFirst,taskOf} from './rooms';
 import {itemOf} from './room-names';
@@ -15,7 +15,7 @@ import {carriedFor,unasked} from './carried';
 import {migrationLines,type MigrationFix} from './squash';
 import {proposalsShown,supersessionRefusal,type Proposal} from './supersession';
 import {scopeKey,scopeOf,scopeSaid,scopeStored,type Scope} from './scope';
-import {actsNext,decisionSaid,dispositionOptions,dispositionSaid,minute,picks,undecidedSaid,PUBLISH_AS_IS,TAKE,parseDisposition,type DecidedBy,type Disposition,type DispositionChoice} from './disposition';
+import {actsNext,byPeople,decisionSaid,dispositionOptions,dispositionSaid,minute,picks,undecidedSaid,PUBLISH_AS_IS,TAKE,parseDisposition,type DecidedBy,type Disposition,type DispositionChoice} from './disposition';
 import {plainQuestion} from './plain';
 import {knownClosed} from './item-events';
 import {decisionHolds,scopeConflict,draftScope,type LiveText,type ScopeConflict,type ScopeDecision} from './scope-conflict';
@@ -28,8 +28,8 @@ import {integrationOf,type Integration} from './integration-evidence';
 // issue's draft, one line of work per issue. Reviews run on a revision inside Kinetic (rules on
 // draft.revised); the lead publishes the draft (draft_publish, publish.ts) once every role the
 // project's rules require approved its current revision, as one pull request, and later revisions as
-// one commit each on its branch. Writer rounds are bounded (KINETIC_HUB_DRAFT_ROUNDS); past them a
-// person decides. Nothing here waits or polls: revisions are recorded with task.done, the rest
+// one commit each on its branch. Writer rounds are bounded (KINETIC_HUB_DRAFT_ROUNDS); past them the
+// approach changes, or a person decides (RoundsThen). Nothing here waits or polls: revisions are recorded with task.done, the rest
 // answers events.
 //
 // draft.revised   subject OWNER/REPO#N, data {repo, number, draft, revision, task, base_ref, report}
@@ -68,6 +68,12 @@ export type Revision={draft:number,n:number,task:number,attempt:number,patch:str
  // The scope it was made with (scope.ts, scopeKey): its patch's, its message's and the one its writer was given then (scopeAt).
  scope?:string|null};
 export const defaultRounds=3;
+// What follows when a draft's writer rounds are spent. ask: the hub asks for another round and waits (ask). design: nobody
+// is waited for: the hub changes the approach once by itself (a design task, then a new start with as many rounds), and
+// sets the draft aside when that is spent too (rethink, setAside). The lead extends nothing then.
+export type RoundsThen='ask'|'design';
+// How many publications of a draft each give it its rounds anew (then: design).
+const freshStarts=4;
 export const parseCi=(v:string|null|undefined):Record<string,unknown>|null=>{try{return v?JSON.parse(v):null}catch{return null}};
 const live=oneOf(['open','assigned','waiting']);
 // Events where admits, oldest first, their data parsed.
@@ -553,7 +559,7 @@ export function handsOff(db:Rdb,d:Pick<Draft,'id'|'state'|'disposition'>):Dispos
 // it over or to close it. An operator's token still does, and "Publish it as it is" from one who decides it ends the stop.
 export function againstLead(db:Rdb,d:Pick<Draft,'id'|'state'|'disposition'>):Disposition|null{
  const x=handsOff(db,d);
- return x?.choice&&x.by?.kind!=='lead'?x:null;
+ return x?.choice&&byPeople(x)?x:null;
 }
 export const leadStopped=(x:Disposition)=>`${decisionSaid(x)}, and the lead does not act against that: an operator does (their token, or on GitHub), or whoever decides it answers question ${x.question} with "${PUBLISH_AS_IS}" first`;
 // Where the draft is published, for what is said of the decision.
@@ -721,7 +727,7 @@ export type DraftStatus={repo:string,number:number,draft:number,state:Draft['sta
 type Required=(d:Draft,last:Revision)=>Promise<string[]>;
 
 // willPublish: whether the hub publishes this ready draft itself (pipeline.ts, auto-publish), said in draft.ready as autopublish.
-export function drafts(store:Store,o:{rounds?:number,leadFirst?:()=>number,access?:Access,required?:Required,contributors?:(task:number)=>{login:string}[],willPublish?:(d:Draft,s:DraftStatus)=>boolean,timeline?:TimelineFixes,
+export function drafts(store:Store,o:{rounds?:number,then?:RoundsThen,leadFirst?:()=>number,access?:Access,required?:Required,contributors?:(task:number)=>{login:string}[],willPublish?:(d:Draft,s:DraftStatus)=>boolean,timeline?:TimelineFixes,
  pullText?:(repo:string,number:number)=>Promise<LiveText&{state:string}>}={}){
  const {db}=store;
  const rounds=o.rounds??defaultRounds;
@@ -848,7 +854,7 @@ export function drafts(store:Store,o:{rounds?:number,leadFirst?:()=>number,acces
  }
 
  // The rounds a lead may grant a draft by itself, as many as its budget; past them people decide.
- const leadMay=(d:Draft)=>eventsOf(db,{type:'draft.granted',subject:`${d.repo}#${d.number}`}).filter(e=>e.data?.draft===d.id&&e.data.by?.scope==='lead').length<rounds;
+ const leadMay=(d:Draft)=>o.then!=='design'&&eventsOf(db,{type:'draft.granted',subject:`${d.repo}#${d.number}`}).filter(e=>e.data?.draft===d.id&&e.data.by?.scope==='lead').length<rounds;
  const replied=(seq:number)=>{const q=db.get<{seq:number,subject:string}>('event',{seq},{cols:['seq','subject']});return !!q&&repliedTo(db,q)};
  // Its questions are over (closeQuestions); the one about rounds is then no longer kept on it.
  function withdraw(d:Draft,why:string,about?:Asks){
@@ -905,7 +911,7 @@ export function drafts(store:Store,o:{rounds?:number,leadFirst?:()=>number,acces
  // no more rounds, until one of them opens a round again. The lead's own word is the lead's to take back.
  function stopped(d:Draft):string|null{
   const x=dispositionOf(db,d);
-  if(x?.choice&&x.by&&x.by.kind!=='lead')return decisionSaid(x);
+  if(x?.choice&&byPeople(x))return decisionSaid(x);
   const r=refusal(d);
   return r?.by&&r.by.kind!=='lead'?`${r.by.name} said no more rounds on ${minute(r.at)}`:null;
  }
@@ -983,7 +989,8 @@ export function drafts(store:Store,o:{rounds?:number,leadFirst?:()=>number,acces
  // Asks for a decision on another writer round, once per spent budget: a question in the draft's room,
  // the lead's first while it may still grant one, else the project's maintainers' and the operators'.
  // Refused already, and wanted again on a later revision: what becomes of that revision is asked instead.
- function ask(d:Draft,why:string){
+ function ask(d:Draft,why:string):number|null{
+  if(o.then==='design'){rethink(d,why);return null}
   return store.write(emit=>{
    const now=draftById(db,d.id)!;
    const there=dispositionOf(db,now);
@@ -1005,6 +1012,69 @@ export function drafts(store:Store,o:{rounds?:number,leadFirst?:()=>number,acces
    emit('draft.asked',`${now.repo}#${now.number}`,{repo:now.repo,number:now.number,draft:now.id,question:e.seq,room,...'lead_until' in first?{lead:true}:{}},false);
    return e.seq;
   });
+ }
+ // ---- Rounds spent, nobody waited for (then: design) ----
+
+ // draft.rethink subject OWNER/REPO#N, data {repo, number, draft, revision, why}: the draft gets another approach, once.
+ const rethought=(d:Draft)=>eventsOf(db,{type:'draft.rethink',subject:`${d.repo}#${d.number}`}).filter(e=>e.data?.draft===d.id).at(-1)?.data as {revision:number,why:string}|undefined;
+ const restarted=(d:Draft)=>eventsOf(db,{type:'draft.granted',subject:`${d.repo}#${d.number}`}).find(e=>e.data?.draft===d.id&&e.data.rethink!==undefined)?.data as {rethink:number,revision:number}|undefined;
+ // The other approach asked for and not started yet, at the revision that spent the rounds; null when there is none, or
+ // somebody moved the draft on meanwhile.
+ function rethinking(d:Draft):{revision:number,why:string}|null{
+  const r=rethought(d);
+  return r&&!restarted(d)&&!dispositionOf(db,d)&&spent(d)&&latestRevision(db,d.id)?.n===r.revision?r:null;
+ }
+ // The design task whose approach the draft's writers follow since, or null.
+ const approach=(d:Draft)=>restarted(d)??null;
+ function rethink(d:Draft,why:string){
+  store.write(emit=>{
+   const now=draftById(db,d.id)!,last=latestRevision(db,now.id);
+   if(now.state==='closed'||!last||dispositionOf(db,now)||rethinking(now))return;
+   if(rethought(now)){setAside(now,`A second approach used its rounds too. ${why}`);return}
+   emit('draft.rethink',`${now.repo}#${now.number}`,{repo:now.repo,number:now.number,draft:now.id,revision:last.n,why},false);
+   const room=draftRoom(db,now);
+   if(room)note(emit,room,`The draft of ${now.repo}#${now.number} used its writer rounds at revision ${last.n}. ${why} The hub gives no more of the same: a design task settles another approach first, then a writer starts over with it.`);
+  });
+ }
+ // The approach is settled (task: the design task that did): a first result and its rounds again.
+ function restart(d:Draft,task:number){
+  store.write(emit=>{
+   const now=draftById(db,d.id)!,r=rethinking(now);
+   if(now.state==='closed'||!r)return;
+   db.update('draft',{id:now.id},{granted:used(now)+1,round_cap:null,question:null,updated_at:store.now()});
+   emit('draft.granted',`${now.repo}#${now.number}`,{repo:now.repo,number:now.number,draft:now.id,granted:used(now)+1,by:{hub:true},rethink:task,revision:r.revision},false);
+   const room=draftRoom(db,now);
+   if(room)note(emit,room,`Another approach for the draft of ${now.repo}#${now.number} is settled (design, task ${task}): a writer starts over with it.`);
+  });
+ }
+ // Nothing more is spent on the draft by itself. Its work stays; it holds up nothing else.
+ function setAside(d:Draft,why:string){
+  store.write(emit=>{
+   const now=draftById(db,d.id)!,last=latestRevision(db,now.id);
+   if(now.state==='closed'||!last||dispositionOf(db,now)?.choice)return;
+   const x:Disposition={revision:last.n,since:store.now(),rounds:null,question:null,choice:'set-aside',why,by:{kind:'hub',name:'the hub'},at:store.now()};
+   db.update('draft',{id:now.id},{disposition:JSON.stringify(x),question:null,updated_at:store.now()});
+   emit('draft.decided',`${now.repo}#${now.number}`,{repo:now.repo,number:now.number,draft:now.id,revision:last.n,choice:'set-aside',why,by:x.by},false);
+   const room=draftRoom(db,now);
+   if(room)note(emit,room,`The draft of ${now.repo}#${now.number} is set aside at revision ${last.n}. ${why} Next: ${actsNext(x,whereOf(db,now))}.`);
+  });
+ }
+ // The base changed the code of a draft set aside: worth one more round, once.
+ function revive(d:Draft,why:string):boolean{
+  return store.write(emit=>{
+   const now=draftById(db,d.id)!,x=dispositionOf(db,now),subject=`${now.repo}#${now.number}`;
+   if(now.state==='closed'||x?.choice!=='set-aside'||eventsOf(db,{type:'draft.revived',subject}).some(e=>e.data?.draft===now.id))return false;
+   emit('draft.revived',subject,{repo:now.repo,number:now.number,draft:now.id,revision:x.revision,why},false);
+   grant(now,{hub:true,login:'the hub'});
+   return true;
+  });
+ }
+ // At start with then: design, a question about rounds an older hub (or then: ask) put and nobody answered waits for nobody
+ // any more: the next pass over the draft changes its approach. A refusal somebody gave stands.
+ function retireQuestions(){
+  if(o.then!=='design')return;
+  for(const d of db.find<Draft>('draft',{state:ne('closed'),question:notNull},{order:'id'}))
+   if(!replied(d.question!))withdraw(d,'No answer is needed any more: the hub changes the approach by itself now, and sets the draft aside if that fails too.','rounds');
  }
  // answer: by an answer to the question, so no writer is about to open by itself. After "No more rounds" it is one round, whatever
  // the budget is or becomes (round_cap): the next wants another word.
@@ -1072,6 +1142,10 @@ export function drafts(store:Store,o:{rounds?:number,leadFirst?:()=>number,acces
    if(who.operator)return {grant:()=>grant(d,{token:who.name})};
    if(!who.lead)return null;
    if(!stop&&leadMay(d))return {grant:()=>grant(d,{token:who.name,scope:'lead'})};
+   if(o.then==='design'&&!stop){
+    const x=dispositionOf(db,d);
+    return {kind:'rounds',refuse:`The draft of ${repo}#${number} has used its writer rounds (${used(d)} after the first revision; the budget is ${roundsMax(d,rounds)}), and the lead extends none. ${x?`${decisionSaid(x)}. Next: ${actsNext(x,whereOf(db,d))}`:'Where its reviews refused it, the hub settles another approach by itself (a design task) and then gives a writer; an operator may give one any time'}.`};
+   }
    const q=ask(d,`The lead asked for another ${role}.`),x=dispositionOf(db,draftById(db,d.id)!);
    // A person's word against it: the lead's give is refused, whatever is left of the budget.
    if(stop)return {kind:'rounds',refuse:`The draft of ${repo}#${number} gets no writer from the lead: ${stop}. The answer to question ${d.question} in ${draftRoom(db,d)} was no more rounds; an operator's give, or a maintainer's on the board, still opens one.`+
@@ -1129,6 +1203,13 @@ export function drafts(store:Store,o:{rounds?:number,leadFirst?:()=>number,acces
   }).catch(()=>{});
  }
  store.listen(e=>{
+  // What is on GitHub passed its reviews: what people or the checks say of it since has rounds of its own, a few times: a
+  // draft that keeps coming back from GitHub changes its approach too.
+  if(e.type==='draft.published'&&o.then==='design'){
+   const d=draftById(db,Number(e.data?.draft));
+   if(d&&d.state!=='closed'&&d.round_cap===null&&used(d)>d.granted&&eventsOf(db,{type:'draft.published',subject:`${d.repo}#${d.number}`}).filter(x=>x.data?.draft===d.id).length<=freshStarts)store.write(()=>db.update('draft',{id:d.id},{granted:used(d)}));
+   return;
+  }
   if(e.type==='draft.released'){
    const d=typeof e.data?.repo==='string'?liveDraft(db,e.data.repo,Number(e.data.number)):null;
    if(d)checkReady(d);
@@ -1181,6 +1262,7 @@ export function drafts(store:Store,o:{rounds?:number,leadFirst?:()=>number,acces
  });
 
  return {
+  rethinking,approach,restart,setAside,revive,retireQuestions,
   status,gate,stopped,ask,grant,withdraw,end,markUndecided,askUndecided,askRefresh,refreshAgain,spent,rounds,
   live:(repo:string,number:number)=>liveDraft(db,repo,number),
   scopeOn,

@@ -7,7 +7,7 @@ import {LEAD_WIRE,limits} from '../shared/bus';
 import {type ContextEntry} from '../shared/context';
 import {reportCut,resolveContext} from './context';
 import {nonBlocking} from './nudges';
-import {countsForReview,pinned,baseAbout,baseRefusal,baseRefused,deniedAt,deniedPrefix,dispositionOf,draftById,draftOfPull,forbiddenAbout,forbiddenNotice,handsOff,latestRevision,liveDraft,maxTries,oursLabel,stuckAbout,stuckNotice,tellOnce,triedOut,whereOf,writerStopped,writersOn,type Draft,type Drafts,type Refresh} from './drafts';
+import {countsForReview,pinned,baseAbout,baseRefusal,baseRefused,deniedAt,deniedPrefix,dispositionOf,draftById,draftOfPull,forbiddenAbout,forbiddenNotice,handsOff,latestRevision,liveDraft,maxTries,oursLabel,stuckAbout,stuckNotice,tellOnce,triedOut,whereOf,writerStopped,writersOn,type Draft,type Revision,type Drafts,type Refresh} from './drafts';
 import {actsNext,decisionSaid} from './disposition';
 import {ItemsError,type ProjectItems} from './project-items';
 import type {PrStatusApi} from './prs';
@@ -102,6 +102,14 @@ export function refreshText(revision:number,base:string,m:{base_sha:string,confl
   '',`Then run the tests.${more?'':' Change nothing else: this round only brings the draft up to the current base.'}`].join('\n');
 }
 
+// What the design task of a draft whose rounds are spent is told, and what the writers after it are.
+export const reapproachText=(revision:number,why:string)=>[`## Settle another approach`,'',
+ `The change drafted for this issue used its writer rounds at revision ${revision}. ${why} The reviews that refused it are in your context, and your checkout has the draft.`,'',
+ 'Find why each fix brought the next finding: the common cause, not the latest symptom. Then settle one approach that removes it, which may be smaller than the draft, replace it, or solve several related issues at one place.',
+ 'Say which parts of the draft to keep and which to throw away, the smallest change that is right, what stays out of scope, and the acceptance tests. A finding that predates the change or goes past the issue is out of scope: name it.','',
+ 'A writer starts from your report by itself and nobody is waited for: choose, and do not ask people to.'].join('\n');
+export const approachText=(task:number)=>`## Another approach\n\nThe earlier approach used its rounds. Follow the one settled in task ${task} (in your context), and throw away what it says to of the draft instead of patching it further.`;
+
 export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Drafts,publish:Publisher,prs:PrStatusApi|null,items:ProjectItems|null,
  autopublish?:boolean,delivery?:boolean,checksSettled?:(repo:string,number:number)=>Promise<void>,log?:(line:Record<string,unknown>)=>void,
  // Pushes the hub's notes to the running attempts they are for, once committed (rooms.ts, push): the integration requests
@@ -132,7 +140,7 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
   const replied=new Set<number>();
   for(const r of ms)if(typeof r.data.reply_to==='number'&&r.seq>r.data.reply_to&&r.data.undecided!==true&&!((r.data.from?.scope??'')==='lead'&&!['answer','approval.reply'].includes(r.data.kind??'message')))replied.add(r.data.reply_to);
   return ms.some(q=>(except===undefined||(q.seq!==except&&q.data.about==null))&&q.data.kind==='question'&&!nonBlocking.has(q.data.about)
-   &&Array.isArray(q.data.mentions)&&q.data.mentions.some((m:unknown)=>m!=null&&m!=='lead'&&m!=='brain')&&!replied.has(q.seq));
+   &&Array.isArray(q.data.mentions)&&q.data.mentions.some((m:unknown)=>m!=null&&m!=='lead'&&m!=='brain'&&m!=='advisor')&&!replied.has(q.seq));
  };
  const say=(emit:Emit,repo:string,number:number,text:string)=>{
   const room=itemRoom(repo,number);
@@ -193,12 +201,38 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
   const rev=latestRevision(db,d.id);
   return rev?conflictsAt(d,rev.n)[0]??null:null;
  }
+ // The other approach of a draft whose writer rounds are spent (drafts.ts, rethink): a design task on it, with the reviews that
+ // refused it, and once that is done a new start (drafts.restart). No approach to be had sets the draft aside. Nobody is waited for.
+ async function reapproach(d:Draft,rev:Revision,why:string,blocked?:()=>boolean){
+  const had=db.get<{id:number,state:string}>('task',{draft:d.id,draft_rev:rev.n,role:'design',parent:null},{order:[['id','desc']],cols:['id','state']});
+  if(had){
+   if(had.state==='done')drafts.restart(d,had.id);
+   else if(!['open','assigned','waiting'].includes(had.state))drafts.setAside(d,`Its design (task ${had.id}) ended without another approach. ${why}`);
+   return;
+  }
+  const opening=rules.draftItem(d,rev).opening;
+  if(!opening)return;
+  if(!coord.role('design',d.repo)){drafts.setAside(d,`The project has no design role to settle another approach. ${why}`);return}
+  const reviews=db.find<{id:number,role:string,draft_rev:number}>('task',{draft:d.id,credit_selection:null,parent:null,state:'done',verdict:'changes'},{order:[['id','desc']],cols:['id','role','draft_rev']}).slice(0,4);
+  let context:ContextEntry[]=[];
+  try{context=await resolveContext(db,null,reviews.map(t=>({kind:'task' as const,task:t.id,note:`the ${t.role} of revision ${t.draft_rev} that asked for changes`})) as any)}
+  catch(e){log({level:'warn',job:'pipeline',draft:d.id,context:String((e as Error)?.message??e).slice(0,200)})}
+  store.write(()=>{
+   const now=draftById(db,d.id)!,pull=pullOf(now);
+   if(now.state==='closed'||!drafts.rethinking(now)||coord.liveTasks(d.repo,d.number).length||blocked?.()||isPaused(db,d.repo)||held(d.repo,d.number)||workHeld(db,kg,d.repo,d.number,...pull?[pull]:[]))return;
+   const t=coord.open({...opening,role:'design',...context.length?{context}:{}}),by={token:'pipeline',scope:'lead' as const};
+   coord.instruct(t.id,reapproachText(rev.n,why),{by});
+   coord.explain(t.id,`the writer rounds of draft revision ${rev.n} are spent: another approach, once`,by);
+  });
+ }
  // Gives the draft its next round where one is due and nothing stands in the way.
  async function advance(id:number,blocked?:()=>boolean){
   const d=draftById(db,id);
   if(!d||d.state==='closed')return;
   const rev=latestRevision(db,d.id);
   if(!rev)return;
+  const rethink=drafts.rethinking(d);
+  if(rethink)return reapproach(d,rev,rethink.why,blocked);
   // A writer from this revision already, whatever became of it (a person may have withdrawn it): the round for its
   // reviews was given. One that started on a newer base was to bring it up to date (tried: the latest).
   const writers=db.find<{id:number,role:string,ref:string,state:string}>('task',{draft:d.id,draft_rev:rev.n,parent:null},{order:'id',cols:['id','role','ref','state']}).filter(t=>isWriter(t.role));
@@ -215,7 +249,9 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
    return tasks.length?{...selection,tasks}:null;
   };
   let changes=eligible(requested,draftById(db,d.id)!);
-  if(!changes&&!conflict)return;
+  // Another approach settled at this revision starts a writer whatever spent the rounds, a review or the checks.
+  const approach=drafts.approach(d),starts=!!approach&&approach.revision===rev.n&&!writers.length&&!writerStopped(db,d,false);
+  if(!changes&&!conflict&&!starts)return;
   let refresh:({base_sha:string}&Merged)|null=null;
   const still=()=>{
    const now=draftById(db,d.id)!;
@@ -224,15 +260,15 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
    if(now.state==='closed'||latestRevision(db,d.id)!.n!==rev.n||coord.liveTasks(d.repo,d.number).length)return false;
    if(changes&&eligible(changes,now)?.tasks.length!==changes.tasks.length)return false;
    // Superseded while GitHub was read.
-   if((refresh||!changes)&&supersededBy(now).length)return false;
+   if((refresh||!changes&&!starts)&&supersededBy(now).length)return false;
    if(blocked?.()||isPaused(db,d.repo)||held(d.repo,d.number))return false;
    // Review completions and conflict retries can both advance outside auto-fill.
    const pull=pullOf(now);
    if(workHeld(db,kg,d.repo,d.number,...pull?[pull]:[]))return false;
-   if(writerStopped(db,now,!changes))return false;
+   if(writerStopped(db,now,!changes&&!starts))return false;
    // Only bringing it up to its base is no writer round: an open question about rounds does not hold it.
    // One answered with "No more rounds" for an earlier revision holds nothing either: the round asks what becomes of this one.
-   return changes?!asked(d.repo,d.number):!asked(d.repo,d.number,now.question??0);
+   return changes||starts?!asked(d.repo,d.number):!asked(d.repo,d.number,now.question??0);
   };
   if(!still())return;
   // The revision merged into its base branch as that is now: where the round starts, so its revision is
@@ -245,7 +281,7 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
    changes=eligible(current,draftById(db,d.id)!);
   }
   refresh=merged&&merged.base_sha!==d.base_ref&&(merged.conflicts.length||merged.patch.trim()&&conflict!.source==='pull')?merged:null;
-  if(!changes&&!refresh||!still())return;
+  if(!changes&&!refresh&&!starts||!still())return;
   if(refresh&&tried){
    // Withdrawn by someone: not again at that base. Ended without a revision: again only on someone's word.
    if(tried.state==='cancelled'||tried.state==='superseded'){if(tried.ref===refresh.base_sha)return}
@@ -255,7 +291,7 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
     if(!again)return;
    }
   }
-  const triggers=[...changes?['draft.changes']:[],...refresh?['draft.conflict']:[]];
+  const triggers=[...changes||starts?['draft.changes']:[],...refresh?['draft.conflict']:[]];
   if(!rules.wants(d.repo,triggers))return;
   const item=rules.draftItem(d,rev);
   if(!item.opening)return;
@@ -287,8 +323,13 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
    }
    parts.push(title+advice);
   }
+  if(approach&&(changes||starts)){
+   try{reviews=[...reviews,...await resolveContext(db,null,[{kind:'task',task:approach.rethink,note:'the approach settled after the earlier one used its rounds'}] as any)]}
+   catch(e){log({level:'warn',job:'pipeline',draft:d.id,context:String((e as Error)?.message??e).slice(0,200)})}
+   parts.push(approachText(approach.rethink));
+  }
   if(refresh){
-   parts.unshift(refreshText(rev.n,conflict!.base,refresh,changes!==null));
+   parts.unshift(refreshText(rev.n,conflict!.base,refresh,changes!==null||starts));
    if(changes)parts.push(`The reviews were on ${d.base_ref}. Address their findings on the current checkout at ${refresh.base_sha}.`);
   }
   const eligibleInstructions=await rules.writerInstructions(item,triggers);
@@ -311,7 +352,7 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
   const {context,notice,lead}=roundContext(related,rev.n,text=>sizeWith(text)<=limits.instructions);
   if(notice)parts.push(notice);
   if(recovered.unattributed.length)tell(d,rev.n,`The round for revision ${rev.n} of this draft carries the draft's brief without the instructions of task${recovered.unattributed.length===1?'':'s'} ${recovered.unattributed.join(', ')}: ${recovered.unattributed.length===1?'it was':'they were'} opened before the hub kept a draft's brief, and the hub cannot tell which of ${recovered.unattributed.length===1?'its':'their'} instructions are the lead's and which an earlier round's, so it carries none of them (they stay on ${recovered.unattributed.length===1?'that task':'those tasks'}). @lead: if the round's writer needs any of them, give them to it (task_instruct); its later rounds carry them.`,'round-brief-unattributed');
-  const round:RuleItem={...item,opening:{...item.opening,brief,round:parts.join('\n\n'),...context.length?{context}:{},...refresh?{refresh:{revision:rev.n,ref:refresh.base_sha,patch:refresh.patch,marked:refresh.marked??[],only:!changes}}:{}}};
+  const round:RuleItem={...item,opening:{...item.opening,brief,round:parts.join('\n\n'),...context.length?{context}:{},...refresh?{refresh:{revision:rev.n,ref:refresh.base_sha,patch:refresh.patch,marked:refresh.marked??[],only:!changes&&!starts}}:{}}};
   const fired=await rules.fire(triggers,round,()=>still()?round:null);
   const opened=fired.flatMap(x=>x.opened.map(Number)).map(t=>coord.task(t)).filter((t):t is Task=>!!t&&isWriter(t.role));
   if(opened.length){
@@ -319,7 +360,7 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
    if(lead)tell(d,rev.n,lead(writer),'round-evidence');
    if(evidence.unclear.length)tell(d,rev.n,`The round for revision ${rev.n} of this draft (${writer}) carries no related work selected for earlier writers: an older hub did not record whether task${evidence.unclear.length===1?'':'s'} ${evidence.unclear.join(', ')} cleared it. @lead: if it needs any, give it the list (task_instruct context, or [] for none); its later rounds carry that.`,'round-evidence-unclear');
   }
-  if(changes&&!opened.length&&fired.some(x=>x.skipped.some(s=>s.reason==='rounds')))
+  if((changes||starts)&&!opened.length&&fired.some(x=>x.skipped.some(s=>s.reason==='rounds')))
    drafts.ask(draftById(db,d.id)!,`The required reviews of revision ${rev.n} asked for changes, and the built-in pipeline wants a fix round for them.`);
  }
  // A conflict found: recorded once per (draft, revision, base head), then a round where one may open.
@@ -327,6 +368,11 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
   const rev=latestRevision(db,d.id),{detail,head}=o;
   if(!rev||conflictsAt(d,rev.n).some(c=>c.base_sha===base_sha))return;
   // Refused more rounds and not to be published as it is, it gets no round for it: said so, with who acts next.
+  // Set aside: worth one more round, which starts once this is over (serial) and finds the conflict recorded.
+  if(dispositionOf(db,d)?.choice==='set-aside'&&drafts.revive(d,`${base} at ${base_sha.slice(0,12)} changed the same code.`)){
+   store.write(emit=>emit('draft.conflict',`${d.repo}#${d.number}`,{repo:d.repo,number:d.number,draft:d.id,revision:rev.n,base,base_sha,source,...head?{head}:{},...detail?{detail}:{}},false));
+   return;
+  }
   const x=writerStopped(db,d,true)?dispositionOf(db,d):null;
   const by=supersededBy(d);
   store.write(emit=>{
@@ -357,10 +403,14 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
   // The digest covers every overlapping path; only the list kept is bounded.
   const upstream=commit===null||!all.length?'':createHash('sha256').update(r!.upstream??all.join('\n')).digest('hex').slice(0,16);
   const overlap=all.slice(0,maxOverlap),more=all.length-overlap.length;
+  const before=lastObservation(db,d);
   if(!observed(db,d,{revision:n,commit,overlap,upstream}))return;
   const parent=latestRevision(db,d.id)?.base_ref??d.base_ref;
   store.write(emit=>emit('draft.base_observed',`${d.repo}#${d.number}`,{repo:d.repo,number:d.number,draft:d.id,revision:n,parent,base:d.base,commit,overlap,...more?{more}:{},upstream,conflicts:r?r.conflicts.length:null},false));
   for(const t of coord.liveTasks(d.repo,d.number))requestIntegration(t.id);
+  // The code a draft set aside changes is not what it was: worth one more round. A conflict is told with its own words (conflicted).
+  if(upstream&&!r?.conflicts.length&&upstream!==(before?.revision===n?before.upstream:'')&&dispositionOf(db,d)?.choice==='set-aside')
+   drafts.revive(d,`${d.base} at ${commit!.slice(0,12)} changed the same files (${overlap.slice(0,3).join(', ')}).`);
  }
  // A review at work on a draft's latest revision, asked once per attempt and upstream content at the overlap for checks on
  // the clean integration into the base commit last observed: the note is pushed to its running attempt (rooms.push), as
@@ -713,7 +763,7 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
    const t=coord.task(Number(e.subject));
    if(t&&t.draft!=null)void serial(`draft:${t.draft}`,async()=>requestIntegration(t.id));
   }
-  else if(e.type==='draft.granted'||e.type==='draft.conflict'||e.type==='draft.decided'){
+  else if(e.type==='draft.granted'||e.type==='draft.rethink'||e.type==='draft.conflict'||e.type==='draft.decided'){
    const id=Number(data.draft);
    if(Number.isSafeInteger(id))void serial(`draft:${id}`,async()=>{
     await advance(id);

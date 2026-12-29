@@ -4,8 +4,11 @@
 // no newer one here. Recording one runs nothing by itself: it opens no writer, publishes nothing, closes nothing, and holds
 // and reviews stand as they are. Until it is to be published as it is, the hub neither publishes nor merges it by itself
 // (drafts.ts, handsOff). drafts.ts keeps it, rooms.ts reads the answers here.
-export type DispositionChoice='take-over'|'publish'|'close';
-export type DecidedBy={kind:'person'|'operator'|'lead',name:string};
+// set-aside is the hub's own (drafts.ts, setAside): two approaches used their rounds, so nothing more is spent on it by itself.
+export type DispositionChoice='take-over'|'publish'|'close'|'set-aside';
+export type DecidedBy={kind:'person'|'operator'|'lead'|'hub',name:string};
+// Whether a person's word (or an operator token's) made the decision: what the lead does not act against.
+export const byPeople=(x:Pick<Disposition,'by'>)=>x.by?.kind==='person'||x.by?.kind==='operator';
 // since: when the rounds were refused. rounds: the question about rounds that was refused. question: the hub's question
 // about this decision, null until it is asked (after an upgrade: one per project at a time, drafts.ts askUndecided).
 // choice, why, by, at: what was decided, null in why when a person gave no reason.
@@ -13,7 +16,7 @@ export type Disposition={revision:number,since:number,rounds:number|null,questio
 export const parseDisposition=(v:string|null|undefined):Disposition|null=>{try{const d=v?JSON.parse(v):null;return d&&Number.isSafeInteger(d.revision)?d:null}catch{return null}};
 
 export const TAKE='Take it over',PUBLISH_AS_IS='Publish it as it is',CLOSE='Close it';
-export const labelOf:Record<DispositionChoice,string>={'take-over':TAKE,publish:PUBLISH_AS_IS,close:CLOSE};
+export const labelOf:Record<Exclude<DispositionChoice,'set-aside'>,string>={'take-over':TAKE,publish:PUBLISH_AS_IS,close:CLOSE};
 // Where a draft is: its pull request once it is published, and whether its latest revision is on it.
 export type Where={pull:string|null,out:boolean};
 // The answers, each with what follows it.
@@ -26,12 +29,13 @@ const nameOf=(by:DecidedBy|undefined)=>by?.kind==='lead'?`the lead (${by.name})`
 // Who does what next, for the backlog, the room and lead_actions.
 export function actsNext(x:Pick<Disposition,'choice'|'by'>,{pull,out}:Where):string{
  if(!x.choice)return 'the lead says whether to take it over, publish it as it is or close it, and the maintainers and operators do if the lead has not in time';
+ if(x.choice==='set-aside')return `nobody has to act: the hub takes it up once more by itself when its base branch changes the same code${pull?`, and neither publishes nor merges ${pull} meanwhile`:''}; an operator or a maintainer may give a writer any time`;
  if(x.choice==='take-over')return `${nameOf(x.by)} finishes it outside Kinetic${pull?`, on ${pull}`:''}, and the hub starts no writer on it by itself, publishes nothing of it and does not merge it by itself`;
  if(x.choice==='publish')return out?'it is merged as it is, by a person or the lead, once its checks and reviews allow it':`it goes out${pull?` to ${pull}`:''} once every required review approved it and nothing holds it; no agent starts on what a review asked for`;
  return `${nameOf(x.by)} or a maintainer closes ${pull??'the issue'} on GitHub`;
 }
 // What was decided, as said in the room and the backlog.
-export const decisionSaid=(x:Disposition)=>`${nameOf(x.by)} decided to ${x.choice==='take-over'?'take it over':x.choice==='publish'?'publish it as it is':'close it'}${x.at?` on ${minute(x.at)}`:''}${x.why?`: ${x.why}`:''}`;
+export const decisionSaid=(x:Disposition)=>`${nameOf(x.by)} decided to ${x.choice==='take-over'?'take it over':x.choice==='publish'?'publish it as it is':x.choice==='set-aside'?'set it aside':'close it'}${x.at?` on ${minute(x.at)}`:''}${x.why?`: ${x.why}`:''}`;
 export const minute=(ms:number)=>`${new Date(ms).toISOString().slice(0,16).replace('T',' ')} UTC`;
 
 // Whether an answer picks a label: the reason after it, null when it does not pick it. The option picked (choice) is it,
@@ -71,7 +75,7 @@ export function picks(label:string,choice:unknown,text:unknown):string|null{
 }
 // Which of the three an answer picks, and why, whole (a message is at most 16 KiB, rooms.ts textLimit); null when it picks none.
 export function dispositionSaid(choice:unknown,text:unknown):{choice:DispositionChoice,why:string|null}|null{
- for(const [name,label] of Object.entries(labelOf) as [DispositionChoice,string][]){
+ for(const [name,label] of Object.entries(labelOf) as [keyof typeof labelOf,string][]){
   const why=picks(label,choice,text);
   if(why!==null)return {choice:name,why:/[\p{L}\p{N}]/u.test(why)?why:null};
  }

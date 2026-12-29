@@ -192,11 +192,11 @@ export async function admin(db:Rdb,command:string,args:string[],flags:Map<string
    const [sub,name]=args;
    if(sub==='create'&&name){
     // --lead makes a lead token (--brain, its name before 1.2.0, too).
-    const scope=flags.has('lead')||flags.has('brain')?'lead' as const:'operator' as const;
+    const scope=flags.has('lead')||flags.has('brain')?'lead' as const:flags.has('advisor')?'advisor' as const:'operator' as const;
     // --github LOGIN: the lead's GitHub login, only for the avatar the board shows beside what it says.
     const github=flags.get('github');
     if(github==='true')return usage('token create NAME --lead --github LOGIN');
-    if(github!==undefined&&scope!=='lead'){io.err('Only a lead token has a GitHub login: add --lead.');return 1}
+    if(github!==undefined&&scope==='operator'){io.err('Only a lead or advisor token has a GitHub login: add --lead or --advisor.');return 1}
     const r=await change('token_create',{name,scope,...github!==undefined?{github}:{}},()=>({token:createTokenLogged(s,name,scope,undefined,github)}));
     if(!r)return 1;
     const token=r.token as string;

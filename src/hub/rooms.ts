@@ -1,5 +1,5 @@
-import {ci,gt,oneOf,type Params,type Rdb,type Where} from './rdb';
-import {isAddress,isLeadAddress,isLeadKind,isMention,isRoom,LEAD_WIRE,MESSAGE_KINDS,type MessageKind} from '../shared/bus';
+import {ci,gt,like,oneOf,type Params,type Rdb,type Where} from './rdb';
+import {isAddress,isAdvisorAddress,isLeadAddress,isLeadKind,isNoPerson,isMention,isRoom,LEAD_WIRE,MESSAGE_KINDS,type MessageKind} from '../shared/bus';
 import {toEvent,type Emit,type HubEvent,type Store} from './store';
 import type {Access} from './access';
 import {tokenSender,type TokenScope} from './tokens';
@@ -38,7 +38,9 @@ export type Speaker=
  |{kind:'agent',login:string|null,account:number|null,task:number,attempt:number,key:string}
  |{kind:'person',login:string,account:number|null,key:string}
  // scope: who a token speaks as when no token of that name records it (the CLI: operator).
- |{kind:'lead',name:string,key:string,scope?:TokenScope};
+ |{kind:'lead',name:string,key:string,scope?:TokenScope}
+ // An advisor token (tokens.ts): it reads and says what it thinks, and nothing it says decides anything.
+ |{kind:'advisor',name:string,key:string};
 export type Reader={kind:'anonymous'}|Speaker;
 // task: the task a message in an item's room belongs to (the board threads them). options: what a
 // question offers to pick from; derived: the hub read them from the text (an agent on an older node
@@ -300,7 +302,7 @@ export function ensureRoom(emit:Emit,store:Store,t:TaskRef){
 // people (not to the lead or agents alone), by anyone but the hub itself.
 const asksPeople=(kind:unknown,mentions:unknown,from:unknown)=>(kind==='question'||kind==='message'||kind===undefined)
  &&!((from as {name?:unknown}|undefined)?.name==='hub'&&(from as {kind?:unknown}).kind!=='person')
- &&(kind==='question'||(Array.isArray(mentions)&&mentions.some(m=>typeof m==='string'&&!isLeadAddress(m)&&!m.startsWith('agent:'))));
+ &&(kind==='question'||(Array.isArray(mentions)&&mentions.some(m=>typeof m==='string'&&!isNoPerson(m))));
 /** Options a message's text lists, when it may have them (asksPeople) and has none of its own. */
 export const derivedOptions=(kind:unknown,text:unknown,mentions:unknown,from:unknown):Choice[]|undefined=>
  asksPeople(kind,mentions,from)&&typeof text==='string'?deriveChoices(text):undefined;
@@ -398,6 +400,8 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
   if(m.kind==='decision')return {agents:[],lead:!isLeadKind(from.kind)};
   // A person's own conversation with the lead: everything they say there is for the lead.
   if(leadRoomOf(m.room)!==null&&from.kind==='person')return {agents:[],lead:true};
+  // The advisor speaks to the lead, who decides what an agent hears of it.
+  if(from.kind==='advisor')return {agents:[],lead:m.kind!=='note'||m.mentions.some(isLeadAddress)};
   const agents=[...out.values()];
   if(isLeadKind(from.kind))return {agents,lead:false};
   if(m.mentions.some(isLeadAddress))return {agents,lead:true};
@@ -416,6 +420,8 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
   const r=room(name);
   if(!r)return false;
   if(r.public)return true;
+  // The advisor: what the work is about, and any room it is asked in; never a person's own conversation with the lead.
+  if(who.kind==='advisor')return leadRoomOf(name)===null&&(itemOf(name)!==null||taskOf(name)!==null||db.exists('message',{room:name,mentions:like('% advisor %')}));
   if(who.kind==='lead'||access?.operator(who))return true;
   const lead=leadRoomOf(name);
   if(lead!==null)return who.kind==='person'&&who.login.toLowerCase()===lead;
@@ -438,11 +444,11 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
  }
  const ownSeqs=(who:Reader,name:string)=>new Set(who.kind!=='agent'?[]:roomMessages(db,name,{match:{'from.task':who.task}}).map(r=>r.seq));
  const muted=(who:Speaker)=>{
-  const names=who.kind==='lead'?[who.name]:who.login?[who.login.toLowerCase()]:[];
+  const names=who.kind==='lead'||who.kind==='advisor'?[who.name]:who.login?[who.login.toLowerCase()]:[];
   return names.some(n=>db.exists('mute',{who:ci(n)}));
  };
  const from=(who:Speaker):Record<string,unknown>=>who.kind==='agent'?{kind:'agent',...who.login?{login:who.login}:{},task:who.task}
-  :who.kind==='person'?{kind:'person',login:who.login}:{kind:LEAD_WIRE,name:who.name,...sender(who)};
+  :who.kind==='person'?{kind:'person',login:who.login}:who.kind==='advisor'?{kind:'advisor',name:who.name}:{kind:LEAD_WIRE,name:who.name,...sender(who)};
  // A token's scope and its GitHub login now (a lead's only), read when it posts: a change applies to later messages.
  function sender(who:{name:string,key:string,scope?:TokenScope}):{scope?:TokenScope,github?:string}{
   const t=who.key.startsWith('t:')?tokenSender(db,who.name):null;
@@ -470,11 +476,18 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
   name=resolve(name);
   if(alias!==null&&taskOf(name)===null&&opts.task===undefined)opts={...opts,task:alias};
   ownLeadRoom(who,name);
+  if(who.kind==='advisor'&&kind!=='message'&&kind!=='note'&&kind!=='answer')throw new RoomError('denied','The advisor answers and says what it thinks: it asks, decides and approves nothing');
   if(kind==='decision'&&who.kind!=='person'&&who.kind!=='lead')throw new RoomError('denied','Decisions are recorded by people and the lead');
   if(!canRead(who,name))throw new RoomError(room(name)?'denied':'not-found',room(name)?'Not allowed in this room':'No such room');
   if(muted(who))throw new RoomError('muted','Muted by the hub owner');
   const replied=opts.reply_to!==undefined?message(opts.reply_to):null;
   if(opts.reply_to!==undefined&&(!replied||replied.room!==name))throw new RoomError('invalid','reply_to is not a message in this room');
+  if(who.kind==='advisor'){
+   if(replied?.kind==='question'&&!replied.mentions.some(isAdvisorAddress))throw new RoomError('denied','That question is not the advisor\'s to answer: tell the lead (@lead) what you think');
+   if(kind==='answer'&&replied?.kind!=='question')throw new RoomError('invalid','An answer needs reply_to, a question to @advisor');
+  }
+  // Agents ask the lead, who consults the advisor where it helps: one place decides what an agent hears.
+  if(who.kind==='agent'&&[...opts.mentions??[],...mentionsIn(text)].some(isAdvisorAddress))throw new RoomError('denied','Agents ask the lead (@lead), who consults the advisor');
   // Whether an option was picked, also where the lead's pick is kept in its text below.
   const chose=opts.choice!==undefined;
   if(who.kind==='lead'&&replied?.kind==='question'){
@@ -552,7 +565,7 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
    // The lead's answer, or its word that names one of the three, that picks none is refused, so it never believes it decided.
    if(!said&&lead&&(opts.kind==='answer'||names(text)))throw new RoomError('invalid',`Nothing was recorded: that picks none of ${Object.values(labelOf).map(l=>`"${l}"`).join(', ')}, or asks back. Answer "LABEL: REASON", or pick the option with a reason; a reason may hold links`);
    if(!said)Object.assign(data,{undecided:true});
-   else if(kind==='answer'&&!said.why&&lead)throw new RoomError('invalid',`Say why: "${labelOf[said.choice]}: REASON". The reason is kept with the decision`);
+   else if(kind==='answer'&&!said.why&&lead)throw new RoomError('invalid',`Say why: "${labelOf[said.choice as keyof typeof labelOf]}: REASON". The reason is kept with the decision`);
   }
   // A person who meant to answer one of the hub's questions about a draft (an answer, or a word that names one of its
   // options) and decided nothing hears so under their word, so nobody believes it was recorded.
@@ -562,7 +575,7 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
   const options=opts.options?toChoices(opts.options):derivedOptions(kind,text,mentions,speaker);
   if(options)Object.assign(data,{options},opts.options?{}:{derived:true});
   // An agent's question to @operators or @maintainers (not to someone by name) is the lead's first.
-  const people=mentions.filter(x=>!isLeadAddress(x)&&!x.startsWith('agent:')).map(x=>x.toLowerCase());
+  const people=mentions.filter(x=>!isNoPerson(x)).map(x=>x.toLowerCase());
   if(who.kind==='agent'&&(kind==='question'||options)&&people.length&&people.every(x=>x==='operators'||x==='maintainers'))Object.assign(data,leadFirst(o.leadFirst?.()??0,t));
   if(opts.passes!==undefined){
    const q=message(opts.passes);
@@ -680,6 +693,7 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
    .map(r=>({...r,messages:counts.get(r.name)?.messages??0,last:counts.get(r.name)?.last??null}));
   const mine=who.kind==='agent'?itemOfTask(who.task):null;
   const sees=(r:{name:string,public:number,task:number|null})=>{
+   if(who.kind==='advisor')return canRead(who,r.name);
    if(r.public||who.kind==='lead'||access?.operator(who))return true;
    const item=itemOf(r.name);
    if(item)return who.kind==='agent'?sameItem(mine,item):who.kind==='person'&&(access?access.seesItem(who,item.repo,item.number):workedItem(item,who.account));
@@ -776,7 +790,13 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
   return task;
  }
 
- const api={canRead,post,read,list,answer,room,waiting,message,recipients,live,route,ask,decides,resolve,settle,topic,
+ // The questions to the advisor nobody answered, oldest first (mcp.ts, advice_wanted).
+ function asksAdvisor():Message[]{
+  const asked=db.find<{seq:number,room:string}>('message',{kind:'question',mentions:like('% advisor %')},{order:'seq',cols:['seq','room']});
+  return asked.filter(q=>!answered(q.room,q.seq)).flatMap(q=>message(q.seq)??[]);
+ }
+
+ const api={canRead,asksAdvisor,post,read,list,answer,room,waiting,message,recipients,live,route,ask,decides,resolve,settle,topic,
   /** Hears every message posted with the running attempts it goes to (the bus pushes it to their nodes); true when it was sent to all. */
   onDeliver(f:(m:Message,to:Recipient[])=>boolean){deliverers.add(f);return ()=>{deliverers.delete(f)}},
   /** Pushes a message already in the log to running attempts (the coordinator's instructions to a working agent).

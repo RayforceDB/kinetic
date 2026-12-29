@@ -43,6 +43,16 @@ export function noImplementation(output:string|null|undefined):boolean{
  if(!/^none[*_`]*[ \t]*$/i.test(m[1]!))return false;
  return output.slice(m.index+m[0].length).replace(acceptLine,'').trim()==='';
 }
+// The open issue a triage found its cause in (SAME CAUSE: #12), or null: none said, or lines that disagree.
+export function sameCauseSaid(output:string|null|undefined):number|null{
+ const said=new Set([...(output??'').matchAll(/^[ \t]*(?:[-*][ \t]+)?[*_`]*SAME CAUSE:[*_`]*[ \t]*[*_`]*#(\d{1,9})\b/gm)].map(m=>Number(m[1])));
+ return said.size===1?[...said][0]!:null;
+}
+// How much a triaged issue matters (IMPACT: high | normal | low): 2, 1, 0; 1 when it is not said.
+export const impactSaid=(output:string|null|undefined):number=>{
+ const m=[...(output??'').matchAll(/^[ \t]*(?:[-*][ \t]+)?[*_`]*IMPACT:[*_`]*[ \t]*[*_`]*(high|normal|low)\b/gm)].at(-1);
+ return m?({high:2,normal:1,low:0} as Record<string,number>)[m[1]!]!:1;
+};
 // The acceptance criteria a final message gives on its ACCEPT lines: the first 20, each whole (assignment-sections.ts
 // bounds what an assignment carries of them), and how many more there are.
 export const maxAccept=20;

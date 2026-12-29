@@ -121,6 +121,13 @@ export function Speaker({ from, compact = false, plain = false }: { from: From; 
         <Link to={personPath(from.login ?? "")}>@{from.login}</Link>
       </span>
     );
+  if (v.kind === "advisor")
+    return (
+      <span className="who who-brain">
+        <span className="av av-brain" aria-hidden="true">A</span>
+        <span>advisor{v.name ? <span className="who-sub"> ({v.name})</span> : null}</span>
+      </span>
+    );
   if (v.kind === "operator")
     return (
       <span className="who who-brain who-operator">

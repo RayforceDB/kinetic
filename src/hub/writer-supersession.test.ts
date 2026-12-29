@@ -494,7 +494,7 @@ test('notes too large for the section: it stays bounded, says what is missing an
    // Eight that hold and one that does not.
    await give(w.h,ray,6,'fix');
    await w.finish(['Done.',line(now),...nine.slice(0,8).map(([n,i])=>`SUPERSEDES: ${pin(n,i,long(n,i))} BY: 1`),'SUPERSEDES: nonsense'].join('\n'),patch(4));
-   const bad=await w.next(),entries=await w.pages(bad.mcp.token),section=(a:any)=>String(a.instructions).split('## Migration notes this revision would publish')[1]!;
+   const bad=await w.next(),entries=await w.pages(bad.mcp.token),section=(a:any)=>String(a.instructions).split('## Migration notes this revision would publish')[1]!.split('\n\n## A repeat review')[0]!;
    expect(section(bad).split('\n').find(l=>l.startsWith('- SUPERSEDES'))).toContain('line 9: **invalid**');
    expect(section(bad)).toContain('refuses the first publication, and none of them is applied: ask for changes.');
    expect(entries.map(e=>e.kind)).toEqual([...Array(10).fill('note'),...Array(9).fill('proposal')]);

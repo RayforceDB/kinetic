@@ -182,7 +182,7 @@ export function answers(store:Store,work:Backlog){
   if(!item)return;
   // As the backlog counts one (backlog.ts, askedRooms): the lead's, of a person, not about a hold.
   const m=db.get<{from_scope:string|null,about:string|null,mentions:string}>('message',{seq:e.seq},{cols:['from_scope','about','mentions']});
-  if(!m||m.from_scope!=='lead'||m.about!==null&&nonBlocking.has(m.about)||!m.mentions.trim().split(' ').some(x=>x!==''&&x!=='lead'&&x!=='brain'))return;
+  if(!m||m.from_scope!=='lead'||m.about!==null&&nonBlocking.has(m.about)||!m.mentions.trim().split(' ').some(x=>x!==''&&x!=='lead'&&x!=='brain'&&x!=='advisor'))return;
   for(const a of listed(e.seq,item.repo,item.number,{pull:true}).values())
    if(a&&stands(a,e.seq))verify(a,{kind:'ask',message:e.seq});
  }
