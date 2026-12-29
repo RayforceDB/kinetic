@@ -1,5 +1,6 @@
 import {observePR} from './outcomes';
-import {isRepo} from '../shared/bus';
+import {isRepo,LEAD_WIRE} from '../shared/bus';
+import {itemRoom} from './room-names';
 import type {Coordinator,Task} from './coordinator';
 import type {GitHubApp} from './github-app';
 import type {Emit,Store} from './store';
@@ -219,6 +220,13 @@ export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:
  // Whether the opening of a pull request was told (a reopening is not it): its `opened` webhook came in order.
  const openingTold=(repo:string,number:number)=>db.find<{data:string}>('event',{type:'item.opened',subject:ci(`${repo}#${number}`)},{cols:['data']})
   .some(e=>{const d=JSON.parse(e.data);return d.kind==='pr'&&d.action==='opened'});
+ // GitHub took a pull request the hub talks about out of its merge queue without merging it: the lead decides what follows.
+ function dequeued(emit:Emit,repo:string,number:number,p:Record<string,any>,i:Record<string,any>):string{
+  const reason=typeof p.reason==='string'?p.reason.slice(0,60):null,room=itemRoom(repo,number),by=login(p.sender);
+  if(i.merged===true||/^(MERGE|ALREADY_MERGED)$/i.test(reason??'')||!db.exists('room',{name:room}))return 'ignored';
+  emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',text:`GitHub took ${repo}#${number} out of the merge queue without merging it${reason?`: ${reason.toLowerCase().replaceAll('_',' ')}`:''}${by&&!by.endsWith('[bot]')?` (by ${by})`:''}. The hub does not queue it again by itself. @lead: look at why (pr_status), then item_merge puts it back.`,mentions:['lead'],for:LEAD_WIRE},false);
+  return 'dequeued';
+ }
  // Tells that an item was closed, and what that means for the tasks of a pull request. s: the item as the event carries it.
  function closed(emit:Emit,s:ItemSummary,p:Record<string,any>,i:Record<string,any>){
   const by=login(p.sender);
@@ -373,6 +381,7 @@ export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:
      if(!i||!posInt(i.number))return 'ignored';
      const actions=name==='issues'?['opened','reopened','edited','closed','labeled','unlabeled']
       :['opened','reopened','edited','closed','labeled','unlabeled','synchronize','ready_for_review','converted_to_draft','review_requested','review_request_removed'];
+     if(name==='pull_request'&&action==='dequeued')return dequeued(emit,repo,i.number,p,i);
      return actions.includes(action)?itemChanged(emit,name,action,repo,p):'ignored';
     }
     if(name==='issue_comment'){

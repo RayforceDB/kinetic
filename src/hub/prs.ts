@@ -41,7 +41,7 @@ import {notRunAt,type Ci} from './pull-rounds';
 
 export type Blocker={kind:'closed'|'draft'|'held'|'conflicts'|'base-conflict'|'checks-failing'|'checks-pending'|'changes-requested'|'review-required'|'behind-base'|'blocked-by-protection'|'mergeability-unknown'
  |'verdict-changes'|'findings-unresolved'|'verdict-unclear'|'verdict-missing'|'running'|'missing-role'|'dependency'|'scope-mismatch'
- |'squash-unknown'|'squash-subject'|'squash-scope'|'squash-migration'|'squash-credit',detail:string,tasks?:string[]};
+ |'squash-unknown'|'squash-subject'|'squash-scope'|'squash-migration'|'squash-credit'|'queued',detail:string,tasks?:string[]};
 export type Hold={by:string,by_kind:'lead'|'operator'|'maintainer',why:string,at:number};
 // What people said on GitHub since the head (comments, reviews): no blocker by itself, but the lead reads it.
 export type Attention={kind:'comment'|'review',author:string,state?:string,at:number|null,url:string|null,text:string,note?:string};
@@ -75,13 +75,13 @@ export type PrStatus={[closingIssues]?:number[],repo:string,number:number,url:st
 
 const live=['open','assigned','waiting'];
 // GitHub's verdict on a merge (GraphQL): the review the base branch's protection requires, the merge state,
-// and the head it is about.
-const verdictQuery='query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewDecision mergeStateStatus headRefOid}}}';
+// the head it is about, and its place in the merge queue (which an installation may not be let to read).
+const verdictQuery='query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewDecision mergeStateStatus headRefOid mergeQueueEntry{position state}}}}';
 // The merge states in which GitHub lets a pull request be merged (unstable: only checks that are not required fail).
 const mergeableStates=['clean','has_hooks','unstable'];
 // Those in which it does not, and the blockers that already say why. BLOCKED alone names no cause: it may be a required
 // check or review GitHub does not name to the App, conversations to resolve, signed commits, a merge queue.
-const blockingStates:Record<string,Blocker['kind'][]>={blocked:['review-required','changes-requested','checks-failing','checks-pending','draft'],behind:[],dirty:['conflicts'],draft:['draft']};
+const blockingStates:Record<string,Blocker['kind'][]>={blocked:['review-required','changes-requested','checks-failing','checks-pending','draft','queued'],behind:[],dirty:['conflicts'],draft:['draft']};
 // A merge state GitHub gave, in REST's lower case; null when it gave none or has not worked it out.
 const knownState=(v:unknown)=>typeof v==='string'&&v.toLowerCase()!=='unknown'?v.toLowerCase():null;
 // A branch Kinetic pushed for a task: once its pull request is merged, nothing carries what is merged into it any further.
@@ -273,7 +273,7 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
   }
   // GitHub's own verdict: what its branch protection still wants (reviewDecision, mergeStateStatus),
   // when the installation's token can ask GraphQL; otherwise the pull request's mergeable_state alone.
-  const gql=state==='open'?await need().graphql(repo,verdictQuery,{owner:repo.split('/')[0],name:repo.split('/')[1],number}):null;
+  const gql=state==='open'?await need().graphql(repo,verdictQuery,{owner:repo.split('/')[0],name:repo.split('/')[1],number},'mergeQueueEntry'):null;
   const g=record(record(gql?.repository)?.pullRequest);
   const reviewDecision=typeof g?.reviewDecision==='string'?g.reviewDecision:null,mergeStateStatus=typeof g?.mergeStateStatus==='string'?g.mergeStateStatus:null;
   // It is read after the pull request, which may have moved between the two: the head GraphQL answered for when it is another.
@@ -318,6 +318,8 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
   if(state!=='open')blockers.push({kind:'closed',detail:state==='merged'?'already merged':'closed'});
   const held=heldRow(repo,number);
   if(held&&state==='open')blockers.push({kind:'held',detail:`held on the hub by ${held.by} (${held.by_kind}): ${held.why}. Release it with pr_release once that is settled`});
+  const inQueue=record(g?.mergeQueueEntry);
+  if(inQueue&&!otherHead)blockers.push({kind:'queued',detail:`in GitHub's merge queue${Number.isSafeInteger(inQueue.position)?` at position ${inQueue.position}`:''}${typeof inQueue.state==='string'?` (${inQueue.state.toLowerCase()})`:''}: GitHub merges it once the queue's checks pass, nothing to do`});
   if(pr.draft===true)blockers.push({kind:'draft',detail:'a draft: mark it ready for review first'});
   // Another scope than it was opened with was given or reported since, or its text does not say the one it has (scope-conflict.ts).
   const scoped=state==='open'?pullScope(db,repo,number):null;

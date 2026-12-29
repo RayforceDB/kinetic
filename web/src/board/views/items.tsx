@@ -98,6 +98,7 @@ export function activityText(a: Activity): { icon: L.LucideIcon; text: string } 
   const what = a.kind === "pr" ? "pull request" : "issue";
   switch (a.type) {
     case "action.item_merge": return { icon: L.GitMerge, text: `merged #${a.number}${a.method ? ` (${a.method})` : ""}${a.forced ? ", forced past its checks" : ""}` };
+    case "action.item_queue": return { icon: L.GitMerge, text: `put #${a.number} in GitHub's merge queue` };
     case "action.item_close": return { icon: a.kind === "pr" ? L.GitPullRequestClosed : L.CircleX, text: `closed the ${what}` };
     case "action.item_reopen": return { icon: L.RotateCcw, text: `reopened the ${what}` };
     case "action.item_review": return { icon: a.event === "APPROVE" ? L.CircleCheck : a.event === "REQUEST_CHANGES" ? L.CircleAlert : L.Eye, text: a.event === "APPROVE" ? "approved the pull request" : a.event === "REQUEST_CHANGES" ? "requested changes" : "reviewed with a comment" };

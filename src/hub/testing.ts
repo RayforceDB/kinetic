@@ -253,6 +253,9 @@ export function fakeGitHub(){
  // An issue's timeline events ('owner/repo#N'); GraphQL's reviewDecision and mergeStateStatus of a pull request ('owner/repo#N'),
  // and the head it answers for (headRefOid, when the query asks; by default the pull request's own).
  const timelines=new Map<string,unknown[]>(),graphql=new Map<string,{reviewDecision?:string|null,mergeStateStatus?:string|null,headRefOid?:string}>();
+ // GitHub's merge queue: its entries by pull request ('owner/repo#N'), and what a request to enqueue meets: denied (the App may not),
+ // or lost (it is queued, the answer never comes).
+ const queue={entries:new Map<string,{position:number,state:string}>(),denied:false,lost:false};
  // Collaborator permissions: 'owner/repo login' (lowercase) -> admin, maintain, write, triage or read.
  const permissions=new Map<string,string>();
  // The account id a login (lowercase) has, as the permission's user names it; none said for the others.
@@ -326,10 +329,23 @@ export function fakeGitHub(){
     pullRequest:{headRefOid:pr.head,baseRefName:base,baseRef:{target:{oid:refs.get(`${name} ${base}`)}},changedFiles:files.get(`${name}#${v.number}`)?.length??0},
     object:commit?{oid:v.merge,parents:{nodes:commit.parents.map(oid=>({oid}))}}:null}}});
   }
+  if(path==='/graphql'&&method==='POST'&&String(body?.query).includes('enqueuePullRequest')){
+   const {pullRequestId:id,expectedHeadOid:head}=body.variables.input,[name,n]=String(id).split('#'),pr=items.get(name!)?.find(i=>i.number===Number(n))?.pr;
+   if(queue.denied)return json({data:{enqueuePullRequest:null},errors:[{type:'FORBIDDEN',message:'Resource not accessible by integration'}]});
+   if(pr?.head!==head)return json({data:{enqueuePullRequest:null},errors:[{type:'UNPROCESSABLE',message:'Head oid does not match'}]});
+   const entry={position:queue.entries.size+1,state:'QUEUED'};
+   queue.entries.set(String(id),entry);
+   if(queue.lost)throw Error('socket closed');
+   return json({data:{enqueuePullRequest:{mergeQueueEntry:entry}}});
+  }
+  if(path==='/graphql'&&method==='POST'&&String(body?.query).includes('{id headRefOid mergeQueueEntry')){
+   const v=body.variables,id=`${v.owner}/${v.name}#${v.number}`,pr=items.get(`${v.owner}/${v.name}`)?.find(i=>i.number===v.number)?.pr;
+   return json({data:{repository:{pullRequest:{id,headRefOid:pr?.head,mergeQueueEntry:queue.entries.get(id)??null}}}});
+  }
   if(path==='/graphql'&&method==='POST'){
    const v=body?.variables??{},pr=graphql.get(`${v.owner}/${v.name}#${v.number}`);
    const at=pr?.headRefOid??items.get(`${v.owner}/${v.name}`)?.find(i=>i.number===v.number)?.pr?.head;
-   return pr?json({data:{repository:{pullRequest:{reviewDecision:pr.reviewDecision??null,mergeStateStatus:pr.mergeStateStatus??null,...String(body?.query).includes('headRefOid')?{headRefOid:at}:{}}}}}):json({message:'Not Found'},404);
+   return pr?json({data:{repository:{pullRequest:{reviewDecision:pr.reviewDecision??null,mergeStateStatus:pr.mergeStateStatus??null,...String(body?.query).includes('headRefOid')?{headRefOid:at}:{},...String(body?.query).includes('mergeQueueEntry')?{mergeQueueEntry:queue.denied?null:queue.entries.get(`${v.owner}/${v.name}#${v.number}`)??null}:{}}}},...queue.denied&&String(body?.query).includes('mergeQueueEntry')?{errors:[{type:'FORBIDDEN',path:['repository','pullRequest','mergeQueueEntry'],message:'Resource not accessible by integration'}]}:{}}):json({message:'Not Found'},404);
   }
   if(!(m=/^\/repos\/([^/]+\/[^/]+)(\/.*)?$/.exec(path)))return json({message:'Not Found'},404);
   const repo=repoOf(m[1]!),rest=m[2]??'';
@@ -608,7 +624,7 @@ export function fakeGitHub(){
    html_url:`https://github.com/${repo.full_name}/pull/${i.number}`,mergeable:i.pr!.mergeable===undefined?true:i.pr!.mergeable,mergeable_state:i.pr!.mergeableState??(i.pr!.mergeable===false?'dirty':'clean'),additions:3,deletions:1,changed_files:(files.get(`${repo.full_name}#${i.number}`)??[]).length,commits:i.pr!.commits??(commits.has(i.pr!.head)?pullCommits(repo,i).length:1),
    head:{sha:i.pr!.head,ref:i.pr!.headRef??'feature',repo:{id:repo.id,node_id:repo.full_name,full_name:repo.full_name}},base:{sha:i.pr!.baseSha??repo.head,ref:i.pr!.base??repo.default_branch??'main',repo:{id:repo.id,full_name:repo.full_name,private:!!repo.private,default_branch:repo.default_branch??'main'}}};
  }
- return {key,fetch:fetcher,calls,evidence,checkTargets,limits,hold,permissions,accounts,installations,items,labels,comments,pulls,refs,blobs,trees,commits,addRepo,files,reviews,inlineComments,checkRuns,checkSuites,statuses,timelines,graphql,threads,jobLogs,actions,annotations,jobs,actionRuns,reruns,runReruns,
+ return {key,queue,fetch:fetcher,calls,evidence,checkTargets,limits,hold,permissions,accounts,installations,items,labels,comments,pulls,refs,blobs,trees,commits,addRepo,files,reviews,inlineComments,checkRuns,checkSuites,statuses,timelines,graphql,threads,jobLogs,actions,annotations,jobs,actionRuns,reruns,runReruns,
   // A push to a branch: a new commit on it with these files changed (null: deleted). Returns its sha.
   push(repoName:string,branch:string,changed:Record<string,string|Buffer|null>){
    const parent=refs.get(`${repoName} ${branch}`)!,base=new Map(trees.get(commits.get(parent)!.tree)!.map(e=>[e.path,e]));

@@ -237,6 +237,38 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
   const code=r.status===404||r.status===410?'not-found':r.status===403||r.status===405||r.status===409||r.status===422?'invalid':'unavailable';
   return new ItemsError(code,`${what}: GitHub answered ${r.status}${msg?`: ${msg}`:''}${details?` (${details.slice(0,300)})`:''}`);
  }
+ // Puts a pull request in its base branch's merge queue at head, once. An answer that was lost is read back before anything is said of it.
+ async function enqueue(inst:number,full:string,number:number,head:string,before:()=>void):Promise<{position:number|null,state:string|null,already?:true}>{
+  const [owner,name]=full.split('/'),what=`${full}#${number} was not put in GitHub's merge queue`;
+  const said=(b:any)=>(Array.isArray(b?.errors)?b.errors:[]).map((e:any)=>String(e?.message??e?.type??'')).filter(Boolean).join('; ').slice(0,300);
+  const entry=(e:any)=>({position:Number.isSafeInteger(e?.position)?e.position as number:null,state:typeof e?.state==='string'?e.state.toLowerCase():null});
+  const read=async()=>{
+   const r=await call(inst,'POST','/graphql',{query:'query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){id headRefOid mergeQueueEntry{position state}}}}',variables:{owner,name,number}});
+   const b=r.body as any,p=b?.data?.repository?.pullRequest;
+   if(r.status!==200||b?.errors?.length||typeof p?.id!=='string')throw new ItemsError('unavailable',`${what}: GitHub did not let the App read the queue (${said(b)||`status ${r.status}`})`);
+   if(p.headRefOid!==head)throw new ItemsError('invalid',`${what}: its head moved to ${String(p.headRefOid).slice(0,12)} while it was checked. Look at it and merge it again`);
+   return {id:p.id as string,entry:p.mergeQueueEntry?entry(p.mergeQueueEntry):null};
+  };
+  const now=await read();
+  if(now.entry)return {...now.entry,already:true};
+  let sent=false,r;
+  try{
+   r=await call(inst,'POST','/graphql',{query:'mutation($input:EnqueuePullRequestInput!){enqueuePullRequest(input:$input){mergeQueueEntry{position state}}}',
+    variables:{input:{pullRequestId:now.id,expectedHeadOid:head}}},undefined,()=>{before();sent=true});
+  }catch(e){
+   const late=sent?await read().catch(()=>null):null;
+   if(late?.entry)return late.entry;
+   throw e;
+  }
+  const b=r.body as any,made=b?.data?.enqueuePullRequest?.mergeQueueEntry;
+  if(r.status===200&&!b?.errors?.length&&made)return entry(made);
+  const late=await read().catch(()=>null);
+  if(late?.entry)return late.entry;
+  const why=said(b)||(typeof b?.message==='string'?b.message.slice(0,300):`status ${r.status}`);
+  if(r.status===403||/not accessible by integration|FORBIDDEN/i.test(why+JSON.stringify(b?.errors??'')))
+   throw new ItemsError('invalid',`${what}: the hub's GitHub App has no permission for it (${why}). An owner of the App gives it write access to merge queues in the App's settings and accepts it for the installation; until then a person queues it on GitHub`);
+  throw new ItemsError('invalid',`${what}: ${why}`);
+ }
  const labelsOf=(i:any):string[]=>(Array.isArray(i?.labels)?i.labels:[]).map((l:any)=>typeof l==='string'?l:l?.name).filter((n:unknown):n is string=>typeof n==='string');
  async function pull(inst:number,full:string,number:number){
   const r=await call(inst,'GET',`/repos/${full}/pulls/${number}`);
@@ -620,6 +652,15 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
    const r=await call(inst,'PUT',`/repos/${full}/pulls/${number}/merge`,{merge_method:method,...head?{sha:head}:{},
     ...title!==undefined?{commit_title:String(title).slice(0,250)}:{},...message!==undefined?{commit_message:String(message).slice(0,16*1024)}:{}},undefined,
     ()=>{scopeHolds();o.beforeMerge?.()});
+   // The base branch takes changes only through GitHub's merge queue: into it, at this head. The queue runs the checks and merges.
+   if(r.status===405&&head&&/merge queue/i.test(String((r.body as any)?.message??''))){
+    if(o.force===true)throw new ItemsError('invalid',`${full}#${number} was not merged: ${pr.base?.ref} takes changes only through GitHub's merge queue, and force does not go past it. Give it without force`);
+    if(message!==undefined&&scope?.said==='partial'&&closingCommits(commits,full,scope.s.draft.number).length)throw unmerged(`it is partial work whose commits close #${scope.s.draft.number}, and the merge queue takes no message without that: ${giveAgain(scope.s.draft.number)}`,false);
+    const queued=await enqueue(inst,full,number,head,()=>{scopeHolds();o.beforeMerge?.()});
+    api.invalidate(full);
+    return {repo:full,number,merged:false,queued,sha:null,method:null,message:`${queued.already?'Already in':'Put in'} GitHub's merge queue at ${head.slice(0,12)}: not merged yet. GitHub merges it once the queue's checks pass; its merge or its removal comes as an event`,
+     ...checks?{checks:{state:checks.state,failing:checks.failing}}:{}};
+   }
    if(r.status!==200)throw refused(r,`${full}#${number} was not merged`);
    const b=r.body as any;
    api.invalidate(full);
@@ -705,11 +746,13 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
   project,
   call:(repo:string,method:'GET'|'POST'|'PUT'|'PATCH'|'DELETE',path:string,body?:unknown,max?:number)=>{const p=project(repo);need();return call(p.installation_id,method,`/repos/${p.full_name}${path}`,body,max)},
   // GitHub's GraphQL API through the project's installation: the data, or null when it does not answer (a token without access, an error).
-  async graphql(repo:string,query:string,variables:Record<string,unknown>):Promise<Record<string,any>|null>{
+  // optional: a field whose refusal leaves the rest of the answer good (it is then null).
+  async graphql(repo:string,query:string,variables:Record<string,unknown>,optional?:string):Promise<Record<string,any>|null>{
    const p=project(repo);
    const r=await call(p.installation_id,'POST','/graphql',{query,variables}).catch(()=>null);
    const body=r?.status===200?(r.body as any):null;
-   return body&&!body.errors&&body.data&&typeof body.data==='object'?body.data:null;
+   const failed=(Array.isArray(body?.errors)?body.errors:body?.errors?[body.errors]:[]).some((e:any)=>!optional||!Array.isArray(e?.path)||!e.path.includes(optional));
+   return body&&!failed&&body.data&&typeof body.data==='object'?body.data:null;
   },
   mergeBlocker:async(repo:string,number:number,head:string,base:string)=>await options.mergeBlocker?.(repo,number,head,base)??null,
   pendingMetadata,

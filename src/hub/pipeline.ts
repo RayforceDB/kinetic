@@ -658,12 +658,19 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
   // Only Kinetic's own pull requests (opened by its App from a kinetic/task-N branch), ready, not held (nor since that read).
   if(!s.kinetic||!s.ready_to_merge||s.state!=='open'||s.held||!allowed()||!s.author?.endsWith('[bot]')||!s.head.sha||!s.base.ref)return;
   const subject=`${s.repo}#${number}`,head=s.head.sha;
-  if(eventsOf('action.automerge',subject).some(e=>e.data.head===head))return;
+  if([...eventsOf('action.automerge',subject),...eventsOf('action.item_queue',subject)].some(e=>e.data.head===head))return;
   // Whether the merge was still allowed as its request was about to be sent; unset while that is not reached.
   let asked:boolean|undefined;
   try{
    const done=await o.items.merge(s.repo,number,{sha:head,observedBase:s.base.ref,beforeMerge(){if(!(asked=allowed()))throw Error('Auto-merge was stopped')}});
    const notRun=s.checks.not_run;
+   if('queued' in done){
+    store.write(emit=>{
+     emit('action.item_queue',subject,{repo:s.repo,number,kind:'pr',head,...done.queued,by:hub},false);
+     say(emit,s.repo,number,`Put in GitHub's merge queue by the hub (automerge kinetic): pr_status said ready to merge at ${head.slice(0,12)}. GitHub merges it once the queue's checks pass.`);
+    });
+    return;
+   }
    store.write(emit=>{
     emit('action.automerge',subject,{repo:s.repo,number,kind:'pr',head,method:done.method,sha:done.sha,...notRun.length?{not_run:notRun}:{},by:hub},false);
     say(emit,s.repo,number,`Merged by the hub (${done.method}, automerge kinetic): pr_status said ready to merge at ${head.slice(0,12)}.`+
