@@ -1,6 +1,6 @@
 import {afterAll,beforeAll,expect,mock,test} from 'bun:test';
 import type {RoomInfo} from '../../web/src/board/types';
-import {fakeGitHub,startHub,type StartedHub} from './testing';
+import {fakeGitHub,startHub,testHubs,trackTimers,type StartedHub} from './testing';
 
 // How far a person read a room, on every board they have open (room.seen): the board's own code (hub.ts, once for each
 // tab) on real sockets to a real hub, against what the hub counts then. A tab's acknowledgements may be kept back, as
@@ -13,6 +13,7 @@ let h:StartedHub,cookie='',csrf='',tabs:Tab[]=[],ids=0,later=0; // later: how fa
 const saved=new Map<string,PropertyDescriptor|undefined>();
 const put=(k:string,value:unknown)=>{if(!saved.has(k))saved.set(k,Object.getOwnPropertyDescriptor(globalThis,k));Object.defineProperty(globalThis,k,{value,configurable:true,writable:true})};
 const Socket=globalThis.WebSocket;
+const refreshes:ReturnType<typeof setInterval>[]=[];
 
 beforeAll(()=>{
  put('localStorage',{getItem:()=>null,setItem(){},removeItem(){}});
@@ -39,10 +40,20 @@ async function world(){
  return {say,phone,count};
 }
 /** The tabs are closed, so none connects again, and the hub stops. */
-async function stop(){for(const t of tabs)t.ws!.onclose=null;tabs=[];later=0;put('WebSocket',Socket);await h.stop()}
+async function stop(){
+ for(const timer of refreshes.splice(0))clearInterval(timer);
+ for(const t of tabs)t.ws!.onclose=null;
+ tabs=[];later=0;put('WebSocket',Socket);await h.stop();
+}
+// Each copy of hub.ts starts its own periodic refresh on import. Closing the socket doesn't stop it.
+async function tabHub():Promise<Hub>{
+ const every=globalThis.setInterval;
+ Object.assign(globalThis,{setInterval(fn:()=>void,ms:number){const timer=every(fn,ms);refreshes.push(timer);return timer}});
+ try{return await import(`../../web/src/board/hub?tab=${++ids}`)}finally{globalThis.setInterval=every}
+}
 /** Opens the board in another tab. */
 async function open():Promise<Tab>{
- const t:Tab={hub:await import(`../../web/src/board/hub?tab=${++ids}`),ws:null,kept:null,calls:[]};
+ const t:Tab={hub:await tabHub(),ws:null,kept:null,calls:[]};
  tabs.push(t);
  put('location',{protocol:'http:',host:new URL(h.url).host,pathname:'/',search:''});
  put('fetch',async()=>Response.json({signIn:true,user:{login:'maint',csrf}}));
@@ -151,4 +162,28 @@ test(`with GitHub's word on a maintainer run out, a reading loses nothing in ${s
   await Bun.sleep(1200);
   for(const t of tabs)expect([has(t,room),asks(t)]).toEqual([{unread:1,new:true},1]);
  }finally{await stop()}
+});
+
+// #448: advance the first clock while another test (without a hub of its own) is tracking timers.
+// A tab left open must trip that test's teardown. After stop even its next tick must be gone.
+test('only open tabs can schedule a refresh in another hub test',async()=>{
+ await world();
+ const first=trackTimers();
+ const tick=async()=>{
+  const other=testHubs();
+  other.begin();
+  let left:number[];
+  try{for(const t of first.live())t.fire()}finally{left=await other.end()}
+  return left;
+ };
+ try{
+  try{
+   await open();
+   expect(await tick()).toEqual([1000]);
+   // Fresh tabs: the first tab already asked, so it would coalesce a second tick.
+   await open();await open();
+  }finally{await stop()}
+  expect(await tick()).toEqual([]);
+  expect(first.live()).toEqual([]);
+ }finally{first.clear();first.restore()}
 });
