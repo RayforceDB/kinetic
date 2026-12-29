@@ -1,7 +1,7 @@
 import {test,expect} from 'bun:test';
 import {createToken} from './tokens';
 import {githubApp} from './github-app';
-import {fakeGitHub,give,startHub,type StartedHub} from './testing';
+import {fakeGitHub,give,startHub,trackTimers,type StartedHub} from './testing';
 
 // An open draft's pull request whose create reply was lost, found merged or closed when the hub recovers it (#284): by its retry
 // timer, a start, draft_publish of the same revision or of a newer one. What became of it is recorded with it, in one write, and ends
@@ -17,16 +17,17 @@ const settle=async(h:StartedHub)=>{for(let i=0;i<4;i++){await h.hub.publish.idle
 const ask=(p:Promise<unknown>)=>p.then(a=>({a:a as Record<string,any>,e:''}),(e:Error)=>({a:null,e:e.message}));
 const day=(n:number)=>`2026-12-0${n}T00:00:00Z`;
 const url=(n:number)=>`https://github.com/${repo}/pull/${n}`;
-type Options={delays?:number[],sources?:number[],output?:string};
+const retryMs=123_456; // Distinct and beyond the test timeout. Only fire it once the fixture is ready.
+type Options={controlledRetry?:boolean,delays?:number[],sources?:number[],output?:string};
 
 // Issue #6's draft: revision 1 approved, its pull request #1000 accepted by GitHub on day 1 with the reply lost.
-async function world(o:Options={}){
+async function world(o:Options,timers?:ReturnType<typeof trackTimers>){
  const gh=fakeGitHub(),log:string[]=[],lost={next:false},says=new Map<number,Record<string,unknown>>();
  gh.addRepo(9,{id:100,full_name:repo,default_branch:'main',files:{'src/a.ts':'export const a=1;\n','README.md':'# Project\n'}});
  const items=gh.items.get(repo)!,pulls=`/repos/${repo}/pulls`,list=`GET ${pulls}`,post=`POST ${pulls}`;
  items.push({number:6,title:'Crash on empty input',labels:[],user});
  let held:{call:string,reached:()=>void,wait:Promise<void>}|null=null;
- const opened:number[]=[];
+ const opened:number[]=[],listed:string[]=[];
  const send=async(input:string,init:RequestInit)=>{
   const r=await gh.fetch(input,init),p=gh.pulls.at(-1);
   if(init.method==='POST'&&new URL(input).pathname===pulls&&p&&!opened.includes(p.number)){
@@ -39,6 +40,7 @@ async function world(o:Options={}){
  const answer=async(input:string,init:RequestInit,call:string)=>{
   const at=new URL(input);
   if(call===post&&lost.next){lost.next=false;await send(input,init);throw Error('connection reset')}
+  if(call===list)listed.push(at.searchParams.get('head')??'');
   if(call===list)return Response.json(items.filter(i=>i.pr?.headRef===at.searchParams.get('head')?.split(':')[1]).map(i=>({number:i.number,title:i.title,body:i.body,user:i.user,state:i.state??'open',
    merged_at:i.pr!.merged?i.pr!.updatedAt:null,updated_at:i.pr!.updatedAt,html_url:url(i.number),head:{ref:i.pr!.headRef,sha:i.pr!.head,repo:here},base:{ref:'main',repo:{...here,default_branch:'main'}},...says.get(i.number)})));
   const of=/\/commits\/([0-9a-f]{40})\/pulls$/.exec(at.pathname)?.[1];
@@ -54,7 +56,7 @@ async function world(o:Options={}){
   return r;
  }) as typeof globalThis.fetch;
  const start=(db?:StartedHub['db'])=>startHub({githubApp:githubApp({appId:1,privateKey:gh.key,fetch}),operators:['boss'],catalog:true,rules:true,autopublish:false,prStatus:{delayMs:0},
-  publish:{delays:o.delays??[60_000]},...db?{db}:{}});
+  publish:{delays:timers?[retryMs]:o.delays??[60_000]},...db?{db}:{}});
  let h=await start();
  await h.hub.start();
  const lead=createToken(h.db,'morsel',Date.now(),'lead','morsel-ray'),node=h.pairNode({login:'alice',id:7});
@@ -101,6 +103,14 @@ async function world(o:Options={}){
    expect((await h.webhook('issues',gh.payload(action,repo,6,{sender:user}))).ok).toBe(true);
    await settle(h);
   },
+  async retry(){
+   const pending=timers!.live().filter(t=>t.ms===retryMs),before=listed.length;
+   expect(pending).toHaveLength(1);
+   pending[0]!.fire();
+   await h.hub.publish.idle();
+   // An open pull under a stop looks unchanged even if the retry never looked for it.
+   expect(listed.slice(before)).toContain(`octo:${w.pull().pr!.headRef}`);
+  },
   pause(call:string){
    let reached!:()=>void,go!:()=>void;
    const there=new Promise<void>(r=>{reached=r});
@@ -131,8 +141,11 @@ async function world(o:Options={}){
 }
 type World=Awaited<ReturnType<typeof world>>;
 const run=(name:string,f:(w:World)=>Promise<void>,o:Options={})=>test(`an open draft's lost pull request (#284): ${name}`,async()=>{
- const w=await world(o);
- try{await f(w)}finally{await w.h.stop()}
+ const timers=o.controlledRetry?trackTimers():undefined;
+ try{
+  const w=await world(o,timers);
+  try{await f(w)}finally{await w.h.stop()}
+ }finally{timers?.restore()}
 },60_000);
 
 // Every way to recover it. ready: what comes before it is lost sight of; go: the recovery.
@@ -915,7 +928,7 @@ run(`a consolidation's ${as}, found by ${way} after ${said?`a person's "${said}"
   const {e}=await w.publish([900]);
   expect(e).toContain(base&&as!=='open'?`is closed (${as==='merged'?'merged':'pull request closed'})`:'boss decided to close it');
  }else if(way==='a start')await w.restart();
- else await Bun.sleep(900);
+ else await w.retry();
  await settle(w.h);
  expect(w.writes(n)).toEqual([]);
  expect(w.pull(900).state??'open').toBe('open');
@@ -935,4 +948,4 @@ run(`a consolidation's ${as}, found by ${way} after ${said?`a person's "${said}"
  left(w,as==='closed'?'it replaces nothing':said?'boss decided to close it':'it was refused more rounds');
  await w.restart();
  expect(w.writes(n)).toEqual([]);
-},{sources:[900],delays:way==='the retry timer'?[700]:[60_000]});
+},{sources:[900],controlledRetry:way==='the retry timer'});
