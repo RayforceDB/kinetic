@@ -5,6 +5,8 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+## 1.12.1
+
 - **A change proves itself before anyone reviews it.** A writer ends its report
   with one to three `CHECK: <command>` lines. Its node runs them on a clean
   checkout with the change, then without it but with its tests. A change that
@@ -25,6 +27,29 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   leads it through the Agent SDK, on a Claude subscription, with the hub's
   tools and nothing else. It observes by default and leads with
   `KINETIC_LEAD_MODE=act`. See HUB.md, A lead run by Claude Code.
+- **Repair a partial footer after settling a Rayforce fix (#437).**
+  Previously, a Rayforce `dev` pull request settled as a fix could still need
+  a manual commit to replace its partial footer. The lead or an operator can
+  now run `draft_footer` with the published revision, head, tree and fix scope.
+  It preserves the tree, active migration notes and co-author credits. Run the
+  returned `draft_scope` call and wait for checks on the new head.
+  GitHub does not automatically verify this commit because the hub pins the
+  author and committer for retries. Signed-commit rules may block the repair,
+  and the repaired PR cannot supply verified credits to a consolidation.
+  A retry with the same pins confirms a commit whose answer was lost, and
+  re-sends only the identical commit when GitHub never received it.
+  A `draft_footer` head merges only after a successful check of its own, even
+  when its ancestors have no checks yet. For every head made of Kinetic metadata
+  commits (`draft_credit`, `draft_breaking` or `draft_footer`), an unreadable or
+  incomplete check list at that head or an ancestor now counts as pending. This
+  includes more than 100 check runs and statuses, so such a head stays pending
+  until it is merged by hand.
+- **Review dispatch distinguishes GitHub failures from missing items (#447).**
+  Reading or assigning an open pull request could report “No item” when
+  GitHub denied access, rate limited the hub or was unavailable. The hub now
+  reports the failure and keeps planned work pending on temporary read errors.
+  It notifies the lead and retries on the next work graph event after a
+  ten-minute cooldown.
 
 ## 1.12.0
 
