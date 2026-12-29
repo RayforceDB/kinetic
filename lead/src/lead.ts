@@ -51,7 +51,7 @@ export function lead(o:LeadOptions){
   save({again:true});
   const t:Turn=await model.turn(turnText(events,{fresh,again}));
   if(stopped)return;
-  log({level:t.outcome==='done'?'info':'warn',turn:t.outcome,events:events.length,through:last,calls:t.calls,context:t.context,..."why" in t?{why:t.why}:{},text:t.text.slice(0,2000)});
+  log({level:t.outcome==='done'?'info':'warn',turn:t.outcome,events:events.length,through:last,calls:t.calls,context:t.context,...t.used?{used:t.used}:{},..."why" in t?{why:t.why}:{},text:t.text.slice(0,2000)});
   if(t.outcome==='done'||t.outcome==='cut'){
    failures=0;blocked=0;
    if(down){down=false;o.status({state:'ok'})}

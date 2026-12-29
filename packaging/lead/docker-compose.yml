@@ -1,0 +1,28 @@
+# Kinetic's lead run by Claude Code (HUB.md, A lead run by Claude Code). Beside this file, .env:
+#   KINETIC_LEAD_VERSION  the image's tag, such as 1.13.0
+#   KINETIC_LEAD_HUB      the hub's address, such as https://hub.example.org
+#   KINETIC_LEAD_MODE     act: it leads. observe (default): it only says what it would do
+#   KINETIC_LEAD_MODEL    a model, such as opus; empty: Claude Code's own
+name: kinetic-lead
+services:
+  lead:
+    image: ghcr.io/rayforcedb/kinetic-lead:${KINETIC_LEAD_VERSION:?Set KINETIC_LEAD_VERSION in .env}
+    restart: unless-stopped
+    init: true
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    # A turn under way is dropped and told again at the next start.
+    stop_grace_period: 20s
+    environment:
+      KINETIC_LEAD_HUB: ${KINETIC_LEAD_HUB:?Set KINETIC_LEAD_HUB in .env}
+      KINETIC_LEAD_MODE: ${KINETIC_LEAD_MODE:-observe}
+      KINETIC_LEAD_MODEL: ${KINETIC_LEAD_MODEL:-}
+    volumes:
+      - state:/state
+    logging:
+      driver: json-file
+      options: {max-size: 20m, max-file: "5"}
+volumes:
+  state:

@@ -157,12 +157,13 @@ export function nudges(store:Store,o:{
     // Not answered yet: it is on the lists. Kept: asked again a while after.
     if(!a||now-a.ts<holdMs)continue;
    }
-   const draft=!!liveDraft(db,repo,h.number);
+   // draft: on an issue, for the draft it has or gets.
+   const live=!!liveDraft(db,repo,h.number),draft=live||db.exists('item',{repo:ci(repo),number:h.number,kind:'issue'});
    const days=Math.floor((now-h.at)/86_400_000),age=days>=1?n(days,'day'):n(Math.floor((now-h.at)/3600_000),'hour');
-   const options=[{label:RELEASE,detail:draft?'what it waited for is settled: the draft goes on.':'what it waited for is settled: it may be merged.'},
+   const options=[{label:RELEASE,detail:draft?'what it waited for is settled: the change goes on.':'what it waited for is settled: it may be merged.'},
     {label:KEEP,detail:`it still waits: asked about again in ${Math.round(holdMs/3600_000)} hours.`}];
    ask(repo,h.number,'hold',String(h.at),plainQuestion({to:to(repo),
-    happened:`${h.by} (${h.by_kind==='lead'?'the lead':h.by_kind}) stopped ${draft?'this draft from going on':'this pull request from being merged'} ${age} ago, until this is settled: ${h.why}`,
+    happened:`${h.by} (${h.by_kind==='lead'?'the lead':h.by_kind}) stopped ${live?'this draft from going on':draft?'a change for this issue from going out':'this pull request from being merged'} ${age} ago, until this is settled: ${h.why}`,
     need:`say whether it still waits for that. ${draft?'':'Agents keep working on it meanwhile; only the merge waits.'}`.trim(),options,
     ...h.by_kind==='lead'?{lead:'release it yourself (pr_release or draft_release) once it is settled, or say what it still waits for.'}:{}}),options);
   }
@@ -214,7 +215,7 @@ export function nudges(store:Store,o:{
   const by=who;
   // After this write: a release is a write of its own.
   queueMicrotask(()=>{
-   try{o.release(n.repo,n.number,by,{onlyLead,draft:!!liveDraft(db,n.repo,n.number)})}
+   try{o.release(n.repo,n.number,by,{onlyLead,draft:!!liveDraft(db,n.repo,n.number)||db.exists('item',{repo:ci(n.repo),number:n.number,kind:'issue'})})}
    catch(err){log({level:'warn',job:'nudges',repo:n.repo,number:n.number,error:String((err as Error)?.message??err).slice(0,200)})}
   });
  });

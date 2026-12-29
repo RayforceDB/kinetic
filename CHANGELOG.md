@@ -24,7 +24,12 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 - **A lead run by Claude Code.** `lead/` is a process beside the hub that
   leads it through the Agent SDK, on a Claude subscription, with the hub's
   tools and nothing else. It observes by default and leads with
-  `KINETIC_LEAD_MODE=act`. See HUB.md, A lead run by Claude Code.
+  `KINETIC_LEAD_MODE=act`. Its image is `ghcr.io/rayforcedb/kinetic-lead`.
+  See HUB.md, A lead run by Claude Code.
+- **An issue can be held before it has a draft.** `draft_hold` was refused
+  until a draft existed, so a lead asked that nothing goes out yet could only
+  promise it. Now an open issue takes the hold: the hub starts no writer on it
+  by itself, and a draft it gets is not published until the release.
 
 ## 1.12.0
 

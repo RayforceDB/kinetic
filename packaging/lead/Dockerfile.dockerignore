@@ -1,0 +1,8 @@
+*
+!lead/package.json
+!lead/bun.lock
+!lead/src/
+!src/shared/
+src/**/*.test.ts
+lead/src/**/*.test.ts
+lead/src/**/*.local.ts

@@ -656,7 +656,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   if(liveOf(tasks).length)return [also(inFlight(tasks))];
   // A held draft (draft_hold, kept under the issue's number) gets no rounds by itself. A hold on its pull request's
   // merge (pr_hold) stops the merge only: the rounds and reviews that settle what it waits for go on.
-  if(held(repo,i.number))return [also(acc('held','its draft is held on the hub: released with draft_release'))];
+  if(held(repo,i.number))return [also(acc('held',d?'its draft is held on the hub: released with draft_release':'held on the hub before it has a draft: released with draft_release'))];
   if(open)return [{account:{reason:'out-of-rounds',detail:undecided,undecided:open}}];
   if(d&&pull)retireMoved(d,pull);
   if(asked(repo,i.number)||(pull&&asked(repo,pull)))return [acc('asked',askedWhy)];

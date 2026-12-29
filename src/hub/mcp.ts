@@ -182,6 +182,14 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
   if(!kinetic&&!settingsOf(db,repo).lead_merges_people_prs)
    throw new ToolError(`${repo}#${number} was opened by ${author||'someone'}, not by the Kinetic App: the lead does not ${verb} people's pull requests in ${repo} (lead_merges_people_prs is off). Review it (item_give review: the hub posts the review on it), answer people there, and leave the decision to its maintainers; an operator may allow it with project_set {repo, lead_merges_people_prs: "on"}`);
  };
+ // What draft_hold and draft_release are about: the draft of an issue or pull request, or an open issue that has none yet.
+ const draftOrIssue=(repo:string,number:number):{repo:string,number:number}=>{
+  const d=options.drafts?.ofPull(repo,number)??options.drafts?.live(repo,number);
+  if(d)return d;
+  const i=db.get<{kind:string,state:string}>('item',{repo:ci(repo),number},{cols:['kind','state']});
+  if(i?.kind==='issue'&&i.state==='open'||db.exists('pr_hold',{repo:repo.toLowerCase(),number})&&i?.kind==='issue')return {repo,number};
+  throw new ToolError(`${repo}#${number} has no draft${i?.kind==='pr'?': hold its merge with pr_hold':', and is no open issue the hub knows'}`);
+ };
  const repoArg=(v:unknown)=>{if(typeof v!=='string'||!/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/.test(v))throw new ToolError('repo is OWNER/NAME');return v};
  const numberArg=(v:unknown)=>{if(!Number.isSafeInteger(v)||(v as number)<1)throw new ToolError('number is the issue or pull request number');return v as number};
  // GitHub's refusals as the tool's error.
@@ -691,13 +699,12 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     if(c.kind!=='brain')throw new ToolError('Only the lead and operators release holds');
     return github(async()=>prs().release(repoArg(a.repo),numberArg(a.number),{by:c.name,by_kind:c.scope==='operator'?'operator':'lead'},{onlyLead:c.scope!=='operator'}));
    }},
-  'draft_hold':{description:'Hold an issue\'s draft on the hub, with why: what has to be settled before it goes to GitHub. While held the hub neither publishes it (draft_status shows a held blocker; draft_publish refuses) nor opens fix rounds on it by itself; reviews still run. Nothing is written to GitHub; the room gets a note. number is the issue or its draft\'s pull request. Holding again replaces why. Release with draft_release.',
+  'draft_hold':{description:'Hold an issue\'s draft on the hub, with why: what has to be settled before it goes to GitHub. While held the hub neither publishes it (draft_status shows a held blocker; draft_publish refuses) nor opens fix rounds on it by itself; reviews still run. Nothing is written to GitHub; the room gets a note. number is the issue or its draft\'s pull request. Holding again replaces why. An open issue without a draft may be held too, for a draft it gets later: the hub then starts no writer on it by itself, and one you give works as usual, its draft held. Release with draft_release.',
    inputSchema:obj({repo:S,number:I,why:{type:'string',description:'What has to be settled before the draft goes out, at most 500 characters'}},['repo','number','why']),
    run:(a,c)=>{
     if(c.kind!=='brain')throw new ToolError('Only the lead and operators hold drafts');
     const repo=repoArg(a.repo),number=numberArg(a.number);
-    const d=options.drafts?.ofPull(repo,number)??options.drafts?.live(repo,number);
-    if(!d)throw new ToolError(`${repo}#${number} has no draft`);
+    const d=draftOrIssue(repo,number);
     return github(async()=>prs().hold(d.repo,d.number,String(a.why??''),{by:c.name,by_kind:c.scope==='operator'?'operator':'lead'},{draft:true}));
    }},
   'draft_release':{description:'Release a hold on a draft (draft_hold). If the draft is ready then, the hub publishes it (unless the project turned autopublish off). A lead token releases only holds a lead gave.',
@@ -705,8 +712,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
    run:(a,c)=>{
     if(c.kind!=='brain')throw new ToolError('Only the lead and operators release drafts');
     const repo=repoArg(a.repo),number=numberArg(a.number);
-    const d=options.drafts?.ofPull(repo,number)??options.drafts?.live(repo,number);
-    if(!d)throw new ToolError(`${repo}#${number} has no draft`);
+    const d=draftOrIssue(repo,number);
     return github(async()=>prs().release(d.repo,d.number,{by:c.name,by_kind:c.scope==='operator'?'operator':'lead'},{onlyLead:c.scope!=='operator',draft:true}));
    }},
   'item_close':{description:'Close an issue or pull request through the App; comment, if given, is posted first, signed as Kinetic\'s coordinator, saying why.',

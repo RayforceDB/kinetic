@@ -6,7 +6,7 @@ import type {CanUseTool,Options,Query,SDKMessage,SDKUserMessage} from '@anthropi
 export type Mode='observe'|'act';
 // done: the turn ended. limit: the subscription's limit, until when if known. signin: no usable login. failed: anything else.
 export type TurnEnd={outcome:'done'|'cut'}|{outcome:'limit',until:number|null}|{outcome:'signin'|'failed',why:string};
-export type Turn=TurnEnd&{session?:string,context:number,calls:string[],text:string};
+export type Turn=TurnEnd&{session?:string,context:number,calls:string[],text:string,used?:Record<string,number>};
 export type Start={system:string,resume?:string};
 export type Model={turn:(text:string)=>Promise<Turn>,close:()=>void};
 export type ModelOptions={query:(p:{prompt:AsyncIterable<SDKUserMessage>,options?:Options})=>Query,url:string,token:string,mode:Mode,cwd:string,
@@ -57,7 +57,8 @@ export function claude(o:ModelOptions,start:Start):Model{
  }}),messages=q[Symbol.asyncIterator]() as AsyncIterator<SDKMessage>;
  return {
   async turn(text){
-   const t={session:undefined as string|undefined,context:0,calls:[] as string[],text:''};
+   // used: how much of each of the subscription's limits is gone, as Claude Code last said (0 to 1).
+   const t={session:undefined as string|undefined,context:0,calls:[] as string[],text:'',used:undefined as Record<string,number>|undefined};
    let until:number|null=null,error:string|null=null;
    push({type:'user',message:{role:'user',content:text},parent_tool_use_id:null});
    try{
@@ -65,6 +66,7 @@ export function claude(o:ModelOptions,start:Start):Model{
      const {done,value:m}=await messages.next();
      if(done)return {...t,...failure(error,until,'Claude Code ended without a result')};
      if('session_id' in m&&typeof m.session_id==='string')t.session=m.session_id;
+     if(m.type==='rate_limit_event'&&m.rate_limit_info.utilization!==undefined)t.used={...t.used,[m.rate_limit_info.rateLimitType??'limit']:m.rate_limit_info.utilization};
      if(m.type==='rate_limit_event'&&m.rate_limit_info.status==='rejected'){error??='rate_limit';until=(m.rate_limit_info.resetsAt??0)*1000||null}
      else if(m.type==='assistant'){
       if(m.error)error=m.error;

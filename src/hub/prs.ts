@@ -697,7 +697,7 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
    const room=itemRoom(repo,number);
    createRoom(emit,store,room,false);
    emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',text:o.draft
-    ?`${was?'Hold changed':'Draft held'} by ${h.by} (${h.by_kind}): ${h.why}\n\nThe hub neither publishes this draft nor opens rounds on it until it is released (draft_release, or Release on the board).`
+    ?`${was?'Hold changed':'Draft held'} by ${h.by} (${h.by_kind}): ${h.why}\n\nThe hub neither publishes a draft of this issue nor opens writers on it by itself until it is released (draft_release, or Release on the board).`
     :`${was?'Hold changed':'Merge held'} by ${h.by} (${h.by_kind}): ${h.why}\n\nNothing merges this pull request through Kinetic until it is released (pr_release, or Release on the board).`,mentions:[]},false);
    emit(o.draft?'draft.held':'pr.held',`${repo}#${number}`,{repo,number,...h,...was?{was}:{}},false);
   });

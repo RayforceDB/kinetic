@@ -2652,7 +2652,7 @@ for at most 10 minutes; a proxy in front of the hub must allow that.
 
 The lead consults the advisor before it asks a person. An advisor token
 (`kinetic-hub token create NAME --advisor`) fills the role; its address is
-`@advisor`. It works over `/mcp` only (the bus refuses its token) and has reads
+`@advisor`. A teneral agent takes the kit `kinetic-advisor` for it. It works over `/mcp` only (the bus refuses its token) and has reads
 (`tasks_list`, `task_get`, `item_get`, `pr_status`, `prs_status`,
 `draft_status`, `graph`, `findings_list`, `metrics`, rooms) and `room_post`,
 nothing that acts. `advice_wanted {wait_seconds?}` lists the questions to it
@@ -2719,16 +2719,26 @@ is on the hub. The number of the last event dealt with is on disk, written
 when its turn ended: after a stop the rest is told again. At a usage limit it
 says so (`lead.status`, with when it goes on), waits and loses no event.
 
+Each release has its image, `ghcr.io/rayforcedb/kinetic-lead`. In a directory
+with `packaging/lead/docker-compose.yml` and an `.env` beside it (the file
+says what goes there):
+
 ```
-cd lead && bun install --frozen-lockfile
-kinetic-hub token create claude --lead > token   # on the hub; no --github
-KINETIC_LEAD_HUB=https://hub.example.org KINETIC_LEAD_TOKEN_FILE=token bun src/kinetic-lead.ts
+docker compose run --rm lead login               # sign in to Claude, once
+kinetic-hub token create claude --lead | docker compose run --rm -T lead token
+docker compose run --rm lead check               # signed in, and the hub takes the token
+docker compose up -d
+docker compose logs -f                           # a line a turn: what it did, and how much of the subscription's limits is used
 ```
+
+The sign-in, the token and its place in the hub's log are in the `state`
+volume. From a checkout: `cd lead && bun install --frozen-lockfile`, then
+`bun src/kinetic-lead.ts` with the same commands.
 
 | Setting | |
 | --- | --- |
 | `KINETIC_LEAD_HUB` | The hub's address |
-| `KINETIC_LEAD_TOKEN_FILE` | A file with a lead token (or `KINETIC_LEAD_TOKEN`) |
+| `KINETIC_LEAD_TOKEN_FILE` | A file with a lead token (or `KINETIC_LEAD_TOKEN`), in place of the one kept by `token` |
 | `KINETIC_LEAD_MODE` | `observe` (default): only tools that read run, and what it would have done is logged (`would`). `act`: it leads |
 | `KINETIC_LEAD_MODEL` | A model, such as `opus`; by default Claude Code's own |
 | `KINETIC_LEAD_STATE` | Where its place and session are kept (`~/.kinetic-lead`) |
@@ -7605,7 +7615,10 @@ request was not settled as partial, waive it for the new draft with
 ### Holding a merge
 
 A draft is held the same way before it goes to GitHub, with `draft_hold`
-(see [The pipeline](#the-pipeline)).
+(see [The pipeline](#the-pipeline)). An open issue may be held before it has
+a draft, when a person asks that nothing goes out yet: the hub starts no
+writer on it by itself, one the lead gives works as usual, and its draft is
+held from its first revision.
 
 To stop a pull request from being merged while something is settled (a
 reviewer reproduced a bug, a person asked a question), the lead holds it on

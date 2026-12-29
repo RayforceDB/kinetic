@@ -113,7 +113,7 @@ jobs:
           [ -n "$notes" ] || { echo "CHANGELOG.md has no section for ${GITHUB_REF_NAME#v}"; exit 1; }
           gh release create "$GITHUB_REF_NAME" packaging/dist/kinetic packaging/dist/kinetic-* packaging/dist/librayforce-* packaging/dist/install.sh packaging/dist/SHA256SUMS \
             --title "Kinetic ${GITHUB_REF_NAME#v}" --notes "$notes" --verify-tag
-  # The hub and node images, for linux/amd64 and linux/arm64, on GitHub Container Registry. They run
+  # The hub, node and lead images, for linux/amd64 and linux/arm64, on GitHub Container Registry. They run
   # once the release is out, so a failure here never holds back the binaries; until an image is
   # there, the node's wrapper builds it from the release's kinetic-node.tar.gz.
   images:
@@ -138,6 +138,9 @@ jobs:
           - image: kinetic-node
             dockerfile: packaging/node/Dockerfile
             description: Kinetic node, which runs a contributor's coding agents on open source tasks
+          - image: kinetic-lead
+            dockerfile: packaging/lead/Dockerfile
+            description: Kinetic lead, which runs a hub with Claude Code on a Claude subscription
     env:
       IMAGE: ghcr.io/rayforcedb/${{ matrix.image }}
       TAG: ${{ inputs.tag || github.ref_name }}
@@ -216,6 +219,9 @@ jobs:
           docker run --rm --init kinetic-node:smoke status
           docker run --rm --entrypoint claude kinetic-node:smoke --version
           docker run --rm --init --entrypoint sh kinetic-node:smoke -c 'python3 --version && uv --version && gcc --version && clang --version && make --version && cmake --version && node --version && npm --version && go version && cargo --version && zig version && javac -version && mise --version && sudo -n true'
+      - name: Smoke test the lead image
+        if: matrix.image == 'kinetic-lead'
+        run: sh packaging/lead/smoke.sh kinetic-lead:smoke
       - name: Build and push
         id: push
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -267,4 +273,5 @@ jobs:
           case "$NAME" in
             kinetic-hub) docker run --rm "$IMAGE@$DIGEST" --version | grep -qx "${TAG#v}" ;;
             kinetic-node) docker run --rm --init "$IMAGE@$DIGEST" version | grep -qx "${TAG#v}" ;;
+            kinetic-lead) sh packaging/lead/smoke.sh "$IMAGE@$DIGEST" ;;
           esac
