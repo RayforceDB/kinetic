@@ -5,6 +5,15 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+## 1.13.2
+
+- **The hub uses GitHub's merge queue (#454).** Where a base branch takes
+  changes only through the queue, `item_merge` was refused and a person had to
+  queue every ready pull request. Now `item_merge` and auto-merge put it in the
+  queue at the head that was checked, after the same gates. `pr_status` says it
+  is queued, and the lead hears GitHub's reason when it is taken out without a
+  merge. If GitHub refuses the App, the answer says which permission is missing.
+
 ## 1.13.1
 
 - **`kinetic-hub token create NAME --advisor` works (#453).** The command
