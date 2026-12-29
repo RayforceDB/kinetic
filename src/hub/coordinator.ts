@@ -24,6 +24,7 @@ import {joined,oversizeOf,pack,type Oversize,type Packed,type Section,type Subta
 import {approvedBefore,comparedFor,comparisonOf,comparisonPointer,comparisonText,noteComparison,type Comparison} from './revision-compare';
 import {migrationTexts} from './supersession';
 import {earlierRounds} from './earlier';
+import {partner,toAnswer} from './participants';
 import {graph} from './graph';
 
 // The coordinator: tasks, attempts, roles and nodes as one state machine over
@@ -622,6 +623,11 @@ export function coordinator(store:Store,origin?:string){
   // Continuity: the agent CLI that wrote the revision a writer continues, which its node prefers.
   const last=continues(t);
   if(last?.agent&&isAgent(last.agent))assign.prefer_agent=last.agent;
+  // Who did the round before of what this task does (participants.ts), when that ran on this node: it may still have the
+  // session. A writer gets the reviews it is to answer. Both count in what the frame holds, unlike the rounds before.
+  const did=partner(db,t),reviews=toAnswer(db,t);
+  if(did&&did.node===node)assign.resume=String(did.task);
+  if(reviews.length)assign.reviews=reviews;
   if(missing.length)assign.omitted=missing;
   // Referenced work and scope (item_give context and scope): fields for nodes that render them, text after the brief for
   // older ones: the scope a section like the others, the related work in the room they all leave.
@@ -1501,11 +1507,10 @@ export function coordinator(store:Store,origin?:string){
     const job={...t,needs,run,reviews:reviewsDraft(t),fits:api.fits(t)};
     const pool=available(nodes,job,prior.get(t.id)??[]);
     if(!pool.length)continue;
-    // The least busy node first, then the one waiting longest; continuity first for a writer that
-    // continues a draft: the node that wrote the latest revision, when it is free (its agent CLI is
-    // asked for in the assignment: prefer_agent).
+    // The least busy node first, then the one waiting longest; continuity first: the node whose agent did the
+    // round before (participants.ts), when it is free: the writer of the latest revision, or who reviewed the draft.
     pool.sort((a,b)=>a.running/a.agents-b.running/b.agents||a.seen_at-b.seen_at);
-    const last=continues(t);
+    const last=partner(db,t)??continues(t);
     const n=(last&&pool.find(n=>n.pin===last.node))??pool[0]!;
     const assign=assignTo(t.id,n);
     if(!assign)continue;

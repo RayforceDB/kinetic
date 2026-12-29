@@ -1,3 +1,4 @@
+import {onlyAnswered} from './participants';
 import {createHash} from 'node:crypto';
 import {reportFor} from './carried';
 import {graph,itemOf,replacementText,type Replacement} from './graph';
@@ -240,7 +241,8 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
   // Refused more rounds: what the reviews ask for is no round's until a newer revision (disposition.ts); one that only
   // brings the draft up to its base goes on once it is published as it is.
   // A superseded draft's conflict gives no round; a round for its reviews' changes still opens, on its own base.
-  const requested=writers.length||writerStopped(db,d,false)?null:await changesAt(d),conflict=supersededBy(d).length?null:conflictAt(d);
+  // Nor does its author's answer, refused again: the lead decides between the two (backlog.ts).
+  const requested=writers.length||writerStopped(db,d,false)||onlyAnswered(db,d.id)?null:await changesAt(d),conflict=supersededBy(d).length?null:conflictAt(d);
   // A consolidation can disqualify individual reviews without changing their task rows.
   const eligible=(selection:typeof requested,now:Draft)=>{
    if(!selection||selection.revision!==rev.n||selection.at!==ruleVersion(d))return null;

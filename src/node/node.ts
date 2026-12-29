@@ -1,5 +1,6 @@
 import type {Rdb} from './rdb';
 import type {KeyObject} from 'node:crypto';
+import {asleep,forget,sleep} from './sleep';
 import {codes,type Ready,type TaskAssign,type TaskCancel,type Tools,type YieldReason} from '../shared/bus';
 import {hostname} from 'node:os';
 // Imported, not read at run time, so the version travels with the code.
@@ -188,8 +189,9 @@ export function startNode(o:NodeOptions){
   // An agent with a limit of its own (kinetic limits agents NAME N) takes no task beyond it; the others may.
   const fits=able.filter(n=>bin(n)&&hasRoom(choices.find(c=>c.name===n)!,running(n)));
   if(able.length&&!fits.length)return refuse(`every agent that runs ${a.role.name} is at its own limit`);
-  // Continuity: the agent that wrote the draft revision this task continues, when it fits here.
-  const agent=a.prefer_agent&&fits.includes(a.prefer_agent as AgentName)&&bin(a.prefer_agent as AgentName)?a.prefer_agent as AgentName:choose(fits);
+  // Continuity: the agent asleep here that did the round before, else one of the kind that wrote the revision, when it fits.
+  const z=asleep(db,o.work,a.resume,now().getTime()),known=z&&fits.includes(z.agent)&&bin(z.agent)?z:null;
+  const agent=known?known.agent:a.prefer_agent&&fits.includes(a.prefer_agent as AgentName)&&bin(a.prefer_agent as AgentName)?a.prefer_agent as AgentName:choose(fits);
   if(!agent)return refuse('no enabled agent is installed');
   const run0=plans.get(agent) as Extract<Plan,{ok:true}>;
   picked.set(agent,++picks);
@@ -201,7 +203,7 @@ export function startNode(o:NodeOptions){
    // Submission already marks this run as finishing. Send the reduced offer before
    // task.done can trigger another assignment; run.end restores it after sealing.
    submitDone:(done,signal)=>{bus.refresh();return bus.submitDone(done,signal)},
-   work:o.work,agent,bin:bin(agent)!,model:run0.model,effort:run0.effort,...run0.tier?{tier:run0.tier}:{},state,gitBase:o.gitBase,keep:o.keep,env:o.env,now,tools:tools??undefined,
+   work:o.work,agent,bin:bin(agent)!,model:run0.model,effort:run0.effort,...run0.tier?{tier:run0.tier}:{},state,gitBase:o.gitBase,keep:o.keep,env:o.env,now,wake:known&&{session:known.session,dir:known.dir},keepSession:a.parent===undefined,tools:tools??undefined,
    send:(method,params)=>box.put(method,params),progress:changed,
    room:(tool,room)=>record(db,'room',`${label(a)} · ${tool}${room?' '+room:''}`),
    // The hub must hear "no capacity" before the yield, or it hands the task straight back.
@@ -211,6 +213,12 @@ export function startNode(o:NodeOptions){
    runs.delete(id);
    const outcome=end.outcome==='yielded'?'yielded':end.outcome;
    recordEnd(db,a.task,a.attempt,outcome,end.reason,now(),run.progress().usage);
+   // It sleeps until the next round (sleep.ts). A woken one sleeps on in its session, now as the newer task's.
+   if(end.outcome==='done'&&a.parent===undefined){
+    const session=run.session();
+    if(session)sleep(db,o.work,state,{task:a.task,agent,session,dir:run.dir},now().getTime());
+    if(session&&session===known?.session)forget(db,known.task);
+   }
    if(end.outcome==='done')record(db,'finished',`${label(a)} · done`);
    else if(end.outcome==='yielded')record(db,'handed-off',`${label(a)} · handed back (${end.reason}) with its journal and changes`);
    else if(end.outcome==='cancelled')record(db,'cancelled',`${label(a)} · cancelled by the hub`);

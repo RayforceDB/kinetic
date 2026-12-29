@@ -22,6 +22,8 @@ export const NODE_TABLES:Record<string,TableSpec>={
   int('started',true),int('continued',true),int('finished'),text('outcome'),text('detail'),int('input_tokens',true,0),int('output_tokens',true,0),real('cost_usd'),text('agent')]},
  // agents.ts: each agent CLI, whether it is on, its block, its model, effort, ceilings and own limit of tasks at once.
  node_agents:{name:'node_agents',key:['name'],cols:[text('name',true),int('enabled',true,0),int('quota_until'),text('model'),int('off',true,0),text('effort'),text('max_tier'),text('max_effort'),int('at_once')]},
+ // sleep.ts: the sessions of finished tasks whose agent may be woken for the next round, by task.
+ sleeping:{name:'sleeping',key:['task'],cols:[text('task',true),text('agent',true),text('session',true),text('dir',true),int('at',true)]},
  // task-ledger.ts: the tasks of each day, for the daily cap.
  task_ledger:{name:'task_ledger',key:['id'],cols:[text('id',true),text('day',true),int('started',true),text('role',true),text('repo'),int('number'),text('part'),int('finished'),text('finished_day'),text('outcome')]},
  // outbox.ts: results waiting for the hub (AUTOINCREMENT).

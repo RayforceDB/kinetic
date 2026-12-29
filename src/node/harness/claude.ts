@@ -152,13 +152,15 @@ const kinetic=(name:string)=>name.startsWith('mcp__kinetic__')?name.slice(14):un
 export const claude:Harness={
  name:'claude',label:'Claude Code',bin:'claude',limit:'Claude usage limit',delivery:'hook',
  env:home=>({CLAUDE_CONFIG_DIR:home,DISABLE_AUTOUPDATER:'1'}),
- launch({bin,kinetic:dir,mcp,hook,model,effort}){
+ // `--resume ID` goes on with a session kept under CLAUDE_CONFIG_DIR/projects/<working directory>: only from the same path.
+ session:e=>e.type==='system'&&e.subtype==='init'&&typeof e.session_id==='string'?e.session_id:null,
+ launch({bin,kinetic:dir,mcp,hook,model,effort,session}){
   const file=mcp?join(dir,'mcp.json'):null;
   if(file)writeFileSync(file,JSON.stringify({mcpServers:{kinetic:{type:'http',url:mcp!.url,headers:{Authorization:`Bearer ${mcp!.token}`}}}},null,1),{mode:0o600});
   const settings=hook?['--settings',JSON.stringify({hooks:{
    PostToolUse:[{matcher:'*',hooks:[{type:'command',command:hookCommand(hook,'PostToolUse')}]}],
    Stop:[{hooks:[{type:'command',command:hookCommand(hook,'Stop')}]}]}})]:[];
-  return {argv:[bin,'-p','--output-format','stream-json','--verbose','--dangerously-skip-permissions',...file?['--mcp-config',file,'--strict-mcp-config']:[],...model?['--model',model]:[],...effort&&claude.efforts!.includes(effort)?['--effort',effort]:[],...settings],env:(hook?{CLAUDE_CODE_STOP_HOOK_BLOCK_CAP:'1000'}:{}) as Record<string,string>};
+  return {argv:[bin,'-p','--output-format','stream-json','--verbose','--dangerously-skip-permissions',...session?['--resume',session]:[],...file?['--mcp-config',file,'--strict-mcp-config']:[],...model?['--model',model]:[],...effort&&claude.efforts!.includes(effort)?['--effort',effort]:[],...settings],env:(hook?{CLAUDE_CODE_STOP_HOOK_BLOCK_CAP:'1000'}:{}) as Record<string,string>};
  },
  parser(now){
   const usage=usageTracker(),models=modelTracker(),pick=finalPicker();
