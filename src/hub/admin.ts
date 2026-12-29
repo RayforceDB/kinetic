@@ -221,7 +221,7 @@ export async function admin(db:Rdb,command:string,args:string[],flags:Map<string
     if(!r)return 1;
     io.err(`Revoked ${name}.`);return 0;
    }
-   return usage('token create NAME [--lead [--github LOGIN]] | token github NAME LOGIN|--clear | token list | token revoke NAME');
+   return usage('token create NAME [--lead|--advisor [--github LOGIN]] | token github NAME LOGIN|--clear | token list | token revoke NAME');
   }
   if(command==='mute'||command==='unmute'){
    const [who]=args;

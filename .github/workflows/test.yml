@@ -41,6 +41,12 @@ jobs:
           bun run test
       - name: Packaging fixtures
         run: sh packaging/test.sh
+      # Its tests run with the others; the SDK's own binary is not needed here.
+      - name: The lead typechecks
+        run: |
+          cd lead
+          bun install --frozen-lockfile --ignore-scripts --omit optional
+          bun run typecheck
       - name: Board and Pages assets match web sources
         run: |
           cd web

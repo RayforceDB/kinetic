@@ -1,0 +1,160 @@
+import {expect,test} from 'bun:test';
+import {pending,turnText,worth,type HubEvent} from './digest';
+import {feed,playbook} from './hub';
+import {lead,type LeadOptions,type State} from './lead';
+import {claude,gate,prefix,subscriptionEnv,type Turn} from './model';
+import {startHub} from '../../src/hub/testing';
+import {createToken} from '../../src/hub/tokens';
+
+const ev=(seq:number,type:string,data:any={},subject='x'):HubEvent=>({seq,ts:0,type,subject,data});
+const ask=(seq:number,text='?')=>ev(seq,'room.message',{for:'brain',kind:'question',from:{kind:'person',name:'bo'},text},'#o/r/1');
+const until=async(f:()=>unknown,ms=5000)=>{const end=Date.now()+ms;while(!await f()){if(Date.now()>end)throw Error('timed out');await Bun.sleep(5)}};
+
+test('what is the lead\'s: questions now, notices and people\'s news soon, the rest never',()=>{
+ expect(worth(ask(1))).toBe('now');
+ expect(worth(ev(1,'room.message',{for:'lead',kind:'message',from:{kind:'agent',name:'a'}}))).toBe('soon');
+ expect(worth(ev(1,'room.message',{kind:'question',from:{kind:'person'}}))).toBeNull();
+ expect(worth(ev(1,'item.commented',{by:'frank',comment:{kinetic:false}}))).toBe('soon');
+ for(const d of [{by:'x[bot]',comment:{}},{by:'frank',comment:{kinetic:true}}])expect(worth(ev(1,'item.commented',d))).toBeNull();
+ expect(worth(ev(1,'action.automerge',{error:'no'}))).toBe('soon');
+ for(const t of ['action.automerge','hub.capacity','draft.revised','item.checks'])expect(worth(ev(1,t))).toBeNull();
+});
+
+test('a batch says each notice once: the newest listing, no blocker that is over',()=>{
+ const l=(seq:number)=>ev(seq,'hub.underused',{top:[{repo:'o/r',number:seq}]});
+ expect(pending([l(1),ev(2,'hub.actionable'),l(3),ev(4,'hub.actionable'),ev(5,'hub.action_end',{id:2}),ev(6,'hub.reconcile'),ev(7,'hub.reconcile')]).map(e=>e.seq)).toEqual([3,4,7]);
+});
+
+test('a turn is bounded and says what it leaves out',()=>{
+ const long=turnText(Array.from({length:40},(_,i)=>ask(i+10,'y'.repeat(9000))));
+ expect(long.length).toBeLessThan(65_000);
+ expect(long).toContain('events_since {since: 9}');
+ expect(turnText([ask(1)],{fresh:true,again:true})).toMatch(/remembers nothing[\s\S]*cut short/);
+});
+
+test('observing, only reads run; acting, everything but access to the hub',async()=>{
+ const refused:string[]=[],o={} as any,see=gate('observe',t=>refused.push(t)),act=gate('act');
+ const may=async(g:typeof see,t:string,input={})=>(await g(t,input,o))!.behavior;
+ expect(await may(see,prefix+'backlog')).toBe('allow');
+ expect(await may(see,prefix+'lead_actions')).toBe('allow');
+ expect(await may(see,prefix+'lead_actions',{ack:3})).toBe('deny');
+ expect(await may(see,prefix+'item_give')).toBe('deny');
+ expect(refused).toEqual(['lead_actions','item_give']);
+ expect(await may(act,prefix+'item_give')).toBe('allow');
+ for(const t of [prefix+'token_create','Bash','mcp__other__x'])expect(await may(act,t)).toBe('deny');
+ expect(subscriptionEnv({ANTHROPIC_API_KEY:'k',KINETIC_LEAD_TOKEN:'t',HOME:'/h'})).toEqual({HOME:'/h',ENABLE_TOOL_SEARCH:'false'} as any);
+});
+
+// The SDK's stream, scripted: each user message is answered with the next list of messages.
+function scripted(turns:any[][]){
+ const got:string[]=[],options:any[]=[];
+ const query=((p:any)=>{
+  options.push(p.options);
+  const g=(async function*(){for await(const m of p.prompt){got.push(m.message.content);for(const x of turns.shift()??[])yield {session_id:'s1',...x}}})();
+  return Object.assign(g,{close(){}});
+ }) as any;
+ return {query,got,options};
+}
+const said=(o={})=>({type:'assistant',message:{usage:{input_tokens:10,cache_read_input_tokens:90,output_tokens:5},content:[{type:'tool_use',name:prefix+'backlog'}]},...o});
+const base={url:'https://hub.test',token:'secret',mode:'observe' as const,cwd:'/tmp',env:{}};
+
+test('turns share one session; the token stays off the command line; limits and a missing sign-in are told apart',async()=>{
+ const f=scripted([[said(),{type:'result',subtype:'success',is_error:false,result:'Fine.'}],
+  [{type:'rate_limit_event',rate_limit_info:{status:'rejected',resetsAt:2000}},{type:'result',subtype:'success',is_error:true,result:'limit'}],
+  [said({error:'authentication_failed'}),{type:'result',subtype:'error_during_execution',is_error:true,errors:['x']}],
+  [{type:'result',subtype:'error_max_turns',is_error:true,errors:[]}]]);
+ const m=claude({...base,query:f.query},{system:'S',resume:'s0'});
+ expect(await m.turn('a')).toEqual({outcome:'done',session:'s1',context:105,calls:['backlog'],text:'Fine.'});
+ expect(await m.turn('b')).toMatchObject({outcome:'limit',until:2_000_000});
+ expect(await m.turn('c')).toMatchObject({outcome:'signin'});
+ expect(await m.turn('d')).toMatchObject({outcome:'cut'});
+ m.close();
+ expect(f.options).toHaveLength(1);
+ expect(f.options[0]).toMatchObject({tools:[],settingSources:[],resume:'s0',mcpServersDelivery:'initialize'});
+ expect(f.got.slice(0,4)).toEqual(['a','b','c','d']);
+},2000);
+
+function loop(answer:(text:string,n:number)=>Partial<Turn>|Promise<Partial<Turn>>,o:Partial<LeadOptions>={},state:State={seq:0}){
+ const turns:string[]=[],starts:any[]=[],status:any[]=[],disk={state};
+ const l=lead({load:()=>disk.state,save:s=>{disk.state=structuredClone(s)},system:async()=>'S',status:s=>status.push(s),batchMs:20,questionMs:1,retryMs:10,
+  start:s=>{starts.push(s);return {async turn(t){turns.push(t);return {outcome:'done',session:'s1',context:10,calls:[],text:'',...await answer(t,turns.length)} as Turn},close(){}}},...o});
+ return {l,turns,starts,status,disk};
+}
+
+test('events become one turn; what arrives meanwhile is the next; the place is kept only once a turn ended',async()=>{
+ let go!:()=>void;const held=new Promise<void>(r=>{go=r});
+ const w=loop(async(_,n)=>{if(n===1)await held;return {}});
+ w.l.event(ev(1,'item.opened',{by:'bo'}));w.l.event(ev(2,'item.opened',{by:'al'}));w.l.event(ev(2,'item.opened',{by:'al'}));
+ await until(()=>w.turns.length===1);
+ expect(w.turns[0]).toContain('2 events');
+ w.l.event(ask(5));
+ expect(w.disk.state).toMatchObject({seq:0,again:true});
+ go();await until(()=>w.turns.length===2);
+ expect(w.turns[1]).toContain('#5');
+ await until(()=>w.disk.state.seq===5&&!w.disk.state.again);
+ expect(w.starts).toHaveLength(1);
+ await w.l.stop();
+});
+
+test('a stop in the middle of a turn tells its events again at the next start, in the same session',async()=>{
+ const w=loop(()=>new Promise(()=>{}),{},{seq:3,session:'s0'});
+ w.l.event(ask(4));await until(()=>w.turns.length===1);
+ void w.l.stop();
+ const x=loop(()=>({}),{},w.disk.state);
+ expect(x.l.since()).toBe(3);
+ x.l.event(ask(4));await until(()=>x.disk.state.seq===4);
+ expect(x.turns[0]).toContain('cut short');
+ expect(x.starts[0].resume).toBe('s0');
+ await x.l.stop();
+});
+
+test('at the usage limit the hub is told until when, no event is lost and nothing runs before then',async()=>{
+ let t=1_000_000;
+ const w=loop((_,n)=>n===1?{outcome:'limit',until:t+3_600_000} as any:{},{now:()=>t});
+ w.l.event(ask(1));await until(()=>w.status.length===1);
+ expect(w.status[0]).toEqual({state:'unavailable',reason:'usage limit',retry_at:t+3_605_000});
+ w.l.event(ask(2));await Bun.sleep(60);
+ expect(w.turns).toHaveLength(1);
+ t+=3_605_000;w.l.event(ask(3));
+ await until(()=>w.turns.length===2);
+ expect(w.turns[1]).toContain('3 events');
+ await until(()=>w.status.length===2);expect(w.status[1]).toEqual({state:'ok'});
+ await w.l.stop();
+});
+
+test('a session that fails twice is given up, and one grown long is followed by a fresh one',async()=>{
+ const w=loop((_,n)=>n<3?{outcome:'failed',why:'no such session'} as any:{context:200_000,session:'s2'},{},{seq:0,session:'gone'});
+ w.l.event(ask(1));await until(()=>w.disk.state.seq===1);
+ expect(w.starts.map(s=>s.resume)).toEqual(['gone','gone',undefined]);
+ expect(w.turns[2]).toContain('remembers nothing');
+ w.l.event(ask(2));await until(()=>w.disk.state.seq===2);
+ expect(w.starts.at(-1).resume).toBeUndefined();expect(w.starts).toHaveLength(4);
+ await w.l.stop();
+});
+
+test('with a real hub: a question to @lead is a turn, its answer reaches the room, and what is asked while away is told after',async()=>{
+ const h=await startHub(),token=createToken(h.db,'claude',Date.now(),'lead'),board=await h.board(h.signIn('boss',5)),boss=h.token('reader'),disk={state:{} as State},room='#lobby';
+ const text=await playbook(h.url,token);
+ expect(text).toContain('You are the lead');
+ const turns:string[]=[];
+ const run=()=>{
+  const l=lead({load:()=>disk.state,save:s=>{disk.state=s},system:async()=>text,status:()=>{},batchMs:20,questionMs:1,
+   start:()=>({close(){},async turn(t){turns.push(t);const q=/^#(\d+) .*room\.message/m.exec(t);
+    if(q)await h.tool(token,'room_post',{room,kind:'answer',reply_to:Number(q[1]),text:'Yes.'});
+    return {outcome:'done',session:'s',context:1,calls:[],text:''}}})});
+  const f=feed({url:h.url,token,since:l.since,event:l.event,caught:l.caught,base:10});
+  return {l,f,stop:async()=>{f.stop();await l.stop()}};
+ };
+ const post=(t:string)=>board.request('room.post',{room,kind:'question',text:`@lead ${t}`});
+ const answers=async()=>((await h.tool(boss,'room_read',{room})) as any[]).filter(m=>m.kind==='answer').length;
+ try{
+  const a=run();await until(()=>a.f.online());
+  await post('first?');await until(async()=>await answers()===1);
+  await until(()=>!disk.state.again);await a.stop();
+  await post('second?');
+  const b=run();await until(async()=>await answers()===2);
+  expect(turns).toHaveLength(2);expect(turns[1]).toContain('second?');expect(turns[1]).not.toContain('first?');
+  await Bun.sleep(60);expect(turns).toHaveLength(2);
+  await b.stop();
+ }finally{await h.stop()}
+});

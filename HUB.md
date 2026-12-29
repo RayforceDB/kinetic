@@ -2685,6 +2685,43 @@ the lead's messages still carry `from.kind: "brain"` and messages for it
 readers accept `lead` as well. The snapshot, `presence` and `room.route` carry
 `lead`/`lead_online` beside the old `brain`/`brain_online`.
 
+### A lead run by Claude Code
+
+`lead/` is a lead of its own: a process beside the hub that runs Claude Code
+through the Agent SDK, on the subscription Claude Code is signed in with on
+its machine (an API key in the environment is not used). The hub works on
+without it, as without any lead.
+
+It hears the bus with its lead token and keeps what asks something of a lead:
+messages to `@lead`, `hub.underused`, `hub.actionable`, `hub.reconcile`,
+news from people on issues and pull requests, failed CI and publications.
+Events are gathered for a minute and become one turn; a person or a question
+waits two seconds. The model has the hub's MCP tools and nothing else: no
+shell, files, web or GitHub login. Tokens (`token_create`, `token_github`,
+`token_revoke`) are refused it. One session goes on over turns and restarts,
+and a new one starts past 150,000 tokens of context, since what was decided
+is on the hub. The number of the last event dealt with is on disk, written
+when its turn ended: after a stop the rest is told again. At a usage limit it
+says so (`lead.status`, with when it goes on), waits and loses no event.
+
+```
+cd lead && bun install --frozen-lockfile
+kinetic-hub token create claude --lead > token   # on the hub; no --github
+KINETIC_LEAD_HUB=https://hub.example.org KINETIC_LEAD_TOKEN_FILE=token bun src/kinetic-lead.ts
+```
+
+| Setting | |
+| --- | --- |
+| `KINETIC_LEAD_HUB` | The hub's address |
+| `KINETIC_LEAD_TOKEN_FILE` | A file with a lead token (or `KINETIC_LEAD_TOKEN`) |
+| `KINETIC_LEAD_MODE` | `observe` (default): only tools that read run, and what it would have done is logged (`would`). `act`: it leads |
+| `KINETIC_LEAD_MODEL` | A model, such as `opus`; by default Claude Code's own |
+| `KINETIC_LEAD_STATE` | Where its place and session are kept (`~/.kinetic-lead`) |
+
+One lead at a time: before `act`, revoke the token of the lead before it. An
+observing one also counts as a lead online on the hub, so observe on a test
+hub, not beside a lead at work.
+
 ### The lead's avatar
 
 A lead token may carry a GitHub login, only so the board can show the

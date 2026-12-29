@@ -13,6 +13,10 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   that a check passes without the change and so proves nothing. Reports
   without the line work as before. Nodes and the hub may be updated in any
   order.
+- **A lead run by Claude Code.** `lead/` is a process beside the hub that
+  leads it through the Agent SDK, on a Claude subscription, with the hub's
+  tools and nothing else. It observes by default and leads with
+  `KINETIC_LEAD_MODE=act`. See HUB.md, A lead run by Claude Code.
 
 ## 1.12.0
 
