@@ -46,6 +46,8 @@ test('roles, tokens and mutes from the command line',()=>{
   expect(run(['token','list',db]).out).toMatch(/^brain\toperator\tcreated /);
   expect(run(['token','create','morsel','--lead',db]).code).toBe(0);
   expect(run(['token','create','old','--brain',db]).code).toBe(0);
+  expect(run(['token','create','adviser','--advisor','--github=robot-ray',db]).code).toBe(0);
+  expect(run(['token','list',db]).out).toMatch(/(^|\n)adviser\tadvisor\tcreated .*github robot-ray/);
   expect(run(['token','list',db]).out).toMatch(/\nmorsel\tlead\tcreated /);
   expect(run(['token','list',db]).out).toMatch(/\nold\tlead\tcreated /);
   expect(at(d=>tokenName(d,token))).toBe('brain');

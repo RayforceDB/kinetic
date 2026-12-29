@@ -81,7 +81,7 @@ export async function main(argv:string[]):Promise<number>{
  const spaced=['--prompt-file','--file','--model','--effort',...command==='token'?['--github']:[]];
  const joined=args.flatMap((a,i)=>spaced.includes(a)&&args[i+1]!==undefined?[`${a}=${args[i+1]}`]:spaced.includes(args[i-1]!)?[]:[a]);
  const {flags,rest,errors}=parseFlags(joined);
- const extra=({serve:[],init:['force'],check:['offline'],backup:[],health:[],role:['prompt-file','project','model','effort'],rule:['file','project'],token:['lead','brain','github','clear'],labels:['apply']} as Record<string,string[]>)[command]??(adminCommands.includes(command)?[]:undefined);
+ const extra=({serve:[],init:['force'],check:['offline'],backup:[],health:[],role:['prompt-file','project','model','effort'],rule:['file','project'],token:['lead','brain','advisor','github','clear'],labels:['apply']} as Record<string,string[]>)[command]??(adminCommands.includes(command)?[]:undefined);
  if(!extra){say(`Unknown command ${command}.\n\n${usage}`);return 2}
  if(!adminCommands.includes(command)&&rest.length!==(command==='backup'?1:0)){say(usage);return 2}
  const env={...process.env};
