@@ -1,18 +1,17 @@
 import {createRoom,itemRoom} from './rooms';
 import {LEAD_WIRE,limits} from '../shared/bus';
 import {contextLimits} from '../shared/context';
-import {draftOfPull,latestRevision,liveDraft,tellOnce} from './drafts';
+import {defaultRounds,latestRevision,liveDraft,tellOnce} from './drafts';
 import {duplicateReview,matchesReview,mergedReplacement} from './duplicate-review';
 import {findingsOf,readsOf,reportFor,roleExists} from './carried';
-import {noImplementation,triageOf} from './quality';
 import {graph} from './graph';
-import {workHeld} from './plans';
+import {planner,type Planner} from './planner';
 import {draftBrief,roundBudget,roundContext,roundEvidence,verdictOf,type Coordinator,type Task} from './coordinator';
 import {taskEntry} from './context';
 import type {PullRounds} from './pull-rounds';
 import type {Backlog,BacklogReport,MatchedEntry} from './backlog';
 import type {ProjectItems} from './project-items';
-import {autofills,isPaused} from './registry';
+import {autofills} from './registry';
 import {ruleOff} from './settings';
 import type {Store} from './store';
 
@@ -51,19 +50,16 @@ export type Left=MatchedEntry&{not_autofilled:NotAutofilled,detail?:string};
 
 const hub={token:'hub',scope:'hub'};
 
-export function autofill(store:Store,coord:Pick<Coordinator,'pendWhy'|'dropPendingWhy'|'liveTasks'|'currentHead'>,o:{items?:ProjectItems|null,enabled?:boolean,
+export function autofill(store:Store,coord:Pick<Coordinator,'pendWhy'|'dropPendingWhy'|'liveTasks'|'currentHead'>,o:{plan?:Planner,items?:ProjectItems|null,enabled?:boolean,
  // Rounds from GitHub on a draft's pull request (pull-rounds.ts): a checks round goes through it.
  refresh?:(repo:string,number:number,held:()=>boolean)=>Promise<Task|null>,rounds?:()=>Pick<PullRounds,'give'>|null,
  // A step that failed to open is not tried again for this long.
  retryMs?:number,log?:(line:Record<string,unknown>)=>void}={}){
  const kg=graph(store);
- const {db}=store,log=o.log??(()=>{});
+ const {db}=store,plan=o.plan??planner(store,{rounds:defaultRounds}),log=o.log??(()=>{});
  const enabled=o.enabled!==false,retryMs=o.retryMs??10*60_000;
  const failed=new Map<string,{at:number,why:string}>();
  const key=(e:{repo:string,number:number,next_role:string})=>`${e.repo.toLowerCase()}#${e.number}:${e.next_role}`;
-
- const completed=(e:MatchedEntry)=>e.kind==='issue'&&!e.draft&&(e.step==='triage'||e.step==='fix')
-  &&noImplementation(triageOf(db,e.repo,e.number)?.output);
 
  // Whether auto-fill may open this entry's step, and why not.
  function reason(e:MatchedEntry):{not:NotAutofilled,detail?:string}|null{
@@ -122,13 +118,9 @@ export function autofill(store:Store,coord:Pick<Coordinator,'pendWhy'|'dropPendi
    const r=reason(e);
    if(r){left.push({...e,not_autofilled:r.not,...r.detail?{detail:r.detail}:{}});continue}
    // Checked again right before it opens: a give or a rule may have come first.
-   const held=(...actual:number[])=>{
-    const draft=e.kind==='pr'?draftOfPull(db,e.repo,e.number):liveDraft(db,e.repo,e.number);
-    const numbers=[e.number,e.draft?.issue,e.round?.pull,e.kinetic?.pull,draft?.number,Number(draft?.pull_url?.split('/').pop()),...actual];
-    return workHeld(db,kg,e.repo,...new Set(numbers.filter((n):n is number=>!!n)));
-   };
+   const held=()=>plan.stops({repo:e.repo,number:e.draft?.issue??e.number,kind:e.draft?'issue':e.kind,role:e.next_role,refresh:e.round?.from==='conflict'}).length>0;
    const replaced=()=>e.step==='review'&&e.kinetic?.legacy&&e.kinetic.blocker==='missing-role'&&!e.kinetic.tasks?.length&&kg.supersededBy(e.repo,e.number).some(r=>r.state==='merged');
-   if(completed(e)||replaced()||held()||isPaused(db,e.repo)||coord.liveTasks(e.repo,e.number).length||(e.draft&&coord.liveTasks(e.repo,e.draft.issue).length)||!open(e)||(e.kind==='pr'&&drafted(e.repo,e.number)))continue;
+   if(replaced()||held()||coord.liveTasks(e.repo,e.number).length||(e.draft&&coord.liveTasks(e.repo,e.draft.issue).length)||!open(e)||(e.kind==='pr'&&drafted(e.repo,e.number)))continue;
    let refused=false,unwatch:(()=>void)|undefined;
    const why=`Auto-fill from the backlog: ${e.why}`.slice(0,500);
    try{
@@ -223,7 +215,6 @@ export function autofill(store:Store,coord:Pick<Coordinator,'pendWhy'|'dropPendi
       checkSelection(pr);
       if(e.kind==='pr'&&drafted(e.repo,e.number,pr)){refused=true;throw new Error('A draft on GitHub')}
      },handoff:open=>{
-      if(completed(e)){refused=true;throw new Error('Triage reported PATHS: none')}
       if(replaced()){refused=true;throw new Error('A replacement merged')}
       if(held())throw new Error('Backlog item now held by dependencies or a plan');
       if(text&&draft&&(liveDraft(db,e.repo,at)?.id!==draft.id||latestRevision(db,draft.id)?.n!==draft.revision))throw new Error('The draft changed');

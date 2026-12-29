@@ -1,4 +1,5 @@
 import {onlyAnswered} from './participants';
+import {questions} from './planner';
 import {stepIdentity,type BacklogStep,type StepIdentity,type StepTrigger} from '../shared/underused';
 import {createHash} from 'node:crypto';
 import type {Outcome} from './outcomes';
@@ -21,7 +22,6 @@ import {RETRO} from './catalog';
 import {inTurns,loads} from './share';
 import type {Store} from './store';
 import {turns as makeTurns,type Keyed,type Seen,type Was} from './turns';
-import {nonBlocking} from './nudges';
 import type {Offer} from '../shared/bus';
 import {ci,ge,gt,ne,noneOf,notNull,oneOf} from './rdb';
 
@@ -412,23 +412,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
  const tasksOn=(repo:string,numbers:number[]):T[]=>[...new Set(numbers)].flatMap(n=>tasksAt(repo,n).filter(t=>t.parent===null&&t.credit_selection===null)).sort((a,b)=>a.id-b.id);
  const holds=()=>db.memo('backlog.holds',['pr_hold'],()=>new Set(db.find<{repo:string,number:number}>('pr_hold',{},{cols:['repo','number']}).map(h=>pk(h.repo,h.number))));
  const held=(repo:string,number:number)=>holds().has(pk(repo,number));
- // The rooms with a question to people that nobody answered or dismissed (the lead's ask, the hub's questions about rounds and checks).
- // A reply to a question answers it, apart from the lead's own word under it not given as its answer and that of somebody who
- // does not decide it (undecided, rooms.ts), as in settle.ts.
- const askedRooms=()=>db.memo('backlog.asked',['message','need_dismissed'],()=>{
-  type M={seq:number,room:string,ts:number,about:string|null,mentions:string};
-  // A question about a hold (nudges.ts) waits on nobody's work: the item's work goes on meanwhile.
-  const open=new Map(db.find<M>('message',{kind:'question'},{cols:['seq','room','ts','about','mentions']})
-   .filter(q=>!(q.about!==null&&nonBlocking.has(q.about))&&q.mentions.trim().split(' ').some(m=>m!==''&&m!=='lead'&&m!=='brain'&&m!=='advisor')).map(q=>[q.seq,q]));
-  if(open.size)for(const r of db.find<{seq:number,room:string,kind:string,from_scope:string|null,reply_to:number}>('message',{reply_to:oneOf([...open.keys()]),undecided:0},{order:'seq',cols:['seq','room','kind','from_scope','reply_to']}))
-   if(r.seq>r.reply_to&&open.get(r.reply_to)?.room===r.room&&!(r.from_scope==='lead'&&!['answer','approval.reply'].includes(r.kind)))open.delete(r.reply_to);
-  if(open.size)for(const d of db.find<{seq:number}>('need_dismissed',{seq:oneOf([...open.keys()])},{cols:['seq']}))open.delete(d.seq);
-  // The newest in each room, for whoever reads why its item waits.
-  const rooms=new Map<string,M>();
-  for(const q of open.values())if(!(rooms.get(q.room)?.seq!>q.seq))rooms.set(q.room,q);
-  return rooms;
- });
- const asked=(repo:string,number:number)=>askedRooms().has(itemRoom(repo,number));
+ const asked=(repo:string,number:number)=>questions(db).has(itemRoom(repo,number));
  // The first answer to a question in room: a reply not marked undecided, from a person or given as an answer
  // (the lead's own word under it counts only as an answer), with who gave it and its text.
  function answerTo(room:string,q:number):{who:string,text:string}|null{
@@ -511,7 +495,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
  const inFlight=(tasks:T[])=>acc('in-flight',`${liveOf(tasks).slice(0,3).map(t=>`${t.role} (task ${t.id}, ${t.state==='open'?'queued':t.state})`).join(', ')} on it now`);
  // Whose answer an item waits for, and since when.
  const askedWhy=(repo:string,...numbers:(number|null)[])=>{
-  const q=numbers.flatMap(n=>n===null?[]:askedRooms().get(itemRoom(repo,n))??[])[0];
+  const q=numbers.flatMap(n=>n===null?[]:questions(db).get(itemRoom(repo,n))?.at(-1)??[])[0];
   const to=q?.mentions.trim().split(' ').filter(m=>!['','lead','brain','advisor'].includes(m)).map(m=>`@${m}`).join(', ');
   return `a question to people in its room waits for an answer${q?`: ${to}, since ${minute(q.ts)}`:''}`;
  };

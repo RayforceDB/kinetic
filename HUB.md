@@ -3657,6 +3657,21 @@ keep a step waiting. Once all dependencies have settled, a failed condition
 (`terminal_unsatisfied`), such as a merge into another branch, causes refusal.
 Only `satisfied` dependencies let the step proceed.
 
+**The planner.** Work the hub gives by itself comes from several places that
+see something happen: [rules](#rules), [the pipeline](#the-pipeline), rounds
+from GitHub and [auto-fill](#auto-fill). They prepare it; whether it may be
+given now is decided in one place (`src/hub/planner.ts`), over the graph, in
+the write that opens it. What can stand before a piece of work: a paused
+project, a closed item, a `blocks` edge that is not met, a planned step, a
+hold (for writers), a question to people nobody answered, a writer at work,
+spent rounds or what becomes of the draft after "No more rounds", an author
+and a reviewer who disagree, a triage that said no change is needed. A review
+of a revision that is there waits for none of these, and bringing a draft up
+to its base spends no round. A rule that is held back says so in
+`rule.fired` (`skipped`, with `reason` and `by`, the vertex). A draft's round
+is given once what it waited for is gone. What the lead or a person gives is
+theirs to decide and is not asked about here.
+
 **Planned steps.** `item_plan {repo, number, role, why, after?, instructions?,
 context?, requires?, scope?, priority?, trivial?}` keeps an `item_give` for
 later, as the vertex `plan:N`, with a `blocks` edge from each thing in

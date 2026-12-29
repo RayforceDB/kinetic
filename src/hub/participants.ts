@@ -2,7 +2,6 @@ import {latestRevision,revisionAt} from './drafts';
 import {isWriter} from './rules';
 import {ci,lt,ne,type Rdb} from './rdb';
 import {reportFor} from './carried';
-import {itemRoom} from './room-names';
 
 // Who takes part in a draft, or in the reviews of a pull request, across its rounds (HUB.md, Participants). A round is a task of
 // its own; the participant is the agent that did the last one of the same kind: the writer of the revision a writer goes on

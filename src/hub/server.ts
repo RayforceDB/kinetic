@@ -232,7 +232,7 @@ export function createHub(options:Options){
  sameCause(store,{revive:(repo,number,why)=>{const d=draftsApi.live(repo,number);if(d)draftsApi.revive(d,why)}});
  const work=makeBacklog(store,coord,{items:app?items:null,drafts:draftsApi,prs:app?prs:null,publishing:task=>publish.publishing(task),roundPending:id=>githubRounds.pending(id),rounds,log,moved:(repo,pull,head)=>githubRounds.moved(repo,pull,head),...options.backlog});
  // Auto-fill (autofill.ts): the backlog's triage and fix-after-triage steps opened by the hub itself.
- const filler=makeAutofill(store,coord,{items:app?items:null,enabled:options.autofill!==false,rounds:()=>githubRounds,refresh:(repo,number,held)=>flow.refresh(repo,number,held),log});
+ const filler=makeAutofill(store,coord,{plan:pipeline.plan,items:app?items:null,enabled:options.autofill!==false,rounds:()=>githubRounds,refresh:(repo,number,held)=>flow.refresh(repo,number,held),log});
  // What waits on the lead or on a hold while agents are free, asked about (nudges.ts).
  const nudger=makeNudges(store,{leadFirst:peopleWait,access:acl,release:(repo,number,who,o)=>prs.release(repo,number,who,o),undecided:()=>draftsApi.askUndecided(),log,...options.nudges});
  // Holds whose conditions are met are released by the hub (gates.ts).

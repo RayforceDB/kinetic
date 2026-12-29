@@ -319,11 +319,14 @@ Done on the branch `rayforce-store` (2026-12-17):
    the room; refused again on an answer alone, the lead decides. When its node
    is gone, another writer takes over with the rounds before.
 
-Next, one planner:
+6. **One planner** (2026-12-29): `src/hub/planner.ts` alone says what stands
+   before a piece of work the hub would give by itself; rules, the pipeline and
+   auto-fill ask it instead of checking on their own. It was first computed
+   beside them over the whole test suite (7255 openings, the differences each
+   settled), then their checks went. Production had no such run.
 
-6. **Readiness from rules**: Datalog `ready` and `accounted` beside the
-   backlog's own derivation, the difference logged until it is empty on prod
-   for a week.
+Next:
+
 7. **Planned tasks**: rules expand the graph one step ahead; auto-fill assigns
    ready tasks; the backlog becomes a view of the frontier; then the per-case
    derivation in `backlog.ts` goes.
