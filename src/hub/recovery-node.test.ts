@@ -387,3 +387,39 @@ test('superseded while a bound node runs it, then a hub restart: each leaves the
   expect(openAttempts(h,fresh.task)).toEqual([{n:2,node:E.pin}]);
  }finally{await h.stop()}
 });
+
+test('a bound review also waits through checkout cooldown',async()=>{
+ const {h,lead}=await world();
+ try{
+  const {C,review}=await interrupted(h);
+  const bind=await bindingFor(h,lead,review.task);
+  h.db.insert('checkout_recovery',{pin:C.pin,generation:1,deadline:h.hub.store.now()+120000});
+  const c=await up(h,C,bind);
+  await settle();
+  expect(openAttempts(h,review.task)).toEqual([]);
+  expect(c.seen('task.assign')).toEqual([]);
+  h.db.update('checkout_recovery',{pin:C.pin},{deadline:h.hub.store.now()});
+  await c.request('ready',{agents:2,projects:'all',drafts:true});
+  expect(await c.next('task.assign')).toMatchObject({task:review.task,confirm_checkout:true});
+ }finally{await h.stop()}
+});
+
+test('at checkout recovery expiry a writer cannot take its own review by handoff',async()=>{
+ const {h}=await world();
+ try{
+  const A=h.pairNode({login:'alice',id:7}),a=await up(h,A);
+  await a.request('ready',{agents:2,projects:'all',drafts:true});
+  await give(h,repo,8,'fix');
+  const target=await a.next('task.assign');
+  await give(h,repo,6,'fix');
+  const fix=await a.next('task.assign');
+  const b=await up(h,h.pairNode({login:'bob',id:8}));
+  await a.request('task.done',{task:fix.task,attempt:fix.attempt,output:'Fixed the bound.',patch:rev1});
+  const review=await b.next('task.assign');
+  expect(review.role.name).toBe('review');
+  h.db.insert('checkout_recovery',{pin:A.pin,generation:1,deadline:h.hub.store.now()});
+  expect(await h.tool(review.mcp.token,'task_handoff',{to:'agent:'+target.task,note:'Yours.'})).toEqual({to:'queue'});
+  expect((await b.next('task.assign')).task).toBe(review.task);
+  expect(h.hub.coord.checkoutStatus(A.pin).limit).toBe(1);
+ }finally{await h.stop()}
+});

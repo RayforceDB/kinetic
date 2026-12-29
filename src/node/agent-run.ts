@@ -616,6 +616,7 @@ export function runAgent(a:TaskAssign,o:RunOptions){
    if(!sha)throw new Failed(`could not find ${a.ref} in ${a.repo}`);
    await must(['checkout','--quiet','--detach',sha],`could not check out ${a.ref}`);
   });
+  if(a.confirm_checkout)o.send('task.checked_out',id);
   base=sha;
   appendFileSync(join(dir,'.git','info','exclude'),`\n/${KINETIC_DIR}/\n`);
   mkdirSync(join(dir,KINETIC_DIR),{recursive:true});

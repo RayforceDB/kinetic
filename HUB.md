@@ -1539,7 +1539,7 @@ get or resolve the ref, or check it out (a git that does not start there
 included) says so: `task.fail {stage: 'checkout'}`; the agent never ran. The failure counts as any other, and below
 the cap that node may not be given the task again for 30 seconds
 (`checkoutRetryMs`), so a passing Git or network failure cannot spend all
-three attempts in one moment. Only that task on that node waits: its free
+three attempts in one moment. For an isolated failure only that task on that node waits: its free
 slots take other work at once, and any other eligible node, of the same
 account too, takes the task at once; a handoff to an agent on the waiting
 node goes to the queue instead. The deadline is the attempt's
@@ -1556,6 +1556,34 @@ failure, one from an older node (without `stage`), one after the checkout (a
 draft revision or a previous agent's patch that does not apply), or of the
 agent, is given out again at once as before. A cancelled task is not given
 out, and a reopened one drops its waits.
+
+**Repeated checkout failures on a node** (#435). When a node reports
+`stage: 'checkout'` on three distinct tasks across at least two projects in
+the last 15 minutes, the hub pauses new assignments to that node for two
+minutes. Final attempts count. Existing work continues. Other nodes keep
+their slots. A manual hold alone would require an operator to notice the
+failures and decide when to resume work, even after a brief network outage.
+
+The hub keeps the deadline across restarts and wakes at expiry. Capacity
+then allows one eligible assignment, including on a node with several free
+slots. If nothing fits, the hub waits for work. Holds, project choices,
+account and review rules, and each task's retry delay and budget still apply.
+A direct handoff can use that slot only if the queue could assign the task
+to that node. A paused project's top-level task returns to the queue and
+leaves the slot open. A subtask serving live work can still take it.
+
+During recovery, the node's entry in `capacity.nodes` includes `checkout`
+with the original `deadline` in Unix milliseconds. Its `state` is `cooldown`
+until that time, `ready` while waiting for eligible work, then `checking`
+while the assignment is pending confirmation.
+
+On that assignment (`confirm_checkout: true`) the node sends
+`task.checked_out {task, attempt}` immediately after Git checks out the ref.
+That restores normal capacity even if the agent later fails. An older node
+can confirm by finishing the live task with `task.done`. An explicit checkout
+failure pauses the node for another two minutes. An interruption before
+confirmation frees the slot for another eligible assignment. Earlier
+attempts cannot change the new deadline or confirm recovery.
 
 **Subtasks and handoffs** (MCP tools on the agent's attempt token).
 `task_spawn {role, title, prompt, budget_tokens?, requires?, model?, effort?}` opens a subtask of the

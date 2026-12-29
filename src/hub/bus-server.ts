@@ -47,6 +47,8 @@ export type BusOptions={pingMs?:number,
  after?:(ms:number,fn:()=>void)=>()=>void,
  // A lead token began or stopped listening for what the hub asks it (capacity.ts).
  onLead?:(listens:boolean)=>void,
+ // A checkout deadline can free capacity even with an empty queue.
+ onRetry?:()=>void,
  // An assignment went to its node: called after its task.assign frame (in a pump, after every frame of the batch), so what
  // it pushes to any of them reaches the node after their assign (peers.ts).
  onAssigned?:(assign:TaskAssign)=>void,
@@ -82,7 +84,7 @@ const topicOf:Record<string,string>={task:'tasks',node:'nodes',room:'rooms',role
 const roleEvents=new Set(['role.defined','role.removed']);
 // Events after which an assignment may have become possible. task.instructed, task.context and draft.consolidation: what the
 // task must be told may fit now (coordinator.ts, oversize). review.released: a lead's claim of a review ended (review-claim.ts).
-const triggers=new Set(['task.opened','task.released','task.reopened','task.prioritized','task.required','task.done','task.cancelled','task.superseded','node.ready','role.defined','project.resumed','task.instructed','task.context','draft.consolidation','review.released']);
+const triggers=new Set(['node.checked_out','task.opened','task.released','task.reopened','task.prioritized','task.required','task.done','task.cancelled','task.superseded','node.ready','role.defined','project.resumed','task.instructed','task.context','draft.consolidation','review.released']);
 
 export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions={}){
  const {db}=store,log=options.log??(()=>{});
@@ -120,8 +122,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
    wake(since);
   });
  }
- // One wakeup, for the earliest time a node may retry an open task it could not check out (#380): the pump runs then, with no
- // other event. Worked out again from the attempts after every pump, so at start (retry_at is kept) and after a restart too.
+ // One wakeup for the earliest task retry or node cooldown, recomputed at start and after every pump.
  // since: deadlines after it count, so one the clock passed while the pump ran still arms the wakeup (at once) and is not lost.
  const after=options.after??((ms:number,fn:()=>void)=>{const t=setTimeout(fn,ms);(t as {unref?:()=>void}).unref?.();return ()=>clearTimeout(t)});
  let wakeAt:number|null=null,cancelWake:(()=>void)|null=null,stopped=false;
@@ -129,7 +130,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   const at=stopped?null:coord.nextRetry(since);
   if(at===wakeAt)return;
   cancelWake?.();cancelWake=null;wakeAt=at;
-  if(at!==null)cancelWake=after(Math.min(Math.max(1,at-store.now()),2**31-1),()=>{cancelWake=null;wakeAt=null;pump()});
+  if(at!==null)cancelWake=after(Math.min(Math.max(1,at-store.now()),2**31-1),()=>{cancelWake=null;wakeAt=null;pump();options.onRetry?.()});
  }
 
  // Who a peer is, for permissions (access.ts).
@@ -842,6 +843,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
    case 'task.done':{const r=check['task.done'](params);if(!r)throw new Refused('invalid','Invalid task.done');return {ok:true,...coord.done(pin,r)}}
    case 'task.yield':{const r=check['task.yield'](params);if(!r)throw new Refused('invalid','Invalid task.yield');return {ok:true,...coord.yield(pin,r)}}
    case 'task.usage':{const r=check['task.usage'](params);if(!r)throw new Refused('invalid','Invalid task.usage');return {ok:true,...coord.usage(pin,r)}}
+   case 'task.checked_out':{const r=check['task.checked_out'](params);if(!r)throw new Refused('invalid','Invalid task.checked_out');return {ok:true,...coord.checkedOut(pin,r)}}
    case 'task.fail':{const r=check['task.fail'](params);if(!r)throw new Refused('invalid','Invalid task.fail');return {ok:true,...coord.fail(pin,r)}}
    case 'room.delivered':{
     const r=check['room.delivered'](params);if(!r)throw new Refused('invalid','Invalid room.delivered');

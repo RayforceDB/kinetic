@@ -20,7 +20,7 @@ async function clocked(db?:StartedHub['db'],now=T0){
  h.hub.coord.defineRole('fix','You fix issues.');
  const armed=()=>wakes.filter(w=>!w.done);
  const fire=()=>{const w=armed().at(-1);if(!w)throw Error('no wakeup armed');w.done=true;w.fn()};
- const open=(number:number)=>h.hub.coord.open({repo,kind:'issue',number,ref:'a'.repeat(40),base:'main',role:'fix',title:`Fix ${number}`,authorId:42}).id;
+ const open=(number:number,project=repo)=>h.hub.coord.open({repo:project,kind:'issue',number,ref:'a'.repeat(40),base:'main',role:'fix',title:`Fix ${number}`,authorId:42}).id;
  return {h,clock,wakes,armed,fire,open};
 }
 const fail=(c:BusClient,a:{task:string,attempt:number},stage?:string,reason='could not clone octo/project: fatal: unable to access')=>
@@ -266,4 +266,292 @@ test('a handoff to an agent on the node that waits after a checkout failure goes
    expect(armed().length).toBeLessThanOrEqual(1);
   }finally{await h.stop()}
  }
+});
+
+test('cross-project checkout failures pause all slots, then one real checkout restores them before the model ends',async()=>{
+ const {h,clock,armed,fire,open}=await clocked();
+ try{
+  const a=await h.connect(h.pairNode({login:'alice',id:501}));
+  await a.request('ready',{agents:6,projects:'all'});
+  for(let i=1;i<=5;i++)open(i,i===3?'octo/other':repo);
+  const jobs=[];
+  for(let i=0;i<5;i++)jobs.push(await a.next('task.assign'));
+  await Promise.all(jobs.slice(0,3).map(j=>fail(a,j,'checkout')));
+  open(6);
+  await settle();
+  expect(h.hub.capacity.report().free).toBe(0);
+  expect(a.seen('task.assign')).toEqual([]);
+  clock.now+=119999;
+  await fail(a,jobs[3],'checkout');
+  await fail(a,jobs[0],'checkout');
+  fire();
+  await settle();
+  expect(armed().map(w=>w.ms)).toEqual([1]);
+  expect(h.hub.coord.pump()).toEqual([]);
+  clock.now++;
+  expect(h.hub.capacity.report().free).toBe(1);
+  fire();
+  const probe=await a.next('task.assign');
+  await Promise.all([1,2].map(()=>a.request('ready',{agents:6,projects:'all'})));
+  expect(a.seen('task.assign')).toEqual([]);
+  expect(h.hub.capacity.report().free).toBe(0);
+  const confirm=(j:{task:string,attempt:number})=>a.request('task.checked_out',{task:j.task,attempt:j.attempt});
+  await a.request('task.done',{task:jobs[4].task,attempt:jobs[4].attempt,output:'late',patch:''});
+  await confirm(jobs[4]);
+  expect(h.hub.capacity.report().free).toBe(0);
+  await confirm(probe);
+  await confirm(probe);
+  await until(()=>a.seen('task.assign').length===3);
+  await fail(a,probe);
+  await fail(a,jobs[4],'checkout');
+  await settle();
+  expect(h.hub.capacity.report().free).toBe(2);
+ }finally{await h.stop()}
+});
+
+async function paused(){
+ const f=await clocked(),A=f.h.pairNode({login:'alice',id:501});
+ const a=await f.h.connect(A);
+ await a.request('ready',{agents:4,projects:'all'});
+ for(let i=1;i<=3;i++){
+  f.open(i,i===3?'octo/other':repo);
+  await fail(a,await a.next('task.assign'),'checkout');
+ }
+ expect(f.h.hub.capacity.report().free).toBe(0);
+ return {...f,A,a};
+}
+
+test('restart keeps the deadline, a failed recovery pauses again, and a lost recovery frees just one slot',async()=>{
+ const first=await paused();
+ await first.h.stop();
+ const {h,clock,fire,armed}=await clocked(first.h.db,T0+90_000);
+ try{
+  expect(armed().map(w=>w.ms)).toEqual([30_000]);
+  const a=await h.connect(first.A);
+  await a.request('ready',{agents:4,projects:'all'});
+  clock.now+=30_000;
+  fire();
+  const probe=await a.next('task.assign');
+  expect(probe.confirm_checkout).toBe(true);
+  await fail(a,probe,'checkout');
+  clock.now+=119999;
+  await fail(a,probe,'checkout');
+  expect(h.hub.capacity.report().free).toBe(0);
+  expect(h.hub.coord.nextRetry()).toBe(clock.now+1);
+  clock.now++;
+  fire();
+  const lost=await a.next('task.assign');
+  expect(lost.confirm_checkout).toBe(true);
+  expect(h.hub.capacity.report().free).toBe(0);
+  h.hub.coord.restart();
+  await a.request('ready',{agents:4,projects:'all'});
+  const replacement=await a.next('task.assign');
+  expect(replacement.confirm_checkout).toBe(true);
+  await a.request('task.checked_out',{task:lost.task,attempt:lost.attempt});
+  await fail(a,lost,'checkout');
+  expect(h.db.count('attempt',{outcome:null})).toBe(1);
+  expect(h.hub.coord.task(Number(lost.task))!.failures).toBe(lost.attempt-1);
+  expect(a.seen('task.assign')).toEqual([]);
+  expect(armed()).toEqual([]);
+ }finally{await h.stop()}
+});
+
+test('a healthy peer takes the queue, expiry without work waits quietly and a manual hold still wins',async()=>{
+ const {h,a,A,clock,fire,armed,open}=await paused();
+ try{
+  const b=await h.connect(h.pairNode({login:'bob',id:502}));
+  await b.request('ready',{agents:4,projects:'all'});
+  for(let i=0;i<3;i++)await b.next('task.assign');
+  expect(h.hub.capacity.report().free).toBe(1);
+  await settle();
+  expect(armed().map(w=>w.ms)).toEqual([120000]);
+  clock.now+=120000;
+  fire();
+  await settle();
+  expect(armed()).toEqual([]);
+  expect(a.seen('task.assign')).toEqual([]);
+  expect(h.hub.capacity.report().free).toBe(2);
+  h.hub.coord.hold(A.pin,true,{login:'boss'});
+  open(4);open(5);
+  await b.next('task.assign');
+  await settle();
+  expect(h.hub.capacity.report().free).toBe(0);
+  expect(a.seen('task.assign')).toEqual([]);
+  h.hub.coord.hold(A.pin,false,{login:'boss'});
+  expect(await a.next('task.assign')).toMatchObject({confirm_checkout:true,number:5});
+ }finally{await h.stop()}
+});
+
+test('only distinct recent tasks across projects count, including the final failure',async()=>{
+ const {h,open,clock}=await clocked();
+ try{
+  const a=await h.connect(h.pairNode({login:'alice',id:501}));
+  await a.request('ready',{agents:5,projects:'all'});
+  const old=open(1,'octo/other');
+  await fail(a,await a.next('task.assign'),'checkout');
+  h.hub.coord.cancel(old,'done');
+  clock.now+=900001;
+  for(let i=2;i<=4;i++){
+   open(i);
+   const job=await a.next('task.assign');
+   await fail(a,job,'checkout');
+   await fail(a,job,'checkout');
+  }
+  expect(h.hub.capacity.report().free).toBe(5);
+  const last=open(5,'octo/other');
+  for(let i=0;i<2;i++){
+   await fail(a,await a.next('task.assign'));
+   expect(h.hub.capacity.report().free).toBe(4);
+  }
+  await fail(a,await a.next('task.assign'),'checkout');
+  expect(h.hub.coord.task(last)).toMatchObject({state:'abandoned',failures:3});
+  expect(h.hub.capacity.report().free).toBe(0);
+ }finally{await h.stop()}
+});
+
+test('a direct handoff to a busy agent on a cooling node falls back to the queue',async()=>{
+ const {h,open}=await clocked();
+ try{
+  const a=await h.connect(h.pairNode({login:'alice',id:501}));
+  await a.request('ready',{agents:4,projects:'all'});
+  const target=open(1);
+  await a.next('task.assign');
+  for(let i=2;i<=4;i++){
+   open(i,i===4?'octo/other':repo);
+   await fail(a,await a.next('task.assign'),'checkout');
+  }
+  open(5,'octo/new');
+  const b=await h.connect(h.pairNode({login:'bob',id:502}));
+  await b.request('ready',{agents:1,projects:['octo/new']});
+  const fresh=await b.next('task.assign');
+  expect(await h.tool(fresh.mcp.token,'task_handoff',{to:'agent:'+target,note:'Yours.'})).toEqual({to:'queue'});
+  expect(a.seen('task.assign')).toEqual([]);
+ }finally{await h.stop()}
+});
+
+test('two tasks across projects still need a third distinct failure; a live result confirms an older node',async()=>{
+ const {h,open,clock,fire}=await clocked();
+ try{
+  const a=await h.connect(h.pairNode({login:'alice',id:501}));
+  await a.request('ready',{agents:3,projects:'all'});
+  open(1);
+  await fail(a,await a.next('task.assign'),'checkout');
+  clock.now+=checkoutRetryMs;
+  fire();
+  await fail(a,await a.next('task.assign'),'checkout');
+  open(2,'octo/other');
+  const second=await a.next('task.assign');
+  await fail(a,second,'checkout');
+  await fail(a,second,'checkout');
+  expect(h.hub.capacity.report().free).toBe(3);
+  open(3);
+  await fail(a,await a.next('task.assign'),'checkout');
+  expect(h.hub.capacity.report().free).toBe(0);
+  clock.now+=120000;
+  fire();
+  const probe=await a.next('task.assign');
+  expect(h.hub.capacity.report().free).toBe(0);
+  await a.request('task.done',{task:probe.task,attempt:probe.attempt,output:'ok',patch:''});
+  await until(()=>a.seen('task.assign').length===2);
+  expect(h.hub.capacity.report().free).toBe(1);
+ }finally{await h.stop()}
+});
+
+test('at checkout recovery expiry a failed account waits for a busy peer and can still take an eligible handoff',async()=>{
+ const {h,open,clock}=await clocked();
+ try{
+  const A=h.pairNode({login:'alice',id:501}),a=await h.connect(A);
+  await a.request('ready',{agents:3,projects:'all'});
+  const to='agent:'+open(1);
+  await a.next('task.assign');
+  open(2);
+  const first=await a.next('task.assign');
+  const b=await h.connect(h.pairNode({login:'bob',id:502}));
+  await b.request('ready',{agents:2,projects:[repo]});
+  await fail(a,first);
+  const retry=await b.next('task.assign');
+  expect(retry.task).toBe(first.task);
+  h.db.insert('checkout_recovery',{pin:A.pin,generation:1,deadline:T0+120000});
+  open(3);
+  const eligible=await b.next('task.assign');
+  const c=await h.connect(h.pairNode({login:'carol',id:503}));
+  await c.request('ready',{agents:1,projects:'all'});
+  open(4,'octo/other');
+  await c.next('task.assign');
+  clock.now+=120000;
+  expect(await h.tool(retry.mcp.token,'task_handoff',{to,note:'Yours.'})).toEqual({to:'queue'});
+  await settle();
+  expect(h.hub.capacity.report().queue.takeable).toBe(0);
+  expect(h.hub.coord.checkoutStatus(A.pin).limit).toBe(1);
+  expect(await h.tool(eligible.mcp.token,'task_handoff',{to,note:'Yours.'})).toEqual({to});
+  expect(await a.next('task.assign')).toMatchObject({task:eligible.task,confirm_checkout:true});
+  expect(h.hub.coord.checkoutStatus(A.pin).limit).toBe(0);
+ }finally{await h.stop()}
+});
+
+test('capacity explains checkout recovery after task delays expire',async()=>{
+ const {h,clock,a,fire}=await paused();
+ try{
+  clock.now+=119999;
+  const node=()=>h.hub.capacity.report().nodes[0];
+  expect(node()).toMatchObject({free:0,checkout:{state:'cooldown',deadline:T0+120000}});
+  clock.now++;
+  expect(node()).toMatchObject({free:1,checkout:{state:'ready'}});
+  fire();
+  const probe=await a.next('task.assign');
+  expect(node()).toMatchObject({free:0,checkout:{state:'checking'}});
+  await a.request('task.checked_out',{task:probe.task,attempt:probe.attempt});
+  expect(node()).not.toHaveProperty('checkout');
+ }finally{await h.stop()}
+});
+
+test('at checkout recovery expiry a handoff needs room on the agent that runs the model',async()=>{
+ const {h,open}=await clocked();
+ try{
+  const A=h.pairNode({login:'alice',id:501}),a=await h.connect(A);
+  await a.request('ready',{agents:2,projects:'all',agents_detail:[{name:'claude',state:'ready',tiers:['strong'],running:1,max:1}]});
+  const to='agent:'+open(1);
+  await a.next('task.assign');
+  h.db.insert('checkout_recovery',{pin:A.pin,generation:1,deadline:T0});
+  const b=await h.connect(h.pairNode({login:'bob',id:502}));
+  await b.request('ready',{agents:1,projects:'all',agents_detail:[{name:'claude',state:'ready',tiers:['strong'],running:0}]});
+  await h.tool(h.token('brain'),'role_define',{name:'strongfix',prompt:'Fix it.',model:'strong'});
+  h.hub.coord.open({repo,kind:'issue',number:2,ref:'a'.repeat(40),base:'main',role:'strongfix',title:'Fix 2',authorId:42});
+  const job=await b.next('task.assign');
+  expect(await h.tool(job.mcp.token,'task_handoff',{to,note:'Yours.'})).toEqual({to:'queue'});
+  expect(h.hub.coord.checkoutStatus(A.pin).limit).toBe(1);
+ }finally{await h.stop()}
+});
+
+test('at checkout recovery expiry a paused project keeps its top-level task queued but a live subtask can take the slot',async()=>{
+ const {h,open,clock}=await clocked();
+ try{
+  const A=h.pairNode({login:'alice',id:501}),a=await h.connect(A);
+  await a.request('ready',{agents:4,projects:'all'});
+  const to='agent:'+open(1);
+  const parent=await a.next('task.assign');
+  for(let i=2;i<=4;i++){
+   const id=open(i,i===4?'octo/other':repo);
+   await fail(a,await a.next('task.assign'),'checkout');
+   h.hub.coord.cancel(id,'done');
+  }
+  const b=await h.connect(h.pairNode({login:'bob',id:502}));
+  await b.request('ready',{agents:2,projects:'all'});
+  const id=open(5);
+  const top=await b.next('task.assign');
+  await h.tool(parent.mcp.token,'task_spawn',{role:'fix',title:'Part',prompt:'Check it.'});
+  const child=await b.next('task.assign');
+  h.db.insert('projects',{full_name:repo,installation_id:1,active:1,synced_at:T0,paused:1});
+  clock.now+=120000;
+  const node=()=>h.hub.capacity.report().nodes.find(n=>n.pin===A.pin);
+  expect(node()).toMatchObject({free:1,checkout:{state:'ready',deadline:clock.now}});
+  expect(await h.tool(top.mcp.token,'task_handoff',{to,note:'Yours.'})).toEqual({to:'queue'});
+  await settle();
+  expect(h.hub.coord.task(id)?.state).toBe('open');
+  expect(h.hub.capacity.report()).toMatchObject({paused:[repo],queue:{takeable:0}});
+  expect(node()).toMatchObject({free:1,checkout:{state:'ready'}});
+  expect(await h.tool(child.mcp.token,'task_handoff',{to,note:'Yours.'})).toEqual({to});
+  expect(await a.next('task.assign')).toMatchObject({task:child.task,confirm_checkout:true});
+  expect(node()).toMatchObject({free:0,checkout:{state:'checking'}});
+ }finally{await h.stop()}
 });

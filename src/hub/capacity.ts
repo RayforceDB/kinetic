@@ -125,10 +125,11 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
     const detail=JSON.parse(n.detail||'{}') as Record<string,unknown>;
     // A node bound to one interrupted review (coordinator, recovery) is free for nothing else: notes below say how it stands.
     const bound=pins.has(n.pin);
-    const free=n.hold||bound?0:Math.max(0,n.agents-n.running);
+    const {limit,checkout}=coord.checkoutStatus(n.pin);
+    const free=n.hold||bound?0:Math.min(limit,Math.max(0,n.agents-n.running));
     const ready_agents=(Array.isArray(detail.agents_detail)?detail.agents_detail:[]) as AgentDetail[];
     const version=typeof detail.version==='string'?detail.version:null,update=detail.update as {state?:unknown}|undefined;
-    return {...n,bound,chosen:JSON.parse(n.projects) as 'all'|string[],free,name:typeof detail.name==='string'?detail.name:null,tools:toolsOf(n.detail),drafts:draftsOf(n.detail),context:contextOf(n.detail),
+    return {...n,bound,checkout,chosen:JSON.parse(n.projects) as 'all'|string[],free,name:typeof detail.name==='string'?detail.name:null,tools:toolsOf(n.detail),drafts:draftsOf(n.detail),context:contextOf(n.detail),
      version,outdated:newer(latest(),version),updating:update?.state==='draining'||update?.state==='updating',
      agents_detail:ready_agents,ready_agents,last:lastModelsOf(db,n.pin)};
    });
@@ -286,6 +287,7 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
    // Projects an operator paused: no work is taken in or handed out there (their queued tasks wait).
    paused:db.find<{full_name:string}>('projects',{active:1,paused:1},{cols:['full_name']}).map(p=>p.full_name).sort((a,b)=>a.toLowerCase()<b.toLowerCase()?-1:a.toLowerCase()>b.toLowerCase()?1:0),
    nodes:online.map(n=>({pin:n.pin,name:n.name,login:n.login,version:n.version,outdated:n.outdated,updating:n.updating,agents:n.agents,running:n.running,free:n.free,hold:n.hold===1,projects:n.chosen,
+    ...n.checkout?{checkout:n.checkout}:{},
     agents_ready:n.agents_detail.filter(d=>d?.state==='ready').map(d=>d.name),
     // The toolchains it reported (null: it did not say, so it takes no task that requires any) and the requirements they meet.
     tools:n.tools,provides:provides(n.tools).concat(Object.keys(n.tools??{}).filter(k=>k.startsWith('pkg:'))),
