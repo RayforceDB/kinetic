@@ -35,9 +35,8 @@ function heldDraft(h:StartedHub,gh:ReturnType<typeof fakeGitHub>,n:number){
  h.db.insert('pr_hold',{repo,number:n,by:'lead',by_kind:'lead',why:'check current dev before publication',at:now-4600});
  return d.id;
 }
-// As stale-drafts.ts writes it from the webhook: its @lead note in the draft's issue room, and draft.behind.
+// As stale-drafts.ts records it from the webhook.
 const behind=(h:StartedHub,n:number,draft:number,revision:number,merged:number)=>h.hub.store.write(emit=>{
- emit('room.message',`#${repo}/${n}`,{from:{kind:LEAD_WIRE,name:'hub'},kind:'note',mentions:['lead'],for:LEAD_WIRE,text:`@lead #${merged} was merged into main and changes src/a.c`},false);
  emit('draft.behind',`${repo}#${n}`,{repo,number:n,draft,revision,merged:{repo,number:merged},files:['src/a.c']},false);
 });
 async function node(h:StartedHub,agents=13){
@@ -102,7 +101,7 @@ test('drain: one private hub.reconcile and one @lead note with the residual and 
   expect(idle.lead_actions).toEqual({open:3,new:3});
 
   // One note per project, in its own follow-ups room, for the lead's wire; nothing of the other project.
-  // Told while agents were busy (a wake, a draft.behind note), the follow-ups are told once more at the drain.
+  // Told while agents were busy (a wake), the follow-ups are told once more at the drain.
   expect(mentions(h).filter(m=>m.seq>rec.seq)).toEqual(notes(h));
   const ns=notes(h);
   expect(ns.map(n=>n.subject).sort()).toEqual([`#lead/follow-ups/${other}`,`#lead/follow-ups/${repo}`]);
@@ -153,7 +152,7 @@ test('drain: one private hub.reconcile and one @lead note with the residual and 
   expect((await h.hub.actions.list()).find(x=>x.id===A.id)).toMatchObject({acknowledged:true,reason:'lead-decides'});
 
   // A new overlapping merge after the hold, while agents sit free: a new episode and exactly one notice, the
-  // merge's own (draft.behind); the reconciliation lists it privately and does not tell it twice.
+  // follow-up's own; the reconciliation lists it privately and does not tell it twice.
   const told=mentions(h).length;
   behind(h,3,draft,1,6);
   await until(()=>events(h,'hub.reconcile').length>1);
@@ -245,7 +244,7 @@ test('drain: two tasks ending in the same tick make one reconciliation; a new re
   await settle();
   expect(notes(h)).toEqual([]);
   expect(mentions(h)).toHaveLength(told+1);
-  expect(mentions(h).at(-1)).toMatchObject({subject:`#${repo}/3`,for:LEAD_WIRE});
+  expect(mentions(h).at(-1)).toMatchObject({subject:`#lead/follow-ups/${repo}`,for:LEAD_WIRE});
   expect(mentions(h).at(-1).text).toContain('hold-overtaken');
   const r2=events(h,'hub.reconcile').at(-1);
   expect(r2.follow_ups).toMatchObject([{number:3,reason:'hold-overtaken',new:true,evidence:{revised_after_hold:true}}]);
@@ -257,7 +256,7 @@ test('drain: two tasks ending in the same tick make one reconciliation; a new re
   await settle();
   expect(notes(h)).toEqual([]);
   expect(mentions(h)).toHaveLength(told+2);
-  expect(mentions(h).at(-1).subject).toBe(`#${repo}/1`);
+  expect(mentions(h).at(-1)).toMatchObject({subject:`#lead/follow-ups/${repo}`,text:expect.stringContaining(`${repo}#1: `)});
   expect(events(h,'hub.reconcile').at(-1).follow_ups.map((f:any)=>[f.number,f.new])).toEqual([[1,true],[3,false]]);
   await a.close();
  }finally{await h.stop()}
@@ -340,7 +339,7 @@ test('agents free: a new head on an item the lead decides is one notice, listed 
   expect(last.follow_ups[0].id).not.toBe(first.id);
   expect(notes(h)).toHaveLength(1);
   expect(mentions(h)).toHaveLength(busyTold+2);
-  expect(mentions(h).at(-1)).toMatchObject({subject:`#${repo}/1`,action:last.follow_ups[0].id});
+  expect(mentions(h).at(-1)).toMatchObject({subject:`#lead/follow-ups/${repo}`,action:last.follow_ups[0].id});
   await a.close();
  }finally{await h.stop()}
 });
@@ -427,7 +426,8 @@ test('the note is private: the lead and operators read it; anonymous, unrelated 
   const read=await h.tool(lead,'room_read',{room}) as any;
   expect(JSON.stringify(read)).toContain('#3: hold-overtaken');
   const own=await boards.boss!.request('room.read',{room});
-  expect(own.messages.map((m:any)=>m.seq)).toEqual([notes(h)[0].seq]);
+  expect(own.messages.map((m:any)=>m.seq)).toEqual(mentions(h).map(m=>m.seq));
+  expect(own.messages.at(-1).seq).toBe(notes(h)[0].seq);
   expect((await boards.boss!.request('rooms.list',{})).rooms.map((r:any)=>r.room)).toContain(room);
   // Anonymous, an unrelated person and the project's maintainer: not in rooms.list, not readable, not postable, not in their event stream.
   await Bun.sleep(100);
@@ -472,7 +472,7 @@ test('a quiet window holding hub.idle back: what was told while agents sat free 
   await until(()=>h.db.count('attempt',{outcome:null})===0);
   await settle();
   expect(events(h,'hub.idle')).toHaveLength(1);
-  // A merge overtakes the held draft while agents sit free: its own note is the one notice.
+  // A merge overtakes the held draft while agents sit free: the follow-up's wake is the one notice.
   const told=mentions(h).length,recs=events(h,'hub.reconcile').length;
   behind(h,3,draft,1,5);
   await until(()=>events(h,'hub.reconcile').length>recs);

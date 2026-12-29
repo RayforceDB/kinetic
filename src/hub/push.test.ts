@@ -702,7 +702,7 @@ test('a direct question, a mention, an approval and the lead\'s reply are pushed
  const w=await late();
  try{
   await w.subscribe('boss');
-  const direct=await w.ask('boss');
+  const direct=(await w.hub().tool(w.token,'ask',{who:'boss',room,text:'Is depth 10 acceptable?'})).question as number;
   expect(w.sent).toEqual([`boss ${direct}`]);
   const mia=await w.board('mia');
   await mia.request('room.post',{room:'#lobby',text:'@boss look?'});

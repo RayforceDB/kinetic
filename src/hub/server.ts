@@ -87,6 +87,7 @@ export type Options={
  // hub.low and hub.underused no sooner than lowMs after the last.
  // The lead's turn on the backlog: leadWaitMs before auto-fill takes what it left unanswered (KINETIC_HUB_LEAD_WAIT), askMs
  // between two questions, graceMs until a lead that went away counts as gone, minuteMs the unit of asking again (capacity.ts).
+ advisorWaitMs?:number,
  idle?:{delayMs?:number,quietMs?:number,lowMs?:number,leadWaitMs?:number,fillWaitMs?:number,askMs?:number,graceMs?:number,minuteMs?:number},
  // How soon after a change the hub reads its lead actions again by itself, and how often at most (lead-actions.ts).
  leadActions?:{settleMs?:number,everyMs?:number},
@@ -195,9 +196,13 @@ export function createHub(options:Options){
  }
  // How long a question to people is the lead's first: while a lead hears its room, as long as a backlog entry is its own.
  const leadWait=()=>bus.leadHears()?options.idle?.leadWaitMs??30*60_000:0;
+ // Before a person the advisor (HUB.md, The advisor), where one has a token: what the lead asks people, and what it leaves
+ // unanswered, is the advisor's this long, then theirs, so an advisor that is away holds nothing up for good.
+ const advisorWait=()=>store.db.exists('token',{scope:'advisor',revoked_at:null})?options.advisorWaitMs??2*3600_000:0;
+ const peopleWait=()=>{const w=leadWait();return w>0?w+advisorWait():0};
  const operators=new Set([...options.operators??[]].map(o=>o.toLowerCase()));
  const acl=makeAccess(options.db,app,operators,{now,log});
- const rooms=makeRooms(store,(task,request,decision)=>coord.resumed(task,request,decision),acl,{leadFirst:()=>leadWait()});
+ const rooms=makeRooms(store,(task,request,decision)=>coord.resumed(task,request,decision),acl,{leadFirst:()=>peopleWait(),advisorWait});
  // Which task and item rooms are active, worked out again as the hub starts (settle.ts).
  const swept=rooms.settle.sweep();
  if(swept.settled||swept.active)log({level:'info',job:'rooms',...swept});
@@ -210,7 +215,7 @@ export function createHub(options:Options){
  const files=attachments(options.db,origin,now);
  const rounds=options.drafts?.rounds??defaultRounds;
  const pipeline=makeRules(store,coord,app,log,rounds);
- const draftsApi=makeDrafts(store,{rounds,then:options.drafts?.then,leadFirst:leadWait,access:acl,contributors:coord.contributors,
+ const draftsApi=makeDrafts(store,{rounds,then:options.drafts?.then,leadFirst:peopleWait,access:acl,contributors:coord.contributors,
   willPublish:(d,s)=>options.autopublish!==false&&willAutopublish(options.db,d.repo,s),
   required:(d,last)=>pipeline.required({...pipeline.draftItem(d,last),kinetic:false}).then(r=>r.map(x=>x.role)),
   // A waived draft (draft_waive) is also checked against GitHub's timeline, as its publication is (publish.ts).
@@ -228,7 +233,7 @@ export function createHub(options:Options){
  // Auto-fill (autofill.ts): the backlog's triage and fix-after-triage steps opened by the hub itself.
  const filler=makeAutofill(store,coord,{items:app?items:null,enabled:options.autofill!==false,rounds:()=>githubRounds,refresh:(repo,number,held)=>flow.refresh(repo,number,held),log});
  // What waits on the lead or on a hold while agents are free, asked about (nudges.ts).
- const nudger=makeNudges(store,{leadFirst:leadWait,access:acl,release:(repo,number,who,o)=>prs.release(repo,number,who,o),undecided:()=>draftsApi.askUndecided(),log,...options.nudges});
+ const nudger=makeNudges(store,{leadFirst:peopleWait,access:acl,release:(repo,number,who,o)=>prs.release(repo,number,who,o),undecided:()=>draftsApi.askUndecided(),log,...options.nudges});
  // A merge into the default branch that changes what an open draft changes too, told to the lead (stale-drafts.ts).
  const behind=staleDrafts(store,{app,log});
  // Writers at work whose paths touch, introduced to each other once per pair (peers.ts, #412): after an assignment's frame (the bus) and on checkpoints.
@@ -261,7 +266,7 @@ export function createHub(options:Options){
  const flow=makePipeline(store,coord,{rules:pipeline,drafts:draftsApi,publish,prs,items:app?items:null,autopublish:options.autopublish!==false,delivery:options.reviewDelivery!==false,
   checksSettled:(repo,number)=>githubRounds.settled(repo,number),log,push:rooms.push});
  // Reviews and checks on a draft's pull request come back as fix rounds (pull-rounds.ts).
- const githubRounds=pullRounds(store,coord,{app,items:app?items:null,rules:pipeline,drafts:draftsApi,leadFirst:leadWait,log,
+ const githubRounds=pullRounds(store,coord,{app,items:app?items:null,rules:pipeline,drafts:draftsApi,leadFirst:peopleWait,log,
   retryMs:options.pullRounds?.retryMs,recheckMs:options.pullRounds?.recheckMs});
  const github=githubEvents(store,coord,app,options.webhookSecret,log,(repo,listed)=>{if(listed)items.invalidate(repo);bus.itemsChanged(repo)},pipeline,options.projects?.default??'active',work.decidedOn,work.bodyEdited);
  const deliver=(pin:string,assign:TaskAssign)=>{

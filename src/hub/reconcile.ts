@@ -3,7 +3,7 @@ import type {Accounted,PartEvidence} from './backlog';
 import {itemOf,planRef} from './graph';
 import type {LeadActions} from './lead-actions';
 import {ci,gt,oneOf} from './rdb';
-import {createRoom,followUpsRoom,itemRoom} from './rooms';
+import {followUpsRoom,leadNotesRoom} from './rooms';
 import type {Emit,Store} from './store';
 
 // What the lead gets when the queue drains (HUB.md, Lead actions: at a drain). On the check that finds free agents
@@ -95,13 +95,11 @@ export function reconciler(store:Store){
  }
  type Plan=ReturnType<typeof plan>;
 
- // The notice that told the lead of a follow-up when its episode opened: its own wake in the item's room
- // (lead-actions.ts), the merge's draft.behind (stale-drafts.ts writes its @lead note with it), or the plan's
- // refusal (plans.ts). null: none.
+ // The notice that told the lead of a follow-up when its episode opened: its own wake in the
+ // lead's follow-ups room (lead-actions.ts), or the plan's refusal (plans.ts). null: none.
  function noticeOf(r:Row):number|null{
-  if((r.reason==='hold-overtaken'||r.reason==='draft-blocked')&&r.stamp)return r.stamp;
   if(r.plan)return db.get<{seq:number}>('event',{type:'plan.refused',subject:planRef(r.plan)},{order:[['seq','desc']],cols:['seq']})?.seq??null;
-  return db.find<{seq:number,data:string}>('event',{type:'room.message',subject:itemRoom(r.repo,r.number),seq:gt(r.id)},{order:'seq',limit:20,cols:['seq','data']})
+  return db.find<{seq:number,data:string}>('event',{type:'room.message',subject:followUpsRoom(r.repo),seq:gt(r.id)},{order:'seq',limit:200,cols:['seq','data']})
    .find(m=>JSON.parse(m.data).action===r.id)?.seq??null;
  }
  // A project's own items only: another project's items, and tasks and plans (whose ids and paths are the
@@ -147,12 +145,8 @@ export function reconciler(store:Store){
    // Told already of every new one while agents sat free: no second notice for the same change.
    if(!list.some(f=>f.new&&!f.notice))continue;
    const repo=db.get<{full_name:string}>('projects',{full_name:ci(lower)},{cols:['full_name']})?.full_name??list[0]!.repo;
-   const room=followUpsRoom(repo);
-   if(!isRoom(room))continue;
-   createRoom(emit,store,room,false);
-   // Only a room the lead and the operators alone read; never a public one, a task's, or another in its stead.
-   const made=db.get<{public:number,task:number|null}>('room',{name:room},{cols:['public','task']});
-   if(!made||made.public||made.task!==null)continue;
+   const room=leadNotesRoom(emit,store,repo);
+   if(!room)continue;
    const lines=list.map(f=>`- #${f.number}: ${f.reason}${f.new?' (new)':''}, lead_actions #${f.id}.${evidenceLine(f)} Next: ${f.next} Upstream: ${upstreamLine(repo,f.upstream as Up[])}.`);
    emit('room.message',room,{from:{kind:LEAD_WIRE,name:'hub'},kind:'note',mentions:['lead'],for:LEAD_WIRE,reconcile:e.seq,
     text:`@lead ${repo}: agents are free with nothing they may take and ${list.length===1?'this follow-up has':`these ${list.length} follow-ups have`} no task, plan or rule taking it further. `+

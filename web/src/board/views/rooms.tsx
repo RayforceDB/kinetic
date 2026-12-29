@@ -401,8 +401,14 @@ const NONE: Delivery[] = [];
 /** The task a question was asked from, when it was no person's. */
 const askedBy = (m: Message) => (m.kind !== "question" || m.from.kind === "person" ? null : typeof m.task === "number" ? m.task : m.from.kind === "agent" && typeof m.from.task === "number" ? m.from.task : null);
 /** The room's messages, the newest of them at first. Drawn again only when something of its own changed, not with every event of the hub. */
-export const Thread = memo(function Thread({ room, messages, canDecide, onAnswer, deliveries = NONE, since = null, tags = true, named = null }: { room: string; messages: Message[]; canDecide: boolean; onAnswer?: (m: Message) => void; deliveries?: Delivery[]; since?: number | null; tags?: boolean; named?: number | null }) {
+export const Thread = memo(function Thread({ room, messages: all, canDecide, onAnswer, deliveries = NONE, since = null, tags = true, named = null }: { room: string; messages: Message[]; canDecide: boolean; onAnswer?: (m: Message) => void; deliveries?: Delivery[]; since?: number | null; tags?: boolean; named?: number | null }) {
   const session = usePick((s) => s.session), lead = usePick((s) => s.lead);
+  // The hub's own notes are its record, not talk: out of the way until asked for, or one is linked to.
+  const notes = useMemo(() => all.filter(isHubNote).length, [all]);
+  const linked = named !== null && all.some((m) => m.seq === named && isHubNote(m));
+  const [record, setRecord] = useState(false);
+  const withNotes = record || linked;
+  const messages = useMemo(() => (withNotes ? all : all.filter((m) => !isHubNote(m))), [all, withNotes]);
   const [limit, setLimit] = useState(SHOWN);
   const height = useRef<number | null>(null);
   const top = useRef<number | null>(null);
@@ -432,7 +438,10 @@ export const Thread = memo(function Thread({ room, messages, canDecide, onAnswer
     for (const m of messages) if (m.reply_to !== undefined && !a.has(m.reply_to)) a.set(m.reply_to, m);
     return a;
   }, [messages]);
-  if (!messages.length) return <p className="quiet">No messages in {roomTitle(room)} yet.</p>;
+  const toggle = notes > 0 && !linked ? (
+    <button type="button" className="btn small earlier" aria-pressed={record} onClick={() => setRecord(!record)}>{record ? "Hide" : "Show"} what the hub did · {notes}</button>
+  ) : null;
+  if (!messages.length) return <>{toggle}<p className="quiet">Nobody has said anything in {roomTitle(room)} yet.</p></>;
   // The lead's next word in the room after a message for it: its answer, whether or not it replied to it.
   const leadAfter = (m: Message) => messages.find((x) => x.seq > m.seq && (x.from.kind === "brain" || x.from.kind === "lead") && x.from.scope !== "operator" && x.from.name !== "hub");
   // An agent's, the lead's or the hub's question nobody answered, whose task has ended (HUB.md, Needs you).
@@ -455,6 +464,7 @@ export const Thread = memo(function Thread({ room, messages, canDecide, onAnswer
   );
   return (
     <>
+    {toggle}
     {start > 0 && (
       <button type="button" className="btn small earlier" onClick={() => {
         const el = document.scrollingElement;

@@ -367,7 +367,7 @@ test('what fits nowhere waits: no attempt, other work goes on, capacity does not
   expect(row).toMatchObject({reason:'brief-too-large',task:id,evidence:{sections:{brief:16_300,criteria:section},role_prompt:22_000,limits:{instructions:16_384,role_prompt:32_768},remove,by:'brief'}});
   expect(row.detail).toContain(`Shorten its brief by at least ${remove} bytes (task_instruct)`);
   expect(notes()).toHaveLength(1);
-  expect(notes()[0]).toMatchObject({mentions:['lead'],subject:`#${repo}/6`});
+  expect(notes()[0]).toMatchObject({mentions:['lead'],subject:`#lead/follow-ups/${repo}`});
   expect(notes()[0].text).toContain(`brief 16300, acceptance criteria ${section}, role prompt 22000`);
   expect(notes()[0].text).toContain(`at least ${remove} bytes`);
   expect(JSON.stringify([row,notes()])).not.toMatch(/Goal|世界|界界|ppp/);
@@ -479,7 +479,7 @@ test('a scope that only a node without context has to be told in words: the task
  }finally{await w.h.stop()}
 });
 
-test('an older node that comes and goes tells the lead of the same sizes once in each room, with the idle watch on and after a restart; other sizes are told, and a shorter brief lets the task go',async()=>{
+test('an older node that comes and goes tells the lead of the same sizes once as it waits and once at the drain, with the idle watch on and after a restart; other sizes are told, and a shorter brief lets the task go',async()=>{
  const w=await world({criteria:['short'],issues:[6],idle:{delayMs:20,quietMs:0}});
  try{
   const text=brief(16_384);
@@ -492,8 +492,8 @@ test('an older node that comes and goes tells the lead of the same sizes once in
   const seqs=(type:string)=>w.h.db.find<{seq:number,data:string}>('event',{type},{order:'seq',cols:['seq','data']}).map(e=>({seq:e.seq,data:JSON.parse(e.data)}));
   const episodes=()=>seqs('hub.actionable').filter(e=>e.data.reason==='brief-too-large');
   const drains=()=>seqs('hub.reconcile').flatMap(e=>e.data.follow_ups).filter((f:any)=>f.reason==='brief-too-large');
-  const told=(room:string)=>events(w.h,'room.message').filter(m=>m.subject===room&&m.text.includes('brief-too-large'));
-  const item=()=>told(`#${repo}/6`),follow=()=>told(`#lead/follow-ups/${repo}`);
+  const told=(drain:boolean)=>events(w.h,'room.message').filter(m=>m.subject===`#lead/follow-ups/${repo}`&&!!m.reconcile===drain&&m.text.includes('brief-too-large'));
+  const item=()=>told(false),follow=()=>told(true);
   // The older node comes, and the drain lists the task's newest episode, the count'th.
   const comes=async(count:number)=>{
    const c=await w.join(w.bob,false);
@@ -520,7 +520,7 @@ test('an older node that comes and goes tells the lead of the same sizes once in
    if(i===3)await w.restart();
   }
   // While no node is there the task is told as any other that none may take, each time.
-  expect(events(w.h,'room.message').filter(m=>m.subject===`#${repo}/6`&&m.text.includes('no-eligible-node')).length).toBeGreaterThanOrEqual(4);
+  expect(events(w.h,'room.message').filter(m=>m.subject===`#lead/follow-ups/${repo}`&&!m.reconcile&&m.text.includes('no-eligible-node')).length).toBeGreaterThanOrEqual(4);
   // Shortened, not by enough: other sizes, told once more in each room when the node is back, and not again after that.
   const remove=over(false)!.remove;
   await w.h.tool(w.lead,'task_instruct',{task:id,instructions:'s'.repeat(16_384-remove+1)});
@@ -530,7 +530,7 @@ test('an older node that comes and goes tells the lead of the same sizes once in
   expect(drains().at(-1)).toMatchObject({new:true,evidence:{remove:1}});
   const c=await comes(6);
   expect([item().length,follow().length]).toEqual([2,2]);
-  // Other sizes while the node sits free: its own notice in the item's room is the one, and the drain names it.
+  // Other sizes while the node sits free: its own wake is the one, and the drain names it.
   await w.h.tool(w.lead,'task_instruct',{task:id,instructions:'s'.repeat(16_384-remove+2)});
   await until(()=>drains().some((f:any)=>f.evidence.remove===2));
   expect([item().length,follow().length]).toEqual([3,2]);

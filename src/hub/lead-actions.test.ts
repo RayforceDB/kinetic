@@ -1,6 +1,8 @@
 import {expect,test} from 'bun:test';
 import {backlog as makeBacklog} from './backlog';
-import {leadActions} from './lead-actions';
+import {itemsNamed,leadActions} from './lead-actions';
+import {inEffect,shippedIssues} from './shipped';
+import {createToken} from './tokens';
 import {fakeGitHub,startHub,type StartedHub} from './testing';
 
 const repo='octo/project',user={id:9,login:'frank'};
@@ -119,8 +121,8 @@ test('lead actions: an approved draft kept from publication by what only people 
    expect(rows.map(r=>[r.number,r.reason])).toEqual([[1,'draft-blocked']]);
    expect(rows[0]).toMatchObject({revision:1,evidence:{draft:d1,revision:1,merged:[8]}});
    expect(rows[0]!.detail).toContain('#8 merged after revision 1');
-   // draft.behind told the lead of the merge in the item's room: no second wake for it.
-   expect(wakes(h).filter(e=>e.data.action===rows[0]!.id)).toEqual([]);
+   // The merge itself was only recorded: this tells the lead.
+   expect(wakes(h).filter(e=>e.data.action===rows[0]!.id)).toHaveLength(1);
    // Another merge: another episode.
    behind(1,d1,10);
    const [next]=await own.list();
@@ -373,4 +375,56 @@ test('backlog: a status read under way when the hub publishes to the pull reques
   await b.list();
   expect(b.peek(repo,1)?.s?.number).toBe(1);
  }finally{await h.stop()}
+});
+
+test('lead actions: the lead is told once when what a hold waits for closes',async()=>{
+ const {gh,h}=await world();
+ try{
+  const kinetic='RayforceDB/kinetic',A='a'.repeat(40);
+  gh.addRepo(9,{id:200,full_name:kinetic});
+  gh.items.get(repo)!.push({number:1,title:'Change',labels:[],user,pr:{head:A,headRef:'feature'}},...[2,3,4].map(number=>({number,title:'Work',labels:[],user})));
+  gh.items.get(kinetic)!.push(...[457,999999].map(number=>({number,title:'Fix',labels:[],user})));
+  await h.hub.start();
+  const {actions}=h.hub,lead=createToken(h.db,'lead',Date.now(),'lead');
+  const close=async(r:string,number:number)=>{gh.items.get(r)!.find(i=>i.number===number)!.state='closed';await h.webhook('issues',gh.payload('closed',r,number))};
+  const settled=async()=>(await actions.list()).filter(a=>a.reason==='hold-settled');
+  for(const r of [repo,kinetic])for(const i of gh.items.get(r)!)if(!i.pr)await h.webhook('issues',gh.payload('opened',r,i.number));
+  await close(repo,4);
+  await Bun.sleep(5);
+  await h.tool(lead,'pr_hold',{repo,number:1,why:`#1 waits for #2, ${kinetic}#457 and ${kinetic}#999999; see also #4.`});
+  // Closed before the hold, or its own number: nothing new.
+  expect(await settled()).toEqual([]);
+  await Bun.sleep(5);
+  await close(repo,3);await close(kinetic,999999);
+  // Not named; merged but in no release this hub runs.
+  expect(await settled()).toEqual([]);
+  await close(kinetic,457);
+  const [a]=await settled();
+  expect(a).toMatchObject({number:1,evidence:{closed:[`${kinetic}#457`]}});
+  expect(a!.detail).toContain(`still open: ${repo}#2, ${kinetic}#999999 (closed; this hub does not run a release with it yet)`);
+  const told=()=>wakes(h).filter(e=>e.data.text.includes('hold-settled'));
+  expect(told()).toHaveLength(1);
+  expect(told()[0]).toMatchObject({subject:`#lead/follow-ups/${repo}`,data:{for:'brain',mentions:['lead'],action:a!.id}});
+  expect(told()[0]!.data.text).toContain(`${kinetic}#457 closed after the hold`);
+  // A push is no news, nor is a restart; another closing is.
+  gh.items.get(repo)![0]!.pr!.head='b'.repeat(40);
+  await h.webhook('pull_request',gh.payload('synchronize',repo,1));
+  expect((await settled()).map(x=>x.id)).toEqual([a!.id]);
+  await close(repo,2);
+  expect(await settled()).toMatchObject([{evidence:{closed:[`${repo}#2`,`${kinetic}#457`]}}]);
+  expect(told()).toHaveLength(2);
+  await h.tool(lead,'pr_release',{repo,number:1});
+  expect(await settled()).toEqual([]);
+  expect(told()).toHaveLength(2);
+ }finally{await h.stop()}
+});
+
+test('the items a hold names, and what a release of this hub has',()=>{
+ const n=(t:string)=>itemsNamed(t,'octo/project').map(i=>`${i.repo}#${i.number}`);
+ expect(n('#1, tool#2, big/tool#3 (https://github.com/big/tool/pull/4), #1 again')).toEqual(['octo/project#1','octo/tool#2','big/tool#3','big/tool#4']);
+ expect(n('colour #fff, step 3, https://example.org/a#5')).toEqual([]);
+ const s=shippedIssues('# Changelog\n\n## Unreleased\n\n- New (#9).\n\n## 1.2.3\n\n- Old (#7, #8).\n');
+ expect([...s]).toEqual([7,8]);
+ expect(shippedIssues('## Unreleased\n- (#9)').size).toBe(0);
+ expect([inEffect('RayforceDB/kinetic',457),inEffect('RayforceDB/kinetic',999999),inEffect('octo/project',1)]).toEqual([true,false,true]);
 });

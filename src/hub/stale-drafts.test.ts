@@ -1,5 +1,4 @@
 import {test,expect} from 'bun:test';
-import {LEAD_WIRE} from '../shared/bus';
 import {fakeGitHub,give,startHub,type StartedHub} from './testing';
 
 // A merge into the default branch that changes files an open draft changes too is told to the lead in the draft's
@@ -9,7 +8,7 @@ const repo='octo/project',user={id:42,login:'maintainer'},erin={id:5,login:'erin
 const events=(h:StartedHub,type:string)=>h.db.find<{subject:string,data:string}>('event',{type},{order:'seq',cols:['subject','data']}).map(e=>({subject:e.subject,...JSON.parse(e.data)}));
 const diff=(path:string,from:string,to:string)=>`diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-${from}\n+${to}\n`;
 
-test('a merge into the default branch that changes a draft\'s files is told to the lead, once; other merges are not',async()=>{
+test('a merge into the default branch that changes a draft\'s files is recorded once, and nothing is said in a room; other merges are not',async()=>{
  const gh=fakeGitHub();
  gh.addRepo(9,{id:100,full_name:repo,files:{'src/a.ts':'export const a=1;\n','src/b.ts':'export const b=1;\n'}});
  gh.items.get(repo)!.push({number:6,title:'Crash on empty input',labels:[],user});
@@ -31,10 +30,8 @@ test('a merge into the default branch that changes a draft\'s files is told to t
   for(const n of [40,41,42])await h.webhook('pull_request',gh.payload('closed',repo,n));
   await h.hub.behind.idle();
   expect(events(h,'draft.behind')).toEqual([expect.objectContaining({subject:`${repo}#6`,repo,number:6,merged:{repo,number:40},files:['src/a.ts']})]);
-  const note=events(h,'room.message').filter(e=>e.subject==='#octo/project/6'&&e.for===LEAD_WIRE).at(-1)!;
-  expect(note.text).toContain('#40 was merged into main and changes src/a.ts');
-  expect(note.mentions).toEqual(['lead']);
-  // Told once per merge.
+  expect(events(h,'room.message').filter(e=>String(e.text).includes('#40'))).toEqual([]);
+  // Once per merge.
   await h.webhook('pull_request',gh.payload('closed',repo,40));
   await h.hub.behind.idle();
   expect(events(h,'draft.behind')).toHaveLength(1);

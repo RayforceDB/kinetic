@@ -13,7 +13,7 @@ RUN sh /build/scripts/rayforce-image.sh /out /build/prebuilt
 
 FROM mirror.gcr.io/oven/bun:1.4.4 AS build
 WORKDIR /src
-COPY package.json tsconfig.json ./
+COPY package.json tsconfig.json CHANGELOG.md ./
 COPY src ./src
 COPY board ./board
 COPY roles ./roles

@@ -161,7 +161,7 @@ test('agents spawn subtasks, the queue runs them, and task.await returns the res
   await hc.request('task.done',{task:sub.task,attempt:sub.attempt,output:'Unicode is handled.',patch:''});
   expect(await waiting).toEqual({task:child,state:'done',output:'Unicode is handled.',patch:'',contributors:['bob']});
   // The parent's thread heard about it, and the parent's credit includes the helper.
-  expect((await h.tool(h.token(),'room_read',{room:`#task/${id}`})).map((m:any)=>m.text.split('\n')[0])).toEqual([`Spawned subtask #task/${child} (review): Check the tokenizer change`,`Subtask #task/${child} is done:`]);
+  expect((await h.tool(h.token(),'room_read',{room:`#task/${id}`,notes:true})).map((m:any)=>m.text.split('\n')[0])).toEqual([`Spawned subtask #task/${child} (review): Check the tokenizer change`,`Subtask #task/${child} is done:`]);
   await parent.c.request('task.done',{task:parent.assign.task,attempt:1,output:'Fixed.',patch:''});
   expect(events(h,'task.done').at(-1)).toMatchObject({subject:String(id),contributors:['alice','bob']});
   expect(events(h,'task.spawned')).toEqual([{subject:child,parent:String(id),role:'review',title:'Check the tokenizer change',by:{login:'alice',task:String(id)}}]);

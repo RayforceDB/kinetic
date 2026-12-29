@@ -206,8 +206,8 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
  // Of a room's messages since the viewer read it (rows): how many address them (unread, at most 99) and whether others wrote any (fresh).
  // The lead's first counts once its time is over, unless the lead passed it on (a later message passes it). off: see shelved.
  // seqs: those unread, the newest 99, but the lead's first, which come to the viewer by "Needs you" alone.
- type NewsRow={seq:number,room:string,kind:string,from_kind:string,from_login:string|null,lead_until:number|null,passes:number|null,options:number,about:string|null,mentions:string};
- const newsCols=['seq','room','kind','from_kind','from_login','lead_until','passes','options','about','mentions'];
+ type NewsRow={seq:number,room:string,kind:string,from_kind:string,from_login:string|null,lead_until:number|null,passes:number|null,options:number,about:string|null,mentions:string,from_name:string|null};
+ const newsCols=['seq','room','kind','from_kind','from_login','from_name','lead_until','passes','options','about','mentions'];
  function news(who:Who,room:string,rows:NewsRow[],off:Set<number>){
   const a=addressing(who,room),t=now(),me=a.login.toLowerCase();
   const passed=new Map<number,number>();
@@ -219,6 +219,8 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
   const own=!!me&&room===`#lead/${me}`;
   for(const r of rows){
    if(r.from_kind==='person'&&(r.from_login??'').toLowerCase()===me)continue;
+   // The hub's record of what it did is nothing new to read.
+   if(r.kind==='note'&&r.from_name==='hub'&&!own)continue;
    fresh=true;
    if(own){if(unread<99)unread++;continue}
    if(off.has(r.seq)||!leadOver(r.lead_until,t)||(r.lead_until!=null&&(passed.get(r.seq)??0)>r.seq))continue;
@@ -278,7 +280,7 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
    const task=taskOf(r.room),about=aboutOf(r.room);
    const full=!r.settled&&shown++<max;
    const lastAt=r.last?lastTs.get(r.last)??null:null;
-   const messages=full&&r.messages?rooms.read(who as Reader,r.room,0,recent,recent).map(m=>({...m,text:clipText(m.text,600)})):[];
+   const messages=full&&r.messages?rooms.read(who as Reader,r.room,0,recent,recent,true).map(m=>({...m,text:clipText(m.text,600)})):[];
    const seen=cursors.get(r.room)??0,ahead=!!r.last&&r.last>seen;
    const s=account!==null&&ahead?since(r.room,seen):null;
    const read=account!==null?{seen,unread:s?.unread??0,new:s?.fresh??false,...s?.unread?{unread_seqs:s.seqs.filter(q=>!aside.has(q))}:{}}:{};

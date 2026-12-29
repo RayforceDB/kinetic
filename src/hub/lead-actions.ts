@@ -2,7 +2,9 @@ import {LEAD_WIRE} from '../shared/bus';
 import type {Backlog} from './backlog';
 import {oversizeText} from './assignment-sections';
 import {agentsOf,contextOf,draftsOf,takes,toolsOf,type Coordinator,type Task} from './coordinator';
-import {blockingFixing,eventsOf,latestRevision,liveDraft,repliedTo,revisionAt,reviewsDraft,type Draft} from './drafts';
+import {blockingFixing,draftOfPull,eventsOf,latestRevision,liveDraft,repliedTo,revisionAt,reviewsDraft,type Draft} from './drafts';
+import {knownClosed} from './item-events';
+import {inEffect} from './shipped';
 import {graph,itemOf,itemRef,planRef,type Ref} from './graph';
 import {unresolvedRefusal,type Plan} from './plans';
 import {overlap,pathsSaid,triageOf} from './quality';
@@ -10,7 +12,7 @@ import {ci,gt,like,lt,oneOf} from './rdb';
 import {pausedRepos} from './registry';
 import {countedNodes,drainsForUpdate,exclusion,priorFindings} from './review-claim';
 import {isWriter} from './rules';
-import {createRoom,itemRoom} from './rooms';
+import {itemRoom,leadNotesRoom} from './rooms';
 import type {HubEvent,Store} from './store';
 import type {Until} from './turns';
 
@@ -19,6 +21,7 @@ const steps={
  'fixed-elsewhere':'Check the fixing pull. Ask an operator for task_scope_correct or draft_waive only if justified.',
  'out-of-rounds':'Review the findings and decide whether another round is justified.',
  'held-green':'Verify pr_status and the hold reason; ask the holder to release or explain the wait.',
+ 'hold-settled':'Check whether that settles the hold: do what is left (such as a correction that waited for it), then release it (pr_release or draft_release), or hold again saying what it still waits for.',
  'plan-refused':'Inspect the refusal and replace the plan if still needed.',
  'no-eligible-node':'Restore a compatible worker or correct the task requirements.',
  'author-excluded':'Only nodes of the pull request\'s author would take this review, and a review never runs on them. Wait for another account\'s node, or take it over: review_claim {task, head}, have it reviewed on GitHub at that head by your linked account or a maintainer (never the author), disposing of each prior finding (DISPOSITION: <task> addressed|obsolete — why), then review_complete {task, review_id}.',
@@ -33,8 +36,17 @@ const steps={
 // Reasons whose episode, ended by what left its inputs as they were (a read with no new revision; for brief-too-large
 // a node that went, its sizes being in the key) and opened again at the same key, is no news: reconcile.ts tells it
 // once (earlier: the ids of the same key's episodes before).
-const stable=new Set<string>(['deferred-overlap','pair-testable','brief-too-large']);
+const stable=new Set<string>(['hold-settled','deferred-overlap','pair-testable','brief-too-large']);
 const earlierMost=20;
+/** The items a text names: #12 (of its own project), name#12 (of the same owner), owner/name#12, or a GitHub link. */
+export function itemsNamed(text:string,repo:string):{repo:string,number:number}[]{
+ const out=new Map<Ref,{repo:string,number:number}>();
+ for(const m of text.matchAll(/https?:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/(?:issues|pull)\/(\d{1,9})\b|(?<![\w/.-])((?:[\w.-]+\/)?[\w.-]+)?#(\d{1,9})\b/g)){
+  const name=m[1]??m[3]??repo,full=name.includes('/')?name:`${repo.split('/')[0]}/${name}`,number=Number(m[2]??m[4]);
+  out.set(itemRef(full,number),{repo:full,number});
+ }
+ return [...out.values()];
+}
 // A node's update counts as stalled this long after its first draining ready: a node drains for at most 2 hours
 // before it hands its work back (update.ts drainMs), and the host's updater replaces it then. Heartbeats do not move it.
 export const updateStallMs=3*3600_000;
@@ -170,7 +182,8 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
    const d=liveDraft(db,repo,number);
    const head=a.head??item?.head??work.peek(repo,number)?.s?.head.sha??null;
    const revision=a.revision??(d?latestRevision(db,d.id)?.n:null)??null;
-   const key=JSON.stringify([ref,reason,head,d?.id,revision,a.task,a.plan,a.stamp,...reason==='brief-too-large'?[a.evidence]:[]]);
+   // What a hold waited for closed once, whatever is pushed or revised after it.
+   const key=reason==='hold-settled'?JSON.stringify([ref,reason,a.stamp]):JSON.stringify([ref,reason,head,d?.id,revision,a.task,a.plan,a.stamp,...reason==='brief-too-large'?[a.evidence]:[]]);
    pending.set(key,{...a,head,revision});
   }
   // An approved draft that is not published (held, or blocked by what only the lead or a person settles) and that
@@ -192,6 +205,24 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
    const evidence={draft:d.id,revision:last.n,...merges.length?{merged:merges.map(e=>e.merged?.number).filter(Number.isSafeInteger),files:[...new Set(merges.flatMap(e=>e.files??[]))].slice(0,20)}:{},...revised?{revised_after_hold:true}:{}};
    add({repo,number,reason:hold?'hold-overtaken':'draft-blocked',revision:last.n,stamp:m?.seq??0,evidence,
     detail:`revision ${last.n} of its draft is approved and ${hold?'held':'blocked'} (${why.length>240?why.slice(0,239)+'…':why}); ${m?`#${m.merged?.number} merged ${after} and changes ${(m.files??[]).slice(0,5).join(', ')}`:`revision ${last.n} came ${after}`}`});
+  }
+  // A hold whose reason names other items, one of which closed after the hold was set (for Kinetic's own: and this hub runs a
+  // release that has it, shipped.ts). Nothing else tells the lead: the hold's reason is only words. The hold stands; the lead
+  // decides. stamp: the newest such closing, so each one is told once.
+  function awaited(repo:string,number:number,h:{why:string,at:number}){
+   const d=liveDraft(db,repo,number)??draftOfPull(db,repo,number),own=new Set([number,...d?[d.number,Number(/\/pull\/(\d+)$/.exec(d.pull_url??'')?.[1])]:[]]);
+   const named=itemsNamed(h.why,repo).filter(i=>i.repo.toLowerCase()!==repo.toLowerCase()||!own.has(i.number));
+   const closed:{repo:string,number:number,seq:number}[]=[],waits:string[]=[];
+   for(const i of named){
+    if(!knownClosed(db,i.repo,i.number)){waits.push(`${i.repo}#${i.number}`);continue}
+    const e=db.find<{seq:number,ts:number}>('event',{type:'item.closed',subject:ci(`${i.repo}#${i.number}`)},{order:[['seq','desc']],limit:1,cols:['seq','ts']})[0];
+    if(!e||e.ts<=h.at)continue;
+    if(inEffect(i.repo,i.number))closed.push({...i,seq:e.seq});else waits.push(`${i.repo}#${i.number} (closed; this hub does not run a release with it yet)`);
+   }
+   if(!closed.length)return;
+   const names=closed.map(i=>`${i.repo}#${i.number}`);
+   add({repo,number,reason:'hold-settled',stamp:Math.max(...closed.map(i=>i.seq)),evidence:{closed:names,...waits.length?{open:waits}:{}},
+    detail:`${names.join(', ')} closed after the hold, which names ${names.length===1?'it':'them'}${waits.length?`; still open: ${waits.join(', ')}`:''}. The hold: ${h.why.length>240?h.why.slice(0,239)+'…':h.why}`});
   }
   // An item the lead deferred until other items (backlog_decide defer, no time) whose every named item that is still
   // open has a published draft at its latest revision, with nothing live on the issue or its pull request, and at
@@ -424,6 +455,7 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
    const {repo,number}=h;
    // A draft hold (draft_hold, under the issue's number) on an approved draft that something overtook since.
    overtaken(repo,number,h,h.why);
+   awaited(repo,number,h);
    const row=db.get<{status:string}>('pr_state',{repo:ci(repo),number});
    if(!row)continue;
    const s=JSON.parse(row.status);
@@ -453,8 +485,6 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
      if(stable.has(reason))opened.set(key,[...opened.get(key)??[],e.seq].slice(-earlierMost-1));
      // plans already directs its refusal; prs directs the transition to only a lead hold.
      const told=reason==='held-green'&&eventsOf(db,{type:'room.message',subject:room}).some(m=>m.data.hold_at===a.stamp&&m.data.head===a.head)
-      // draft.behind told the lead of that merge in this room already.
-      ||(reason==='hold-overtaken'||reason==='draft-blocked')&&!!a.stamp
       // A deferral's reassessment, and a pair to test, is private: told only in the drain's note in the follow-ups room (reconcile.ts),
       // never in the item's room, which others may read.
       ||reason==='deferred-overlap'||reason==='pair-testable'
@@ -463,11 +493,12 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
       // Refused more rounds and not asked about yet: the hub's question tells, when it comes.
       ||!!a.undecided
       // The same sizes again (a node that went and came back): that was told.
-      ||reason==='brief-too-large'&&eventsOf(db,{type:'hub.actionable',subject:root}).some(m=>m.data.key===key&&m.seq<e.seq);
-     if(!a.question&&!told&&!a.plan){
-      createRoom(emit,store,room,false);
-      emit('room.message',room,{from:{kind:LEAD_WIRE,name:'hub'},kind:'note',mentions:['lead'],for:LEAD_WIRE,action:e.seq,
-       text:`@lead ${repo}#${number}: ${reason}. ${reason==='brief-too-large'?`${a.detail} `:''}${action.next} See lead_actions #${e.seq}.`});
+      ||(reason==='brief-too-large'||reason==='hold-settled')&&eventsOf(db,{type:'hub.actionable',subject:root}).some(m=>m.data.key===key&&m.seq<e.seq);
+     // For the lead alone, in its own room: an item's room is for those who work on it.
+     const own=!a.question&&!told&&!a.plan?leadNotesRoom(emit,store,repo):null;
+     if(own){
+      emit('room.message',own,{from:{kind:LEAD_WIRE,name:'hub'},kind:'note',mentions:['lead'],for:LEAD_WIRE,action:e.seq,
+       text:`@lead ${repo}#${number}: ${reason}. ${reason==='brief-too-large'||reason==='hold-settled'?`${a.detail} `:''}${action.next} See lead_actions #${e.seq}.`});
      }
     }
     // The most recent ones only: each drain lists the episode open at it, so a told episode is among them unless

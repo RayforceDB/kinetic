@@ -48,7 +48,7 @@ test('an agent\'s question to the maintainers goes to the lead; its answer ends 
  }finally{await h.stop()}
 });
 
-test('what the lead does not answer in time reaches people; a question to someone by name, or with no lead there, at once',async()=>{
+test('what the lead does not answer in time reaches people; a question to someone by name is the lead\'s first too; with no lead there, people\'s at once',async()=>{
  const w=await world();
  try{
   await w.unread();
@@ -58,6 +58,8 @@ test('what the lead does not answer in time reaches people; a question to someon
   expect((await w.needs()).map(n=>[n.request,n.to])).toEqual([[q,'maintainers']]);
   expect(await w.unread()).toBe(1);
   const named=(await w.h.tool(a.mcp.token,'room_ask',{room,question:'And you?',who:'boss',wait_seconds:0})).question;
+  expect((await w.needs()).map(n=>n.request)).toEqual([q]);
+  w.pass(61_000);
   expect((await w.needs()).map(n=>n.request).sort()).toEqual([q,named].sort());
  }finally{await w.h.stop()}
  const x=await world({lead:false});
@@ -139,7 +141,8 @@ test('what the lead says under a question leaves it open where the answer is a p
   expect((await needs()).map(n=>n.request).sort()).toEqual([q,mine].sort());
   await board.request('room.post',{room,kind:'answer',reply_to:mine,text:'Yes.'});
   expect(state()).toBe('assigned');
-  const named=(await h.tool(a.mcp.token,'room_ask',{room,question:'And you?',who:'boss',wait_seconds:0})).question;
+  const own=(await h.tool(a.mcp.token,'room_ask',{room,question:'And you?',who:'boss',wait_seconds:0})).question;
+  const named=(await h.tool(token,'ask',{who:'boss',text:'And you?',room,passes:own})).question;
   await h.tool(token,'room_post',{room,text:'They are away until Monday.',reply_to:named});
   expect((await needs()).map(n=>n.request)).toEqual([named]);
   expect(state()).toBe('waiting');

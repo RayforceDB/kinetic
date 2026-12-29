@@ -14,7 +14,7 @@ type Gh=ReturnType<typeof fakeGitHub>;
 const events=(h:StartedHub,type:string)=>h.db.find<{seq:number,subject:string,data:string}>('event',{type},{order:'seq',cols:['seq','subject','data']})
  .map(e=>({seq:e.seq,subject:e.subject,...JSON.parse(e.data)}));
 // The @lead wakes of lead_actions for one item.
-const wakes=(h:StartedHub,n:number)=>events(h,'room.message').filter(m=>m.action&&m.subject===`#${repo}/${n}`);
+const wakes=(h:StartedHub,n:number)=>events(h,'room.message').filter(m=>m.action&&m.subject===`#lead/follow-ups/${repo}`&&m.text.startsWith(`@lead ${repo}#${n}: `));
 // What a deferral must never do: open, plan, assign or publish anything.
 const work=(h:StartedHub)=>({tasks:h.db.count('task',{}),plans:h.db.count('plan',{}),holds:h.db.count('pr_hold',{}),
  acts:h.db.find<{type:string}>('event',{},{cols:['type']}).filter(e=>/^(task\.|plan\.|action\.|draft\.|item\.given)/.test(e.type)).length});

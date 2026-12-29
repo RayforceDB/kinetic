@@ -2676,12 +2676,35 @@ for at most 10 minutes; a proxy in front of the hub must allow that.
 
 ## The advisor
 
-The lead consults the advisor before it asks a person. An advisor token
+Questions go up one step at a time. The hub does what it can by itself; an
+agent asks the lead; what the lead cannot settle goes to the advisor; only
+the advisor puts a question to a person. So:
+
+- An agent's question to a person, by name too, is the lead's first (not a
+  word back to a person it is talking with).
+- The lead's `ask` to a person is the advisor's first: the message carries
+  `first: "advisor"` and `lead_until`, mentions `advisor` too, and is on no
+  person's "Needs you" until then. The advisor answers it, and the lead goes
+  on; or it puts it to the person (`ask_person`), whose answer goes back down
+  to whoever asked. Its answer to a question the lead passed on (`passes`) is
+  advice: the lead answers the first question itself.
+- What the hub or an agent asks people and the lead leaves unanswered over
+  its time (`KINETIC_HUB_LEAD_WAIT`) is in `advice_wanted` next.
+- The advisor has two hours. A question it leaves reaches the person as it
+  is, so an advisor that is away holds nothing up for good. On a hub without
+  an advisor token people are asked as before.
+
+Three stay between the lead and a person: their own conversation
+(`#lead/LOGIN`), a proposal only an operator approves, and what only people
+may decide about a draft or a fixing pull request, which the hub asks them.
+
+An advisor token
 (`kinetic-hub token create NAME --advisor`) fills the role; its address is
 `@advisor`. A teneral agent takes the kit `kinetic-advisor` for it. It works over `/mcp` only (the bus refuses its token) and has reads
 (`tasks_list`, `task_get`, `item_get`, `pr_status`, `prs_status`,
-`draft_status`, `graph`, `findings_list`, `metrics`, rooms) and `room_post`,
-nothing that acts. `advice_wanted {wait_seconds?}` lists the questions to it
+`draft_status`, `graph`, `findings_list`, `metrics`, rooms), `room_post` and
+`ask_person {question, text, who?, options?}`, which puts a question that
+came to it to a person; nothing that acts. `advice_wanted {wait_seconds?}` lists the questions to it
 nobody answered and waits for one; it answers with `room_post` (`kind:
 answer`).
 
@@ -3253,6 +3276,15 @@ acknowledgement. The answer to an ack has `ack {id, state}` beside
 An id that is no lead action, such as another event's number, is refused
 with `No such active lead action`.
 
+`hold-settled` is a hold (`pr_hold`, `draft_hold`) whose reason names
+another issue or pull request (`#12`, `name#12`, `owner/name#12` or its
+link) that closed after the hold was set. The lead is told in the held
+item's room, once for each such closing, with what the hold names that is
+still open. The hold stands until it is released. An issue of Kinetic itself
+counts only once this hub runs a release whose notes name it: until then
+its fix is merged but not in effect here. So a hold should name what it
+waits for.
+
 Two reasons are about approved drafts that are not published and that a
 merge overtook. `hold-overtaken` is a draft held with `draft_hold` whose
 approved latest revision a merge into the default branch changed files of
@@ -3316,7 +3348,7 @@ deferral made again and a restart are not. A writer or round that starts on
 either item ends it, and if it ended with nothing new (no new publication
 or revision) the episode that comes back (its `earlier` in `lead_actions`
 gives the ids of the latest such episodes before it, at most 20) is listed with `new: false`
-and told no more. Its wake is not posted in the item's room: the lead is told
+and told no more. It gets no wake of its own: the lead is told
 only by the note at a drain, in the private follow-ups room (below).
 
 `pair-testable` is an approved revision of a draft that is not published,
@@ -3393,7 +3425,7 @@ toolchains and agents, not the author's). Nothing needs repair: the task
 stays open and is never assigned to that node while it drains; it starts
 when the node is back with slots, and the episode ends. Its `evidence
 {nodes [{pin, name, state, to?, since}], bound_ms}` names those nodes and
-when each drain began. It gets no wake in the item's room and is a wait,
+when each drain began. It gets no wake and is a wait,
 never a follow-up, at a drain. An update stalls 3 hours (`bound_ms`) after
 the first `node.ready` of its drain (the latest such start when several
 nodes drain); heartbeats while it drains do not move that start, and a
@@ -3420,7 +3452,7 @@ again: `spawn`, `no-more-subtasks` (it has spawned 8) or `ended`. A subtask
 is listed in a project that is off too, since it is still given there.
 Each distinct set of sizes is told once: a restart tells nothing again, and
 neither does a node that leaves
-and comes back, in the item's room or in the note at a drain (below), where
+and comes back, by its wake or in the note at a drain (below), where
 the episode that comes back is listed with `new: false` (its `earlier` as
 for `deferred-overlap`). Other sizes are told anew. While no node online may
 take the task whatever its size, it is `no-eligible-node`, told as for any
@@ -3532,7 +3564,8 @@ lines, stays in `lead_actions` and `hub.reconcile`.
 One change is one notice. A new head, a new revision, a new merge after a
 hold, or a decision or question that ended without settling the item is a
 new episode. Its own notice tells it: the episode's `@lead` wake in the
-item's room, the merge's draft-behind note, or the plan's refusal. When
+project's follow-ups room (`#lead/follow-ups/OWNER/REPO`), which only the
+lead and the operators read, or the plan's refusal. When
 that notice came while agents already sat free (after the `hub.idle` in
 force, or while the quiet window holds `hub.idle` back after a short busy
 spell), the reconciliation lists
@@ -4022,10 +4055,14 @@ Each question is a private `hub.nudged {repo, number, about: lead-decides |
 hold | fixed-elsewhere | ready-to-merge, key, question, pull?}`.
 
 On the board, the hub's own notes in a room (`kind: note` from the hub:
-rounds given, revisions pushed, jobs re-run, notes for the lead) that come
-one after another fold into one line, "What the hub did: N notes", opened
-with a click; its questions stay in the open. The lead and agents get every
-note as before.
+rounds given, revisions pushed, jobs re-run, notes for one agent) are its
+record, not talk: they stay out of the conversation until "Show what the hub
+did" is pressed, and make no room new. Its questions stay in the open. An
+agent's report is the agent's own message (`from.kind: "agent"`, `report`
+names its task). The lead and agents get what is meant for them on the bus;
+`room_read` of an item's room leaves the hub's notes out (but those about an
+agent's own task), unless `notes: true` or `limit: 1`, which names one
+message.
 
 ### Questions in plain words
 
@@ -4042,11 +4079,13 @@ numbers. The lead is asked to write its own questions to people the same way
 A pull request merged into a project's default branch may change what an
 open draft of another issue was written against, with no conflict at all:
 the same files, changed underneath it. The hub reads the merged pull
-request's files and tells the lead in each such draft's issue room (`for`
-the lead), once per merge, with the files both change. The lead decides
-whether to bring the draft up to the new base. Nothing is rewritten by
-itself. Event `draft.behind {repo, number,
-draft, revision, merged: {repo, number}, files}` (private).
+request's files and records it for each such draft, once per merge, with the
+files both change: `draft.behind {repo, number, draft, revision, merged:
+{repo, number}, files}` (private). It says nothing in a room. A draft still
+in work is checked against the new base by its next review; one that is
+approved and waits (held, or blocked by what only people settle) becomes the
+lead's follow-up (`hold-overtaken`, `draft-blocked`), which decides whether
+to bring it up. Nothing is rewritten by itself.
 
 A lead or operator can request a fresh writer even when the merge is
 clean. First check that `tools/list` includes `refresh_revision` in the

@@ -148,7 +148,7 @@ function reasonOf(db:Rdb,name:string,f:Facts):string|null{
    break;
   }
   // The hub's own notes (reports, subtasks done) answer nobody.
-  if(!(isLeadKind(fr.kind)&&fr.name==='hub'))later.add(who);
+  if(!(isLeadKind(fr.kind)&&fr.name==='hub')&&d.report===undefined)later.add(who);
  }
  const item=itemOf(name);
  if(item){

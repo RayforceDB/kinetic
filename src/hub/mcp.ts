@@ -5,7 +5,7 @@ import {cleanupResult,validPlan} from '../shared/cleanup';
 import {isResources} from '../shared/resources';
 import {createHash} from 'node:crypto';
 import pkg from '../../package.json';
-import {check,EFFORTS,isAdvisorAddress,isEffort,isRequires,isTier,limits,MESSAGE_KINDS,REQUIREMENTS,TIERS,type Effort,type TaskAssign,type Tier} from '../shared/bus';
+import {check,EFFORTS,isAdvisorAddress,isEffort,isNoPerson,isRequires,isTier,limits,MESSAGE_KINDS,REQUIREMENTS,TIERS,type Effort,type TaskAssign,type Tier} from '../shared/bus';
 import {hashToken,leftOut,parseContext as parseContextOf,parseRequires} from './coordinator';
 import {api as restApi} from './api';
 import {Refused,type Attempt,type Coordinator} from './coordinator';
@@ -686,7 +686,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     if(h?.held&&c.kind==='brain')prs().release(repo,number,{by:c.name,by_kind:'operator'},{merged:true});
     return {...done,...h?.held?{past_hold:h.held}:{}};
    }},
-  'pr_hold':{description:'Hold a pull request\'s merge on the hub, with why: what has to be settled first (a finding, a reproduced bug, a person\'s question). Nothing is written to GitHub: pr_status shows a held blocker, item_merge refuses it, the board shows who held it and why with a Release button, and the item\'s room gets a note. Hold this way, never with a GitHub comment asking to hold. Holding again replaces why.',
+  'pr_hold':{description:'Hold a pull request\'s merge on the hub, with why: what has to be settled first (a finding, a reproduced bug, a person\'s question). Name the issue or pull request it waits for (owner/name#N): you are told when that closes. Nothing is written to GitHub: pr_status shows a held blocker, item_merge refuses it, the board shows who held it and why with a Release button, and the item\'s room gets a note. Hold this way, never with a GitHub comment asking to hold. Holding again replaces why.',
    inputSchema:obj({repo:S,number:I,why:{type:'string',description:'What has to be settled before it may be merged, in a sentence or a few (at most 500 characters)'}},['repo','number','why']),
    run:(a,c)=>{
     if(c.kind!=='brain')throw new ToolError('Only the lead and operators hold merges');
@@ -719,7 +719,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     if(c.kind!=='brain')throw new ToolError('Only the lead and operators release holds');
     return github(async()=>prs().release(repoArg(a.repo),numberArg(a.number),{by:c.name,by_kind:c.scope==='operator'?'operator':'lead'},{onlyLead:c.scope!=='operator'}));
    }},
-  'draft_hold':{description:'Hold an issue\'s draft on the hub, with why: what has to be settled before it goes to GitHub. While held the hub neither publishes it (draft_status shows a held blocker; draft_publish refuses) nor opens fix rounds on it by itself; reviews still run. Nothing is written to GitHub; the room gets a note. number is the issue or its draft\'s pull request. Holding again replaces why. An open issue without a draft may be held too, for a draft it gets later: the hub then starts no writer on it by itself, and one you give works as usual, its draft held. Release with draft_release.',
+  'draft_hold':{description:'Hold an issue\'s draft on the hub, with why: what has to be settled before it goes to GitHub. Name the issue or pull request it waits for (owner/name#N): you are told when that closes. While held the hub neither publishes it (draft_status shows a held blocker; draft_publish refuses) nor opens fix rounds on it by itself; reviews still run. Nothing is written to GitHub; the room gets a note. number is the issue or its draft\'s pull request. Holding again replaces why. An open issue without a draft may be held too, for a draft it gets later: the hub then starts no writer on it by itself, and one you give works as usual, its draft held. Release with draft_release.',
    inputSchema:obj({repo:S,number:I,why:{type:'string',description:'What has to be settled before the draft goes out, at most 500 characters'}},['repo','number','why']),
    run:(a,c)=>{
     if(c.kind!=='brain')throw new ToolError('Only the lead and operators hold drafts');
@@ -1163,8 +1163,8 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
  const shared:Record<string,Tool>={
   'rooms_list':{description:'Rooms you can read, with message counts. A task\'s or an item\'s room settles when its work is over (no live task, nothing unanswered): settled rooms are left out unless settled is true.',
    inputSchema:obj({settled:B}),run:(a,c)=>rooms.list(speaker(c),{settled:a.settled===true})},
-  'room_read':{description:'Messages in a room after a sequence number. Agents see all of their own task\'s room (its item\'s room, #owner/repo/N), and elsewhere what mentions them.',
-   inputSchema:obj({room:S,since:{...I,minimum:0},limit:{...I,minimum:1,maximum:1000}},['room']),run:(a,c)=>rooms.read(speaker(c),String(a.room),a.since??0,a.limit??200)},
+  'room_read':{description:'Messages in a room after a sequence number: what people, agents and the lead said. The hub\'s own notes (its record of what it did) are left out; notes: true adds them. Agents see all of their own task\'s room (its item\'s room, #owner/repo/N), and elsewhere what mentions them.',
+   inputSchema:obj({room:S,since:{...I,minimum:0},limit:{...I,minimum:1,maximum:1000},notes:B},['room']),run:(a,c)=>rooms.read(speaker(c),String(a.room),a.since??0,a.limit??200,undefined,a.notes!==true&&a.limit!==1)},
   'room_post':{description:'Post in a room. Mention @lead, @LOGIN, @operators, @maintainers or @agent:TASK to reach them. Answers and approval replies give reply_to; to withdraw your own question or say it is settled, answer it yourself (kind answer, reply_to it): a plain reply is more context and leaves it on the people\'s "Needs you"; an answer to a question with options may give choice, the label of the option picked (text then adds to it, or may be empty). A settled room (its work is over) takes no more posts from agents. To ask a person to decide between alternatives, use room_ask with who and options, never a list in text.',
    inputSchema:obj({room:S,text:S,kind:{type:'string',enum:MESSAGE_KINDS},mentions:{type:'array',items:S},reply_to:I,decision:{type:'string',enum:['approve','deny']},choice:S,task:{type:'string',description:'In an item\'s room (#owner/repo/N), from the lead: the topic to post into, a task on the item; its agent gets the message as part of its conversation. An agent always posts in its own task\'s topic.'}},['room']),
    run:(a,c)=>{
@@ -1280,11 +1280,24 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
  };
  plansApi.kick(); // recover pending steps after the tools are installed
  const brainTools={...operatorTools,...shared};
+ // Whom a question the advisor has first is for in the end, if anyone.
+ const forWhom=(m:Message)=>m.mentions.find(x=>!isNoPerson(x));
  // What an advisor token may call: reads, and its word in a room. Named one by one, so a new tool is not its by accident.
  const advisorTools:Record<string,Tool>={
   ...shared,
   ...Object.fromEntries(['tasks_list','task_get','item_get','pr_status','prs_status','draft_status','graph','findings_list','metrics'].map(n=>[n,operatorTools[n]!])),
-  'advice_wanted':{description:'The questions to you (@advisor) that nobody answered, oldest first, each with its room and number. With wait_seconds, waits for one when there is none. Answer each with room_post {room, kind: "answer", reply_to, text}.',
+  'ask_person':{description:'Put a question that came to you (its message, from advice_wanted) to a person: only what neither the lead nor you can settle. It goes to their "Needs you" and their answer goes to whoever asked. text: for someone who does not know the hub\'s words, in three parts: what happened, the one decision needed, your recommendation. options: the answers to pick from. who: a login, operators or maintainers; by default whom the question was for, else operators.',
+   inputSchema:obj({question:I,text:S,who:S,options:optionsSchema},['question','text']),
+   run:async(a,c)=>{
+    const q=rooms.message(Number(a.question));
+    if(!q||q.kind!=='question')throw new ToolError('question is not a question');
+    const r=check['room.ask']({room:q.room,who:a.who??forWhom(q)??'operators',text:a.text,...a.options!==undefined?{options:a.options}:{}});
+    if(!r)throw new ToolError('who is a login, operators or maintainers; text 1 to 16384 bytes; options 1 to 8 labels, each different');
+    if(q.about&&!await rooms.decides(r.who,q.room))throw new ToolError(`${r.who} neither maintains this project nor operates the hub, so their answer would not decide it: ask maintainers or operators`);
+    const m=rooms.ask(speaker(c),q.room,r.who,r.text,{...r.options?{options:r.options}:{},passes:q.seq});
+    return {question:m.seq,room:m.room};
+   }},
+  'advice_wanted':{description:'The questions to you (@advisor) that nobody answered, oldest first, each with its room and number. With wait_seconds, waits for one when there is none. Answer each with room_post {room, kind: "answer", reply_to, text}; one that is a person\'s to decide, put to them with ask_person {question, text}. for: whom the lead (or the hub) meant to ask.',
    inputSchema:obj({wait_seconds:waitS}),
    run:async(a,c)=>{
     const open=()=>rooms.asksAdvisor().filter(m=>rooms.canRead(speaker(c),m.room));
@@ -1298,7 +1311,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
      });
      got=open();
     }
-    return {questions:got.map(m=>({question:m.seq,room:m.room,at:m.ts,text:m.text,...m.options?{options:m.options}:{},...m.task!==undefined?{task:String(m.task)}:{}}))};
+    return {questions:got.map(m=>({question:m.seq,room:m.room,at:m.ts,...forWhom(m)?{for:forWhom(m)}:{},text:m.text,...m.options?{options:m.options}:{},...m.task!==undefined?{task:String(m.task)}:{}}))};
    }},
  };
 

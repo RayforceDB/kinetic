@@ -608,7 +608,7 @@ for(const [on,of] of [['pull','pull'],['issue','issue'],['issue','pull'],['pull'
    await follow(w,token,said,w.ids.filter(id=>!said.includes(`### task ${id}: `)),readable);
    for(const id of w.ids)expect(times(w.row(a.task).instructions,ask(id))).toBe(1);
    // Who may read what is as it was, and a plain read stops before those reports.
-   if(readable)expect((await w.read(token,{room:w.on})).some(m=>m.text.startsWith('Report 9.'))).toBe(false);
+   if(readable)expect((await w.read(token,{room:w.on,notes:true})).some(m=>m.text.startsWith('Report 9.'))).toBe(false);
    else await expect(w.read(token,{room:w.on})).rejects.toThrow('Not allowed in this room');
   }finally{await w.h.stop()}
  },30000);

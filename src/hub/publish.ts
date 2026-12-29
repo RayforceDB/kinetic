@@ -222,8 +222,9 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
     const tail=clip(footer,budget);
     text=stale+clip(output,budget-Buffer.byteLength(tail))+notice+tail;
    }
-   // Like coordinator.hubNote: never route mentions from model output.
-   emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',text,mentions:[],report:t.id,attempt:t.attempts,...itemOf(room)?{task:t.id}:{}},false);
+   // The agent's own word, said by the hub for it: a room reads as agents talking. Mentions in model output are never routed.
+   const login=db.get<{login:string|null}>('attempt',{task:t.id,n:t.attempts},{cols:['login']})?.login;
+   emit('room.message',room,{from:{kind:'agent',...login?{login}:{},task:t.id},kind:'note',text,mentions:[],report:t.id,attempt:t.attempts,...itemOf(room)?{task:t.id}:{}},false);
   });
  }
  const pullMissing=(t:Task)=>!t.pull_url&&!t.corrected_at&&!!t.patch.trim();

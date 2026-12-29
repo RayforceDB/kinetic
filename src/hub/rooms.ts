@@ -7,6 +7,7 @@ import {itemOf,leadRoomOf,reservedRoom,roomFor,roomOfTask,taskOf,taskRoom,type T
 import {addressesPerson,repliedTo,settling} from './settle';
 import {asks,dispositionSaid,labelOf,picks} from './disposition';
 import {deriveChoices,findChoice,isChoices,toChoices,type Choice} from '../shared/choices';
+import {followUpsRoom} from './room-names';
 export {followUpsRoom,itemOf,itemRoom,leadRoom,leadRoomOf,projectRoom,roomFor,roomOfTask,roomsOfTask,taskOf,taskRoom} from './room-names';
 
 // Chat rooms (ARCHITECTURE.md, Rooms). A message is a room.message event; its
@@ -46,7 +47,7 @@ export type Reader={kind:'anonymous'}|Speaker;
 // question offers to pick from; derived: the hub read them from the text (an agent on an older node
 // wrote them out in prose). choice: the option an answer picks, by its label.
 export type Message={seq:number,ts:number,room:string,from:Record<string,unknown>,kind:MessageKind,text:string,mentions:string[],reply_to?:number,decision?:'approve'|'deny',for?:typeof LEAD_WIRE,task?:number,
- options?:Choice[],derived?:true,choice?:string,lead_until?:number,passes?:number,about?:'rounds'|'refresh'|'disposition',undecided?:true};
+ options?:Choice[],derived?:true,choice?:string,lead_until?:number,first?:'advisor',passes?:number,about?:'rounds'|'refresh'|'disposition',undecided?:true};
 // undecided: a reply to a question of the hub's about a draft, or to one the lead put to a person, by somebody who
 // does not decide it: it is said in the room, and decides nothing.
 // about: what a question of the hub's about a draft asks (drafts.ts). lead_until: a question an agent or the hub puts to @operators or @maintainers is the lead's first, until then
@@ -292,6 +293,15 @@ export function createRoom(emit:Emit,store:Store,name:string,isPublic:boolean,ta
  if(r.changes)emit('room.created',name,{public:isPublic},isPublic);
  return r.changes>0;
 }
+/** The lead's own follow-ups room of a project, made if needed (in a write); null when its name is no private room's: only one
+ * the lead and the operators alone read will do, never a public one, a task's, or another in its stead. */
+export function leadNotesRoom(emit:Emit,store:Store,repo:string):string|null{
+ const room=followUpsRoom(repo);
+ if(!isRoom(room))return null;
+ createRoom(emit,store,room,false);
+ const made=store.db.get<{public:number,task:number|null}>('room',{name:room},{cols:['public','task']});
+ return made&&!made.public&&made.task===null?room:null;
+}
 // Makes a task's room if it is not there yet (in a write): its item's, or its own thread.
 export function ensureRoom(emit:Emit,store:Store,t:TaskRef){
  const name=roomFor(store.db,t);
@@ -306,14 +316,22 @@ const asksPeople=(kind:unknown,mentions:unknown,from:unknown)=>(kind==='question
 /** Options a message's text lists, when it may have them (asksPeople) and has none of its own. */
 export const derivedOptions=(kind:unknown,text:unknown,mentions:unknown,from:unknown):Choice[]|undefined=>
  asksPeople(kind,mentions,from)&&typeof text==='string'?deriveChoices(text):undefined;
+/** The hub's own notes: its record of what it did and what it tells one agent or the lead. Not talk: a room is read without
+ * them (read, board), and whom they are for gets them by the bus. An agent's report the hub kept as its own note is not one. */
+export const isHubNote=(d:{from?:any,kind?:unknown,report?:unknown})=>d.kind==='note'&&isLeadKind(d.from?.kind)&&d.from.name==='hub'&&typeof d.report!=='number';
+// Before 1.13.6 an agent's report was kept as the hub's note: it reads as what it is.
+const saidBy=(d:any)=>typeof d.report==='number'&&d.from?.name==='hub'?{kind:'agent',task:d.report}:d.from;
 export const toMessage=(e:HubEvent):Message=>{
  const own=toChoices(e.data.options),derived=own?undefined:derivedOptions(e.data.kind,e.data.text,e.data.mentions,e.data.from);
- return {seq:e.seq,ts:e.ts,room:e.subject,from:e.data.from,kind:e.data.kind??'message',text:e.data.text,mentions:e.data.mentions??[],
+ return {seq:e.seq,ts:e.ts,room:e.subject,from:saidBy(e.data),kind:e.data.kind??'message',text:e.data.text,mentions:e.data.mentions??[],
  ...e.data.reply_to!==undefined?{reply_to:e.data.reply_to}:{},...e.data.decision?{decision:e.data.decision}:{},...isLeadKind(e.data.for)?{for:LEAD_WIRE}:{},
  ...typeof e.data.task==='number'?{task:e.data.task}:{},...own?{options:own,...e.data.derived===true?{derived:true as const}:{}}:derived?{options:derived,derived:true as const}:{},
- ...typeof e.data.choice==='string'?{choice:e.data.choice}:{},...typeof e.data.lead_until==='number'?{lead_until:e.data.lead_until}:{},...typeof e.data.passes==='number'?{passes:e.data.passes}:{},...e.data.about==='rounds'||e.data.about==='refresh'||e.data.about==='disposition'?{about:e.data.about}:{},...e.data.undecided===true?{undecided:true as const}:{}};
+ ...typeof e.data.choice==='string'?{choice:e.data.choice}:{},...typeof e.data.lead_until==='number'?{lead_until:e.data.lead_until}:{},...e.data.first==='advisor'?{first:'advisor' as const}:{},...typeof e.data.passes==='number'?{passes:e.data.passes}:{},...e.data.about==='rounds'||e.data.about==='refresh'||e.data.about==='disposition'?{about:e.data.about}:{},...e.data.undecided===true?{undecided:true as const}:{}};
 };
 // What a question of the hub's to people carries while a lead listens (waitMs, else 0): the lead's first.
+// Whether a question came to the lead first. One the lead puts to a person goes to the advisor first (first: advisor), under
+// the same lead_until: until then it is on no person's list, unless the advisor passed it on.
+const ledFirst=(q:Pick<Message,'lead_until'|'first'>)=>q.lead_until!==undefined&&q.first!=='advisor';
 export const leadFirst=(waitMs:number,now:number)=>waitMs>0?{for:LEAD_WIRE,lead_until:now+waitMs}:{};
 // Whether a question is still with the lead: its time is not over, or the lead put it to a person in its own words.
 // One passed on that nobody answered for a day is people's again, as it was asked: whoever got the lead's may not be there.
@@ -339,7 +357,9 @@ export function roomMessages(db:Rdb,room:string,o:{after?:number,since?:number,m
 // The task a message is about: its tag, the agent that wrote it, or its thread's task.
 export const taskOfMessage=(m:Pick<Message,'room'|'from'|'task'>):number|null=>m.task??(m.from.kind==='agent'&&typeof m.from.task==='number'?m.from.task:taskOf(m.room));
 
-export function rooms(store:Store,onApproval?:(task:number,request:number,decision:string)=>void,access?:Access,o:{leadFirst?:()=>number}={}){
+export function rooms(store:Store,onApproval?:(task:number,request:number,decision:string)=>void,access?:Access,o:{leadFirst?:()=>number,
+ // How long the advisor has before a question reaches a person; 0 without one.
+ advisorWait?:()=>number}={}){
  const {db}=store;
  const settle=settling(store);
  const recent=new Map<string,number[]>();
@@ -476,7 +496,7 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
   name=resolve(name);
   if(alias!==null&&taskOf(name)===null&&opts.task===undefined)opts={...opts,task:alias};
   ownLeadRoom(who,name);
-  if(who.kind==='advisor'&&kind!=='message'&&kind!=='note'&&kind!=='answer')throw new RoomError('denied','The advisor answers and says what it thinks: it asks, decides and approves nothing');
+  if(who.kind==='advisor'&&kind!=='message'&&kind!=='note'&&kind!=='answer'&&!(kind==='question'&&opts.passes!==undefined))throw new RoomError('denied','The advisor answers and says what it thinks: it asks, decides and approves nothing');
   if(kind==='decision'&&who.kind!=='person'&&who.kind!=='lead')throw new RoomError('denied','Decisions are recorded by people and the lead');
   if(!canRead(who,name))throw new RoomError(room(name)?'denied':'not-found',room(name)?'Not allowed in this room':'No such room');
   if(muted(who))throw new RoomError('muted','Muted by the hub owner');
@@ -493,8 +513,8 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
   if(who.kind==='lead'&&replied?.kind==='question'){
    // The lead's reply to a question that came to it first is its answer, also when it did not say so: whoever asked goes
    // on. Not once it passed the question on. About a draft's rounds it answers only what is its to decide (drafts.ts).
-   if(kind==='message'&&replied.lead_until!==undefined&&!roomMessages(db,name,{after:replied.seq,match:{passes:replied.seq}}).length)kind='answer';
-   else if(kind==='answer'&&replied.about==='rounds'&&replied.lead_until===undefined&&sender(who).scope==='lead'){
+   if(kind==='message'&&ledFirst(replied)&&!roomMessages(db,name,{after:replied.seq,match:{passes:replied.seq}}).length)kind='answer';
+   else if(kind==='answer'&&replied.about==='rounds'&&!ledFirst(replied)&&sender(who).scope==='lead'){
     // The option it picked stays in the text, so "No more rounds" with a reason is not read as a grant.
     kind='message';
     const picked=opts.choice!==undefined&&replied.options?findChoice(replied.options,opts.choice):undefined,more=text.trim();
@@ -553,7 +573,9 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
   // by a token of the lead or an operator, a maintainer of the project or an operator, or the person asked by name.
   if(replied?.kind==='question'&&(replied.about||replied.passes!==undefined)&&who.kind!=='lead'){
    const repo=itemOf(name)?.repo,named=who.kind==='person'&&!replied.about&&replied.mentions.some(x=>x.toLowerCase()===who.login.toLowerCase());
-   if(who.kind!=='person'||access&&!named&&!(repo?access.maintains(who,repo):access.operator(who)))Object.assign(data,{undecided:true});
+   // The advisor's opinion settles the lead's own question to it, never one of the hub's about a draft.
+   const opinion=who.kind==='advisor'&&!replied.about&&replied.mentions.some(isAdvisorAddress);
+   if(!opinion&&(who.kind!=='person'||access&&!named&&!(repo?access.maintains(who,repo):access.operator(who))))Object.assign(data,{undecided:true});
   }
   // A word under the question about a draft's rounds that asks something back ("One more round?") neither grants nor
   // refuses one (drafts.ts): it leaves the question open, unless an option was picked.
@@ -575,14 +597,18 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
   // Options: the asker's, or those its text lists (kept with the message, so everyone sees the same).
   const options=opts.options?toChoices(opts.options):derivedOptions(kind,text,mentions,speaker);
   if(options)Object.assign(data,{options},opts.options?{}:{derived:true});
-  // An agent's question to @operators or @maintainers (not to someone by name) is the lead's first.
+  // An agent's question to people, by name too, is the lead's first (but a word back to a person it talks with); the lead's to people is the advisor's first, who answers it
+  // or puts it to them (passes). Not in a person's own conversation with the lead, nor a proposal, which only they decide.
   const people=mentions.filter(x=>!isNoPerson(x)).map(x=>x.toLowerCase());
-  if(who.kind==='agent'&&(kind==='question'||options)&&people.length&&people.every(x=>x==='operators'||x==='maintainers'))Object.assign(data,leadFirst(o.leadFirst?.()??0,t));
+  if(who.kind==='agent'&&(kind==='question'||options)&&people.length&&(replied?.from as {kind?:string}|undefined)?.kind!=='person')Object.assign(data,leadFirst(o.leadFirst?.()??0,t));
+  const advises=who.kind==='lead'&&kind==='question'&&people.length&&!opts.proposal&&leadRoomOf(name)===null&&sender(who).scope==='lead'?o.advisorWait?.()??0:0;
+  if(advises>0)Object.assign(data,{lead_until:t+advises,first:'advisor',mentions:[...mentions.slice(0,15).filter(x=>!isAdvisorAddress(x)),'advisor']});
   if(opts.passes!==undefined){
    const q=message(opts.passes);
-   if(who.kind!=='lead'||kind!=='question')throw new RoomError('denied','Only the lead passes a question on, by asking a person');
-   if(!q||q.room!==name||q.lead_until===undefined)throw new RoomError('invalid','passes is not a question to people in this room that came to you first');
+   if(who.kind!=='lead'&&who.kind!=='advisor'||kind!=='question'||who.kind==='advisor'&&!people.length)throw new RoomError('denied','Only the lead or the advisor passes a question on, by asking a person');
+   if(!q||q.room!==name||!(who.kind==='advisor'?toAdvisor(q):ledFirst(q)))throw new RoomError('invalid','passes is not a question to people in this room that came to you first');
    if(answered(name,q.seq))throw new RoomError('invalid','That question is answered');
+   if(who.kind==='advisor'&&itemOf(name)){const about=taskOfMessage(q);if(about!==null)Object.assign(data,{task:about})}
    // What the hub asks about a draft is decided by its own options, whoever words it.
    Object.assign(data,{passes:q.seq},q.about?{about:q.about}:{},(q.about||!options)&&q.options?{options:q.options}:{});
   }
@@ -635,7 +661,7 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
   if(to.length)for(const f of deliverers)try{f(m,to)}catch{}
  });
  store.within(e=>{
-  if(e.type!=='room.message'||!(e.data.kind==='answer'||e.data.kind==='message'&&e.data.from?.kind==='person')||e.data.undecided||typeof e.data.reply_to!=='number')return;
+  if(e.type!=='room.message'||!(e.data.kind==='answer'||e.data.kind==='message'&&e.data.from?.kind==='person')||e.data.undecided||e.data.from?.kind==='advisor'||typeof e.data.reply_to!=='number')return;
   const asked=message(e.data.reply_to),q=asked?.passes!==undefined?message(asked.passes):null;
   if(!q||q.about!=='disposition'&&!(q.about&&(typeof e.data.choice==='string'||writes(q,e.data.text)))&&answered(q.room,q.seq))return;
   const choice=typeof e.data.choice==='string'&&q.options?findChoice(q.options,e.data.choice)?.label:undefined,task=taskOfMessage(q);
@@ -661,15 +687,19 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
  }
 
  // newest: only the newest that many messages (people's reads; agents read in order).
- function read(who:Reader,name:string,since=0,limit=200,newest?:number):Message[]{
+ // talk: without the hub's own notes, but those to this agent about its own task.
+ function read(who:Reader,name:string,since=0,limit=200,newest?:number,talk=false):Message[]{
   if(!isRoom(name))throw new RoomError('invalid','Invalid room name');
   name=resolve(name);
   ownLeadRoom(who,name);
   if(!canRead(who,name))throw new RoomError(room(name)?'denied':'not-found',room(name)?'Not allowed in this room':'No such room');
   // An agent reads all of its own task's item room.
   const item=itemOf(name),home=who.kind==='agent'&&!!item&&sameItem(itemOfTask(who.task),item);
+  // In an item's room only: elsewhere (follow-ups, proposals, a task's own thread) the hub's notes are what the room is for.
+  if(!item)talk=false;
   if(newest!==undefined&&who.kind!=='agent'){
-   const cut=db.find<{seq:number}>('message',{room:name,seq:gt(since)},{order:[['seq','desc']],limit:Math.max(1,newest),cols:['seq']})[Math.max(0,newest-1)];
+   const last=db.find<{seq:number,kind:string,from_name:string|null}>('message',{room:name,seq:gt(since)},{order:[['seq','desc']],limit:talk?1000:Math.max(1,newest),cols:['seq','kind','from_name']});
+   const cut=(talk?last.filter(r=>r.kind!=='note'||r.from_name!=='hub'):last)[Math.max(0,newest-1)];
    if(cut)since=cut.seq-1;
    limit=newest;
   }
@@ -679,7 +709,7 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
    // The room's next messages by the message table, then their events by seq.
    const seqs=db.find<{seq:number}>('message',{room:name,seq:gt(last)},{order:'seq',limit:1000,cols:['seq']}).map(r=>r.seq);
    const batch=seqs.length?db.find<EventRow>('event',{seq:oneOf(seqs)},{order:'seq',cols:['seq','ts','type','subject','data','public']}).map(r=>toEvent(r)):[];
-   for(const e of batch){const m=toMessage(e);if(routed(who,m,own,home))out.push(m);if(out.length>=Math.min(Math.max(limit,1),1000))return out}
+   for(const e of batch){const m=toMessage(e);if(talk&&isHubNote(e.data)&&!(who.kind==='agent'&&(m.task===who.task||m.mentions.includes(`agent:${who.task}`))))continue;if(routed(who,m,own,home))out.push(m);if(out.length>=Math.min(Math.max(limit,1),1000))return out}
    if(batch.length<1000)return out;
    last=batch.at(-1)!.seq;
   }
@@ -791,10 +821,16 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
   return task;
  }
 
- // The questions to the advisor nobody answered, oldest first (mcp.ts, advice_wanted).
+ // Whether a question is the advisor's to put to a person: put to it, or people's that the lead left over its own time.
+ function toAdvisor(q:Message):boolean{
+  return q.mentions.some(isAdvisorAddress)||ledFirst(q)&&q.kind==='question'&&store.now()>=q.lead_until!-(o.advisorWait?.()??0);
+ }
+ // The questions to the advisor nobody answered or passed on, oldest first (mcp.ts, advice_wanted).
  function asksAdvisor():Message[]{
+  const passed=(m:{room:string,seq:number})=>roomMessages(db,m.room,{after:m.seq,match:{passes:m.seq}}).length>0;
+  const left=db.find<{seq:number,room:string}>('message',{kind:'question',lead_until:gt(store.now())},{order:'seq',cols:['seq','room']}).flatMap(q=>{const m=message(q.seq);return m&&ledFirst(m)&&toAdvisor(m)&&!answered(q.room,q.seq)&&!passed(q)&&!db.exists('need_dismissed',{seq:q.seq})?[m]:[]});
   const asked=db.find<{seq:number,room:string}>('message',{kind:'question',mentions:like('% advisor %')},{order:'seq',cols:['seq','room']});
-  return asked.filter(q=>!answered(q.room,q.seq)).flatMap(q=>message(q.seq)??[]);
+  return [...asked.filter(q=>!answered(q.room,q.seq)&&!passed(q)).flatMap(q=>message(q.seq)??[]),...left].sort((a,b)=>a.seq-b.seq);
  }
 
  const api={canRead,asksAdvisor,post,read,list,answer,room,waiting,message,recipients,live,route,ask,decides,resolve,settle,topic,

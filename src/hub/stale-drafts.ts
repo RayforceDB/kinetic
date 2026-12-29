@@ -1,15 +1,13 @@
-import {LEAD_WIRE} from '../shared/bus';
 import {latestRevision,type Draft} from './drafts';
 import type {GitHubApp} from './github-app';
 import {overlap} from './quality';
 import {ci,ne} from './rdb';
-import {createRoom,itemRoom} from './rooms';
 import type {Store} from './store';
 
 // A pull request merged into a project's default branch may change what an open draft of another issue was written
-// against, without any conflict (HUB.md, Drafts behind a merge): the same files, changed underneath it. The hub tells
-// the lead in the draft's issue room, once per merge, with the files both touch. The lead decides: nothing, a
-// round that brings the draft up to the new base (draft_round), or a check against it. Nothing is rewritten by itself.
+// against, without any conflict (HUB.md, Drafts behind a merge): the same files, changed underneath it. The hub
+// records it, once per merge, with the files both touch, and says nothing: a draft still in work is checked against the new
+// base by its next review, and one that is approved and waits is the lead's follow-up (lead-actions.ts, overtaken).
 // A private draft.behind {repo, number, draft, revision, merged: {repo, number}, files}.
 
 const record=(v:unknown):Record<string,any>|null=>typeof v==='object'&&v!==null&&!Array.isArray(v)?v as Record<string,any>:null;
@@ -56,12 +54,6 @@ export function staleDrafts(store:Store,o:{app:GitHubApp|null,log?:(line:Record<
    store.write(emit=>{
     // Once per merge and draft.
     if(db.find<{data:string}>('event',{type:'draft.behind',subject:`${d.repo}#${d.number}`},{cols:['data']}).some(e=>{const x=JSON.parse(e.data);return x.draft===d.id&&x.merged?.number===number}))return;
-    const room=itemRoom(d.repo,d.number);
-    createRoom(emit,store,room,false);
-    const list=both.slice(0,10).join(', ')+(both.length>10?` and ${both.length-10} more`:'');
-    emit('room.message',room,{from:{kind:LEAD_WIRE,name:'hub'},kind:'note',mentions:['lead'],for:LEAD_WIRE,
-     text:`@lead #${number} was merged into ${def} and changes ${list}, which this draft's revision ${rev.n} changes too${d.pull_url?` (its pull request ${d.pull_url})`:''}. `+
-      `No conflict is needed for it to be behind: check it against ${def} as it is now, and give a round that brings it up (draft_round) if the merge changed what it relies on; otherwise nothing.`},false);
     emit('draft.behind',`${d.repo}#${d.number}`,{repo:d.repo,number:d.number,draft:d.id,revision:rev.n,merged:{repo,number},files:both},false);
    });
   }

@@ -16,7 +16,7 @@ type Gh=ReturnType<typeof fakeGitHub>;
 const events=(h:StartedHub,type:string)=>h.db.find<{seq:number,ts:number,subject:string,data:string}>('event',{type},{order:'seq',cols:['seq','ts','subject','data']})
  .map(e=>({seq:e.seq,ts:e.ts,subject:e.subject,...JSON.parse(e.data)}));
 const notes=(h:StartedHub)=>events(h,'room.message').filter(m=>m.reconcile);
-const mentions=(h:StartedHub)=>events(h,'room.message').filter(m=>m.from?.name==='hub'&&(m.mentions??[]).includes('lead'));
+const mentions=(h:StartedHub)=>events(h,'room.message').filter(m=>!m.action&&m.from?.name==='hub'&&(m.mentions??[]).includes('lead'));
 async function until(f:()=>boolean,ms=8000){const end=Date.now()+ms;while(!f()){if(Date.now()>end)throw Error('timed out');await Bun.sleep(10)}}
 const settle=()=>Bun.sleep(300);
 const sha=(c:string)=>c.repeat(40);

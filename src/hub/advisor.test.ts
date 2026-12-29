@@ -37,9 +37,11 @@ test('it has no tool that acts, records no decision, answers no question of othe
  const {h,lead,advisor}=await world();
  try{
   const names=(await h.mcp(advisor,'tools/list')).result.tools.map((t:any)=>t.name).sort();
-  expect(names).toEqual(['advice_wanted','draft_status','findings_list','graph','item_get','metrics','pr_status','prs_status','room_post','room_read','rooms_list','task_get','tasks_list']);
+  expect(names).toEqual(['advice_wanted','ask_person','draft_status','findings_list','graph','item_get','metrics','pr_status','prs_status','room_post','room_read','rooms_list','task_get','tasks_list']);
   expect((await h.mcp(advisor,'tools/call',{name:'item_give',arguments:{repo,number:6,role:'fix'}})).error.message).toContain('Unknown tool');
-  const q=await h.tool(lead,'ask',{who:'maintainers',room,text:'Break the format?'}) as any;
+  await h.tool(lead,'ask',{who:'advisor',room,text:'Anything?'});
+  const board=await h.board(h.signIn('boss',5));
+  const q={question:(await board.request('room.post',{room,kind:'question',text:'@maintainers Break the format?'})).seq};
   await expect(h.tool(advisor,'room_post',{room,kind:'answer',reply_to:q.question,text:'Yes.'})).rejects.toThrow('not the advisor');
   await expect(h.tool(advisor,'room_post',{room,reply_to:q.question,text:'Yes.'})).rejects.toThrow('not the advisor');
   for(const kind of ['decision','question','approval.request'])await expect(h.tool(advisor,'room_post',{room,kind,text:'x'})).rejects.toThrow('The advisor answers');
@@ -72,7 +74,92 @@ test('a question is for whom it was put to: naming a person or the advisor in it
   expect((await boss.request('needs.list')).needs).toEqual([]);
   expect(h.hub.rooms.asksAdvisor()).toHaveLength(1);
   await h.tool(lead,'ask',{who:'boss',room,text:'@advisor says keep the format. Do you agree?'});
-  expect((await boss.request('needs.list')).needs).toHaveLength(1);
-  expect(h.hub.rooms.asksAdvisor()).toHaveLength(1);
+  // Put to the person, it is the advisor's first all the same.
+  expect((await boss.request('needs.list')).needs).toEqual([]);
+  expect(h.hub.rooms.asksAdvisor()).toHaveLength(2);
+ }finally{await h.stop()}
+});
+
+test('what the lead asks a person comes to the advisor first: it answers, or puts it to them, and the lead hears either way',async()=>{
+ const {h,lead,advisor}=await world();
+ try{
+  const boss=await h.board(h.signIn('boss',5)),needs=async()=>(await boss.request('needs.list')).needs as any[];
+  const open=async()=>(await h.tool(advisor,'advice_wanted') as any).questions as any[];
+  const answers=(q:number)=>h.hub.store.since(0).filter(e=>e.type==='room.message'&&e.data.reply_to===q&&e.data.kind==='answer').map(e=>e.data);
+  const one=(await h.tool(lead,'ask',{who:'boss',room,text:'Keep the old name?',options:['Keep it','Rename it']}) as any).question;
+  expect(await needs()).toEqual([]);
+  expect(await open()).toMatchObject([{question:one,for:'boss'}]);
+  // The lead's own later word answers nothing.
+  await h.tool(lead,'room_post',{room,reply_to:one,text:'It is used in two places.'});
+  await h.tool(advisor,'room_post',{room,kind:'answer',reply_to:one,text:'Keep it: scripts use it.'});
+  expect(answers(one)).toMatchObject([{from:{kind:'advisor'},for:'brain'}]);
+  expect([await open(),await needs()]).toEqual([[],[]]);
+  // One only a person can decide.
+  const two=(await h.tool(lead,'ask',{who:'boss',room,text:'Drop Windows?',options:['Drop it','Keep it']}) as any).question;
+  const put=(await h.tool(advisor,'ask_person',{question:two,text:'Few use it. I recommend dropping it. Drop Windows?'}) as any).question;
+  expect(await needs()).toMatchObject([{request:put,from:{kind:'advisor'},options:[{label:'Drop it'},{label:'Keep it'}]}]);
+  expect(await open()).toEqual([]);
+  await boss.request('room.post',{room,kind:'answer',reply_to:put,choice:'Drop it'});
+  expect(answers(two)).toMatchObject([{from:{kind:'person',login:'boss'},choice:'Drop it'}]);
+  expect(await needs()).toEqual([]);
+  await expect(h.tool(advisor,'ask_person',{question:two,text:'Again?'})).rejects.toThrow('answered');
+  // It asks nothing of its own.
+  const mine=await h.tool(lead,'room_post',{room,text:'A word.'}) as any;
+  await expect(h.tool(advisor,'ask_person',{question:mine.seq,text:'So?'})).rejects.toThrow('not a question');
+ }finally{await h.stop()}
+});
+
+test('an agent\'s question goes up step by step: the lead, the advisor, a person; the answer comes all the way down',async()=>{
+ let ahead=0;
+ const gh=fakeGitHub();gh.addRepo(9,{id:100,full_name:repo,files:{'src/a.ts':'x\n'}});
+ gh.items.get(repo)!.push({number:6,title:'Crash',labels:[],user:{id:42,login:'maintainer'}});
+ const h=await startHub({fake:gh,operators:['boss'],autofill:false,now:()=>Date.now()+ahead,idle:{leadWaitMs:60_000},advisorWaitMs:120_000});
+ try{
+  await h.hub.start();
+  const lead=createToken(h.db,'claude',Date.now(),'lead'),advisor=createToken(h.db,'morsel',Date.now(),'advisor');
+  await (await h.connect(lead)).request('subscribe',{topics:['rooms']});
+  await give(h,repo,6,'fix');
+  const c=await h.connect(h.pairNode({login:'alice',id:7}));
+  await c.request('ready',{agents:1,projects:'all'});
+  const a=await c.next('task.assign'),boss=await h.board(h.signIn('boss',5)),needs=async()=>((await boss.request('needs.list')).needs as any[]).map(n=>n.request);
+  const open=async()=>((await h.tool(advisor,'advice_wanted') as any).questions as any[]).map(q=>q.question);
+  const ask=async(question:string)=>(await h.tool(a.mcp.token,'room_ask',{room,question,who:'boss',wait_seconds:0}) as any).question as number;
+  const state=()=>h.hub.coord.task(Number(a.task))!.state;
+  const q=await ask('Which format?');
+  expect([await needs(),await open()]).toEqual([[],[]]);
+  const up=(await h.tool(lead,'ask',{who:'boss',room,text:'Which format? I cannot tell.',passes:q}) as any).question;
+  expect([await needs(),await open()]).toEqual([[],[up]]);
+  const top=(await h.tool(advisor,'ask_person',{question:up,text:'Two formats are in use. Which one?'}) as any).question;
+  expect(await needs()).toEqual([top]);
+  expect(state()).toBe('waiting');
+  await boss.request('room.post',{room,kind:'answer',reply_to:top,text:'The new one.'});
+  expect(h.hub.store.since(0).filter(e=>e.data?.reply_to===q&&e.data.kind==='answer').map(e=>[e.data.text,e.data.from.login])).toEqual([['The new one.','boss']]);
+  expect(state()).toBe('assigned');
+  // The lead leaves one: after its time the advisor sees it, after the advisor's time the person does.
+  const left=await ask('And the name?');
+  expect(await open()).toEqual([]);
+  ahead+=61_000;
+  expect([await needs(),await open()]).toEqual([[],[left]]);
+  ahead+=120_000;
+  expect(await needs()).toEqual([left]);
+ }finally{await h.stop()}
+});
+
+test('an item\'s room reads as talk: an agent\'s report is its own word, the hub\'s notes come only when asked for',async()=>{
+ const {h,lead}=await world();
+ try{
+  await give(h,repo,6,'triage');
+  const c=await h.connect(h.pairNode({login:'alice',id:7}));
+  await c.request('ready',{agents:1,projects:'all'});
+  const a=await c.next('task.assign');
+  await c.request('task.done',{task:a.task,attempt:a.attempt,output:'It crashes on empty input.\nACCEPT: no crash',patch:''});
+  await h.hub.publish.idle();
+  h.hub.store.write(emit=>emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',text:'Why this task: a rule.',mentions:[]},false));
+  const said=await h.tool(lead,'room_read',{room}) as any[];
+  expect(said.map(m=>[m.from,m.text.split('\n')[0]])).toEqual([[{kind:'agent',login:'alice',task:Number(a.task)},'It crashes on empty input.']]);
+  expect((await h.tool(lead,'room_read',{room,notes:true}) as any[]).some(m=>m.text.startsWith('Why this task'))).toBe(true);
+  // A report an older hub kept as its own note.
+  h.hub.store.write(emit=>emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',text:'Old report.',mentions:[],report:3,task:3},false));
+  expect((await h.tool(lead,'room_read',{room}) as any[]).at(-1)).toMatchObject({from:{kind:'agent',task:3},text:'Old report.'});
  }finally{await h.stop()}
 });
