@@ -5,9 +5,11 @@ import { NavIcon } from "../icons";
 import { groupNodes, nodesLine } from "../node-groups";
 import { Everything } from "./everything";
 import { type NodeCard, NodeLines, useLive } from "./nodes";
+import { AgentsAndWork } from "./projects";
 import { isHubNote, LeadHead } from "./rooms";
 
-// The page a signed-in person opens the board on: the lead, what waits on them, and the nodes. Nothing else.
+// The page a signed-in person opens the board on: the lead, what waits on them, and the nodes; for an operator, while
+// agents are free, also what stands still and why. Nothing else.
 
 const cut = (text: string, n: number) => { const t = plainText(text); return t.length > n ? `${t.slice(0, n).trimEnd()}…` : t; };
 
@@ -76,6 +78,7 @@ export function Home() {
       <TheLead login={s.viewer.login} />
       <Waits />
       <TheNodes />
+      <AgentsAndWork home />
     </div>
   );
 }

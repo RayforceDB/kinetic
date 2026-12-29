@@ -344,7 +344,7 @@ test('Needs you: whoever asked withdraws their question by answering it; the lea
  }finally{await h.stop()}
 });
 
-test('Needs you: an agent\'s question leaves the list when its task ends unanswered; it stays in the room; a person\'s question stays',async()=>{
+test('Needs you: the question of a task that ended stays while nothing else goes on on its open item, and leaves once work does or it closes; it stays in the room; a person\'s stays',async()=>{
  const {h,node,id,assign,people}=await world();
  try{
   const boss=await h.board(people.boss),maint=await h.board(people.maint);
@@ -355,6 +355,14 @@ test('Needs you: an agent\'s question leaves the list when its task ends unanswe
   expect(await needs()).toEqual(['@operators should this wait for the release?','@maintainers may the L=10 answer change?']);
   await node.request('task.done',{task:String(id),attempt:assign.attempt,output:'Partial fix.',patch:''});
   await until(()=>h.hub.coord.task(id)!.state==='done');
+  // Nothing goes on on the issue: it stands still for want of the answer (Rayforce #3353, #3298).
+  const both=['@operators should this wait for the release?','@maintainers may the L=10 answer change?'];
+  expect(await needs()).toEqual(both);
+  const next=h.hub.coord.open({repo,kind:'issue',number:9,ref:'b'.repeat(40),base:'main',role:'fix',title:'Fix the parser',authorId:42}).id;
+  expect(await needs()).toEqual(['@operators should this wait for the release?']);
+  h.hub.coord.cancel(next,'not needed');
+  expect(await needs()).toEqual(both);
+  h.db.upsert('item',{repo,number:9,kind:'issue',title:'Fix the parser',url:'',author:'x',labels:'[]',state:'closed',updated_at:Date.now()},(_o,r)=>r);
   expect(await needs()).toEqual(['@operators should this wait for the release?']);
   expect((await boss.request('room.read',{room})).messages.some((m:any)=>m.text==='@maintainers may the L=10 answer change?')).toBe(true);
  }finally{await h.stop()}

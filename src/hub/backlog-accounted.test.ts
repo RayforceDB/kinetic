@@ -326,6 +326,11 @@ test('the board: a project\'s backlog for its maintainers and the operators, eve
   const all=await boss.request('hub.backlog',{});
   expect(all).toMatchObject({free:0,running:0,nodes:0,queue:{open:1},total:1,entries:[{repo,number:1}],accounted:[{repo,number:2,reason:'in-flight'}],projects:[{repo,open:2}]});
   await expect(stranger.request('hub.backlog',{})).rejects.toThrow('Only the hub\'s operators');
+  // #458: an item that waits for a person's answer says whose, and since when.
+  await h.tool(h.token('brain'),'ask',{who:'maintainers',text:'One value, or one for each row?',room:`#${repo}/1`});
+  const waits=(await boss.request('hub.backlog',{})).accounted.find((x:any)=>x.number===1);
+  expect(waits).toMatchObject({reason:'asked'});
+  expect(waits.detail).toMatch(/^a question to people in its room waits for an answer: @maintainers, since .*\d\d:\d\d/);
   await boss.close();await stranger.close();
  }finally{await h.stop()}
 });

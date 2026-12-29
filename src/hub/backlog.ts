@@ -415,14 +415,17 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
  // A reply to a question answers it, apart from the lead's own word under it not given as its answer and that of somebody who
  // does not decide it (undecided, rooms.ts), as in settle.ts.
  const askedRooms=()=>db.memo('backlog.asked',['message','need_dismissed'],()=>{
-  type M={seq:number,room:string,about:string|null,mentions:string};
+  type M={seq:number,room:string,ts:number,about:string|null,mentions:string};
   // A question about a hold (nudges.ts) waits on nobody's work: the item's work goes on meanwhile.
-  const open=new Map(db.find<M>('message',{kind:'question'},{cols:['seq','room','about','mentions']})
-   .filter(q=>!(q.about!==null&&nonBlocking.has(q.about))&&q.mentions.trim().split(' ').some(m=>m!==''&&m!=='lead'&&m!=='brain'&&m!=='advisor')).map(q=>[q.seq,q.room]));
+  const open=new Map(db.find<M>('message',{kind:'question'},{cols:['seq','room','ts','about','mentions']})
+   .filter(q=>!(q.about!==null&&nonBlocking.has(q.about))&&q.mentions.trim().split(' ').some(m=>m!==''&&m!=='lead'&&m!=='brain'&&m!=='advisor')).map(q=>[q.seq,q]));
   if(open.size)for(const r of db.find<{seq:number,room:string,kind:string,from_scope:string|null,reply_to:number}>('message',{reply_to:oneOf([...open.keys()]),undecided:0},{order:'seq',cols:['seq','room','kind','from_scope','reply_to']}))
-   if(r.seq>r.reply_to&&open.get(r.reply_to)===r.room&&!(r.from_scope==='lead'&&!['answer','approval.reply'].includes(r.kind)))open.delete(r.reply_to);
+   if(r.seq>r.reply_to&&open.get(r.reply_to)?.room===r.room&&!(r.from_scope==='lead'&&!['answer','approval.reply'].includes(r.kind)))open.delete(r.reply_to);
   if(open.size)for(const d of db.find<{seq:number}>('need_dismissed',{seq:oneOf([...open.keys()])},{cols:['seq']}))open.delete(d.seq);
-  return new Set(open.values());
+  // The newest in each room, for whoever reads why its item waits.
+  const rooms=new Map<string,M>();
+  for(const q of open.values())if(!(rooms.get(q.room)?.seq!>q.seq))rooms.set(q.room,q);
+  return rooms;
  });
  const asked=(repo:string,number:number)=>askedRooms().has(itemRoom(repo,number));
  // The first answer to a question in room: a reply not marked undecided, from a person or given as an answer
@@ -505,7 +508,12 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
  const sha12=(s:string|null|undefined)=>(s??'').slice(0,12)||'unknown';
  const liveOf=(tasks:T[])=>tasks.filter(t=>live.has(t.state));
  const inFlight=(tasks:T[])=>acc('in-flight',`${liveOf(tasks).slice(0,3).map(t=>`${t.role} (task ${t.id}, ${t.state==='open'?'queued':t.state})`).join(', ')} on it now`);
- const askedWhy='a question to people in its room waits for an answer';
+ // Whose answer an item waits for, and since when.
+ const askedWhy=(repo:string,...numbers:(number|null)[])=>{
+  const q=numbers.flatMap(n=>n===null?[]:askedRooms().get(itemRoom(repo,n))??[])[0];
+  const to=q?.mentions.trim().split(' ').filter(m=>!['','lead','brain','advisor'].includes(m)).map(m=>`@${m}`).join(', ');
+  return `a question to people in its room waits for an answer${q?`: ${to}, since ${minute(q.ts)}`:''}`;
+ };
  const pendingWhy=(p:Pass)=>`its pr_status is not read yet: the backlog reads at most ${reads} pull requests from GitHub per pass and reads it on a coming pass (${p.pending} waiting)`;
  // The GitHub logins of the lead's tokens: their pull requests are people's to merge.
  const leadLogins=()=>new Set(db.find<{github:string}>('token',{scope:'brain',revoked_at:null,github:notNull},{cols:['github']}).map(r=>r.github.toLowerCase()));
@@ -659,7 +667,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   if(held(repo,i.number))return [also(acc('held',d?'its draft is held on the hub: released with draft_release':'held on the hub before it has a draft: released with draft_release'))];
   if(open)return [{account:{reason:'out-of-rounds',detail:undecided,undecided:open}}];
   if(d&&pull)retireMoved(d,pull);
-  if(asked(repo,i.number)||(pull&&asked(repo,pull)))return [acc('asked',askedWhy)];
+  if(asked(repo,i.number)||(pull&&asked(repo,pull)))return [acc('asked',askedWhy(repo,i.number,pull))];
   // The question about its rounds still open is asked() above; left on the draft, it was answered with no more rounds.
   if(x?.choice&&!decided)return afterDecision(d!,x,await classifyIssue(repo,i,pass,true));
   if(d?.question!=null&&!decided)return [acc('out-of-rounds','the draft asked for more writer rounds and got none: it is published, closed or taken over as it is')];
@@ -908,7 +916,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   const tasks=tasksOn(repo,[i.number]);
   if(liveOf(tasks).length)return [inFlight(tasks)];
   // A hold on its merge (pr_hold) stops the merge only: its review goes on.
-  if(asked(repo,i.number))return [acc('asked',askedWhy)];
+  if(asked(repo,i.number))return [acc('asked',askedWhy(repo,i.number))];
   const people=!isBot(i.author);
   if(!people)return [acc('bot',`a pull request by ${i.author??'an app'}: Kinetic reviews people's pull requests, not bots'`)];
   const own=!!i.author&&pass.leadLogins.has(i.author.toLowerCase());
@@ -1002,7 +1010,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
    // only: its rounds (checks, conflicts, findings) and reviews are what settles it.
    const heldAt=issues.find(n=>held(repo,n));
    if(heldAt!==undefined){put(acc('held',`its issue #${heldAt}'s draft is held on the hub: released with draft_release`));continue}
-   if(asked(repo,i.number)){put(acc('asked',askedWhy));continue}
+   if(asked(repo,i.number)){put(acc('asked',askedWhy(repo,i.number)));continue}
    const step=pullStep(s,true);
    // A chain whose bottom, the link into the project's branch, conflicts with it or fails its checks: the tip is
    // ready against the link below it, the inner links wait for the tip, so nobody would take that up by itself.

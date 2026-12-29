@@ -179,19 +179,22 @@ const waitsOn: Record<string, "people" | "lead" | "work" | "nothing"> = {
 const waitsOnText = { people: "Wait on people", lead: "Wait on the lead", work: "In work or waiting on it", nothing: "Nothing to do" } as const;
 type HubBacklog = BacklogView & { running: number; nodes: number; queue: { open: number; takeable: number } };
 
-/** Why agents are free (HUB.md, Backlog): the free and running slots, and what every open item waits on. Operators. */
-export function AgentsAndWork() {
+/** Why agents are free (HUB.md, Backlog): the free and running slots, and what every open item waits on. Operators.
+ * home: only while agents are free, and only what waits on people or the lead. */
+export function AgentsAndWork({ home = false }: { home?: boolean }) {
   const s = useHub();
   const [b, setB] = useState<HubBacklog | null>(null);
   const [error, setError] = useState("");
   const load = () => callWhenLive<HubBacklog>("hub.backlog", {}).then((x) => { setB(x); setError(""); }, (e) => setError((e as Error).message));
   useEffect(() => { if (s.viewer.operator) void load(); }, [s.viewer.operator]);
-  if (!s.viewer.operator) return null;
+  if (!s.viewer.operator || (home && !b?.free)) return null;
   const open = (b?.projects ?? []).reduce((n, p) => n + p.open, 0);
   const groups = (["people", "lead", "work", "nothing"] as const).map((g) => ({ g, items: (b?.accounted ?? []).filter((a) => (waitsOn[a.reason] ?? "nothing") === g) }));
   const link = (i: BacklogItem) => <a href={i.url} rel="noopener noreferrer">{i.repo.split("/")[1]}#{i.number}</a>;
+  const shown = groups.filter((x) => x.items.length && (!home || x.g === "people" || x.g === "lead"));
   return (
-    <Section title="Agents and work" id="hub-backlog" icon={L.Gauge} action={<button type="button" className="small" onClick={() => void load()}>Refresh</button>}>
+    <Section title={home ? "What stands still" : "Agents and work"} id="hub-backlog" icon={L.Gauge}
+      action={home ? <Link to="/projects" className="more">All</Link> : <button type="button" className="small" onClick={() => void load()}>Refresh</button>}>
       {error && <span className="error inline small" role="alert">{error}</span>}
       {!b ? <p className="quiet">Reading…</p> : (
         <>
@@ -208,14 +211,14 @@ export function AgentsAndWork() {
               ))}
             </ul>
           )}
-          {groups.filter((x) => x.items.length).map(({ g, items }) => (
+          {shown.map(({ g, items }) => (
             <details key={g} open={g === "people" || g === "lead"}>
               <summary className="small"><b>{waitsOnText[g]}</b> · {items.length}</summary>
               <ul className="plain-list small">
                 {items.map((a) => (
                   <li key={`${a.repo}#${a.number}`}>
                     {link(a)} <span className="badge">{reasonText[a.reason] ?? a.reason}</span> {a.title}
-                    <div className="muted">{a.detail}</div>
+                    <div className="muted">{a.detail}{a.reason === "asked" ? <> · <Link to={`/r/${a.repo}/${a.number}`}>Answer</Link></> : null}</div>
                   </li>
                 ))}
               </ul>

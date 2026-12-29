@@ -2016,8 +2016,10 @@ part of every handoff. Operators and the lead may create more rooms
   question withdraws it, or says it is settled, by answering it themselves
   (`kind: answer`, `reply_to` it): the lead's plain message under a question
   is more context, and the question stays. An agent's, the lead's or the
-  hub's question for a task that has ended unanswered leaves the list: the
-  work went on without it; it stays in its room, marked unanswered. In an
+  hub's question for a task that has ended unanswered leaves the list once
+  other work goes on on its item, or the item is closed: it stays in its room,
+  marked unanswered. While the item is open with nothing on it, it waits for
+  that answer (accounted `asked`), so the question stays on the list. In an
   item's room the board shows what waits on the viewer above the topics, and
   marks and opens the topics that hold it. Questions and
   mentions of the last 30 days are listed, at most 100; a question about a
@@ -3123,7 +3125,9 @@ counts, and why every other open item waits (bus method `project.backlog
 Projects page has **Agents and work** for the operators: the free and
 running agents, the next steps of every active project, and every other
 open item grouped by whom it waits on (people, the lead, work in flight,
-nothing to do), with why (bus method `hub.backlog {}`, operators only).
+nothing to do), with why (bus method `hub.backlog {}`, operators only). While
+agents are free, their home page shows what waits on people and on the lead
+(**What stands still**).
 
 **Kinetic's own pull requests.** Each open pull request the App opened
 (published from a draft, or from before drafts: a task's result, or a

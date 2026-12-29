@@ -235,7 +235,10 @@ test('a timer that fires before the hub\'s clock is there is set again',async()=
 for(const [what,end] of [
  ['answered',async(w,q)=>{await w.hub().tool(w.token,'room_post',{room,text:'Yes.',reply_to:q})}],
  ['read',async(w,q)=>{await w.read('boss',q)}],
- ['its task ended',async w=>{await w.hub().tool(w.token,'task_cancel',{id:w.task,reason:'Not needed.'})}],
+ ['its task ended and other work goes on',async w=>{
+  await w.hub().tool(w.token,'task_cancel',{id:w.task,reason:'Not needed.'});
+  await w.hub().tool(w.token,'item_give',{repo,number:6,role:'fix',why:'Another way.',trivial:true});
+ }],
 ] as [string,(w:Awaited<ReturnType<typeof late>>,q:number)=>Promise<unknown>][])
  test(`a question that is over by its deadline is not pushed: ${what}`,async()=>{
   const w=await late();

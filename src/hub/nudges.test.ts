@@ -530,6 +530,9 @@ test('a hold question passed on for a task stays when that task ends: the hold s
   const copy=await w.ask('boss',{passes:q,task}),other=await w.ask('boss',{task});
   expect((await w.needs()).boss).toEqual([other,copy]);
   w.h.hub.coord.cancel(task,'Not needed.');
+  // Nothing goes on there now: the other waits for its answer too (#458), until work does.
+  expect((await w.needs()).boss).toEqual([other,copy]);
+  await give(w.h,repo,27,'review');
   expect((await w.needs()).boss).toEqual([copy]);
  }finally{await w.stop()}
 });

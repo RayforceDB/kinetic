@@ -418,6 +418,7 @@ export const Thread = memo(function Thread({ room, messages, canDecide, onAnswer
     const id = askedBy(m), c = id === null ? undefined : s.work.get(id);
     return c && !c.live && !["open", "assigned", "waiting"].includes(c.state) ? [id] : [];
   }).join(" "));
+  const waiting = usePick((s) => s.waiting.map((w) => w.request).join(" "));
   const inItem = !!itemOfRoom(room);
   const me = session.user?.login.toLowerCase();
   const bySeq = useMemo(() => new Map(messages.map((m) => [m.seq, m])), [messages]);
@@ -435,8 +436,9 @@ export const Thread = memo(function Thread({ room, messages, canDecide, onAnswer
   // The lead's next word in the room after a message for it: its answer, whether or not it replied to it.
   const leadAfter = (m: Message) => messages.find((x) => x.seq > m.seq && (x.from.kind === "brain" || x.from.kind === "lead") && x.from.scope !== "operator" && x.from.name !== "hub");
   // An agent's, the lead's or the hub's question nobody answered, whose task has ended (HUB.md, Needs you).
-  const over = new Set(ended.split(" "));
-  const unanswered = (m: Message) => !answers.has(m.seq) && askedBy(m) !== null && over.has(String(askedBy(m)));
+  // One that still waits on the viewer (nothing else goes on on its item) is not over.
+  const over = new Set(ended.split(" ")), waits = new Set(waiting.split(" "));
+  const unanswered = (m: Message) => !answers.has(m.seq) && askedBy(m) !== null && over.has(String(askedBy(m))) && !waits.has(String(m.seq));
   const isMine = (m: Message) => !!me && m.from.kind === "person" && m.from.login?.toLowerCase() === me;
   // The first message from someone else the viewer had not seen when the room opened.
   const first = since === null ? undefined : messages.find((m) => m.seq > since && !isMine(m));

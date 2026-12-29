@@ -366,16 +366,21 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
    out.push({kind,request:r.seq,ts:r.ts,room:r.subject,task:taskOfMessage(m),...about?{repo:about.repo,number:about.number}:{},from:m.from,text:m.text,...m.options?{options:m.options,...m.derived?{derived:true as const}:{}}:{},to,
     ...r.passes!==null?{passes:r.passes}:{},...put?{back:put.at,...put.until!==null?{back_since:put.until}:{}}:{},...typeof d.lead_until==='number'?{lead_until:d.lead_until}:{}});
   }
-  // An agent's, the lead's or the hub's question for a task that has ended: nobody waits on the answer any more
-  // (the work went on without it), so it stays in its room, marked unanswered, and leaves the list. A person's stays.
+  // An agent's, the lead's or the hub's question for a task that has ended: once other work goes on on its item, or the item
+  // is closed, nobody waits on the answer, so it stays in its room, marked unanswered, and leaves the list. An open item with
+  // nothing on it stands still for want of that answer (backlog.ts, asked), so there the question stays. A person's stays.
   // The hub's questions about a draft (about: rounds, refresh) are about the draft, not a task: they stay. So does
   // one about a hold, also as the lead passed it on.
   const forTask=(n:Need)=>n.kind==='question'&&n.from.kind!=='person'&&n.task!==null&&!drafted.has(n.request);
   const ended=new Set(db.find<{id:number}>('task',{id:oneOf([...new Set(out.flatMap(n=>forTask(n)?[n.task!]:[]))]),
    state:noneOf(['open','assigned','waiting'])},{cols:['id']}).map(t=>t.id));
+  const goesOn=(room:string)=>{
+   const i=itemOf(room);
+   return !i||knownClosed(db,i.repo,i.number)||db.exists('task',{repo:ci(i.repo),number:i.number,parent:null,state:oneOf(['open','assigned','waiting'])});
+  };
   // At most 100; the questions about holds are beside them.
   let left=100;
-  return [...approvals,...out.filter(n=>!(forTask(n)&&ended.has(n.task!))&&(holds.has(n.request)||left-->0))];
+  return [...approvals,...out.filter(n=>!(forTask(n)&&ended.has(n.task!)&&goesOn(n.room))&&(holds.has(n.request)||left-->0))];
  }
  // A task's messages: its own thread, and in its item's room those about it and those about no task
  // in particular while it was live.
