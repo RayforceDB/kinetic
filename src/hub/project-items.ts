@@ -1,7 +1,7 @@
 import {leadMergeRepo} from './settings';
 import {ci,like,ne,oneOf,type Rdb} from './rdb';
 import {isRepo,isRoleName} from '../shared/bus';
-import type {GitHubApp} from './github-app';
+import {answerWhy,GitHubError,isTransient,messageOf,transientAnswer,type GitHubApp} from './github-app';
 import {defaultRole,pullOpening} from './github-events';
 import {checksState,excerpt} from './item-events';
 import {isPaused} from './registry';
@@ -33,6 +33,7 @@ const freshMs=60_000,maxPages=5,perPage=100;
 // because the target changed after that check, or because the pull request's scope is not settled (scope-conflict.ts): it may
 // be merged at the same head once that is.
 export class ItemsError extends Error{constructor(readonly code:'denied'|'invalid'|'not-found'|'unavailable',message:string,readonly unchecked=false){super(message)}}
+export class TransientItemRead extends ItemsError{constructor(message:string){super('unavailable',message)}}
 // Kinetic's labels before 1.5.0 (kinetic, kinetic:ROLE): they open and cancel nothing any more.
 export const isKineticLabel=(l:string)=>/^kinetic(:.*)?$/i.test(l);
 
@@ -78,6 +79,29 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
   try{return await need().installationCall(inst,method,path,body,max,before&&{before(){try{before()}catch(error){refusal={error};throw error}}})}
   catch(e){if(refusal)throw refusal.error;throw e instanceof ItemsError?e:new ItemsError('unavailable',`Could not reach GitHub: ${String((e as Error)?.message??e).slice(0,120)}`)}
  };
+ // Require the primary read before a give can change anything. Never echo a failure body.
+ async function readItem(inst:number,full:string,number:number,endpoint:'issues'|'pulls'='issues'){
+  const github=need(),what=`Could not read ${full}#${number}`;
+  let response;
+  try{response=await github.installationCall(inst,'GET',`/repos/${full}/${endpoint}/${number}`,undefined,4*1024*1024)}
+  catch(e){
+   // Token exchange failures are not answers about the item. Never relay transport exception text.
+   const why=e instanceof GitHubError?`GitHub authentication failed (${e.status}${e.why==='limited'?', rate limited':''})`:'GitHub unavailable';
+   if(isTransient(e))throw new TransientItemRead(`${what}: ${why}`);
+   throw new ItemsError('unavailable',`${what}: ${why}`);
+  }
+  const {status,body,limited}=response;
+  if(status===200){
+   if(!body||typeof body!=='object'||Array.isArray(body))throw new ItemsError('unavailable',`${what}: invalid GitHub response`);
+   return body as Record<string,any>;
+  }
+  if(status===404||status===410)throw new ItemsError('not-found',`No item #${number} in ${full}`);
+  const detail=messageOf(body),rate=answerWhy(status,limited,detail)==='limited';
+  const denied=!rate&&(status===401||status===403);
+  const message=`${what}: GitHub answered ${status}${rate?' (rate limited)':denied?' (access denied)':''}`;
+  if(status===408||transientAnswer(status,limited,detail))throw new TransientItemRead(message);
+  throw new ItemsError(denied?'denied':'unavailable',message);
+ }
  function project(repo:string){
   if(!isRepo(repo))throw new ItemsError('invalid','Not a repository name');
   const p=db.get<{full_name:string,installation_id:number}>('projects',{full_name:ci(repo),active:1},{cols:['full_name','installation_id']});
@@ -289,26 +313,23 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
     }
    }
    if(role!==undefined&&(!isRoleName(role)||!roleExists(role,p.full_name)))throw new ItemsError('invalid',`No role ${role} for ${p.full_name}`);
-   const item=await call(p.installation_id,'GET',`/repos/${p.full_name}/issues/${number}`);
-   if(item.status!==200)throw new ItemsError('not-found',`No item #${number} in ${p.full_name}`);
-   const i=item.body as any,kind:'pr'|'issue'=i?.pull_request?'pr':'issue';
+   const i=await readItem(p.installation_id,p.full_name,number),kind:'pr'|'issue'=i?.pull_request?'pr':'issue';
    if(i?.state!=='open')throw new ItemsError('invalid',`${p.full_name}#${number} is closed`);
    const name=role??defaultRole[kind];
    if(role===undefined&&!roleExists(name,p.full_name))throw new ItemsError('invalid',`The default role for a ${kind==='pr'?'pull request':'issue'}, ${name}, is not defined`);
    let o:Omit<Opening,'role'>|null,unordered:string|undefined;
    if(how.refresh?.requested&&kind!=='issue')throw new ItemsError('invalid','Refresh needs a draft on an issue');
    if(kind==='pr'){
-    const pr=await call(p.installation_id,'GET',`/repos/${p.full_name}/pulls/${number}`);
-    if(pr.status!==200)throw new ItemsError('unavailable',`Could not read ${p.full_name}#${number}: GitHub answered ${pr.status}`);
+    const pr=await readItem(p.installation_id,p.full_name,number,'pulls');
     // Paused or closed meanwhile: nothing opens, so the answer is not recorded either (a push it shows is left to the scan).
     if(isPaused(db,p.full_name))throw new ItemsError('invalid',pausedText(p.full_name));
-    if((pr.body as any)?.state==='closed')throw new ItemsError('invalid',`${p.full_name}#${number} is closed`);
-    o=pullOpening(p.full_name,pr.body as Record<string,any>);
+    if(pr.state==='closed')throw new ItemsError('invalid',`${p.full_name}#${number} is closed`);
+    o=pullOpening(p.full_name,pr);
     // From here to the opening nothing is awaited: before and the coordinator see the head this settles.
-    const at=o&&options.seen?.(p.full_name,pr.body as Record<string,any>);
+    const at=o&&options.seen?.(p.full_name,pr);
     if(o&&at?.head)o={...o,ref:at.head};
     unordered=at?.unordered;
-    how.pull?.(pr.body as Record<string,any>,o?.ref);
+    how.pull?.(pr,o?.ref);
    }else{
     let branch:string,sha:string;
     if(how.refresh?.requested){
@@ -415,8 +436,7 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
    if(!Number.isSafeInteger(number)||number<1)throw new ItemsError('invalid','number is a positive integer');
    const full=p.full_name,inst=p.installation_id;
    const json=async(path:string,max?:number)=>{const r=await call(inst,'GET',`/repos/${full}${path}`,undefined,max);return r.status===200?r.body as any:null};
-   const i=await json(`/issues/${number}`);
-   if(!i)throw new ItemsError('not-found',`No item #${number} in ${full}`);
+   const i=await readItem(inst,full,number);
    const kind:'pr'|'issue'=i.pull_request?'pr':'issue';
    const clipText=(v:unknown,max:number)=>{const t=typeof v==='string'?v:'';return t.length>max?t.slice(0,max)+`\n… [${t.length-max} more characters]`:t};
    const total=Number.isSafeInteger(i.comments)?i.comments:0;
@@ -433,26 +453,24 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
     comments_total:total,comments:(Array.isArray(comments)?comments:[]).map(c=>({id:c.id,author:c.user?.login??null,created_at:c.created_at??null,url:c.html_url??null,
      kinetic:!!app&&c.performed_via_github_app?.id===app.appId,body:clipText(c.body,8000)}))};
    if(kind==='pr'){
-    const pr=await json(`/pulls/${number}`);
-    if(pr){
-     const head=typeof pr.head?.sha==='string'?pr.head.sha:null;
-     Object.assign(out,{draft:pr.draft===true,merged:pr.merged===true,merged_at:pr.merged_at??null,mergeable:typeof pr.mergeable==='boolean'?pr.mergeable:null,mergeable_state:pr.mergeable_state??null,
-      head:{ref:pr.head?.ref??null,sha:head,repo:pr.head?.repo?.full_name??null},base:{ref:pr.base?.ref??null,sha:pr.base?.sha??null},
-      diff:{additions:pr.additions??null,deletions:pr.deletions??null,changed_files:pr.changed_files??null,commits:pr.commits??null}});
-     const files:any[]=[];
-     for(let page=1;page<=3;page++){
-      const f=await json(`/pulls/${number}/files?per_page=100&page=${page}`,8*1024*1024);
-      if(!Array.isArray(f))break;
-      files.push(...f);
-      if(f.length<100)break;
-     }
-     out.files=files.map(f=>({path:f.filename,status:f.status,additions:f.additions,deletions:f.deletions}));
-     out.files_truncated=files.length>=300;
-     const reviews=await json(`/pulls/${number}/reviews?per_page=100`);
-     out.reviews=(Array.isArray(reviews)?reviews:[]).slice(-30).map(r=>({id:r.id,author:r.user?.login??null,state:String(r.state??'').toLowerCase(),submitted_at:r.submitted_at??null,
-      ...excerpt(r.body,2000)}));
-     if(head)out.checks=(await checksAt(inst,full,head)).checks;
+    const pr=await readItem(inst,full,number,'pulls');
+    const head=typeof pr.head?.sha==='string'?pr.head.sha:null;
+    Object.assign(out,{draft:pr.draft===true,merged:pr.merged===true,merged_at:pr.merged_at??null,mergeable:typeof pr.mergeable==='boolean'?pr.mergeable:null,mergeable_state:pr.mergeable_state??null,
+     head:{ref:pr.head?.ref??null,sha:head,repo:pr.head?.repo?.full_name??null},base:{ref:pr.base?.ref??null,sha:pr.base?.sha??null},
+     diff:{additions:pr.additions??null,deletions:pr.deletions??null,changed_files:pr.changed_files??null,commits:pr.commits??null}});
+    const files:any[]=[];
+    for(let page=1;page<=3;page++){
+     const f=await json(`/pulls/${number}/files?per_page=100&page=${page}`,8*1024*1024);
+     if(!Array.isArray(f))break;
+     files.push(...f);
+     if(f.length<100)break;
     }
+    out.files=files.map(f=>({path:f.filename,status:f.status,additions:f.additions,deletions:f.deletions}));
+    out.files_truncated=files.length>=300;
+    const reviews=await json(`/pulls/${number}/reviews?per_page=100`);
+    out.reviews=(Array.isArray(reviews)?reviews:[]).slice(-30).map(r=>({id:r.id,author:r.user?.login??null,state:String(r.state??'').toLowerCase(),submitted_at:r.submitted_at??null,
+     ...excerpt(r.body,2000)}));
+    if(head)out.checks=(await checksAt(inst,full,head)).checks;
     // Inline discussions are separate from issue comments and submitted reviews.
     // Ask for one extra to detect older comments; a failed read is not an empty discussion.
     const inline=await json(`/pulls/${number}/comments?sort=created&direction=desc&per_page=31`).catch(()=>null);

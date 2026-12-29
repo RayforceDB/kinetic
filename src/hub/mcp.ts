@@ -17,7 +17,7 @@ import {createRoom,itemOf,itemRoom,RoomError,roomOfTask,toMessage,type Message,t
 import type {HubEvent,Store} from './store';
 import {ci,lt,oneOf,type Where} from './rdb';
 import {createTokenLogged,mute,revokeTokenLogged,scopeOf,setTokenGithubLogged,tokenName,tokenScope,unmute,type TokenScope} from './tokens';
-import {ItemsError,kineticJobs,type ItemState,type ProjectItems} from './project-items';
+import {ItemsError,TransientItemRead,kineticJobs,type ItemState,type ProjectItems} from './project-items';
 import {checkInstructions,contextArg,ContextError,reportPage,reportPageBytes,resolveContext} from './context';
 import type {ContextEntry} from '../shared/context';
 import type {Capacity} from './capacity';
@@ -185,7 +185,10 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
  const repoArg=(v:unknown)=>{if(typeof v!=='string'||!/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/.test(v))throw new ToolError('repo is OWNER/NAME');return v};
  const numberArg=(v:unknown)=>{if(!Number.isSafeInteger(v)||(v as number)<1)throw new ToolError('number is the issue or pull request number');return v as number};
  // GitHub's refusals as the tool's error.
- const github=async<T>(f:()=>Promise<T>)=>{try{return await f()}catch(e){if(e instanceof ItemsError)throw new ToolError(e.message);throw e}};
+ const github=async<T>(f:()=>Promise<T>,planned=false)=>{try{return await f()}catch(e){
+  if(planned&&e instanceof TransientItemRead)throw e;
+  if(e instanceof ItemsError)throw new ToolError(e.message);throw e;
+ }};
  const audit=(type:string,subject:string,data:Record<string,unknown>,c:Caller)=>store.write(emit=>{emit(type,subject,{...data,by:by(c)})});
  const requiresArg=(v:unknown)=>{if(!isRequires(v))throw new ToolError(`requires is a list of at most 8 of ${Object.keys(REQUIREMENTS).join(', ')}, or pkg:NAME`);return v};
  // role_define's model and effort: undefined keeps, null clears.
@@ -555,7 +558,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
      if(t.created)granted?.();
      if(draft&&refresh&&t.created)emit('draft.refresh_requested',String(t.id),{draft:draft.id,revision,ref:refresh.ref},false);
      return t;
-    }),...context!==undefined?{context}:{},...scope?{scope}:{},...refresh?{refresh}:{}})).catch(e=>{
+    }),...context!==undefined?{context}:{},...scope?{scope}:{},...refresh?{refresh}:{}}),c.kind==='brain'&&!!c.plan).catch(e=>{
      if(e instanceof Already)return {already:e.value};
      // What the hub refused, in the audit trail: duplicates refused count as discarded work (metrics).
      if(refused)audit('action.item_give',`${repo}#${number}`,{repo,number,role,refused,...why?{why}:{}},c);
