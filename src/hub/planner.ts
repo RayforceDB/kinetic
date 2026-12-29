@@ -20,8 +20,11 @@ import type {Store} from './store';
 export type Work={repo:string,number:number,kind:'issue'|'pr',role:string,
  // refresh: it only brings the draft up to its base, which is no writer round.
  refresh?:boolean,
- // asked: a person asked for it on the item (a label): what an earlier triage said of it is no answer.
- asked?:boolean};
+ // asked: something outside asked for it on the item just now and will not again (a label, a review on GitHub, a failed
+ // check): neither what an earlier triage said, nor an edge, a plan or an open question drops it.
+ asked?:boolean,
+ // reviews: a round for the reviews that asked for changes.
+ reviews?:boolean};
 export type Stop={reason:'paused'|'closed'|'blocked'|'planned'|'held'|'asked'|'writer'|'disposition'|'rounds'|'disagree'|'complete',
  // The vertex that stands before it, as graph names it.
  by:string,detail:string};
@@ -55,8 +58,9 @@ export function planner(store:Store,o:{rounds:number}){
   const writes=isWriter(w.role);
   if(d&&!writes&&w.role!=='design'||w.role===RETRO)return out;
   for(const n of on)if(db.exists('item',{repo:ci(w.repo),number:n,state:'closed'}))stop('closed',itemRef(w.repo,n),`#${n} is closed`);
-  for(const n of on)for(const by of kg.heldBy(w.repo,n))stop('blocked',by,`#${n} waits for ${by}`);
-  for(const p of plannedSteps(db))if(p.repo.toLowerCase()===w.repo.toLowerCase()&&on.includes(p.number))stop('planned',planRef(p.id),`step ${p.id} is planned on #${p.number}`);
+  const begins=!w.asked&&(writes||w.role==='triage'||w.role==='design');
+  if(begins)for(const n of on)for(const by of kg.heldBy(w.repo,n))stop('blocked',by,`#${n} waits for ${by}`);
+  if(begins)for(const p of plannedSteps(db))if(p.repo.toLowerCase()===w.repo.toLowerCase()&&on.includes(p.number))stop('planned',planRef(p.id),`step ${p.id} is planned on #${p.number}`);
   // A hold on an issue or its draft stops its writers. One on a pull request stops the merge alone, and what settles it goes on;
   // only a writer a rule wants on a published draft's pull request itself waits for that one too.
   const holds=d?[d.number,...w.kind==='pr'?[w.number]:[]]:writes&&w.kind==='issue'?[w.number]:[];
@@ -64,14 +68,15 @@ export function planner(store:Store,o:{rounds:number}){
   if(!d&&w.kind==='issue'&&!w.asked&&(writes||w.role==='triage')&&noImplementation(triageOf(db,w.repo,w.number)?.output))stop('complete',itemRef(w.repo,w.number),'its triage says no change is needed');
   if(!writes)return out;
   // Bringing a draft up to its base takes no round: a question of the hub about the draft does not hold it.
-  const asks=()=>{for(const n of on)for(const q of questions(db).get(itemRoom(w.repo,n))??[])if(!w.refresh||q.about===null)stop('asked',`question:${q.seq}`,`a question to people in the room of #${n} waits`);};
+  const asks=()=>{if(!w.asked)for(const n of on)for(const q of questions(db).get(itemRoom(w.repo,n))??[])if(!w.refresh||q.about===null)stop('asked',`question:${q.seq}`,`a question to people in the room of #${n} waits`);};
   if(!d){asks();return out}
   for(const t of writersOn(db,d.id))stop('writer',taskRef(t.id),`${t.role} (task ${t.id}) is at work on its draft`);
   if(writerStopped(db,d,!!w.refresh))stop('disposition',itemRef(d.repo,d.number),'what becomes of its draft after "No more rounds" is open or decided');
   if(w.refresh){asks();return out}
-  if(roundsClosed(db,d,o.rounds))stop('rounds',itemRef(d.repo,d.number),'its draft has used its writer rounds');
   const last=latestRevision(db,d.id);
-  if(last&&onlyAnswered(db,d.id)&&db.exists('task',{draft:d.id,draft_rev:last.n,parent:null,state:'done',verdict:'changes',stale_at:null}))stop('disagree',`revision:${d.id}/${last.n}`,'its author and its reviewer disagree: the lead decides');
+  // Spent rounds have a way on of their own (another approach, or people asked), a disagreement at the last one too.
+  if(roundsClosed(db,d,o.rounds))stop('rounds',itemRef(d.repo,d.number),'its draft has used its writer rounds');
+  else if(w.reviews&&last&&onlyAnswered(db,d.id))stop('disagree',`revision:${d.id}/${last.n}`,'its author and its reviewer disagree: the lead decides');
   asks();
   return out;
  }

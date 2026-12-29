@@ -1,6 +1,6 @@
 import type {Rdb} from './rdb';
 import type {KeyObject} from 'node:crypto';
-import {asleep,forget,sleep} from './sleep';
+import {asleep,drop,forget,sleep} from './sleep';
 import {codes,type Ready,type TaskAssign,type TaskCancel,type Tools,type YieldReason} from '../shared/bus';
 import {hostname} from 'node:os';
 // Imported, not read at run time, so the version travels with the code.
@@ -190,7 +190,7 @@ export function startNode(o:NodeOptions){
   const fits=able.filter(n=>bin(n)&&hasRoom(choices.find(c=>c.name===n)!,running(n)));
   if(able.length&&!fits.length)return refuse(`every agent that runs ${a.role.name} is at its own limit`);
   // Continuity: the agent asleep here that did the round before, else one of the kind that wrote the revision, when it fits.
-  const z=asleep(db,o.work,a.resume,now().getTime()),known=z&&fits.includes(z.agent)&&bin(z.agent)?z:null;
+  const z=asleep(db,o.work,a,now().getTime()),known=z&&fits.includes(z.agent)&&bin(z.agent)?z:null;
   const agent=known?known.agent:a.prefer_agent&&fits.includes(a.prefer_agent as AgentName)&&bin(a.prefer_agent as AgentName)?a.prefer_agent as AgentName:choose(fits);
   if(!agent)return refuse('no enabled agent is installed');
   const run0=plans.get(agent) as Extract<Plan,{ok:true}>;
@@ -214,11 +214,14 @@ export function startNode(o:NodeOptions){
    const outcome=end.outcome==='yielded'?'yielded':end.outcome;
    recordEnd(db,a.task,a.attempt,outcome,end.reason,now(),run.progress().usage);
    // It sleeps until the next round (sleep.ts). A woken one sleeps on in its session, now as the newer task's.
+   // One whose woken run failed is not gone on with again: the session may be what fails. Handed back, it still may be.
+   const session=run.session();
+   if(end.outcome==='failed'&&known)forget(db,known.task);
    if(end.outcome==='done'&&a.parent===undefined){
-    const session=run.session();
-    if(session)sleep(db,o.work,state,{task:a.task,agent,session,dir:run.dir},now().getTime());
+    if(session)sleep(db,o.work,state,{task:a.task,repo:a.repo,agent,session,dir:run.dir},now().getTime());
     if(session&&session===known?.session)forget(db,known.task);
    }
+   if(session)drop(db,state,agent,session);
    if(end.outcome==='done')record(db,'finished',`${label(a)} · done`);
    else if(end.outcome==='yielded')record(db,'handed-off',`${label(a)} · handed back (${end.reason}) with its journal and changes`);
    else if(end.outcome==='cancelled')record(db,'cancelled',`${label(a)} · cancelled by the hub`);

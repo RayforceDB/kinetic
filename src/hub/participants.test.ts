@@ -4,10 +4,10 @@ import {createToken} from './tokens';
 
 const repo='octo/project',room='#octo/project/6';
 const patch=(n:number)=>`diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-x\n+y${n}\n`;
-async function world(){
+async function world(drafts:{rounds:number,then?:'ask'|'design'}={rounds:6}){
  const gh=fakeGitHub();gh.addRepo(9,{id:100,full_name:repo,files:{'src/a.ts':'x\n'}});
  gh.items.get(repo)!.push({number:6,title:'Crash',labels:[],user:{id:42,login:'maintainer'}});
- const h=await startHub({fake:gh,catalog:true,rules:true,autopublish:false,drafts:{rounds:6},prStatus:{delayMs:0}});
+ const h=await startHub({fake:gh,catalog:true,rules:true,autopublish:false,drafts,prStatus:{delayMs:0}});
  await h.hub.start();
  const lead=createToken(h.db,'lead',Date.now(),'lead');
  const node=async(login:string,id:number)=>{const c=await h.connect(h.pairNode({login,id}));await c.request('ready',{agents:1,projects:'all',drafts:true});return c};
@@ -69,5 +69,30 @@ test('a writer that changes nothing and leaves a review unanswered makes no revi
   await w.done(rita,w2,'Nothing to do.\nSCOPE: fix',patch(1));
   expect(w.revisions()).toHaveLength(1);
   expect(h.hub.store.since(0).filter(e=>e.type==='draft.kept').map(e=>(e.data as any).reason)).toEqual(['It changed nothing past revision 1, and did not answer every review that asked for changes.']);
+ }finally{await h.stop()}
+},30000);
+
+for(const [name,drafts] of [['spent rounds end it in another approach',{rounds:1,then:'design'}],['a round someone grants goes on',{rounds:6}]] as const)test(`author and reviewer disagree: ${name}`,async()=>{
+ const w=await world(drafts),{h}=w;
+ try{
+  const author=await w.node('alice',7);
+  await give(h,repo,6,'fix');
+  const w1=await author.next('task.assign'),reviewer=await w.node('rita',8);
+  await w.done(author,w1,'Done.\nSCOPE: fix',patch(1));
+  await w.done(reviewer,await reviewer.next('task.assign'),'It crashes.\nRAN: x\nVERDICT: changes');
+  const w2=await author.next('task.assign');
+  await h.tool(w2.mcp.token,'room_post',{room,reply_to:w2.reviews[0].seq,text:'It does not: test a.7.'});
+  await w.done(author,w2,'Answered.\nSCOPE: fix',patch(1));
+  await w.done(reviewer,await reviewer.next('task.assign'),'It does.\nRAN: x\nVERDICT: changes');
+  if(drafts.rounds===1){
+   expect(h.hub.coord.liveTasks(repo,6).map(t=>t.role)).toEqual(['design']);
+   return;
+  }
+  expect(h.hub.coord.liveTasks(repo,6)).toEqual([]);
+  await h.tool(w.lead,'item_give',{repo,number:6,role:'fix',why:'The reviewer is right: see its example.'});
+  // A second opinion: whoever takes it, in no session of the two.
+  const next=await Promise.any([author.next('task.assign'),reviewer.next('task.assign')]);
+  expect(next.resume).toBeUndefined();
+  expect(next.reviews).toHaveLength(1);
  }finally{await h.stop()}
 },30000);

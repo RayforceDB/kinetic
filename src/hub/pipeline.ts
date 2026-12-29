@@ -264,7 +264,7 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
    // Review completions and conflict retries advance outside auto-fill too: what stands before the round is asked here
    // (planner.ts). Spent rounds let the rules say so: the question about them follows from it.
    if(blocked?.())return false;
-   if(!plan.stops({repo:d.repo,number:d.number,kind:'issue',role:'fix',refresh:!changes&&!starts}).some(x=>x.reason!=='rounds'))return true;
+   if(!plan.stops({repo:d.repo,number:d.number,kind:'issue',role:'fix',refresh:!changes&&!starts,reviews:!!changes}).some(x=>x.reason!=='rounds'))return true;
    waiting.add(d.id);
    return false;
   };

@@ -531,7 +531,7 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
  };
  // waits_on: the pull requests it depends on that were not merged when it was last checked, so that the merge of one checks it
  // again; it is told to no one. None in a row an older hub wrote, or while its base is unverified: what it waits for is not known.
- type Told={ready_to_merge:boolean,blockers:string[],head:string|null,waits_on?:number[]};
+ type Told={ready_to_merge:boolean,blockers:string[],head:string|null,waits_on?:number[],checks?:string};
  const parseTold=(status:string)=>{try{return JSON.parse(status) as Told}catch{return null}};
  const waitsOn=(s:PrStatus)=>s.state!=='open'?[]:s.base.unverified?undefined:s.depends_on.filter(d=>!d.merged).map(d=>d.number);
  // Checks of one pull request can overlap (each reads GitHub afresh) and finish out of order: one that
@@ -578,10 +578,15 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
   if(seq<o.settled)return null;
   const now={ready_to_merge:s.ready_to_merge,blockers:[...new Set<string>(s.blockers.map(b=>b.kind))].sort(),head:s.head.sha};
   const last=told(s.repo,s.number),was=last&&{ready_to_merge:last.ready_to_merge,blockers:last.blockers,head:last.head};
-  const waits=waitsOn(s),status=JSON.stringify({...now,...waits?{waits_on:waits}:{}});
+  const waits=waitsOn(s),status=JSON.stringify({...now,...waits?{waits_on:waits}:{},checks:s.checks.state});
   if(was&&JSON.stringify(was)===JSON.stringify(now)){
    // What it waits for is kept without a word: nothing told of it changed.
-   if(JSON.stringify(last.waits_on)!==JSON.stringify(waits))store.write(()=>db.update('pr_state',{repo:s.repo.toLowerCase(),number:s.number},{status}));
+   // Nor that a check finished, but a hold may wait for it (gates.ts).
+   const checked=last.checks!==s.checks.state;
+   if(checked||JSON.stringify(last.waits_on)!==JSON.stringify(waits))store.write((emit:Emit)=>{
+    db.update('pr_state',{repo:s.repo.toLowerCase(),number:s.number},{status});
+    if(checked)emit('graph.observed',`${s.repo}#${s.number}`,{repo:s.repo,number:s.number},false);
+   });
    o.settled=seq;return null;
   }
   // A pull request first seen closed has nothing to say.

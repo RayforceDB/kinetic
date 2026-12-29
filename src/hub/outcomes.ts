@@ -37,12 +37,13 @@ export function outcome(db:Rdb,e:Edge,item:{repo:string,number:number}|null,plan
  // The checks of a pull request at its head, as the hub last read them (prs.ts).
  const on=/^checks:(.+)#(\d+)$/.exec(e.from);
  if(on){
-  const row=db.get<{status:string}>('pr_state',{repo:ci(on[1]!),number:Number(on[2])},{cols:['status']}),s=row?JSON.parse(row.status) as {head:string|null,blockers:string[]}:null;
+  const row=db.get<{status:string}>('pr_state',{repo:ci(on[1]!),number:Number(on[2])},{cols:['status']}),s=row?JSON.parse(row.status) as {head:string|null,blockers:string[],checks?:string}:null;
   const it=db.get<{head:string|null,state:string}>('item',{repo:ci(on[1]!),number:Number(on[2])},{cols:['head','state']});
   if(it?.state==='closed')return result('terminal_unsatisfied','its pull request is closed',{});
   if(!s?.head||it?.head&&it.head!==s.head)return result('unknown','not read at this head yet',{head:it?.head??null});
   const red=s.blockers.includes('checks-failing'),wait=s.blockers.includes('checks-pending');
-  return result(red||wait?'pending':'satisfied',red?'failing':wait?'running':'passed',{head:s.head});
+  // No blocker is not enough: right after a push GitHub has no check yet to name.
+  return result(!red&&!wait&&s.checks==='success'?'satisfied':'pending',red?'failing':wait?'running':s.checks==='success'?'passed':'no check has finished at this head',{head:s.head});
  }
  if(condition==='pr_merged'){
   if(!item||!e.base)return result('unknown','missing PR or intended base');
@@ -60,7 +61,7 @@ export function outcome(db:Rdb,e:Edge,item:{repo:string,number:number}|null,plan
   if(condition==='task_success'||!row)return result('unknown','missing prerequisite');
   const evidence={kind:row.kind,state:row.state,...row.kind==='pr'?{merged:row.merged===1}:{}};
   if(row.state==='open')return result('pending',hold?'open':'item open',evidence);
-  if(hold&&!inEffect(item.repo,item.number))return result('pending','closed, but this hub does not run a release with it yet',evidence);
+  if(hold&&row.kind!=='pr'&&!inEffect(item.repo,item.number))return result('pending','closed, but this hub does not run a release with it yet',evidence);
   if(row.state!=='closed')return result('unknown','unknown item state',evidence);
   if(condition==='plan_merge'&&row.merged!==1)return result('terminal_unsatisfied','closed without merging',evidence);
   return result('satisfied',condition==='plan_merge'?'merged':'item closed',evidence);

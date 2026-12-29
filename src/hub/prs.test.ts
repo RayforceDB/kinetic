@@ -850,7 +850,7 @@ test('pr.status: a merge refreshes the pull requests recorded as waiting for it,
    // Those without a dependency tell of themselves, never of these.
    expect(events(w.h,'pr.status').slice(told).filter(e=>all.includes(e.number))).toEqual([]);
   };
-  expect(w.row(5)).toEqual({ready_to_merge:false,blockers:['dependency'],head:sha(5),waits_on:[7]});
+  expect(w.row(5)).toEqual({ready_to_merge:false,blockers:['dependency'],head:sha(5),checks:'none',waits_on:[7]});
   expect(w.told(5)[0]).not.toHaveProperty('waits_on');
   // Closed without a merge, reopened, given another base, and an unrelated merge.
   w.item(7).state='closed';
@@ -864,7 +864,7 @@ test('pr.status: a merge refreshes the pull requests recorded as waiting for it,
   // The merge: each that waits for it, by name or by its base, read once and told once.
   expect(await w.reads(all,()=>w.merges(7))).toEqual([1,1,0]);
   for(const n of [5,8]){
-   expect(w.row(n)).toEqual({ready_to_merge:true,blockers:[],head:sha(n),waits_on:[]});
+   expect(w.row(n)).toEqual({ready_to_merge:true,blockers:[],head:sha(n),checks:'none',waits_on:[]});
    expect(w.told(n)).toHaveLength(2);
    expect(w.told(n)[1]).toMatchObject({ready_to_merge:true,blockers:[],added:[],removed:['dependency']});
   }
@@ -941,7 +941,7 @@ test('pr_status: a kinetic/task-N base that is merged, unverifiable or without a
 
 test('pr_status: an ordinary base is clear only when GitHub answers with a list; no answer or a malformed one blocks until a later read (#236)',()=>
  dependents([{n:8,base:'develop'},{n:9}],async w=>{
-  expect(w.row(8)).toEqual({ready_to_merge:true,blockers:[],head:sha(8),waits_on:[]});
+  expect(w.row(8)).toEqual({ready_to_merge:true,blockers:[],head:sha(8),checks:'none',waits_on:[]});
   const lookup=`GET /repos/${repo}/pulls?head=`,read=()=>w.h.hub.prs.get(repo,8,true);
   const unsure={ready_to_merge:false,base:{ref:'develop',unverified:true},depends_on:[],blockers:[{kind:'dependency',detail:expect.stringContaining('under its base branch develop')}]};
   for(const status of [502,403,200]){
@@ -954,10 +954,10 @@ test('pr_status: an ordinary base is clear only when GitHub answers with a list;
   expect(await read()).toMatchObject(unsure);
   // Recorded so, what it waits for is not known: any merge has it read again, until GitHub answers.
   await w.h.hub.prs.check(repo,8);
-  expect(w.row(8)).toEqual({ready_to_merge:false,blockers:['dependency'],head:sha(8)});
+  expect(w.row(8)).toEqual({ready_to_merge:false,blockers:['dependency'],head:sha(8),checks:'none'});
   w.gh.pulls.pop();
   expect(await w.reads(8,()=>w.merges(9))).toBe(1);
-  expect(w.row(8)).toEqual({ready_to_merge:true,blockers:[],head:sha(8),waits_on:[]});
+  expect(w.row(8)).toEqual({ready_to_merge:true,blockers:[],head:sha(8),checks:'none',waits_on:[]});
  }));
 
 test('pr_status: while GitHub does not name the default branch, no base is taken for it (#236)',()=>
@@ -1007,10 +1007,10 @@ for(const [what,named,shown] of [['a sixth named dependency',range(21,26),[26]],
    expect(s.blockers[0]!.detail).not.toMatch(/#29/);
    // Recorded so, it waits for no merge: only an edit of its description clears it.
    await w.h.hub.prs.check(repo,8);
-   expect(w.row(8)).toEqual({ready_to_merge:false,blockers:['dependency'],head:sha(8),waits_on:[]});
+   expect(w.row(8)).toEqual({ready_to_merge:false,blockers:['dependency'],head:sha(8),checks:'none',waits_on:[]});
    w.item(8).body=names(range(21,25));
    expect(await w.reads(8,()=>w.sends('edited',8,{changes:{body:{from:names([...named])}}}))).toBe(1);
-   expect(w.row(8)).toEqual({ready_to_merge:true,blockers:[],head:sha(8),waits_on:[]});
+   expect(w.row(8)).toEqual({ready_to_merge:true,blockers:[],head:sha(8),checks:'none',waits_on:[]});
   },[]));
 
 test('pr_status: repeated names and its own number do not count toward the five (#241)',()=>
@@ -1063,10 +1063,10 @@ test('pr.status: a row from an older hub that shows a dependency is read once at
   // #7 merged while that hub ran: it is known only by reading.
   w.item(7).state='closed';w.item(7).pr!.merged=true;
   expect(await w.reads([5,6,12,13],()=>w.merges(9))).toEqual([1,1,0,0]);
-  expect(w.row(5)).toEqual({ready_to_merge:true,blockers:[],head:sha(5),waits_on:[]});
+  expect(w.row(5)).toEqual({ready_to_merge:true,blockers:[],head:sha(5),checks:'none',waits_on:[]});
   expect(w.told(5)).toHaveLength(2);
   // The same status told: what it waits for is recorded without an event.
-  expect(w.row(6)).toEqual({ready_to_merge:false,blockers:['dependency'],head:sha(6),waits_on:[20]});
+  expect(w.row(6)).toEqual({ready_to_merge:false,blockers:['dependency'],head:sha(6),checks:'none',waits_on:[20]});
   expect(w.told(6)).toHaveLength(1);
   expect(await w.reads([5,6,13],()=>w.merges(12))).toEqual([0,0,0]);
  }));

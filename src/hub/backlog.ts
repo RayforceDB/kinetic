@@ -675,7 +675,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
     // Keep the existing waiting time, but name only the verdicts that still block this revision.
     const reviews=(st?.verdicts??[]).filter(v=>v.current&&v.verdict==='changes'&&st!.required_roles.includes(v.role)).map(v=>v.task).sort();
     const at=ends.length?Math.max(...ends):last.created_at;
-    if(onlyAnswered(db,d.id))return acc('lead-decides',`its author answered the review of revision ${last.n-1} and left the change as it was, and the review of revision ${last.n} asks for changes again (${reviews.map(t=>`task ${t}`).join(', ')||'see its room'}): the lead decides who is right, reading both in ${itemRoom(repo,i.number)}: another writer, another reviewer, or its advisor`);
+    if(!spent(d)&&onlyAnswered(db,d.id))return acc('lead-decides',`its author answered the review of revision ${last.n-1} and left the change as it was, and the review of revision ${last.n} asks for changes again (${reviews.map(t=>`task ${t}`).join(', ')||'see its room'}): the lead decides who is right, reading both in ${itemRoom(repo,i.number)}: another writer, another reviewer, or its advisor`);
     return writer({...base,next_role:'fix',step:'fix',people:false,since:at,draft,why:`${detail}; no writer took it up`},
      reviews.length?{draft,trigger:{kind:'changes',tasks:reviews}}:null);
    };

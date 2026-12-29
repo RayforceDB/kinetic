@@ -204,7 +204,7 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
    }
    // What stands before it (planner.ts): a hold, a question, what blocks the item, the draft's rounds or what becomes of it. On
    // a published draft's pull request a writer continues the draft on its issue (coordinator.ts, publishedWriter), and so it is there.
-   const before=plan.stops({repo:i.repo,number:i.number,kind:i.kind,role:r.role,refresh:i.opening.refresh?.only===true,asked:trigger.includes('.labeled:')}).filter(s=>s.reason!=='writer')[0];
+   const before=plan.stops({repo:i.repo,number:i.number,kind:i.kind,role:r.role,refresh:i.opening.refresh?.only===true,asked:/\.labeled:|^pull_request\.reviewed$|^checks\.failed$/.test(trigger)}).filter(s=>s.reason!=='writer')[0];
    if(before){skipped.push({role:r.role,reason:before.reason,...['held','disposition','rounds'].includes(before.reason)?{}:{by:before.by}});continue}
    // An issue with a draft: once per revision, the one it is at now (drafts.ts). A writer would
    // continue the draft (planner.ts said whether it may).

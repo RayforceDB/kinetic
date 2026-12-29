@@ -74,12 +74,14 @@ test('a condition that can no longer be met is the lead\'s; the hold stands',asy
 test('checks at the head and a time are conditions too; a hold in words is never released by itself',async()=>{
  const w=await world(),{h}=w;
  try{
-  const state=(head:string,blockers:string[])=>h.hub.store.write(emit=>{h.db.upsert('pr_state',{repo,number:1,status:JSON.stringify({ready_to_merge:false,blockers,head}),updated_at:Date.now()},['status','updated_at']);emit('pr.status',`${repo}#1`,{repo,number:1},false)});
+  const state=(head:string,blockers:string[],checks='success')=>h.hub.store.write(emit=>{h.db.upsert('pr_state',{repo,number:1,status:JSON.stringify({ready_to_merge:false,blockers,head,checks}),updated_at:Date.now()},['status','updated_at']);emit('pr.status',`${repo}#1`,{repo,number:1},false)});
   await w.hold(['checks']);
   state('a'.repeat(40),['checks-pending','held']);await tick();expect(w.held()).toBe(true);
   // Green, but at a head it no longer has.
   state('b'.repeat(40),['held']);await tick();expect(w.held()).toBe(true);
   state('a'.repeat(40),['checks-failing','held']);await tick();expect(w.held()).toBe(true);
+  // Just pushed: no check is there yet.
+  state('a'.repeat(40),['held'],'none');await tick();expect(w.held()).toBe(true);
   state('a'.repeat(40),['held']);await tick();expect(w.held()).toBe(false);
   await w.hold([new Date(Date.now()+3600_000).toISOString()]);
   h.hub.gates.look();expect(w.held()).toBe(true);
@@ -89,7 +91,7 @@ test('checks at the head and a time are conditions too; a hold in words is never
   w.gh.items.get(repo)![1]!.state='closed';
   await h.webhook('issues',w.gh.payload('closed',repo,2));await tick();
   expect(w.held()).toBe(true);
-  for(const until of [[],['#1'],['task:999'],['soon'],['2020-01-01T00:00Z'],'#2'])await expect(w.hold(until)).rejects.toThrow('until');
+  for(const until of [[],['#1'],['task:999'],['#4040'],['soon'],['2020-01-01T00:00Z'],'#2'])await expect(w.hold(until)).rejects.toThrow('until');
  }finally{await h.stop()}
 });
 

@@ -37,6 +37,7 @@ export function untilRefs(store:Store,repo:string,number:number,until:unknown):R
   const ref=parseRef(/^#\d+$/.test(s)?repo+s:s),item=ref&&/^item:(.*)#(\d+)$/.exec(ref),task=ref&&/^task:(\d+)$/.exec(ref);
   if(!ref||!item&&!task)throw new GateError(`until: ${s.slice(0,80)||'nothing'} is no owner/repo#12, task:345, checks or time`);
   if(item&&item[1]===repo.toLowerCase()&&own.has(Number(item[2])))throw new GateError(`until: ${repo}#${item[2]} is what the hold is on`);
+  if(item&&!db.exists('item',{repo:ci(item[1]!),number:Number(item[2])}))throw new GateError(`until: the hub does not know ${item[1]}#${item[2]}, so it would never hear that it closed`);
   if(task&&!db.exists('task',{id:Number(task[1])}))throw new GateError(`until: there is no task ${task[1]}`);
   return ref;
  }))];

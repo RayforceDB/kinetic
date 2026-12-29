@@ -59,3 +59,14 @@ test('a round waits for a question to people and is given once it is answered; a
   expect(w.writers()).toBe(1);
  }finally{await h.stop()}
 },30000);
+
+test('a review of a person\'s pull request opens though an edge says what merges first; so does what a label asks for',async()=>{
+ const w=await refused(),{h}=w;
+ try{
+  await h.tool(w.lead,'link',{from:`${repo}#7`,to:`${repo}#8`,kind:'blocks',why:'#7 goes first.'});
+  const plan=planner(h.hub.store,{rounds:6}),at={repo,number:8,kind:'pr' as const};
+  expect(plan.stops({...at,role:'review'})).toEqual([]);
+  expect(plan.stops({...at,role:'fix'}).map(s=>s.reason)).toEqual(['blocked']);
+  expect(plan.stops({...at,role:'fix',asked:true})).toEqual([]);
+ }finally{await h.stop()}
+},30000);

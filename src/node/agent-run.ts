@@ -61,7 +61,8 @@ export type RunOptions={
 };
 const KINETIC_DIR='.kinetic';
 // Whether an event is the agent at work: something it said or did.
-const isSaid=(e:JournalEntry)=>e.type==='assistant'||e.type==='item.started'||e.type==='item.completed'&&(e.item as {type?:unknown}|undefined)?.type!=='error';
+// (Claude Code words its own errors, such as a prompt too long, as an assistant's message of the model <synthetic>.)
+const isSaid=(e:JournalEntry)=>e.type==='assistant'&&(e.message as {model?:unknown}|undefined)?.model!=='<synthetic>'||e.type==='item.started'||e.type==='item.completed'&&(e.item as {type?:unknown}|undefined)?.type!=='error';
 // A command's output after it exited: a helper it started may still hold the pipe open (git's
 // remote helper, orphaned when git was stopped). What came by then is all there is.
 const GRACE=1000;
@@ -394,7 +395,7 @@ function continuation(a:TaskAssign,review:boolean,r:Recovery){
 
 // What an agent woken for the next round is told first: the session has its role and its earlier work already.
 const wokenText=(a:TaskAssign,review:boolean)=>['# You are back on this work','',
- `This is the session in which you did task ${a.resume}. A new round began, task ${a.task}: ${review?'the draft you reviewed has a new revision':'your change was reviewed'}. Your role and how you work here stay as you were told then; below is what is new.`,'',
+ `This is the session in which you did task ${a.resume}. A new round began, task ${a.task}: ${review?'what you reviewed has changed':'your change was reviewed'}. Your role and how you work here stay as you were told then; below is what is new.`,'',
  `The checkout in this directory is a new one, at the same path: files you left outside of the change, builds included, are gone. What you remember of the code may be out of date: look at the files as they are now before you rely on it.`].join('\n');
 /** How a writer answers the reviews that asked for changes: in their room, each finding in turn. */
 const answerText=(reviews:{room:string,seq:number,task:string}[])=>['## Answer the review','',
@@ -430,7 +431,7 @@ export function launchInput(a:TaskAssign,delivery:'hook'|'file'='hook',tools?:To
  // older hub, a review of a draft revision reads, another task on an issue writes, and a pull request's may be either.
  const reviewsRevision=a.draft?.patch!==undefined;
  const kind=a.role.kind??(reviewsRevision?'reads':a.kind==='issue'?'writes':null);
- const lines=woken?[wokenText(a,reviewsRevision)]:[a.role.prompt.trim()];
+ const lines=woken?[wokenText(a,a.role.kind!=='writes')]:[a.role.prompt.trim()];
  // What the lead (or an operator) asks of this one task: right after the role, so it reads as part of the brief.
  if(a.instructions?.trim())lines.push('','## Instructions for this task','',a.instructions.trim(),'',
   'These are for this task only and take precedence over general guidance above where they are more specific. They may be updated while you work: an update reaches you like a room message.');

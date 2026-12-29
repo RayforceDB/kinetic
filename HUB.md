@@ -3631,7 +3631,7 @@ is an event, `graph.linked {from, to, kind, why, by}` or `graph.unlinked`
 **Gates.** What work waits for outside of agents' tasks is a vertex too, and
 an event closes it: `hold:OWNER/REPO#N` (a held merge or draft),
 `question:SEQ` (a question in a room, closed by its answer),
-`checks:OWNER/REPO#N` (a pull request's checks, closed once they are green)
+`checks:OWNER/REPO#N` (a pull request's checks, closed once they pass)
 and `time:DATE` (ISO). The hub derives the holds and questions of an item, so
 `held_by` in `graph` names them with the items it waits for. A hold may say
 what it waits for with `until`: see [Holding a merge](#holding-a-merge).
@@ -3669,7 +3669,9 @@ and a reviewer who disagree, a triage that said no change is needed. A review
 of a revision that is there waits for none of these, and bringing a draft up
 to its base spends no round. A rule that is held back says so in
 `rule.fired` (`skipped`, with `reason` and `by`, the vertex). A draft's round
-is given once what it waited for is gone. What the lead or a person gives is
+is given once what it waited for is gone. What is asked for from outside and
+will not be asked again (a label, a review on GitHub, a failed check) is not
+held back by an edge, a planned step or an open question. What the lead or a person gives is
 theirs to decide and is not asked about here.
 
 **Planned steps.** `item_plan {repo, number, role, why, after?, instructions?,
@@ -6884,7 +6886,10 @@ few lines in final messages, one per line, plain or in Markdown
   once each such review is answered, the same change becomes a revision of its
   own (it counts as a writer round), and the reviewer judges the answer. If
   the reviewer asks for changes again, the two disagree: the hub gives no
-  further round, and the item is `lead-decides`.
+  further round, and the item is `lead-decides`. A writer or a review the lead
+  gives then starts in no session of the two, as a second opinion. Where that
+  spent the draft's last round, what follows spent rounds follows
+  (`KINETIC_HUB_DRAFT_ROUNDS_THEN`).
 - **Continuity.** A writer that continues a draft from its latest revision
   goes first to the node whose attempt wrote that revision when it is free
   (otherwise as usual, least busy first), and its `task.assign` carries
@@ -7789,8 +7794,9 @@ While it is held:
 
 A hold can say what it waits for, and then nobody has to come back to it:
 `until` (in `pr_hold` and `draft_hold`) lists issues and pull requests
-(`owner/repo#12`, `#12`), tasks (`task:345`), questions (`question:SEQ`),
-checks (`checks:owner/repo#12`) and times (an ISO date). Each is an edge of
+(`owner/repo#12`, `#12`) the hub knows, tasks (`task:345`, done with success),
+`checks` (those of its own pull request, once one finished at its head and
+none fails or is pending) and times (ISO, within 90 days). Each is an edge of
 [the work graph](#the-work-graph) into the hold. Once all are met the hub
 releases the hold and tells the lead in its follow-ups room. When one cannot be met any more (a pull request closed
 without merging, a task that failed), the hold stands and the lead has the
