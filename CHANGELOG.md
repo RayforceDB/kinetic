@@ -5,6 +5,15 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+## 1.13.3
+
+- **Reading old events no longer stops the hub (#456).** `subscribe {since}`
+  with an early number made the hub read its whole history in one go and answer
+  nobody meanwhile; no sign-in was needed. It now reads at most 10,000 events
+  per request and answers `more: true`, as it did after sending that many.
+  Reading a few events or one older message no longer brings every later event
+  into memory, so a hub with a long history needs less of it and answers faster.
+
 ## 1.13.2
 
 - **The hub uses GitHub's merge queue (#454).** Where a base branch takes
