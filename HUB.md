@@ -1539,6 +1539,21 @@ taken while nobody else has the task. Failures count toward abandoning the
 task (3); yields, losses and handoffs do not. A checkpoint that had to leave
 something out is told to the next attempt ([Nested repositories](#nested-repositories)).
 
+**A round continues the ones before it.** A fix, its review and the next fix
+are tasks of their own, each with its own journal. The writer of a draft's
+next round gets, besides the draft's changes and what the review found,
+the rounds that led there (`earlier` in `task.assign`): for each revision,
+which agent made it, its report, what it said in its room (`task_note` first
+of all) and its journal, long outputs cut in the middle. The hub finds them
+over the work graph (`continues` and `produces` edges), so work begun before
+1.13.7 has them too. They take at most 1.5 MiB of the frame and only what the
+task's own work leaves; the oldest entries go first. The node writes each
+journal to `.kinetic/rounds/revision-N.jsonl` and tells the agent what is
+there. A review gets none of this: it judges the change, not what its author
+thought. What each writer was given is on the record: `task.earlier {attempt,
+rounds: [{task, revision, notes, events, left_out}]}` (private). A journal is
+kept 30 days after its task ended; of older rounds the report and notes stay.
+
 **A checkout that fails** (#380). A node that could not clone the repository,
 get or resolve the ref, or check it out (a git that does not start there
 included) says so: `task.fail {stage: 'checkout'}`; the agent never ran. The failure counts as any other, and below
@@ -3601,7 +3616,9 @@ the MCP tool `link {from, to, kind, why, condition?, base?}`, and remove them wi
 `graph {ref, depth}` shows an item or a task with what is around it to
 `depth` links (default 2, at most 5): the edges drawn, and those the hub's
 own records say (`derived`: a subtask's parent, the tasks on an item, a
-draft's pull request fixing its issue), whether each vertex is open,
+draft's pull request fixing its issue, and a draft's rounds: a task
+`produces` a revision, a writer's `continues` one, a review `reviews` one;
+a revision is `revision:DRAFT/N`), whether each vertex is open,
 `held_by` (what holds it back now) and `waits_for` (everything upstream of it
 by `blocks` edges). Rayforce Datalog checks reachability and cycles.
 The hub evaluates each dependency separately. Each change

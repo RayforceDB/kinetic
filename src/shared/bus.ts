@@ -171,6 +171,11 @@ export type TaskYield = { task: string; attempt: number; reason: YieldReason };
 // out, so the agent never ran. The hub waits before it gives the task to that node again. An older hub ignores the field,
 // and a failure without it is any other.
 export type TaskFail = { task: string; attempt: number; reason: string; incomplete?: true; stage?: 'checkout' };
+/** A round before a writer's on its draft (1.13.7): the task that made that revision, what its agent reported and said in its
+ * room, and its journal, long outputs cut; left_out counts the entries missing at its start. */
+export type EarlierRound = { task: string; revision: number; agent?: string; report: string; notes: string[]; journal: JournalEntry[]; left_out: number };
+const isEarlier = (e: unknown): e is EarlierRound => isObj(e) && str(e.task, 128) && pos(e.revision) && (e.agent === undefined || str(e.agent, 64))
+  && typeof e.report === 'string' && Array.isArray(e.notes) && e.notes.every(n => typeof n === 'string') && Array.isArray(e.journal) && e.journal.every(isObj) && nat(e.left_out);
 export type TaskAssign = {
   confirm_checkout?: true;
   task: string; attempt: number; role: Role;
@@ -206,6 +211,8 @@ export type TaskAssign = {
   // Paths an earlier attempt's checkpoint left out (#225): the patch is partial, so the node refuses to report
   // this attempt done. The hub says so in instructions too, for older nodes, and refuses their task.done.
   omitted?: string[];
+  // The rounds before a writer's on its draft, oldest first (hub: earlier.ts). A review has none. Older nodes ignore the field.
+  earlier?: EarlierRound[];
 };
 export type TaskCancel = { task: string; attempt: number; reason: string };
 export type Subscribe = { topics: string[]; since?: number };
@@ -538,6 +545,7 @@ export const checkFromHub = {
     && (p.instructions === undefined || text(p.instructions, limits.instructions))
     && (p.draft === undefined || (isObj(p.draft) && pos(p.draft.revision) && (p.draft.patch === undefined || text(p.draft.patch, limits.patch))))
     && (p.prefer_agent === undefined || isAgent(p.prefer_agent))
+    && (p.earlier === undefined || (Array.isArray(p.earlier) && p.earlier.every(isEarlier)))
     && (p.context === undefined || isContext(p.context)) && (p.scope === undefined || p.scope === 'partial' || p.scope === 'fix')
     && (p.mcp === undefined || (isObj(p.mcp) && typeof p.mcp.url === 'string' && /^https?:\/\//.test(p.mcp.url) && str(p.mcp.token, 256))) ? p as TaskAssign : null,
   'task.cancel': (p: unknown): TaskCancel | null => isObj(p) && task(p) && text(p.reason, 1024) ? p as TaskCancel : null,

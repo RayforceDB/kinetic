@@ -355,3 +355,46 @@ maybe('node_resources samples the authenticated node before its workspace exists
   expect(await t.h.hub.bus.requestNode(pin,'node.resources',{path:'/'})).toEqual({ok:false,reason:'failed'});
  }finally{await t.close()}
 });
+
+// The whole chain: a fix, a review that asks for changes, and the next fix by another contributor's node. What the first
+// writer thought and tried must be in the second one's workspace and prompt: a round is a task of its own, with a journal of its own.
+maybe('after a review asked for changes, the writer on another node starts with the first writer\'s journal and report',async()=>{
+ const env:Record<string,string>={FAKE_SAY:' A lock deadlocks in close(), so I used a queue.\nSCOPE: fix'};
+ const t=await setup('edit',{github:true,env});
+ env.FAKE_LOG=t.root;
+ const root=mkdtempSync(join(tmpdir(),'kinetic-int-b-'));
+ let second:ReturnType<typeof startNode>|null=null,db:Rdb|null=null;
+ try{
+  await t.until(()=>t.node.bus.online());
+  const op=t.h.token('chief'),give=async(role:string)=>(await t.h.tool(op,'item_give',{repo:'octo/demo',number:3,role})).task as string;
+  const done=(id:string)=>t.until(()=>t.events('task.done').some(e=>e.subject===id));
+  const first=await give('fix');await done(first);
+  await t.node.stop(3000);
+  const r=await t.h.connect(t.h.pairNode({login:'reviewer',id:78}));
+  await r.request('ready',{agents:1,projects:'all',drafts:true});
+  const review=await give('review'),a=await r.next('task.assign');
+  expect([a.task,a.earlier]).toEqual([review,undefined]);
+  await r.request('task.done',{task:review,attempt:1,output:'The queue is never closed.\nVERDICT: changes',patch:''});
+  await r.close();
+  const n=t.h.pairNode({login:'other',id:79}),dir=join(root,'state');mkdirSync(dir);
+  db=new Rdb({dir:join(dir,'node.rdb')});
+  db.insert('device',{id:1,account:'b',publicKey:n.publicKey,approved:1,login:'other',hub:t.h.url});
+  writeSettings(db,{enabled:true,agents:1});
+  const log=join(root,'log');mkdirSync(log);
+  second=startNode({db,origin:t.h.url,publicKey:n.publicKey,key:n.privateKey,bins:{claude:fakeClaude(root)},state:root,work:join(root,'work'),gitBase:join(t.root,'git'),env:{FAKE_MODE:'slow',FAKE_LOG:log},tools:async()=>({})});
+  await t.until(()=>second!.bus.online());
+  const next=await give('fix');
+  await t.until(()=>second!.snapshot().running.some(x=>x.task===next&&x.phase==='running')&&readdirSync(log).length>0);
+  const files=[...new Bun.Glob('**/.kinetic/rounds/revision-1.jsonl').scanSync({cwd:join(root,'work'),dot:true,absolute:true})];
+  expect(files).toHaveLength(1);
+  const events=readFileSync(files[0]!,'utf8').trim().split('\n').map(l=>JSON.parse(l));
+  const sent=t.events('task.journal').filter(e=>e.subject===first).flatMap(e=>e.entries);
+  expect(sent.length).toBeGreaterThan(0);
+  expect(events).toEqual(sent);
+  const {prompt}=JSON.parse(readFileSync(join(log,readdirSync(log)[0]!),'utf8'));
+  expect(prompt).toContain('## Earlier rounds of this draft');
+  expect(prompt).toContain(`Its journal: .kinetic/rounds/revision-1.jsonl, ${sent.length} events.`);
+  expect(prompt).toContain('A lock deadlocks in close(), so I used a queue.');
+  expect(prompt).toContain('leave with task_note what the diff does not show');
+ }finally{await second?.stop(3000);db?.close();await t.close();rmSync(root,{recursive:true,force:true})}
+},60000);

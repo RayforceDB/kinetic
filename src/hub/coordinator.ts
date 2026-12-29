@@ -23,6 +23,8 @@ import {additions,isCopy,withAddition} from '../shared/role-adds';
 import {joined,oversizeOf,pack,type Oversize,type Packed,type Section,type Subtask} from './assignment-sections';
 import {approvedBefore,comparedFor,comparisonOf,comparisonPointer,comparisonText,noteComparison,type Comparison} from './revision-compare';
 import {migrationTexts} from './supersession';
+import {earlierRounds} from './earlier';
+import {graph} from './graph';
 
 // The coordinator: tasks, attempts, roles and nodes as one state machine over
 // the event log. Every change is a store.write, so its events commit with it.
@@ -686,7 +688,7 @@ export function coordinator(store:Store,origin?:string){
   let journal=api.context(id);
   if(optional){
    const candidate={...assign,journal,role:{...assign.role,prompt:optional.prompt},instructions:optional.instructions||undefined};
-   if(frameBytes(candidate)<=assignmentLimit)return {assign:candidate,acceptance:optional.acceptance};
+   if(frameBytes(candidate)<=assignmentLimit)return {assign:withEarlier(id,candidate),acceptance:optional.acceptance};
   }
   assign.journal=journal;
   // One frame carries it: a review of a draft starts afresh without what an earlier attempt changed (a
@@ -697,7 +699,15 @@ export function coordinator(store:Store,origin?:string){
    let dropped=0;
    while(journal.length&&frame()>assignmentLimit){const cut=Math.max(1,Math.ceil(journal.length/10));journal=journal.slice(cut);dropped+=cut;assign.journal=[{type:'kinetic.truncated',dropped,protocol:PROTOCOL},...journal]}
   }
-  return {assign,acceptance:undefined};
+  return {assign:withEarlier(id,assign),acceptance:undefined};
+ }
+ const kg=graph(store);
+ // A writer that continues a draft gets the rounds before it, in the room the rest leaves: they displace nothing.
+ function withEarlier(id:number,assign:TaskAssign):TaskAssign{
+  const t=task(id)!;
+  if(t.parent!==null||t.kind!=='issue'||!t.draft_rev||reviewsDraft(t))return assign;
+  const earlier=earlierRounds(db,kg.roundsBefore(id),assignmentLimit-frameBytes(assign));
+  return earlier.length?{...assign,earlier}:assign;
  }
  function assignTo(id:number,n:{pin:string,account:number|null,login:string|null}):TaskAssign|null{
   const made=store.write(emit=>{
@@ -725,6 +735,8 @@ export function coordinator(store:Store,origin?:string){
   if(!made)return null;
   const {assign,acceptance}=withJournal(id,made.prepared);
   if(acceptance)store.write(emit=>emit('task.acceptance',String(id),{attempt:made.k,acceptance}));
+  // On the record, so a round that got nothing of those before it shows.
+  if(assign.earlier)store.write(emit=>emit('task.earlier',String(id),{attempt:made.k,rounds:assign.earlier!.map(e=>({task:e.task,revision:e.revision,notes:e.notes.length,events:e.journal.length,left_out:e.left_out}))},false));
   if(frameBytes(assign)<=assignmentLimit)return assign;
   // Even without its journal it is more than one bus frame (a draft revision and the task's own work):
   // it can never be sent, so the task ends here with the reason rather than going round the queue.

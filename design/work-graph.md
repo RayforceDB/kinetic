@@ -304,15 +304,24 @@ Done on the branch `rayforce-store` (2026-12-17):
    refused, the backlog accounting for a held item as `blocked`; the edges the
    hub's tables already say are read as derived edges, not written twice.
 
-Next:
+3. **Rounds** (2026-12-29): a draft's revisions are vertices; `produces`,
+   `continues` and `reviews` are read as derived edges. Context follows them:
+   a writer gets the journals of the writers before it (`src/hub/earlier.ts`).
 
-3. **Gates** as vertices: a person's answer, checks at a head, a hold, a time,
+Next (order agreed 2026-12-29: gates, participants, then one planner):
+
+4. **Gates** as vertices: a person's answer, checks at a head, a hold, a time,
    so `held_by` names everything an item waits on, not only `blocks` edges
    (the backlog already accounts for these itself: `held`, `asked`, `decided`).
-4. **Readiness from rules**: Datalog `ready` and `accounted` beside the
+   A gate closed by its event wakes who waits on it.
+5. **Participants**: who writes and who reviews an item, across its rounds. A
+   writer that handed in sleeps (its session and checkout kept, no slot) and is
+   woken by findings, which it answers point by point in the room; when its
+   node is gone, another writer takes over with the rounds before.
+6. **Readiness from rules**: Datalog `ready` and `accounted` beside the
    backlog's own derivation, the difference logged until it is empty on prod
    for a week.
-5. **Planned tasks**: rules expand the graph one step ahead; auto-fill assigns
+7. **Planned tasks**: rules expand the graph one step ahead; auto-fill assigns
    ready tasks; the backlog becomes a view of the frontier; then the per-case
    derivation in `backlog.ts` goes.
 

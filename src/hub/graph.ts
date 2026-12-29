@@ -1,4 +1,5 @@
 import {outcome,type Requirement} from './outcomes';
+import {kindOf} from './catalog';
 import {ci,oneOf,type Rdb} from './rdb';
 import type {Store} from './store';
 
@@ -9,10 +10,14 @@ import type {Store} from './store';
 // holds its target until its condition is satisfied. Rayforce Datalog still works out
 // structural reachability and cycles, independently of the current outcomes.
 
-/** A vertex: `item:owner/repo#12` (the repository in lower case), `task:345`, `plan:7` (a planned step, plans.ts). */
+/** A vertex: `item:owner/repo#12` (the repository in lower case), `task:345`, `plan:7` (a planned step, plans.ts),
+ * `revision:9/2` (revision 2 of draft 9, drafts.ts). */
 export type Ref=string;
 export const KINDS=['blocks','part-of','fixes','supersedes','duplicates','relates','produces'] as const;
-export type Kind=typeof KINDS[number];
+/** What the hub's own records alone say, never drawn: a writer's task `continues` a revision, a reader's `reviews` it. */
+export type Kind=typeof KINDS[number]|'continues'|'reviews';
+/** A round before a writer's: the task and attempt that made the revision, and that revision. */
+export type Round={task:number,attempt:number,draft:number,revision:number};
 /** An item a `supersedes` edge names as replacing another (#351), and its state as the hub knows it. */
 export type Replacement={repo:string,number:number,state:'open'|'closed'|'merged'};
 export const replacementText=(r:Replacement,repo:string)=>`${r.repo===repo.toLowerCase()?'':r.repo}#${r.number} (${r.state==='closed'?'closed unmerged':r.state})`;
@@ -22,22 +27,27 @@ const live=new Set(['open','assigned','waiting']);
 const itemRe=/^(?:item:)?([A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100})#(\d{1,9})$/;
 const taskRe=/^task:(\d{1,12})$/;
 const planRe=/^plan:(\d{1,12})$/;
+const revisionRe=/^revision:(\d{1,12})\/(\d{1,6})$/;
 
 export const itemRef=(repo:string,number:number):Ref=>`item:${repo.toLowerCase()}#${number}`;
 export const taskRef=(id:number):Ref=>`task:${id}`;
 export const planRef=(id:number):Ref=>`plan:${id}`;
+export const revisionRef=(draft:number,n:number):Ref=>`revision:${draft}/${n}`;
 
-/** A ref as written by a person or the lead: `owner/repo#12`, `item:owner/repo#12`, `task:345`, `plan:7`; null if it is none. */
+/** A ref as written by a person or the lead: `owner/repo#12`, `item:owner/repo#12`, `task:345`, `plan:7`, `revision:9/2`; null if it is none. */
 export function parseRef(text:string):Ref|null{
  const s=String(text??'').trim();
  const i=itemRe.exec(s);if(i)return itemRef(i[1]!,Number(i[2]));
  const t=taskRe.exec(s);if(t)return taskRef(Number(t[1]));
  const p=planRe.exec(s);if(p)return planRef(Number(p[1]));
+ const r=revisionRe.exec(s);if(r)return revisionRef(Number(r[1]),Number(r[2]));
  return null;
 }
 export const itemOf=(ref:Ref)=>{const m=itemRe.exec(ref);return m?{repo:m[1]!,number:Number(m[2])}:null};
 const taskOf=(ref:Ref)=>{const m=taskRe.exec(ref);return m?Number(m[1]):null};
 export const planOf=(ref:Ref)=>{const m=planRe.exec(ref);return m?Number(m[1]):null};
+
+const revisionOf=(ref:Ref)=>{const m=revisionRe.exec(ref);return m?{draft:Number(m[1]),n:Number(m[2])}:null};
 
 export class GraphError extends Error{}
 
@@ -70,9 +80,12 @@ export function graph(store:Store){
    if(r.state!=='opened'||r.task===null)return true;
    return db.get<{state:string}>('task',{id:r.task},{cols:['state']})?.state!=='done';
   }
+  // A revision is open while it is its open draft's latest: a newer one, or the draft's end, closes it.
+  const v=revisionOf(ref);
+  if(v)return db.get<{state:string}>('draft',{id:v.draft},{cols:['state']})?.state==='open'&&db.exists('draft_revision',{draft:v.draft,n:v.n})&&!db.exists('draft_revision',{draft:v.draft,n:v.n+1});
   return false;
  }
- const exists=(ref:Ref)=>{const t=taskOf(ref),p=planOf(ref);return t!==null?db.exists('task',{id:t}):p!==null?db.exists('plan',{id:p}):true};
+ const exists=(ref:Ref)=>{const t=taskOf(ref),p=planOf(ref);const v=revisionOf(ref);return t!==null?db.exists('task',{id:t}):p!==null?db.exists('plan',{id:p}):v?db.exists('draft_revision',v):true};
 
  const stored=(where:Record<string,any>={})=>db.find<{src:string,dst:string,kind:Kind,why:string,by:string|null,at:number,requirement:Requirement|null,expected_base:string|null}>('edge',where)
   .map(e=>({from:e.src,to:e.dst,kind:e.kind,why:e.why,by:e.by,at:e.at,...e.requirement?{condition:e.requirement,base:e.expected_base??undefined}:{}} as Edge));
@@ -84,12 +97,29 @@ export function graph(store:Store){
   const plans=refs.map(planOf).filter((p):p is number=>p!==null);
   const items=refs.map(itemOf).filter(Boolean) as {repo:string,number:number}[];
   const said=(from:Ref,to:Ref,kind:Kind,why:string,source:string)=>out.push({from,to,kind,why,by:null,at:null,derived:source});
+  type Rounded={id:number,role:string,draft:number|null,draft_rev:number|null};
+  const round=(t:Rounded)=>{
+   if(!t.draft||!t.draft_rev)return;
+   const writes=kindOf(t.role)==='writes';
+   said(taskRef(t.id),revisionRef(t.draft,t.draft_rev),writes?'continues':'reviews',writes?'the revision it starts from':'the revision it reads','task.draft_rev');
+  };
   for(const t of tasks.length?db.find<{id:number,repo:string,number:number,parent:number|null}>('task',{id:oneOf(tasks)},{cols:['id','repo','number','parent']}):[]){
    if(t.parent!==null)said(taskRef(t.id),taskRef(t.parent),'part-of','a subtask','task.parent');
    said(taskRef(t.id),itemRef(t.repo,t.number),'part-of','work on the item','task');
   }
   for(const c of tasks.length?db.find<{id:number,parent:number}>('task',{parent:oneOf(tasks)},{cols:['id','parent'],order:'id'}):[])
    said(taskRef(c.id),taskRef(c.parent),'part-of','a subtask','task.parent');
+  // The rounds of a draft: a task makes a revision, a writer continues one, a reader reviews one.
+  for(const t of tasks.length?db.find<Rounded>('task',{id:oneOf(tasks),parent:null,kind:'issue'},{cols:['id','role','draft','draft_rev']}):[])round(t);
+  for(const r of tasks.length?db.find<{draft:number,n:number,task:number}>('draft_revision',{task:oneOf(tasks)},{cols:['draft','n','task'],order:[['draft','asc'],['n','asc']]}):[])
+   said(taskRef(r.task),revisionRef(r.draft,r.n),'produces','the revision it made','draft_revision');
+  for(const ref of refs){
+   const v=revisionOf(ref),r=v&&db.get<{task:number}>('draft_revision',v,{cols:['task']}),d=r&&db.get<{repo:string,number:number}>('draft',{id:v!.draft},{cols:['repo','number']});
+   if(!v||!r||!d)continue;
+   said(ref,itemRef(d.repo,d.number),'part-of','a revision of the item\'s draft','draft');
+   said(taskRef(r.task),ref,'produces','the revision it made','draft_revision');
+   for(const t of db.find<Rounded>('task',{draft:v.draft,draft_rev:v.n,parent:null,kind:'issue'},{cols:['id','role','draft','draft_rev'],order:'id'}))round(t);
+  }
   // A planned step is part of its item; once opened, it produced its task.
   for(const p of plans.length?db.find<{id:number,repo:string,number:number,task:number|null}>('plan',{id:oneOf(plans)},{cols:['id','repo','number','task']}):[]){
    said(planRef(p.id),itemRef(p.repo,p.number),'part-of','a planned step on the item','plan');
@@ -162,6 +192,22 @@ export function graph(store:Store){
 
  return {
   open,holders,outcomes,dependencies,
+  /** The rounds a writer's task builds on, the latest first: back along `continues` to a revision and `produces` to the task
+   * that made it. Empty for a reader, and for the first writer. */
+  roundsBefore(task:number):Round[]{
+   const out:Round[]=[],seen=new Set<Ref>([taskRef(task)]);
+   for(let at=taskRef(task);;){
+    const on=derived([at]).find(e=>e.kind==='continues'&&e.from===at)?.to;
+    if(!on||seen.has(on))return out;
+    seen.add(on);
+    const made=derived([on]).find(e=>e.kind==='produces'&&e.to===on)?.from,v=revisionOf(on)!;
+    if(!made||seen.has(made))return out;
+    seen.add(made);
+    const r=db.get<{task:number,attempt:number}>('draft_revision',v,{cols:['task','attempt']})!;
+    out.push({task:r.task,attempt:r.attempt,draft:v.draft,revision:v.n});
+    at=made;
+   }
+  },
   /** The dependencies holding an item back, or none. */
   heldBy(repo:string,number:number):Ref[]{const ref=itemRef(repo,number);return holders(outcomes(ref)).get(ref)??[]},
   /** The items a drawn `supersedes` edge names as replacing this one, oldest edge first. Only edges drawn (`link`), never inferred. */
@@ -220,7 +266,7 @@ export function graph(store:Store){
    */
   around(text:string,depth=2){
    const ref=parseRef(text);
-   if(!ref)throw new GraphError('An item (owner/repo#12), a task (task:345) or a planned step (plan:7)');
+   if(!ref)throw new GraphError('An item (owner/repo#12), a task (task:345), a planned step (plan:7) or a revision (revision:9/2)');
    const seen=new Set<Ref>([ref]);let frontier=[ref];const edges:Edge[]=[];const key=(e:Edge)=>`${e.from}|${e.to}|${e.kind}`;const have=new Set<string>();
    for(let d=0;d<Math.max(1,Math.min(5,depth))&&frontier.length;d++){
     const next:Ref[]=[];
