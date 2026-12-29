@@ -5,6 +5,29 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+## 1.13.4
+
+- **A question to the maintainers reaches their browser also when their board
+  is closed (#280).** GitHub's answer about who maintains a project holds for
+  five minutes, and with no board open nothing asked again, so the notification
+  was not sent. Now the hub asks GitHub first, and sends it once. When GitHub
+  does not answer, it asks again each minute, five times at most.
+- **A maintainer's board no longer misses private messages after a while
+  (#286).** GitHub's answer about who maintains a project holds for five
+  minutes. A mention in a private room that came after that, or a reconnect
+  later than that, was not delivered live. Now the hub asks GitHub again and
+  holds that board's events for at most ten seconds until the answer is there,
+  then sends them in order, each once. Nobody else's board waits.
+- **What waits for your answer is shown to you (#458).** A question an agent
+  asked stays on "Needs you" after its task ends, as long as the issue is open
+  and nobody works on it: before, it left the list and the issue stood still
+  unseen. While agents are free, an operator's home page shows **What stands
+  still**: each item that waits on people or on the lead, why, for whose answer
+  and since when.
+- **The lead does what you decide (#458).** Its options are decisions it then
+  carries out, never reports such as "Queued it", and it counts a step as done
+  only when GitHub or the hub shows it.
+
 ## 1.13.3
 
 - **Reading old events no longer stops the hub (#456).** `subscribe {since}`
