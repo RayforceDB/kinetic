@@ -182,6 +182,21 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
   if(!kinetic&&!settingsOf(db,repo).lead_merges_people_prs)
    throw new ToolError(`${repo}#${number} was opened by ${author||'someone'}, not by the Kinetic App: the lead does not ${verb} people's pull requests in ${repo} (lead_merges_people_prs is off). Review it (item_give review: the hub posts the review on it), answer people there, and leave the decision to its maintainers; an operator may allow it with project_set {repo, lead_merges_people_prs: "on"}`);
  };
+ // A person's yes to the lead's question in the item's room, for one writer past the draft's rounds (item_give approved).
+ const approval=async(repo:string,number:number,seq:unknown):Promise<{login:string,answer:number}>=>{
+  const m=Number.isSafeInteger(seq)?rooms.message(Number(seq)):null,q=m?.kind==='answer'&&m.reply_to!==undefined?rooms.message(m.reply_to):null;
+  const from=m?.from as {kind?:string,login?:string}|undefined,at=m&&itemOf(m.room);
+  if(!m||!q||q.kind!=='question'||(q.from as {kind?:string}).kind!=='brain'||from?.kind!=='person'||!from.login||!at||at.repo.toLowerCase()!==repo.toLowerCase()||at.number!==number)
+   throw new ToolError(`approved is the number of a person's answer to your question in the room of ${repo}#${number}`);
+  if(!await rooms.decides(from.login,m.room))throw new ToolError(`${from.login} neither maintains ${repo} nor operates the hub: their yes gives no round`);
+  if(/^\s*(no|not|нет|не)(?!\p{L})/iu.test(m.choice??m.text))throw new ToolError(`Answer ${m.seq} says no`);
+  if(m.choice===undefined&&m.text.includes('?'))throw new ToolError(`Answer ${m.seq} asks something back: answer it first`);
+  // One yes, one round, about the draft as it stands: asked after its last revision, decision and round, and after a person's no.
+  const since=[...db.find<{seq:number}>('event',{type:oneOf(['draft.revised','draft.decided','draft.granted']),subject:ci(`${repo}#${number}`)},{cols:['seq']}),
+   ...db.find<{seq:number,data:string}>('event',{type:'room.message',subject:m.room},{cols:['seq','data']}).filter(e=>{const d=JSON.parse(e.data);return d.from?.kind==='person'&&/^\s*no more rounds/i.test(String(d.choice??d.text??''))})];
+  if(since.some(e=>e.seq>q.seq))throw new ToolError(`Answer ${m.seq} is to a question asked before the draft's last revision, decision or round: ask again`);
+  return {login:from.login,answer:m.seq};
+ };
  // What draft_hold and draft_release are about: the draft of an issue or pull request, or an open issue that has none yet.
  const draftOrIssue=(repo:string,number:number):{repo:string,number:number}=>{
   const d=options.drafts?.ofPull(repo,number)??options.drafts?.live(repo,number);
@@ -471,14 +486,15 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     scope:{type:'string',enum:['partial','fix'],description:'A writer on an issue: partial (known up front to do part of the issue; its pull request will not close it) or fix'},
     refresh_revision:{...I,minimum:1,description:'Open a fresh issue writer on this current draft revision merged onto the newer target, even when clean. The hub chooses the commit. Refused with a live writer.'},
     note:{type:'string',description:'Public comment on the item'},
-    trivial:{...B,description:'A writer on an issue without triage: the lead says the issue is trivial, and why says why'}},['repo','number','role']),
+    trivial:{...B,description:'A writer on an issue without triage: the lead says the issue is trivial, and why says why'},
+    approved:{...I,description:'A writer past the draft\'s rounds: the message number of a person\'s yes to your question about it in the item\'s room. They must operate the hub or maintain the project; each yes gives one round. No need to ask them to press anything themselves'}},['repo','number','role']),
    run:async(a,c)=>{
     const repo=repoArg(a.repo),number=numberArg(a.number),role=String(a.role??'');
     if(role===RETRO)throw new ToolError('retro is not given: the hub opens one by itself when a draft ends, if the hub runs retrospectives (KINETIC_HUB_RETRO); read them with recommendations');
     if(a.trivial!==undefined&&typeof a.trivial!=='boolean')throw new ToolError('trivial is true or false');
     if(a.scope!==undefined&&a.scope!=='partial'&&a.scope!=='fix')throw new ToolError('scope is partial or fix');
     if(a.scope!==undefined&&!isWriter(role))throw new ToolError(`scope is for a writer on an issue (fix, docs, ...); ${role} does not write`);
-    const trivial=a.trivial===true;
+    const trivial=a.trivial===true,approved=a.approved===undefined?null:await approval(repo,number,a.approved);
     let why=whyArg(a.why,c);
     if(trivial&&why===undefined)throw new ToolError('trivial needs why: say why the issue needs no triage');
     if(trivial&&why!==undefined)why=`Trivial, no triage: ${why}`;
@@ -527,7 +543,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
      checkRefresh();
      // The draft's word first (drafts.ts): one writer per item, its rounds, one result per revision.
      if(options.drafts&&c.kind==='brain'){
-      const g=options.drafts.gate(repo,number,kind,name,{lead:c.scope==='lead',operator:c.scope==='operator',name:c.name,trivial,planned:!!c.plan});
+      const g=options.drafts.gate(repo,number,kind,name,{lead:c.scope==='lead',operator:c.scope==='operator',name:c.name,trivial,planned:!!c.plan,approved});
       if(g&&'refuse' in g){refused=g.kind;throw new ToolError(g.refuse)}
       if(g&&'already' in g&&unordered)throw new ToolError(`${unordered}. The ${name} result there (task ${g.already.task}) is not given as the answer, and nothing opened. Once the push's webhook has come, a give works at its head`);
       if(g&&'already' in g)throw new Already(g.already);
@@ -972,6 +988,19 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
   'findings_list':{description:'Problems agents noticed outside their task and reported on FINDING lines (severity, path and line, title, evidence), kept per project, deduplicated by path and title, with how many tasks reported each and which. state: open (default: not yet filed or dismissed), filed (with the issue\'s URL), dismissed (with why), merged (into another) or all. A finding is never work by itself: file the ones worth an issue (finding_file), dismiss the rest (finding_dismiss), merge two that are the same (finding_merge). An issue filed this way is unlabelled, like any other: give it to agents only when a person asks or it is real backlog.',
    inputSchema:obj({repo:S,state:{type:'string',enum:['open','filed','dismissed','merged','all']},limit:{...I,minimum:1,maximum:500}}),
    run:a=>{const f=findingsArg();return {findings:f.list({repos:a.repo===undefined?null:[repoArg(a.repo)],state:a.state as FindingState|'all'|undefined,limit:a.limit})}}},
+  'item_create':{description:'Open an issue in a project through the App: work you or people found that has none yet. Look first whether one exists (project_items, graph). It starts nothing by itself: give it (item_give), usually to triage. body: what is wrong or wanted, how to see it, and who asked, where a person did. A problem an agent reported outside its task is a finding: finding_file.',
+   inputSchema:obj({repo:S,title:{type:'string',maxLength:256},body:{type:'string',description:'Markdown'}},['repo','title','body']),
+   run:async(a,c)=>{
+    const repo=repoArg(a.repo),title=typeof a.title==='string'?a.title.trim():'',body=typeof a.body==='string'?a.body.trim():'';
+    if(!title||title.length>256||!body)throw new ToolError('title is 1 to 256 characters, and body says what it is about');
+    if(!db.exists('projects',{full_name:ci(repo),active:1}))throw new ToolError(`${repo} is not an active project on this hub`);
+    const plain=(t:string)=>t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+    const same=(await github(()=>items().list(repo,'open'))).items.find(i=>i.kind==='issue'&&plain(i.title)===plain(title));
+    if(same)throw new ToolError(`${repo}#${same.number} is open with this title: go on there`);
+    const made=await github(()=>items().createIssue(repo,title,body));
+    audit('action.item_create',`${made.repo}#${made.number}`,{repo:made.repo,number:made.number,kind:'issue',title},c);
+    return made;
+   }},
   'finding_file':{description:'File an open finding as a GitHub issue of its project, through the App (its title, severity, place and evidence; no work starts until it is given). From a lead token this is a proposal: it asks the operators (#operators, their "Needs you") and the issue is filed when one approves; why says why it deserves an issue. Nothing is ever filed by itself.',
    inputSchema:obj({id:I,why:{type:'string',maxLength:whyLimit}},['id']),
    run:async(a,c)=>{

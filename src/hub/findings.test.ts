@@ -129,3 +129,21 @@ test('findings are kept per project and deduplicated; nothing is filed until a p
   await c.close();
  }finally{await h.stop()}
 });
+
+test('the lead opens an issue itself, once: not a second with the same title, nor outside the hub\'s projects',async()=>{
+ const gh=fakeGitHub();
+ gh.addRepo(9,{id:100,full_name:repo});
+ gh.items.get(repo)!.push({number:6,title:'Crash on `empty` input',labels:[],user:{id:42,login:'maintainer'}});
+ const h=await startHub({fake:gh,operators:['boss']});
+ try{
+  await h.hub.start();
+  const lead=createToken(h.db,'morsel',Date.now(),'lead'),open=(a:object)=>h.tool(lead,'item_create',{repo,title:'Use the merge queue',body:'boss asked for it.',...a});
+  const made=await open({}) as any;
+  expect(made).toMatchObject({repo,url:expect.stringContaining('/issues/')});
+  expect(events(h,'action.item_create')).toHaveLength(1);
+  expect(h.db.count('task')).toBe(0);
+  await expect(open({title:'crash on empty input.'})).rejects.toThrow('#6 is open with this title');
+  await expect(open({repo:'else/where'})).rejects.toThrow('not an active project');
+  await expect(open({title:' '})).rejects.toThrow('title is');
+ }finally{await h.stop()}
+});

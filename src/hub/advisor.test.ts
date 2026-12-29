@@ -63,3 +63,16 @@ test('an agent is sent to the lead, and a person\'s own room with the lead is cl
   expect((await h.tool(advisor,'rooms_list') as any).map?.((r:any)=>r.room)??[]).not.toContain('#lead/boss');
  }finally{await h.stop()}
 });
+
+test('a question is for whom it was put to: naming a person or the advisor in its words asks neither',async()=>{
+ const {h,lead}=await world();
+ try{
+  const boss=await h.board(h.signIn('boss',5));
+  await h.tool(lead,'ask',{who:'advisor',room,text:'@boss decided to keep the format. How did you test it?'});
+  expect((await boss.request('needs.list')).needs).toEqual([]);
+  expect(h.hub.rooms.asksAdvisor()).toHaveLength(1);
+  await h.tool(lead,'ask',{who:'boss',room,text:'@advisor says keep the format. Do you agree?'});
+  expect((await boss.request('needs.list')).needs).toHaveLength(1);
+  expect(h.hub.rooms.asksAdvisor()).toHaveLength(1);
+ }finally{await h.stop()}
+});

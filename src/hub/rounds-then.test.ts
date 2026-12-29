@@ -185,3 +185,24 @@ test('what the writer\'s node ran on a clean checkout is told to the reviewer of
   expect(review.instructions).toContain('"bun test a" passes with the change and fails without it.');
  }finally{await h.stop()}
 });
+
+test('a person\'s yes to the lead\'s question gives one round, by the lead\'s own hand',async()=>{
+ const w=await world();
+ try{
+  await w.aside();
+  const room=`#${repo}/6`,give=(approved?:number)=>w.h.tool(w.lead,'item_give',{repo,number:6,role:'fix',why:'boss agreed.',...approved?{approved}:{}});
+  await expect(give()).rejects.toThrow('give it with approved');
+  const q=await w.h.tool(w.lead,'ask',{who:'operators',room,text:'One more round?'}) as any;
+  const answer=async(login:string,id:number)=>(await (await w.h.board(w.h.signIn(login,id))).request('room.post',{room,kind:'answer',reply_to:q.question,text:'Yes, once more.'}).catch((e:Error)=>e)) as any;
+  // Somebody who decides nothing here, a message that is no answer: no round.
+  const other=await answer('eve',66);
+  if(other?.seq)await expect(give(other.seq)).rejects.toThrow();
+  await expect(give(q.question)).rejects.toThrow('number of a person\'s answer');
+  await answer('boss',7);
+  const yes=w.h.db.find<{seq:number,data:string}>('event',{type:'room.message'},{order:'seq',cols:['seq','data']}).filter(e=>{const d=JSON.parse(e.data);return d.kind==='answer'&&d.from.login==='boss'}).at(-1)!.seq;
+  await give(yes);
+  expect(w.events('draft.granted').at(-1)).toMatchObject({by:{login:'boss',answer:yes}});
+  await w.done('fix','Once more.',rev(6));await w.done('review',changes);
+  await expect(give(yes)).rejects.toThrow('ask again');
+ }finally{await w.h.stop()}
+});

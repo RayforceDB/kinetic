@@ -1096,10 +1096,10 @@ export function drafts(store:Store,o:{rounds?:number,then?:RoundsThen,leadFirst?
  // of a retired role carried to it wait there that no result of it there was asked about (carried.ts);
  // refuse says why nothing may open. lead: the caller is a lead token (the round budget, already and triage
  // first apply to it); operator: an operator token, whose writer past the budget grants one more round.
- // grant: the caller commits an authorized extra round with the opening.
+ // grant: the caller commits an authorized extra round with the opening. approved: who said yes to it, and their answer.
  // trivial: the lead says the issue needs no triage before a writer (item_give trivial, with its why). planned: a step of the
  // lead's plan, which the hub gives by itself (plans.ts): like its own, none starts where writers stopped (writerStopped).
- function gate(repo:string,number:number,kind:'pr'|'issue',role:string,who:{lead:boolean,operator:boolean,name:string,trivial?:boolean,planned?:boolean}):
+ function gate(repo:string,number:number,kind:'pr'|'issue',role:string,who:{lead:boolean,operator:boolean,name:string,trivial?:boolean,planned?:boolean,approved?:{login:string,answer:number}|null}):
   {already:{task:string,verdict:string|null,revision?:number,head?:string}}|{refuse:string,kind:GateRefusal}|{grant:()=>void}|null{
   const writer=isWriter(role);
   if(kind==='pr'){
@@ -1141,10 +1141,12 @@ export function drafts(store:Store,o:{rounds?:number,then?:RoundsThen,leadFirst?
    // then (mcp.ts, item_give; pull-rounds.ts, draft_round), so a give refused or failing after this changes nothing.
    if(who.operator)return {grant:()=>grant(d,{token:who.name})};
    if(!who.lead)return null;
+   // A person who decides here said yes to the lead's question (item_give approved): their word, given through the lead.
+   if(who.approved)return {grant:()=>grant(d,who.approved!,true)};
    if(!stop&&leadMay(d))return {grant:()=>grant(d,{token:who.name,scope:'lead'})};
    if(o.then==='design'&&!stop){
     const x=dispositionOf(db,d);
-    return {kind:'rounds',refuse:`The draft of ${repo}#${number} has used its writer rounds (${used(d)} after the first revision; the budget is ${roundsMax(d,rounds)}), and the lead extends none. ${x?`${decisionSaid(x)}. Next: ${actsNext(x,whereOf(db,d))}`:'Where its reviews refused it, the hub settles another approach by itself (a design task) and then gives a writer; an operator may give one any time'}.`};
+    return {kind:'rounds',refuse:`The draft of ${repo}#${number} has used its writer rounds (${used(d)} after the first revision; the budget is ${roundsMax(d,rounds)}), and the lead extends none. ${x?`${decisionSaid(x)}. Next: ${actsNext(x,whereOf(db,d))}`:'Where its reviews refused it, the hub settles another approach by itself (a design task) and then gives a writer; an operator may give one any time'}. To go on anyway, ask an operator or a maintainer (ask, in the item\'s room), and give it with approved: the number of their yes.`};
    }
    const q=ask(d,`The lead asked for another ${role}.`),x=dispositionOf(db,draftById(db,d.id)!);
    // A person's word against it: the lead's give is refused, whatever is left of the budget.

@@ -57,7 +57,7 @@ export type Recipient={task:number,attempt:number,node:string};
 // A change to a live task (coordinator.ts, instruct and setContext): its note and the attempt it is for, when one runs.
 export type Noted={to?:Recipient,message?:HubEvent};
 // proposal: what a question proposes, for the hub to apply once answered (proposals.ts); the hub's own, never a client's.
-export type Post={kind?:MessageKind,mentions?:string[],reply_to?:number,decision?:'approve'|'deny',task?:number,options?:(string|Choice)[],choice?:string,proposal?:Record<string,unknown>,passes?:number};
+export type Post={kind?:MessageKind,mentions?:string[],reply_to?:number,decision?:'approve'|'deny',task?:number,options?:(string|Choice)[],choice?:string,proposal?:Record<string,unknown>,passes?:number,only?:boolean};
 export class RoomError extends Error{constructor(readonly code:'not-found'|'denied'|'muted'|'busy'|'invalid',message:string){super(message)}}
 
 export const textLimit=16*1024;
@@ -517,7 +517,8 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
    text=!more||more.toLowerCase()===choice.toLowerCase()?choice:more.toLowerCase().startsWith(choice.toLowerCase())?more:`${choice}: ${more}`;
    if(Buffer.byteLength(text)>textLimit)throw new RoomError('invalid',`Messages are 1 to ${textLimit} bytes`);
   }
-  const mentions=[...new Set([...opts.mentions??[],...mentionsIn(text)])].slice(0,16);
+  // A question is for whom it was put to: a person or the advisor only named in its words is not asked.
+  const mentions=[...new Set([...opts.mentions??[],...mentionsIn(text).filter(m=>!opts.only||isLeadAddress(m)||m.startsWith('agent:'))])].slice(0,16);
   // A settled room is history: agents no longer post there. The lead coordinates and may: its note stays
   // history (the room stays settled), its question to a person wakes it, as a person's message does (settle.ts).
   if(room(name)!.settled_at!==null&&who.kind==='agent')
@@ -772,7 +773,7 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
   const address=to.replace(/^@/,'');
   if(!isAddress(address))throw new RoomError('invalid','Ask a person: who is a login, operators or maintainers');
   if(o.task!==undefined&&resolve(name)!==roomOfTask(db,o.task))throw new RoomError('invalid',`Task ${o.task} talks in ${roomOfTask(db,o.task)}: ask there`);
-  return post(who,name,text,{kind:'question',mentions:[address],...o.options?{options:o.options}:{},...o.task!==undefined?{task:o.task}:{},...o.proposal?{proposal:o.proposal}:{},...o.passes!==undefined?{passes:o.passes}:{}});
+  return post(who,name,text,{kind:'question',mentions:[address],only:true,...o.options?{options:o.options}:{},...o.task!==undefined?{task:o.task}:{},...o.proposal?{proposal:o.proposal}:{},...o.passes!==undefined?{passes:o.passes}:{}});
  }
 
  // Whether a person (a login, operators or maintainers) decides what the hub asks about a draft in this room; asks GitHub.
