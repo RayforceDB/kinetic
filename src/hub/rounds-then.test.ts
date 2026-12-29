@@ -173,3 +173,15 @@ test('a person\'s pull request refused at two heads gets no third review by itse
   expect((await entry()).entry).toMatchObject({next_role:'review',step:'relook'});
  }finally{await h.stop()}
 });
+
+test('what the writer\'s node ran on a clean checkout is told to the reviewer of that revision',async()=>{
+ const w=await world(),{h}=w;
+ try{
+  await give(h,repo,6,'fix');
+  const a=await w.c.next('task.assign');
+  await w.c.request('task.done',{task:a.task,attempt:a.attempt,output:'Done.',patch:rev(1),checks:[{command:'bun test a',with:'pass',without:'fail'}]});
+  await w.settle();
+  const review=await w.done('review',approve);
+  expect(review.instructions).toContain('"bun test a" passes with the change and fails without it.');
+ }finally{await h.stop()}
+});

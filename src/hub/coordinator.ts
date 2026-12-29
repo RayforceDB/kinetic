@@ -1,6 +1,7 @@
 import {inTurns,loads} from './share';
 import {createHash,randomBytes} from 'node:crypto';
 import {ci,gt,ne,notNull,oneOf,type Rdb} from './rdb';
+import {checkedOf,checkedText,type Checked} from '../shared/checks';
 import {refusedBefore,repeatText} from './repeat-review';
 import {openIssuesText,symptomsText} from './same-cause';
 import {effortRank,isAgent,isEffort,isRepo,isRequires,isRoleName,isTier,limits,mainModel,PROTOCOL,runsNeeds,runsNeedsNow,claim,tierRank,unmet,type AgentDetail,type Effort,type Offer,type RunNeeds,type Tier,type Tools,type JournalEntry,type Kind,type TaskAssign,type TaskCheckpoint,type TaskDone,type TaskFail,type TaskJournal,type TaskYield,type TaskUsage,type TaskSpawn,type TaskHandoff,type Recover,check,spawnLimits} from '../shared/bus';
@@ -517,6 +518,13 @@ export function coordinator(store:Store,origin?:string){
   }else db.update('task',{id:t.id},{state:'open',failures});
  }
 
+ // The checks of the result that made this revision (task.checked), [] when its node ran none.
+ function checksOf(draft:number,n:number):Checked[]{
+  const rev=revisionAt(db,draft,n);if(!rev)return [];
+  const e=eventsOf(db,{type:'task.checked',subject:String(rev.task)}).filter(e=>e.data?.attempt===rev.attempt).at(-1);
+  return checkedOf(e?.data?.checks);
+ }
+
  // Ends a live task: its running attempt is released as cancelled.
  function stop(emit:Emit,t:Task,state:'cancelled'|'superseded',reason:string){
   // Subtasks serve their parent: they end with it.
@@ -617,14 +625,17 @@ export function coordinator(store:Store,origin?:string){
   // The same text goes with or without the criterion references below, which leave room for it first.
   const base=text(initial);
   const all=limits.instructions-Buffer.byteLength(base)-(base?2:0),others=t.parent===null&&t.kind==='issue'&&t.role!=='triage'?symptomsText(db,t.repo,t.number):'';
-  const symptoms=Buffer.byteLength(others)<=all?others:'',left=Math.max(0,all-(symptoms?Buffer.byteLength(symptoms)+2:0));
+  const symptoms=Buffer.byteLength(others)<=all?others:'',room=Math.max(0,all-(symptoms?Buffer.byteLength(symptoms)+2:0));
+  let left=room;
   // After a review that asked for changes, what it found and what was edited since instead (repeat-review.ts). A triage is
   // shown the project's other open issues, to find one with the same cause (same-cause.ts).
   const before=t.parent===null&&t.credit_selection==null&&kindOf(t.role)!=='writes'&&(t.kind==='pr'||reviewsDraft(t))?refusedBefore(db,t):null;
+  const proof=t.parent===null&&reviewsDraft(t)?checkedText(checksOf(t.draft!,t.draft_rev!)):'',ran=Buffer.byteLength(proof)+2<=left?proof:'';
+  if(ran)left-=Buffer.byteLength(ran)+2;
   const repeat=before?repeatText(db,t,before,left):'';
   const since:{text:string,unsaid:Comparison|null}|null=repeat?{text:repeat,unsaid:null}:t.role==='triage'&&t.parent===null&&t.kind==='issue'?{text:openIssuesText(db,t.repo,t.number,left),unsaid:null}
    :assign.draft&&reviewsDraft(t)&&comparedFor(t)?sinceApproved(t.draft!,t.draft_rev!,left):null;
-  const more=joined([symptoms,since?.text??''].filter(Boolean)),withSince=(s:string)=>more?joined([s,more].filter(Boolean)):s;
+  const more=joined([symptoms,ran,since?.text??''].filter(Boolean)),withSince=(s:string)=>more?joined([s,more].filter(Boolean)):s;
   // The key is optional. Repack the criteria whole, keeping even the room already used by
   // reviews on older nodes and by the comparison. Never record refs for a key that didn't go out.
   const context_fit={selected:ctx.length,included,omitted:ctx.length-included,notice};
@@ -1529,6 +1540,9 @@ export function coordinator(store:Store,origin?:string){
     // Its structured RAN lines (integration-evidence.ts, #372): where it says its checks ran, as reported. A report that
     // says an integration check failed asks for changes, whatever its verdict (approve, comment, none): a pass elsewhere does
     // not outweigh it, and it goes the usual changes round.
+    // What its node ran of the writer's own checks, before the revision's review is opened by this same write.
+    const checks=checkedOf(p.checks);
+    if(checks.length)emit('task.checked',String(t.id),{attempt:a.n,checks},false);
     const said=reviewsDraft(t)?runsSaid(p.output,t.ref):null,stated=verdict,contradicted=!!said?.failed&&verdict!=='changes';
     if(contradicted)verdict='changes';
     // A draft revision an earlier result of this task made keeps that result's message (drafts.ts, outputOf; #259).

@@ -8,6 +8,7 @@
 // · room-read (calls room_read with a message waiting in its inbox, its hook run after each tool that succeeds; see below)
 // · steps: FAKE_STEPS is a JSON list of turns, each {path: hex bytes, or {hex, repeat}} written exactly, a key '$ COMMAND' run with sh; before turn i>0 it waits
 //   for the file FAKE_GO/i (its only other edit is README.md, without a turn); FAKE_HOLD=1 waits to be stopped after the last turn, else it finishes as edit does
+// FAKE_SAY: lines added to edit's final message.
 import {appendFileSync,existsSync,readFileSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 const mode=process.env.FAKE_MODE_CLAUDE??process.env.FAKE_MODE??'edit',log=process.env.FAKE_LOG;
@@ -222,5 +223,5 @@ if(mode==='slow'){
  await new Promise(()=>{setInterval(()=>{},1000)}); // until stopped
 }
 assistant([{type:'text',text:'Done: README updated and a note added.'}],usage(5,40));
-out({type:'result',subtype:'success',is_error:false,result:'Done: README updated and a note added.',total_cost_usd:0.0123,num_turns:3,
+out({type:'result',subtype:'success',is_error:false,result:`Done: README updated and a note added.${process.env.FAKE_SAY??''}`,total_cost_usd:0.0123,num_turns:3,
  usage:{input_tokens:11,cache_creation_input_tokens:300,cache_read_input_tokens:3000,output_tokens:80}});

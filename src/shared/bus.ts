@@ -160,7 +160,8 @@ export type TaskJournal = { task: string; attempt: number; n: number; entries: J
 export type TaskCheckpoint = { task: string; attempt: number; n: number; patch: string; omitted?: string[] };
 // paths and path bound what is sent and kept, text the characters of paths one message shows.
 export const omittedLimits = Object.freeze({ paths: 20, path: 256, text: 1200 });
-export type TaskDone = { task: string; attempt: number; output: string; patch: string; usage?: Omit<TaskUsage, 'task' | 'attempt' | 'agent'>; agent?: string };
+// checks (1.13.0): a writer's own CHECK commands, as its node ran them on a clean checkout (checks.ts). Older hubs ignore the field.
+export type TaskDone = { task: string; attempt: number; output: string; patch: string; usage?: Omit<TaskUsage, 'task' | 'attempt' | 'agent'>; agent?: string; checks?: unknown };
 export type YieldReason = 'paused' | 'limit' | 'quota' | 'stopped';
 export type TaskYield = { task: string; attempt: number; reason: YieldReason };
 // incomplete (optional, #225): the attempt finished, and its result was refused because the work it started from

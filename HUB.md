@@ -5847,6 +5847,15 @@ pull request when the work is ready, and later only ready revisions of it.
   revision does not carry over. Paths where the base moved, conflict
   resolutions and writer edits still need checks on the new base (a clean
   replay is no test result), and the new revision is reviewed as a whole.
+- **Clean checks.** A writer names up to three commands that prove its change
+  (`CHECK: make test-io` in its report). Its node runs them itself on a clean
+  checkout with the change, then without it but with its tests, within ten
+  minutes in all. A change that fails its own check once goes back to a writer
+  with the output: it opens no review and uses no round, only one of the
+  task's three failures. Otherwise the result is a revision, and its review
+  is told what the node saw, also when a check passes without the change too
+  and so proves nothing. A report without the line, and a node before 1.13,
+  work as before.
 - **Repeat reviews.** A review whose role's last result on the draft (or the
   pull request) asked for changes is told so instead: what that review found,
   the line ranges edited since, and to check those two things only. A finding

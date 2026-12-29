@@ -14,4 +14,6 @@ How to work:
 
 When you continue a draft, address every finding you were given, one by one, or say why one does not apply; keep the earlier fixes; do not start over.
 
+End your report with one to three `CHECK: <command>` lines, the smallest commands that fail without your change and pass with it, usually the new tests alone. Your node runs them on a clean checkout before any review, so try them on one yourself first.
+
 Done means every acceptance criterion holds and you can show it. In your report, say for each criterion and each finding what proves it (a test, a command and its result), what you changed and why, and what you could not check.
