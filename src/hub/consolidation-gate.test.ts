@@ -240,14 +240,27 @@ for(const path of ['timer','explicit','restart'] as const)test(`a marked draft w
   await reviewed(w);
   const pulls=`POST /repos/${repo}/pulls`;
   gh.limits.fail={call:pulls,status:502,times:1};
-  expect(await ask(h,lead,{supersedes:[900]})).toMatchObject({published:false,retrying:true});
-  expect(gh.pulls).toEqual([]);
-  expect(state(gh,900)).toBe('open');
-  // In progress: the mark cannot change.
-  await expect(h.tool(lead,'draft_consolidate',{repo,number:6,supersedes:[900],why:'Again.'})).rejects.toThrow('is in progress');
+  // The fake consumes holds before injecting the 502. Let the first POST through and
+  // hold the timer's POST even if it arrives before draft_publish returns.
+  if(path==='timer')gh.hold(pulls).release();
+  const retry=path==='timer'?gh.hold(pulls):null;
+  try{
+   expect(await ask(h,lead,{supersedes:[900]})).toMatchObject({published:false,retrying:true});
+   if(retry){
+    let timeout:ReturnType<typeof setTimeout>|undefined;
+    try{
+     await Promise.race([retry.reached,new Promise<never>((_,reject)=>{
+      timeout=setTimeout(()=>reject(new Error('timer did not retry POST /pulls')),3000);
+     })]);
+    }finally{clearTimeout(timeout)}
+   }
+   expect(gh.pulls).toEqual([]);
+   expect(state(gh,900)).toBe('open');
+   // In progress: the mark cannot change.
+   await expect(h.tool(lead,'draft_consolidate',{repo,number:6,supersedes:[900],why:'Again.'})).rejects.toThrow('is in progress');
+  }finally{retry?.release()}
   if(path==='timer'){
-   for(let i=0;i<300&&!events(h,'draft.superseded').length;i++)await Bun.sleep(10);
-   await settle(h);
+   await h.hub.publish.idle();
   }else if(path==='explicit'){
    // Explicit: the sources are named again, and nothing else is taken.
    await expect(ask(h,lead)).rejects.toThrow('is marked as a consolidation of #900');
