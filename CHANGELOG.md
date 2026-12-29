@@ -5,6 +5,19 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+## 1.13.1
+
+- **`kinetic-hub token create NAME --advisor` works (#453).** The command
+  documented in 1.12.0 was refused with "Unknown option --advisor", and an
+  advisor token could only be made over MCP (`token_create`).
+- **The lead sends people fewer errands (#455).** A question is now only for
+  whom it was put to: a person or the advisor merely named in its text no longer
+  gets it on "Needs you". The lead opens issues itself (`item_create`; refused
+  when an open one has the same title). When a maintainer or operator answers yes
+  to its question about one more writer round, it starts the writer itself
+  (`item_give` with `approved`, the number of their answer): nobody has to press
+  a button on the board afterwards. Each yes gives one round.
+
 ## 1.13.0
 
 - **A change proves itself before anyone reviews it.** A writer ends its report
