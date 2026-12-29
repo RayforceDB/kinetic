@@ -1,4 +1,4 @@
-import {gt,oneOf,type Rdb,type Where} from './rdb';
+import {gt,oneOf,range,type Rdb,type Where} from './rdb';
 import {messageRow} from './messages';
 
 // The event log (ARCHITECTURE.md). Every state change runs in write(), which
@@ -72,7 +72,9 @@ export function store(db:Rdb,now:()=>number=Date.now,log:(line:Record<string,unk
    const where:Where={seq:gt(seq)};
    if(filter.types?.length)where.type=oneOf(filter.types);
    if(filter.subject!==undefined)where.subject=filter.subject;
-   return db.find<Row>('event',where,{order:'seq',limit}).map(toEvent);
+   // The keys first, then only the rows they reach: read whole, every event after seq would be brought into memory for its first few.
+   const last=db.lastKey('event',where,'seq',limit);
+   return last===null?[]:db.find<Row>('event',{...where,seq:range(seq,last)},{order:'seq'}).map(toEvent);
   },
   head:()=>db.num('(max (at $event \'seq))')??0,
  };

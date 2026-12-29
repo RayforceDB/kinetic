@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { mkdtempSync, mkdirSync, rmSync, readFileSync, existsSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
-import { Rdb, ci, oneOf, noneOf, like, isNull, notNull, gt, lt, ne, raw, ConstraintError, likePattern, type Where } from './rdb';
+import { Rdb, range, ci, oneOf, noneOf, like, isNull, notNull, gt, lt, ne, raw, ConstraintError, likePattern, type Where } from './rdb';
 
 const task = (o: Record<string, unknown> = {}) => ({ repo: 'Ray/A', kind: 'issue', number: 1, ref: 'main', role: 'fix', title: 't', state: 'open', created_at: 1, ...o });
 
@@ -380,4 +380,29 @@ describe('rdb: what was read is kept until its tables change', () => {
       db.close();
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
+});
+
+test('store.since brings only the events it gives into memory, on disk by day too: the same answers as reading everything', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'kinetic-since-'));
+  const db = new Rdb({ dir });
+  try {
+    const { store } = await import('./store');
+    const s = store(db);
+    expect(s.since(0)).toEqual([]);
+    const day = 86_400_000, from = Date.now() - 4 * day;
+    db.tx(() => { for (let i = 1; i <= 400; i++) db.insert('event', { ts: from + i * day / 100, type: i % 7 ? 'task.progress' : 'room.message', subject: `s${i % 3}`, data: `{"i":${i}}`, public: 0 }); });
+    const check = () => {
+      const all = db.find<{ seq: number; type: string; subject: string }>('event', {}, { order: 'seq' });
+      for (const [seq, limit] of [[0, 10], [0, 1000], [150, 1], [150, 90], [395, 10], [400, 5], [900, 5], [0, 0]] as const) {
+        const after = all.filter((e) => e.seq > seq);
+        expect(s.since(seq, limit).map((e) => e.seq)).toEqual(after.slice(0, limit).map((e) => e.seq));
+        expect(s.since(seq, limit, { types: ['room.message'], subject: 's1' }).map((e) => e.seq)).toEqual(after.filter((e) => e.type === 'room.message' && e.subject === 's1').slice(0, limit).map((e) => e.seq));
+      }
+      expect(s.since(150, 1)[0]!.data).toEqual({ i: 151 });
+    };
+    check();
+    await db.checkpoint();
+    check();
+    expect(db.find('event', { seq: range(10, 12) }, { order: 'seq' }).map((e) => e.seq)).toEqual([11, 12]);
+  } finally { db.close(); rmSync(dir, { recursive: true, force: true }); }
 });

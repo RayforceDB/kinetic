@@ -292,7 +292,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   const bad=s.topics.filter(t=>!allowed.has(t));
   if(bad.length)throw new Refused('denied',`Topics not open to this client: ${bad.join(', ')}`);
   const topics=new Set(s.topics);
-  let last=s.since??store.head(),sent=0,more=false;
+  let last=s.since??store.head(),sent=0,read=0,more=false;
   if(s.since!==undefined){
    for(;;){
     const batch=store.since(last,1000);
@@ -301,7 +301,8 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
      last=e.seq;
      if(matches(topics,p,e)&&visible(p,e)){send(ws,notify('event',shown(p,e)));sent++}
     }
-    if(sent>=replayLimit){more=true;break}
+    // By what is read, not what is sent: a client few events are for would have the hub read its whole history, and answer nobody meanwhile.
+    if((read+=batch.length)>=replayLimit){more=true;break}
    }
   }
   // Live events follow with nothing in between: delivery is synchronous.

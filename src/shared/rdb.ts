@@ -41,6 +41,7 @@ export type Cond =
   | { op: 'in'; v: readonly (number | string)[] }
   | { op: 'notin'; v: readonly (number | string)[] }
   | { op: 'gt' | 'ge' | 'lt' | 'le'; v: number | string }
+  | { op: 'range'; after: number; to: number }
   | { op: 'like'; v: string }
   | { op: 'raw'; src: string; params?: Params };
 /** Column conditions, all of which hold; the key `$raw` holds a Rayfall condition (`raw`). */
@@ -53,6 +54,8 @@ export const notNull: Cond = { op: 'notnull' };
 export const oneOf = (v: readonly (number | string)[]): Cond => ({ op: 'in', v });
 export const noneOf = (v: readonly (number | string)[]): Cond => ({ op: 'notin', v });
 export const gt = (v: number | string): Cond => ({ op: 'gt', v });
+/** Above `after`, up to and with `to`. */
+export const range = (after: number, to: number): Cond => ({ op: 'range', after, to });
 export const ge = (v: number | string): Cond => ({ op: 'ge', v });
 export const lt = (v: number | string): Cond => ({ op: 'lt', v });
 export const le = (v: number | string): Cond => ({ op: 'le', v });
@@ -278,6 +281,13 @@ export class Rdb {
     if (cols.length && cols.some((c) => QUERY_WORDS.has(c))) return rows.map((r) => Object.fromEntries(cols.map((c) => [c, r[c] ?? null]))) as T[];
     return rows as T[];
   }
+  /** The `limit`-th smallest value of an integer column among the rows `where` admits, or the largest when there are fewer; null for none. */
+  lastKey(table: string, where: Where, col: string, limit: number): number | null {
+    const n = Math.trunc(limit);
+    if (n < 1) return null;
+    const { src, params } = this.select(table, where, [col]);
+    return this.num(`(do (let k (at ${src} '${col})) (max (take (asc k) (min ${n} (count k)))))`, params);
+  }
   get<T = Row>(table: string, where: Where, options: Omit<FindOptions, 'limit'> = {}): T | null {
     return this.find<T>(table, where, { ...options, limit: 1 })[0] ?? null;
   }
@@ -327,6 +337,7 @@ export class Rdb {
         case 'notnull': parts.push(`(not (nil? ${col}))`); break;
         case 'in': parts.push(cond.v.length === 0 ? '(== 0 1)' : `(in ${col} ${p(cond.v)})`); break;
         case 'notin': parts.push(cond.v.length === 0 ? guard('(== 0 0)') : guard(`(not (in ${col} ${p(cond.v)}))`)); break;
+        case 'range': parts.push(guard(`(and (> ${col} ${p(cond.after)}) (<= ${col} ${p(cond.to)}))`)); break;
         case 'gt': parts.push(guard(`(> ${col} ${p(cond.v)})`)); break;
         case 'ge': parts.push(guard(`(>= ${col} ${p(cond.v)})`)); break;
         case 'lt': parts.push(guard(`(< ${col} ${p(cond.v)})`)); break;
