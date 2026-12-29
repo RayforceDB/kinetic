@@ -1872,6 +1872,11 @@ the hub turns such copies into additions when it starts (a new version by
 `catalog VERSION`, the old one in the role's history), and removes those that
 added nothing.
 
+If a project needs its own prompt instead of the hub-wide `fix` prompt,
+define a distinct role before upgrading and update its rules and assignments.
+The name determines whether the role can write code: `writer-project` is a
+writer, but `project-fix` is read-only.
+
 **No copies under another name.** A lead's `role_define` for a new name is
 refused when the prompt shares half its three-word runs, or half the other's
 if that is shorter, with a role its tasks could be given already. The refusal
