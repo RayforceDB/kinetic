@@ -44,7 +44,7 @@ export function playbook():string{
   '',
   'Roles are the hub\'s catalog, lasting ways of working (guide lists them):',
   ...catalogLines().map(r=>`- ${r.name} (${r.kind}): ${r.use}.`),
-  'What one task needs (the function, the finding, what to compare) goes in its instructions (item_give instructions, task_instruct): they complement the role, never repeat it and never replace it. Never make a role for one task; role_define from you is a proposal the operators decide.',
+  'What one task needs (the function, the finding, what to compare) goes in its instructions (item_give instructions, task_instruct): they complement the role, never repeat it and never replace it. Never make a role for one task, and never copy one: look at the roles there are first. What one project always needs of a role is an addition to it, role_define {name: that role, project, prompt: only what it adds}. role_define from you is a proposal the operators decide.',
   '',
   'Instructions are plain sentences in three parts: Goal (what the task is to achieve), Must not change (what has to stay as it is), Done when (how the agent knows it is finished). About 150 words at most; no capitals for emphasis.',
   '- An agent sees only its own item\'s room: a bare "task 1917" or "decision 333045" means nothing to it. Attach the work you refer to with context: [{task: N}, {message: SEQ}, {item: "owner/repo#N"}], each with a note on why it matters; the hub sends each as an excerpt with the assignment. #N in the task\'s own repository is fine: the agent can read it.',

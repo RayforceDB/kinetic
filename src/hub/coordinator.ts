@@ -19,6 +19,7 @@ import type {Emit,HubEvent,Store} from './store';
 import {contextLimits,contextNames,fitContextDetails,isContext,renderContext,type ContextEntry} from '../shared/context';
 import {omittedPaths,omittedText,withoutGitlinks} from '../shared/omitted';
 import {verdictOf,type Verdict} from '../shared/verdict';
+import {additions,isCopy,withAddition} from '../shared/role-adds';
 import {joined,oversizeOf,pack,type Oversize,type Packed,type Section,type Subtask} from './assignment-sections';
 import {approvedBefore,comparedFor,comparisonOf,comparisonPointer,comparisonText,noteComparison,type Comparison} from './revision-compare';
 import {migrationTexts} from './supersession';
@@ -421,6 +422,7 @@ const pendingOf=(repo:string,number:number,role?:string)=>({repo:repo.toLowerCas
 // The machine a node said it runs on (detail.machine), or null.
 const machineOf=(detail:string)=>{try{return JSON.parse(detail)?.machine??null}catch{return null}};
 
+const nothingNew=(name:string,project:string)=>`The role ${name} exists hub-wide and already says all of this. A project's role of that name holds only what ${project} adds to it: send just that.`;
 export function coordinator(store:Store,origin?:string){
  const {db}=store;
  // Only admission changes during an upgrade. Existing attempts keep their ownership.
@@ -457,13 +459,25 @@ export function coordinator(store:Store,origin?:string){
   emit('node.checked_out',pin,{task:a.task,attempt:a.n});
   return {duplicate:false};
  }
- // A role as a task in repo gets it: the project's own role of that name wins over the hub-wide one.
- // Without repo, only the hub-wide role.
+ // A role as a task in repo gets it: the hub-wide one with what the project's role of that name adds (role-adds.ts), whose
+ // requires, model and effort win where set; or the project's alone. Without repo, only the hub-wide role.
  type RoleRow={name:string,project:string|null,prompt:string,version:number,updated_at:number,requires:string|null,model:string|null,effort:string|null};
  // A hub-wide role's project reads as null.
  const roleRow=(r:RoleRow|null):RoleRow|null=>r&&{...r,project:r.project||null};
  const roles=()=>db.memo('roles',['role'],()=>new Map(db.find<RoleRow>('role').map(r=>[`${r.name}\n${(r.project??'').toLowerCase()}`,r])));
- const role=(name:string,repo?:string|null)=>roleRow((repo?roles().get(`${name}\n${repo.toLowerCase()}`):null)??roles().get(`${name}\n`)??null);
+ const role=(name:string,repo?:string|null):RoleRow|null=>{
+  const own=roleRow((repo?roles().get(`${name}\n${repo.toLowerCase()}`):null)??null),base=roleRow(roles().get(`${name}\n`)??null);
+  if(!own||!base)return own??base;
+  return {...own,prompt:withAddition(base.prompt,own.prompt,own.project!),requires:own.requires??base.requires,model:own.model??base.model,effort:own.effort??base.effort};
+ };
+ // Every prompt the hub-wide role has had, the current one included.
+ const versionsOf=(name:string):string[]=>{
+  const now=roles().get(`${name}\n`);
+  return [...new Set([...now?[now.prompt]:[],...db.find<{data:string}>('event',{subject:name,type:'role.defined'},{cols:['data']})
+   .map(e=>JSON.parse(e.data) as {prompt?:string,project?:string}).filter(d=>!d.project&&typeof d.prompt==='string').map(d=>d.prompt!)])];
+ };
+ // What a project's role holds of prompt: all of it, or with a hub-wide role of that name only what it adds to that.
+ const addsOf=(name:string,prompt:string)=>roles().has(`${name}\n`)?additions(prompt,versionsOf(name)):prompt;
  // Exactly the role of that scope ('' or null: hub-wide), without falling back.
  const roleIn=(name:string,project?:string|null)=>roleRow(db.get<RoleRow>('role',{name,project:project?ci(project):''}));
  // A project's name as the hub registered it, or null.
@@ -967,7 +981,8 @@ export function coordinator(store:Store,origin?:string){
    if(run.model!=null&&!isTier(run.model))throw new Refused('invalid','model is a tier: fast, standard or strong');
    if(run.effort!=null&&!isEffort(run.effort))throw new Refused('invalid','effort is low, medium, high, xhigh or max');
    if(!isRoleName(name))throw new Refused('invalid','Role names are lowercase letters, digits and dashes, starting with a letter, at most 32');
-   if(!prompt.trim()||Buffer.byteLength(prompt)>limits.prompt)throw new Refused('invalid',`A prompt is 1 to ${limits.prompt} bytes`);
+   const base=project?roles().get(`${name}\n`):undefined,sets=requires!==undefined||run.model!==undefined||run.effort!==undefined;
+   if((!prompt.trim()&&!(base&&sets))||Buffer.byteLength(prompt)>limits.prompt)throw new Refused('invalid',`A prompt is 1 to ${limits.prompt} bytes`);
    let scope='';
    if(project){
     if(!isRepo(project))throw new Refused('invalid','project is a repository, OWNER/NAME');
@@ -977,6 +992,13 @@ export function coordinator(store:Store,origin?:string){
    }
    return store.write(emit=>{
     const had=roleIn(name,scope),version=(had?.version??0)+1;
+    if(base){
+     // Only what the project adds is kept. Nothing new with a setting: the setting, and the addition stays as it was.
+     prompt=addsOf(name,prompt);
+     if(!prompt){if(!sets)throw new Refused('invalid',nothingNew(name,scope));prompt=had?.prompt??''}
+     const whole=Buffer.byteLength(withAddition(base.prompt,prompt,scope));
+     if(whole>limits.prompt)throw new Refused('invalid',`With the hub-wide role ${name} this makes a prompt of ${whole} bytes, and one is at most ${limits.prompt}`);
+    }
     const req=requires!==undefined?requiresJson(requires):had?.requires??null;
     const model=run.model!==undefined?run.model:had?.model??null,effort=run.effort!==undefined?run.effort:had?.effort??null;
     db.upsert('role',{name,project:scope,prompt,version,updated_at:store.now(),requires:req,model,effort});
@@ -984,15 +1006,49 @@ export function coordinator(store:Store,origin?:string){
     return version;
    });
   },
+  // Whether a project's role of that name adds to a hub-wide one.
+  addsTo:(name:string)=>roles().has(`${name}\n`),
+  // What a proposed role would hold (defineRole keeps the same); refused when that is nothing.
+  roleAdds(name:string,prompt:string,project:string|null|undefined,sets:boolean):string{
+   if(!project)return prompt;
+   const adds=addsOf(name,prompt);
+   if(!adds&&!sets)throw new Refused('invalid',nothingNew(name,project));
+   return adds;
+  },
+  // The role a new one would be a copy of, among those its tasks could be given instead, or null.
+  copiedRole(name:string,prompt:string,project:string|null|undefined):string|null{
+   if(roleIn(name,project))return null;
+   for(const r of roles().values())if(r.name!==name&&(!r.project||r.project.toLowerCase()===project?.toLowerCase())
+    &&(r.project?[r.prompt]:versionsOf(r.name)).some(v=>isCopy(prompt,v)))return r.name;
+   return null;
+  },
+  // Project roles from when they replaced the hub-wide one: a copy keeps only what it adds (the hub's start).
+  rolesToAdditions(by:{token:string,scope:string}):{name:string,project:string,version:number|null}[]{
+   const out:{name:string,project:string,version:number|null}[]=[];
+   for(const r of db.find<RoleRow>('role',{project:ne('')})){
+    const adds=addsOf(r.name,r.prompt);
+    if(adds===r.prompt)continue;
+    out.push(store.write(emit=>{
+     const {name}=r,project=r.project!,version=r.version+1;
+     if(!adds&&!r.requires&&!r.model&&!r.effort){
+      db.delete('role',{name,project});
+      emit('role.removed',name,{project,by});
+      return {name,project,version:null};
+     }
+     db.update('role',{name,project},{prompt:adds,version,updated_at:store.now()});
+     emit('role.defined',name,{prompt:adds,version,project,...r.requires?{requires:JSON.parse(r.requires)}:{},...r.model?{model:r.model}:{},...r.effort?{effort:r.effort}:{},by});
+     return {name,project,version};
+    }));
+   }
+   return out;
+  },
   removeRole(name:string,by?:{login:string}|{token:string,scope:string},project?:string|null){
    return store.write(emit=>{
     const r=roleIn(name,project??'');
     if(!r)return false;
     const scope=r.project??'';
-    // Live tasks that use this very role: in its project, or (hub-wide) in projects without their own.
-    const own=new Set(db.find<{project:string}>('role',{name,project:ne('')},{cols:['project']}).map(r=>r.project.toLowerCase()));
-    const using=scope?db.exists('task',{role:name,repo:ci(scope),state:live})
-     :db.find<{repo:string}>('task',{role:name,state:live},{cols:['repo']}).some(t=>!own.has(t.repo.toLowerCase()));
+    // Live tasks that would be left without it. A project's addition leaves them the hub-wide role.
+    const using=scope?!roles().has(`${name}\n`)&&db.exists('task',{role:name,repo:ci(scope),state:live}):db.exists('task',{role:name,state:live});
     if(using)throw new Refused('invalid',`Role ${name}${scope?` of ${scope}`:''} has open tasks; cancel them first`);
     db.delete('role',{name,project:scope});
     emit('role.removed',name,{...scope?{project:scope}:{},...by?{by}:{}});

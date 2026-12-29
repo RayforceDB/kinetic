@@ -1,3 +1,4 @@
+import {withAddition} from '../shared/role-adds';
 import {expect,test} from 'bun:test';
 import {acceptanceSnapshot,assignedCriteria,claimsSaid} from './quality';
 import {buildPrompt,clip} from '../node/agent-run';
@@ -48,8 +49,14 @@ async function world(o:{criteria?:string[],issues?:number[],idle?:{delayMs:numbe
  const leave=async(c:BusClient)=>{await c.close();await gone()};
  return {...w,get h(){return h},leave};
 }
-// The project's own fix role, with a prompt of n bytes.
-const role=(h:StartedHub,n:number)=>h.hub.coord.defineRole('fix','p'.repeat(n),undefined,repo);
+// fix with a prompt of n bytes in repo, by what the project adds: a restart installs the hub-wide one again.
+// Where that alone is longer, by the hub-wide one.
+const role=(h:StartedHub,n:number)=>{
+ const around=Buffer.byteLength(withAddition(h.hub.coord.role('fix')!.prompt,'p',repo))-1;
+ if(n>around)return h.hub.coord.defineRole('fix','p'.repeat(n-around),undefined,repo);
+ h.hub.coord.removeRole('fix',undefined,repo);
+ return h.hub.coord.defineRole('fix','p'.repeat(n));
+};
 const closing='a source the draft should not replace is a finding.';
 // The assignment is one its node accepts, and the prompt it renders has every word of each section, once.
 function whole(a:any,o:{brief:string,scope?:string,pins?:boolean,note?:boolean,criteria?:string[]}){
@@ -654,7 +661,7 @@ test('related work for an older node: only a review of just this revision that a
 });
 
 // #337: what is lost before the packing. A subtask's prompt goes after its role's, in the same 32 KiB.
-const sized=(h:StartedHub,n:number)=>h.hub.coord.defineRole('review','r'.repeat(n),undefined,repo);
+const sized=(h:StartedHub,n:number)=>h.hub.coord.defineRole('review','r'.repeat(n));
 const waiting=async(w:Awaited<ReturnType<typeof world>>,id:number)=>(await w.h.tool(w.lead,'lead_actions')).actions.filter((a:any)=>a.task===id);
 // A parent at work on alice's node, whose agent spawns.
 async function parent(w:Awaited<ReturnType<typeof world>>){
@@ -711,7 +718,7 @@ test(`a role that grew after the spawn: the subtask waits with no attempt used, 
    const rows=await waiting(w,id);
    expect(rows).toMatchObject([{reason:'brief-too-large',evidence:{sections:{},role_prompt:20_000,subtask_prompt:20_000,parent:{task:p.id,can:'spawn'},remove,by:'other',alone:{role_prompt:remove,subtask_prompt:remove}}}]);
    expect(rows[0].detail).toContain('role prompt 20000, subtask prompt 20000;');
-   expect(rows[0].detail).toEndWith(`At least ${remove} bytes have to go: a shorter role prompt (role_define, with project for a built-in role; ${remove} bytes alone are enough), or cancel it (task_cancel) and have the agent of its parent, task ${p.id}, spawn it again (task_spawn) with a shorter prompt (${remove} bytes alone are enough).`);
+   expect(rows[0].detail).toEndWith(`At least ${remove} bytes have to go: a shorter role prompt (role_define; of a built-in role, what the project adds; ${remove} bytes alone are enough), or cancel it (task_cancel) and have the agent of its parent, task ${p.id}, spawn it again (task_spawn) with a shorter prompt (${remove} bytes alone are enough).`);
    expect(rows[0].detail).not.toMatch(/Goal|世界|rrr/);
   };
   const whole=async(n:number,role:number)=>{

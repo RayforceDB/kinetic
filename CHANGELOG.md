@@ -13,6 +13,14 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   that a check passes without the change and so proves nothing. Reports
   without the line work as before. Nodes and the hub may be updated in any
   order.
+- **A project's role adds to the hub-wide one instead of replacing it.** To
+  add a paragraph to `fix` or `review`, a project had to copy the whole prompt,
+  and the copy missed every later change. Now a project's role of that name
+  holds only what it adds, and copied lines are dropped. A lead can no longer
+  propose a copy of a role under another name. Migration: the hub turns copies
+  into additions when it starts; the old text stays in the role's history. A
+  project role that was written to replace a hub-wide one now follows it:
+  give it another name if its tasks must not get the hub-wide prompt.
 - **A lead run by Claude Code.** `lead/` is a process beside the hub that
   leads it through the Agent SDK, on a Claude subscription, with the hub's
   tools and nothing else. It observes by default and leads with

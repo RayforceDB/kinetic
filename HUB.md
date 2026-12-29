@@ -1765,7 +1765,7 @@ the catalog names them. A hub-wide catalog role is **built in**: its prompt
 is the catalog's, so `role_define`, the board and `kinetic-hub role set` refuse
 another prompt for it (they may set its `requires`, `model` and `effort` with
 the catalog's prompt) and refuse to remove it; a project role of the same name
-overrides it for that project. `kind` is what decides whether a role's tasks
+adds to it for that project. `kind` is what decides whether a role's tasks
 write: roles outside the catalog keep what they were before it (`revise`,
 `writer-*` write; `audit-*`, `design-review` and others read). Such roles stay
 while hubs have them; `kinetic-hub check` lists every hub-wide role outside the
@@ -1856,11 +1856,26 @@ A role with live tasks cannot be removed. A role is given by its name
 **Project roles.** A role may belong to one project: `kinetic-hub role set
 triage --prompt-file=triage.md --project=octo/project`, the MCP tool
 `role_define {name, prompt, project}`, or the board. It serves only tasks in
-that repository, and there it wins over a hub-wide role of the same name
-(so a project can have its own `fix`); elsewhere giving it is refused unless
-the hub has a hub-wide role of that name. Names are unique per project, with the hub-wide
-roles as the fallback. `role.defined` and `role.removed` carry `project` for
-a project's role.
+that repository; elsewhere giving it is refused unless the hub has a hub-wide
+role of that name. `role.defined` and `role.removed` carry `project` for a
+project's role.
+
+**A project adds to a hub-wide role.** Where the hub has a role of the same
+name, a project's role holds only what the project adds: its tasks get the
+hub-wide prompt as it is now, then the addition, which wins where they
+differ. `requires`, `model` and `effort` are the project's where it sets
+them, else the hub-wide role's. A prompt sent as an edited copy loses every
+line that any version of the hub-wide role had; a changed line stays. One
+that adds nothing is refused, unless it sets one of those three. Until 1.12 a
+project's role replaced the hub-wide one, so copies missed its later changes;
+the hub turns such copies into additions when it starts (a new version by
+`catalog VERSION`, the old one in the role's history), and removes those that
+added nothing.
+
+**No copies under another name.** A lead's `role_define` for a new name is
+refused when the prompt shares half its three-word runs, or half the other's
+if that is shorter, with a role its tasks could be given already. The refusal
+names that role. Operators may define such a role.
 
 ### Roles on the board
 

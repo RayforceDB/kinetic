@@ -654,8 +654,8 @@ test('a coverage review that waits for lack of room for two sources still waits 
   const give=async()=>Number((await h.tool(lead,'item_give',{repo,number:6,role:'review',why:'Coverage.',instructions})).task);
   const id=await give();
   // The longest role prompt with room for both sources, and a byte more.
-  let n=32_200;do h.hub.coord.defineRole('review','p'.repeat(n--),undefined,repo);while(h.hub.coord.oversize(h.hub.coord.task(id)!,false));
-  h.hub.coord.defineRole('review','p'.repeat(n+2),undefined,repo);
+  let n=32_200;do h.hub.coord.defineRole('review','p'.repeat(n--));while(h.hub.coord.oversize(h.hub.coord.task(id)!,false));
+  h.hub.coord.defineRole('review','p'.repeat(n+2));
   const c=await h.connect(h.pairNode({login:'erin',id:11}));
   await c.request('ready',{agents:1,projects:'all',drafts:true});
   const waits=async(id:number)=>{await Bun.sleep(30);expect(h.hub.coord.task(id)).toMatchObject({state:'open',attempts:0});expect(c.seen('task.assign')).toEqual([])};

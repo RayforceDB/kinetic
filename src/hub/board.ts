@@ -533,17 +533,16 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
 
   // Roles as anyone may see them (prompts are not secret): how many tasks used each, how many are
   // live. A project's role (project set) serves that project only and
-  // wins over the hub-wide role of the same name there. Operators may change them (HUB.md, Roles on the board).
+  // adds to the hub-wide role of the same name there (adds). Operators may change them (HUB.md, Roles on the board).
   roles(who:Who){
    const rows=db.find<{name:string,project:string,prompt:string,version:number,updated_at:number,model:string|null,effort:string|null}>('role',{},
     {order:[['name','asc'],['project','asc']],cols:['name','project','prompt','version','updated_at','model','effort']});
-   const own=new Set(rows.filter(r=>r.project).map(r=>`${r.name} ${r.project.toLowerCase()}`));
    const used=db.all<{role:string,repo:string,total:number,live:number}>('(select {from: $task by: {role_: role repo_: (lower repo)} total: (count id) live: (sum (in state @live))})',
     {live:['open','assigned','waiting']}).map(u=>({role:(u as any).role_ as string,repo:(u as any).repo_ as string,total:u.total,live:u.live}));
    const roles=rows.map(r=>{
-    const mine=used.filter(u=>u.role===r.name&&(r.project?u.repo===r.project.toLowerCase():!own.has(`${r.name} ${u.repo}`)));
+    const mine=used.filter(u=>u.role===r.name&&(!r.project||u.repo===r.project.toLowerCase()));
     // model, effort: the tier and effort its tasks run with at least (null: none set).
-    return {name:r.name,project:r.project||null,prompt:r.prompt,version:r.version,updated_at:r.updated_at,model:r.model??null,effort:r.effort??null,
+    return {name:r.name,project:r.project||null,...r.project&&rows.some(b=>b.name===r.name&&!b.project)?{adds:true}:{},prompt:r.prompt,version:r.version,updated_at:r.updated_at,model:r.model??null,effort:r.effort??null,
      builtin:!r.project&&catalogRole(r.name)?.prompt===r.prompt,kind:kindOf(r.name),default_for:r.project?[]:(['pr','issue'] as const).filter(k=>defaultRole[k]===r.name),
      tasks:{total:mine.reduce((n,u)=>n+u.total,0),live:mine.reduce((n,u)=>n+u.live,0)}};
    });

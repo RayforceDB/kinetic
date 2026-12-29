@@ -454,7 +454,7 @@ test('many long lines never keep a task from its agent: the texts shorten first,
   expect(four.review).toContain(`retire \`${pins[0]!.slice(0,16)}\` in favour of \`4:1\`: valid.`);
   // A brief and a role that leave no room for it: given all the same, and the task never waits.
   for(const [prompt,has] of [[31_000,'there is no room to list them here'],[32_700,null]] as const){
-   w.h.hub.coord.defineRole('fix','p'.repeat(prompt),undefined,ray);
+   w.h.hub.coord.defineRole('fix','p'.repeat(prompt));
    await w.h.tool(w.lead,'item_give',{repo:ray,number:6,role:'fix',why:'Go.',instructions:'b'.repeat(16_300)});
    const a=await w.next(),told=a.role.prompt+a.instructions;
    if(has)expect(told).toContain(has);else expect(told).not.toContain('Migration notes');
@@ -565,7 +565,7 @@ test('a section dropped for lack of room, a brief replaced or a correction recor
  const w=await world({autopublish:false});
  try{
   await w.revision(1,[line(old),line(sep)],changes);
-  w.h.hub.coord.defineRole('review','p'.repeat(32_700),undefined,ray);
+  w.h.hub.coord.defineRole('review','p'.repeat(32_700));
   await give(w.h,ray,6,'fix');
   const fix=await w.next();
   await w.done(fix,['Done.',line(now),good].join('\n'),patch(2));
@@ -604,7 +604,7 @@ test('on a node that renders no related work, the notes never displace the revie
   await settle(w.h);
   const review=w.h.db.find<{id:number}>('task',{repo:ray,number:6,role:'review'},{order:[['id','desc']]})[0]!.id;
   for(const [size,prompt] of [[9_500,2_000],[9_500,31_500],[13_500,31_500],[16_000,2_000]] as const){
-   w.h.hub.coord.defineRole('fix','p'.repeat(prompt),undefined,ray);
+   w.h.hub.coord.defineRole('fix','p'.repeat(prompt));
    const brief='b'.repeat(size);
    await w.h.tool(w.lead,'item_give',{repo:ray,number:6,role:'fix',why:'Go.',instructions:brief,context:[{task:review}]});
    const a=await w.next(),told=buildPrompt(a);

@@ -184,6 +184,8 @@ export function createHub(options:Options){
  if(options.catalog!==false){
   const installed=installCatalog(options.db,coord.defineRole);
   if(installed.length)log({level:'info',job:'roles',catalog:installed});
+  const added=coord.rolesToAdditions({token:`catalog ${pkg.version}`,scope:'hub'});
+  if(added.length)log({level:'info',job:'roles',additions:added});
  }
  if(options.rules!==false){
   const installed=store.write(emit=>installRules(options.db,now(),(type,subject,data)=>{emit(type,subject,data,false)}));

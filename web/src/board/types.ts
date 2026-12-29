@@ -174,8 +174,10 @@ export type ContextEntry = { kind: "task" | "message" | "item"; ref: string; tit
 export type TaskBrief = { why: string | null; origin: string | null; context: ContextEntry[]; scope: "partial" | "fix" | null };
 export type Role = {
   name: string;
-  /** The project the role belongs to (it wins over a hub-wide role of that name there); null: hub-wide. */
+  /** The project the role belongs to ; null: hub-wide. */
   project: string | null;
+  /** A project's role that adds to the hub-wide one of its name: prompt is only the addition. */
+  adds?: true;
   prompt: string;
   version: number;
   updated_at: number;

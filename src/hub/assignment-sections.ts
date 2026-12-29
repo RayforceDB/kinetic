@@ -81,7 +81,7 @@ function subtaskSteps(o:Oversize):string{
  const again=can==='spawn'?`have the agent of its parent, task ${task}, spawn it again (task_spawn) with ${byPrompt!==undefined?`a shorter prompt (${byPrompt} bytes alone are enough)`:byRole!==undefined?'a role whose prompt is shorter':'a role whose prompt is shorter and a shorter prompt of its own: neither alone is enough'}`
   :can==='no-more-subtasks'?`have the agent of its parent, task ${task}, do that part itself: it has spawned as many subtasks as a task may`
   :`give what is still wanted of it as a task of its own (item_give): its parent, task ${task}, has ended`;
- return (byRole!==undefined?`a shorter role prompt (role_define, with project for a built-in role; ${byRole} bytes alone are enough), or `:'a shorter role prompt is not enough: ')+`cancel it (task_cancel) and ${again}`;
+ return (byRole!==undefined?`a shorter role prompt (role_define; of a built-in role, what the project adds; ${byRole} bytes alone are enough), or `:'a shorter role prompt is not enough: ')+`cancel it (task_cancel) and ${again}`;
 }
 export function oversizeText(o:Oversize):string{
  const own=o.subtask_prompt!==undefined;

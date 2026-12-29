@@ -168,7 +168,7 @@ socket that misses two pings is closed. A closed socket is the event
   design, fix, docs, review, verify, benchmark), is embedded in the binary
   (`catalog.ts`, text imports) and installed hub-wide on every start: a
   changed prompt becomes a new version. A hub-wide catalog role is built in
-  (its prompt is the catalog's; a project role overrides it). Its front
+  (its prompt is the catalog's; a project role of its name adds to it). Its front
   matter `kind` (`reads`, `writes`) decides whether its tasks write
   (`isWriter`); roles outside the catalog keep the names that meant a writer
   before (`revise`, `writer-*`). The hub's owner defines more roles with
