@@ -312,6 +312,54 @@ test('a question passed on to maintainers reaches one whose permission the hub h
  }finally{await w.stop()}
 });
 
+// #280: with their board closed, nothing else asks GitHub about a person again after five minutes.
+test('a direct question to the maintainers reaches those whose permission ran out, once; not one who lost it, nor one whose login is another\'s now',async()=>{
+ const w=await late();
+ try{
+  await w.subscribe('mia');await w.subscribe('max');
+  const boss=await w.board('boss'),ask=async()=>(await boss.request('room.post',{room,text:'@maintainers Is depth 10 acceptable?'})).seq as number;
+  w.pass(6*MIN);
+  const q=await ask();
+  await until(()=>w.sent.length>=2);await Bun.sleep(30);
+  expect(w.sent.sort()).toEqual([`max ${q}`,`mia ${q}`]);
+  // Fresh now: told as it is written, and not again after a lookup.
+  const second=await ask();await Bun.sleep(30);
+  expect(w.sent.slice(2).sort()).toEqual([`max ${second}`,`mia ${second}`]);
+  w.pass(6*MIN);
+  w.gh.permissions.delete(`${repo} max`);w.gh.accounts.set('mia',ids.mia!+1000);
+  await ask();await Bun.sleep(60);
+  expect(w.sent).toHaveLength(4);
+ }finally{await w.stop()}
+});
+
+test('while GitHub cannot say who maintains, a direct question waits: asked again a minute later, five times at most, and pushed once',async()=>{
+ const w=await late();
+ try{
+  await w.subscribe('mia');
+  const boss=await w.board('boss'),lookup=`GET /repos/${repo}/collaborators/mia/permission`,asked=()=>w.gh.calls.filter(c=>c.startsWith(lookup)).length;
+  const post=async(text:string)=>(await boss.request('room.post',{room,text})).seq as number;
+  w.pass(6*MIN);
+  // The minute's wait, let go by hand.
+  const wait=globalThis.setTimeout,held:(()=>void)[]=[];
+  globalThis.setTimeout=((f:()=>void,ms?:number,...a:unknown[])=>ms===60_000?(held.push(f),{unref(){}}):(wait as any)(f,ms,...a)) as unknown as typeof setTimeout;
+  const minute=async()=>{w.pass(MIN);for(const f of held.splice(0))f();await Bun.sleep(40)};
+  try{
+   w.gh.limits.fail={call:lookup,status:502,times:1};
+   const n=asked(),q=await post('@maintainers Is depth 10 acceptable?');await Bun.sleep(40);
+   // Another within the seconds the failure is remembered is not lost either.
+   const next=await post('@maintainers And depth 12?');await Bun.sleep(40);
+   expect(w.sent).toEqual([]);expect(asked()).toBe(n+1);
+   await minute();
+   expect(w.sent.sort()).toEqual([`mia ${q}`,`mia ${next}`].sort());expect(asked()).toBe(n+2);
+   w.pass(6*MIN);
+   w.gh.limits.fail={call:lookup,status:502,times:100};
+   const m=asked();await post('@maintainers And depth 14?');await Bun.sleep(40);
+   for(let i=0;i<8;i++)await minute();
+   expect(asked()).toBe(m+5);expect(w.sent).toHaveLength(2);
+  }finally{globalThis.setTimeout=wait}
+ }finally{await w.stop()}
+});
+
 test('nothing is pushed while the item is closed; reopened, a hold question past its deadline and one passed on meanwhile are, once',async()=>{
  const w=await late();
  try{

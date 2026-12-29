@@ -35,7 +35,7 @@ export const catchUpMs=3600_000;
 // kept as long, and past that while its question is unanswered: it may still reach people, or be passed on.
 const listedMs=30*24*3600_000;
 // GitHub could not say who maintains a project: asked again this long after, while the question is still pushed.
-const askAgainMs=60_000;
+const askAgainMs=60_000,askTimes=5;
 
 /** The hub's VAPID key: made once, kept. The public half, raw (65 bytes, base64url), is what browsers subscribe with. */
 export function vapidKey(db:Rdb):{publicKey:string,privateKey:KeyObject}{
@@ -74,7 +74,7 @@ export function encrypt(payload:Uint8Array,keys:{p256dh:string,auth:string}):Buf
 
 export type PushOptions={origin:string,fetch?:typeof fetch,log?:(l:Record<string,unknown>)=>void,
  /** Whether the hub may post to a subscription's endpoint: the browsers' push services (tests name their own). */
- allowed?:(endpoint:string)=>boolean,access:Pick<Access,'operator'|'prepare'|'unsure'|'otherAccount'>};
+ allowed?:(endpoint:string)=>boolean,access:Pick<Access,'operator'|'prepare'|'unsure'|'unsettled'|'otherAccount'>};
 type Board={addresses(who:Who,e:{subject:string,data:Record<string,any>}):'lead'|'you'|null,needs(who:Who):Need[]};
 
 export function pushes(store:Store,board:Board,o:PushOptions){
@@ -138,7 +138,7 @@ export function pushes(store:Store,board:Board,o:PushOptions){
   for(const [account,login] of subs){
    let to:'lead'|'you'|null=null;
    try{to=board.addresses({kind:'person',login,account},e)}catch{continue}
-   if(!to)continue;
+   if(!to){askFirst({kind:'person',login,account},e);continue}
    const d=e.data;
    if(to==='lead'){tell(account,{title:d.from?.kind==='person'?`${sender(d.from)} in your conversation with the lead`:'The lead answered you',body:clip(d.text),url:'/lead',tag:`room-${e.subject}-${e.seq}`});continue}
    // One the lead passed on: not to whoever was told of the question it came from.
@@ -149,6 +149,28 @@ export function pushes(store:Store,board:Board,o:PushOptions){
    tell(account,need({seq:e.seq,room:e.subject,from:d.from,kind:d.kind,text:d.text}));
   }
  });
+
+ // A message that names the maintainers, or this person in a private room, when GitHub's word about them has run out: their board is
+ // closed, so nothing else asks again (#280). GitHub is asked first, and what it says decides. One the lead has first, or passed on, is check()'s.
+ const waits=new Set<ReturnType<typeof setTimeout>>();
+ function askFirst(who:Who&{kind:'person',account:number},e:HubEvent,times=1){
+  const d=e.data,me=who.login.toLowerCase(),repo=repoOf(e.subject);
+  if(!repo||typeof d.lead_until==='number'||typeof d.passes==='number'||times===1&&!access.unsettled(who,repo)&&!access.unsure(who,repo))return;
+  if(d.from?.kind==='person'&&String(d.from.login??'').toLowerCase()===me)return;
+  if(d.kind!=='approval.request'&&!(Array.isArray(d.mentions)&&d.mentions.some((x:unknown)=>[me,'maintainers'].includes(String(x).toLowerCase()))))return;
+  void access.prepare(who,[repo]).then(()=>{
+   // Meanwhile the hub stopped, they turned notifications off or took another name, read it, or it was answered.
+   if(stopped||people().get(who.account)!==who.login||(readTo(db,who.account,[e.subject]).get(e.subject)??0)>=e.seq||answeredOf([e.seq]).size)return;
+   if(access.unsure(who,repo)){
+    if(times>=askTimes)return;
+    const timer=setTimeout(()=>{waits.delete(timer);askFirst(who,e,times+1)},askAgainMs);
+    waits.add(timer);(timer as {unref?:()=>void}).unref?.();
+    return;
+   }
+   if(notTheirs(who,e.subject)||board.addresses(who,e)!=='you')return;
+   tell(who.account,need({seq:e.seq,room:e.subject,from:d.from,kind:d.kind,text:d.text}));
+  }).catch(failed);
+ }
 
  type Asked={seq:number,room:string,ts:number,lead_until:number|null,passes:number|null,about:string|null,mentions:string};
  const askedCols=['seq','room','ts','lead_until','passes','about','mentions'];
@@ -312,7 +334,7 @@ export function pushes(store:Store,board:Board,o:PushOptions){
   /** Pushes what reached people since the last look, and sets the timer for what comes next: as the hub starts, then by itself. */
   check,
   /** Ends the looking; what is for a person as it is written is still pushed. */
-  stop(){stopped=true;clearTimeout(timer);offLate()},
+  stop(){stopped=true;clearTimeout(timer);for(const w of waits)clearTimeout(w);waits.clear();offLate()},
  };
 }
 export type Pushes=ReturnType<typeof pushes>;

@@ -42,9 +42,34 @@ jobs:
           name: librayforce-linux-${{ matrix.arch }}
           path: out/librayforce-linux-${{ matrix.arch }}.so
           if-no-files-found: error
+  # Every test file, in six parts beside each other: one after another they took half an hour.
+  tests:
+    name: Tests ${{ matrix.part }} of 6
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.4
+      - name: Rayforce
+        run: sh scripts/rayforce.sh "$HOME/.cache/kinetic/rayforce" x86-64-v2
+      - name: Test
+        run: |
+          bun install --frozen-lockfile --ignore-scripts
+          git config --global user.name 'Kinetic test fixture'
+          git config --global user.email 'fixture@example.invalid'
+          bun run test --shard=${{ matrix.part }}/6
   release:
     name: Build and publish
-    needs: rayforce
+    needs: [rayforce, tests]
     if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -80,7 +105,6 @@ jobs:
           bun run typecheck
           git config --global user.name 'Kinetic test fixture'
           git config --global user.email 'fixture@example.invalid'
-          bun run test
           sh packaging/test.sh
       - name: Build
         run: sh packaging/build.sh
