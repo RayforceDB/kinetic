@@ -20,7 +20,10 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   propose a copy of a role under another name. Migration: the hub turns copies
   into additions when it starts; the old text stays in the role's history. A
   project role that was written to replace a hub-wide one now follows it:
-  give it another name if its tasks must not get the hub-wide prompt.
+  if its tasks must not get the hub-wide prompt, define a distinct role
+  before upgrading and update assignments and rules to use it. For a writer,
+  use a writer name such as `writer-project` (`project-fix` is read-only).
+  Same-name roles inherit unset `requires`, `model` and `effort` settings.
 - **A lead run by Claude Code.** `lead/` is a process beside the hub that
   leads it through the Agent SDK, on a Claude subscription, with the hub's
   tools and nothing else. It observes by default and leads with
