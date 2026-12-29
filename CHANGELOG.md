@@ -5,6 +5,33 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+- **A draft that keeps being refused changes its approach by itself.** Before,
+  a draft got three writer rounds and then waited for the lead or a person.
+  Now it gets one, and once that is refused too the hub opens a `design` task
+  to settle another approach, starts a writer over with it, once, and sets the
+  draft aside if that fails as well. Nobody is asked and nothing waits. A draft
+  set aside gets one more round when its base changes the same files or triage
+  finds another symptom of its cause. An operator's give works at any time.
+  Migration: `KINETIC_HUB_DRAFT_ROUNDS` is 1 by default (it was 3), and open
+  questions about rounds are withdrawn at start. To keep the questions, set
+  `KINETIC_HUB_DRAFT_ROUNDS_THEN=ask` and `KINETIC_HUB_DRAFT_ROUNDS=3`.
+- **A repeat review checks the earlier blockers and what was edited since.**
+  Before, every revision was reviewed whole again. Now a review after a refused
+  one gets that review's findings and the lines edited since; a finding
+  elsewhere is a suggestion, and a new blocker comes with an example that
+  fails. A person's pull request refused at two heads gets no further review
+  by itself: a comment on it asks for one.
+- **Issues with one cause become one piece of work, and what matters most goes
+  first.** Triage may name an open issue with the same cause (`SAME CAUSE:
+  #N`): its issue waits for that one, whose work must satisfy both, and is
+  triaged once more when that closes. `IMPACT: high`, `normal` or `low` orders
+  the backlog after what people wait on; nothing is left out. Issues opened by
+  an account linked to a lead or advisor token count as agents' work.
+- **An advisor the lead consults before a person.** `kinetic-hub token create
+  NAME --advisor` makes a token that reads the hub over MCP and answers
+  questions to `@advisor`; it gives no work and decides nothing. Going back to
+  an earlier version, revoke it first: an older hub reads it as an operator's.
+
 ## 1.11.32
 
 - **Updates pull only the image layers that changed (#403).** Before, each
