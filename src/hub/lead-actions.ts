@@ -5,6 +5,7 @@ import {agentsOf,contextOf,draftsOf,takes,toolsOf,type Coordinator,type Task} fr
 import {blockingFixing,draftOfPull,eventsOf,latestRevision,liveDraft,repliedTo,revisionAt,reviewsDraft,type Draft} from './drafts';
 import {knownClosed} from './item-events';
 import {inEffect} from './shipped';
+import {conditionText,conditionsOf} from './gates';
 import {graph,itemOf,itemRef,planRef,type Ref} from './graph';
 import {unresolvedRefusal,type Plan} from './plans';
 import {overlap,pathsSaid,triageOf} from './quality';
@@ -22,6 +23,7 @@ const steps={
  'out-of-rounds':'Review the findings and decide whether another round is justified.',
  'held-green':'Verify pr_status and the hold reason; ask the holder to release or explain the wait.',
  'hold-settled':'Check whether that settles the hold: do what is left (such as a correction that waited for it), then release it (pr_release or draft_release), or hold again saying what it still waits for.',
+ 'hold-failed':'What the hold waits for cannot come any more as it was said. Decide: release it (pr_release or draft_release), hold it again for something else (until), or give the work that is missing.',
  'plan-refused':'Inspect the refusal and replace the plan if still needed.',
  'no-eligible-node':'Restore a compatible worker or correct the task requirements.',
  'author-excluded':'Only nodes of the pull request\'s author would take this review, and a review never runs on them. Wait for another account\'s node, or take it over: review_claim {task, head}, have it reviewed on GitHub at that head by your linked account or a maintainer (never the author), disposing of each prior finding (DISPOSITION: <task> addressed|obsolete — why), then review_complete {task, review_id}.',
@@ -210,6 +212,14 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
   // release that has it, shipped.ts). Nothing else tells the lead: the hold's reason is only words. The hold stands; the lead
   // decides. stamp: the newest such closing, so each one is told once.
   function awaited(repo:string,number:number,h:{why:string,at:number}){
+   // Said as conditions (gates.ts): the hub releases it itself once all are met. One that no longer can be is the lead's.
+   const cs=conditionsOf(store,repo,number);
+   if(cs.length){
+    const bad=cs.filter(c=>c.status==='terminal_unsatisfied');
+    if(bad.length)add({repo,number,reason:'hold-failed',stamp:h.at,evidence:{failed:bad.map(c=>c.path[0]),conditions:cs.map(c=>({ref:c.path[0],status:c.status,reason:c.reason}))},
+     detail:`${bad.map(conditionText).join('; ')}. The hold: ${h.why.length>240?h.why.slice(0,239)+'…':h.why}`});
+    return;
+   }
    const d=liveDraft(db,repo,number)??draftOfPull(db,repo,number),own=new Set([number,...d?[d.number,Number(/\/pull\/(\d+)$/.exec(d.pull_url??'')?.[1])]:[]]);
    const named=itemsNamed(h.why,repo).filter(i=>i.repo.toLowerCase()!==repo.toLowerCase()||!own.has(i.number));
    const closed:{repo:string,number:number,seq:number}[]=[],waits:string[]=[];
@@ -498,7 +508,7 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
      const own=!a.question&&!told&&!a.plan?leadNotesRoom(emit,store,repo):null;
      if(own){
       emit('room.message',own,{from:{kind:LEAD_WIRE,name:'hub'},kind:'note',mentions:['lead'],for:LEAD_WIRE,action:e.seq,
-       text:`@lead ${repo}#${number}: ${reason}. ${reason==='brief-too-large'||reason==='hold-settled'?`${a.detail} `:''}${action.next} See lead_actions #${e.seq}.`});
+       text:`@lead ${repo}#${number}: ${reason}. ${reason==='brief-too-large'||reason==='hold-settled'||reason==='hold-failed'?`${a.detail} `:''}${action.next} See lead_actions #${e.seq}.`});
      }
     }
     // The most recent ones only: each drain lists the episode open at it, so a told episode is among them unless

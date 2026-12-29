@@ -1,3 +1,4 @@
+import {gates} from './gates';
 import {leadActions} from './lead-actions';
 import type {UpdateControl} from './update-control';
 import {hostUpdater,watchDrain} from './updater';
@@ -234,6 +235,8 @@ export function createHub(options:Options){
  const filler=makeAutofill(store,coord,{items:app?items:null,enabled:options.autofill!==false,rounds:()=>githubRounds,refresh:(repo,number,held)=>flow.refresh(repo,number,held),log});
  // What waits on the lead or on a hold while agents are free, asked about (nudges.ts).
  const nudger=makeNudges(store,{leadFirst:peopleWait,access:acl,release:(repo,number,who,o)=>prs.release(repo,number,who,o),undecided:()=>draftsApi.askUndecided(),log,...options.nudges});
+ // Holds whose conditions are met are released by the hub (gates.ts).
+ const gateKeeper=gates(store,{release:(repo,number,who,o)=>prs.release(repo,number,who,o),log});
  // A merge into the default branch that changes what an open draft changes too, told to the lead (stale-drafts.ts).
  const behind=staleDrafts(store,{app,log});
  // Writers at work whose paths touch, introduced to each other once per pair (peers.ts, #412): after an assignment's frame (the bus) and on checkpoints.
@@ -363,7 +366,7 @@ export function createHub(options:Options){
  };
  return Object.assign(handle,{
   websocket:bus.websocket,
-  store,coord,rooms,bus,publish,prs,pipeline:flow,settings:projectSettings,metrics:measure,drafts:draftsApi,releases:release,github,app,access:acl,web,board:boardData,items,capacity,backlog:work,idleWatch,answered,actions,nudges:nudger,push,behind,rules:pipeline,projects:switcher,pullRounds:githubRounds,findings:found,retro:retros,
+  store,coord,rooms,gates:gateKeeper,bus,publish,prs,pipeline:flow,settings:projectSettings,metrics:measure,drafts:draftsApi,releases:release,github,app,access:acl,web,board:boardData,items,capacity,backlog:work,idleWatch,answered,actions,nudges:nudger,push,behind,rules:pipeline,projects:switcher,pullRounds:githubRounds,findings:found,retro:retros,
   // Once the listener is up: repair what an older hub's records say of its pull requests (outcome-repair.ts, no GitHub), reconcile
   // with GitHub, then publish what was left unpublished.
   async start(){
@@ -380,7 +383,7 @@ export function createHub(options:Options){
    if(!shutdown.signal.aborted)githubRounds.recheckAll();
   },
   async stop(){
-   stopDrain?.();peerNotes.stop();bus.stop();push.stop();actions.stop();idleWatch.stop();answered.stop();nudger.stop();behind.stop();stopRetention();release.stop();publish.stop();prs.stop();githubRounds.stop();shutdown.abort();
+   stopDrain?.();peerNotes.stop();bus.stop();push.stop();actions.stop();idleWatch.stop();answered.stop();nudger.stop();behind.stop();gateKeeper.stop();stopRetention();release.stop();publish.stop();prs.stop();githubRounds.stop();shutdown.abort();
    await publish.idle().catch(()=>{});
   },
  });

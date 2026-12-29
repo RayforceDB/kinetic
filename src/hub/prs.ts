@@ -6,6 +6,7 @@ import {ItemsError,kineticMain,type ProjectItems} from './project-items';
 import {isWriter,writerAtHead,type Rules} from './rules';
 import type {Emit,HubEvent,Store} from './store';
 import {scopeStored} from './scope';
+import {GateError,setUntil,untilRefs} from './gates';
 import {createRoom} from './rooms';
 import {itemRoom} from './room-names';
 import {LEAD_WIRE} from '../shared/bus';
@@ -689,34 +690,38 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
  }
  // draft: a hold on an issue's draft (draft_hold): kept the same way under the issue's number, it stops the
  // draft's publication (drafts.ts, a held blocker) and the hub's automatic rounds on it; draft.held / draft.released.
- function hold(repo0:string,number:number,why:string,who:{by:string,by_kind:Hold['by_kind']},o:{draft?:boolean}={}){
+ function hold(repo0:string,number:number,why:string,who:{by:string,by_kind:Hold['by_kind']},o:{draft?:boolean,until?:unknown}={}){
   const repo=need().project(repo0).full_name;
   const text=typeof why==='string'?why.trim():'';
   if(!text||text.length>holdWhyLimit)throw new ItemsError('invalid',`why is 1 to ${holdWhyLimit} characters saying what has to be settled before it may be merged`);
+  let until:string[]=[];
+  if(o.until!==undefined)try{until=untilRefs(store,repo,number,o.until)}catch(e){if(e instanceof GateError)throw new ItemsError('invalid',e.message);throw e}
   const was=heldRow(repo,number),h:Hold={by:who.by,by_kind:who.by_kind,why:text,at:store.now()};
   store.write((emit:Emit)=>{
    db.upsert('pr_hold',{repo:repo.toLowerCase(),number,by:h.by,by_kind:h.by_kind,why:h.why,at:h.at},['by','by_kind','why','at']);
+   setUntil(store,{repo,number,why:h.why,by:h.by,at:h.at},until);
    const room=itemRoom(repo,number);
    createRoom(emit,store,room,false);
    emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',text:o.draft
     ?`${was?'Hold changed':'Draft held'} by ${h.by} (${h.by_kind}): ${h.why}\n\nThe hub neither publishes a draft of this issue nor opens writers on it by itself until it is released (draft_release, or Release on the board).`
     :`${was?'Hold changed':'Merge held'} by ${h.by} (${h.by_kind}): ${h.why}\n\nNothing merges this pull request through Kinetic until it is released (pr_release, or Release on the board).`,mentions:[]},false);
-   emit(o.draft?'draft.held':'pr.held',`${repo}#${number}`,{repo,number,...h,...was?{was}:{}},false);
+   emit(o.draft?'draft.held':'pr.held',`${repo}#${number}`,{repo,number,...h,...until.length?{until}:{},...was?{was}:{}},false);
   });
   soon(repo,number);
-  return {repo,number,held:h};
+  return {repo,number,held:h,...until.length?{until}:{}};
  }
  // Releases a hold. onlyLead: the caller is a lead token, which releases only what a lead held.
- function release(repo0:string,number:number,who:{by:string,by_kind:Hold['by_kind']},o:{onlyLead?:boolean,merged?:boolean,draft?:boolean}={}){
+ function release(repo0:string,number:number,who:{by:string,by_kind:Hold['by_kind']},o:{onlyLead?:boolean,merged?:boolean,draft?:boolean,met?:string}={}){
   const repo=need().project(repo0).full_name,h=heldRow(repo,number);
   if(!h)throw new ItemsError('invalid',`${repo}#${number} is not held`);
   if(o.onlyLead&&h.by_kind!=='lead')throw new ItemsError('denied',`${repo}#${number} is held by ${h.by} (${h.by_kind}): only an operator or a maintainer of ${repo} releases it`);
   store.write((emit:Emit)=>{
    db.delete('pr_hold',{repo:repo.toLowerCase(),number});
+   setUntil(store,{repo,number,why:h.why,by:h.by,at:h.at},[]);
    const room=itemRoom(repo,number);
    createRoom(emit,store,room,false);
-   emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',text:o.merged?`Merged past the hold of ${h.by} (${h.by_kind}: ${h.why}) by ${who.by} (${who.by_kind}); the hold is gone.`:`Hold released by ${who.by} (${who.by_kind}). It was: ${h.why}`,mentions:[]},false);
-   emit(o.draft?'draft.released':'pr.released',`${repo}#${number}`,{repo,number,by:who.by,by_kind:who.by_kind,held:h,...o.merged?{merged:true}:{}},false);
+   emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',text:o.merged?`Merged past the hold of ${h.by} (${h.by_kind}: ${h.why}) by ${who.by} (${who.by_kind}); the hold is gone.`:o.met?`Hold released: all it waited for is done (${o.met}). It was: ${h.why}`:`Hold released by ${who.by} (${who.by_kind}). It was: ${h.why}`,mentions:[]},false);
+   emit(o.draft?'draft.released':'pr.released',`${repo}#${number}`,{repo,number,by:who.by,by_kind:who.by_kind,held:h,...o.merged?{merged:true}:{},...o.met?{met:o.met}:{}},false);
   });
   soon(repo,number);
   return {repo,number,released:h};
