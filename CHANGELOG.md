@@ -5,6 +5,15 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+## 1.13.5
+
+- **Migration advice that turned out wrong can be corrected again (#457).** On
+  a published Rayforce `dev` draft, a line kept by earlier corrections can now
+  be retired too: name it and every line retired in its favour in
+  `draft_breaking replaces`, all with the same line that stays. The refusal
+  says which ones are missing. Before, such a pull request could not merge
+  with correct notes.
+
 ## 1.13.4
 
 - **A question to the maintainers reaches their browser also when their board
