@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 import {PatchError} from './patch';
-import {neutralTitle,references,type Scope} from './scope';
+import {closingDirective,neutralTitle,references,type Scope} from './scope';
 import type {Task} from './coordinator';
 
 // A writer's report says what its change breaks for users: each BREAKING CHANGE: line (plain or in Markdown), at most
@@ -178,6 +178,11 @@ export function declarations(message:string){
  return out.join('\n');
 }
 
+export function unexpectedClosing(scope:Scope,link:string,title:string,body:string,messages:string[]){
+ const text=[title,body,...messages].join('\n');
+ return (scope.partial?text:text.replaceAll(link,'')).match(closingDirective);
+}
+
 export function previewSquash(t:Task,scope:Scope,title:string,body:string,messages:string[],notes:string[],people:Person[],additional:string[]=[]){
  const {subject,message}=squashMessage(title,messages);
  const fail=(why:string)=>{throw new PatchError(`Rayforce dev squash: ${why}`)};
@@ -185,10 +190,7 @@ export function previewSquash(t:Task,scope:Scope,title:string,body:string,messag
  if(!match||/[\r\n]/.test(subject))fail('use a conventional subject (type: description)');
  if(title!==subject)fail('PR title must match the single commit subject');
  const link=references(t,scope).body;
- const text=[subject,body,message].join('\n');
-
- const other=scope.partial?text:text.replaceAll(link,'');
- if(neutralTitle(other)!==other)fail(`unexpected closing directive; expected ${link}`);
+ if(unexpectedClosing(scope,link,title,body,messages))fail(`unexpected closing directive; expected ${link}`);
  const footer=message.trim().split(/\n[ \t]*\n/).at(-1)!.split('\n');
  if(match?.[1]&&!notes.length)fail('supply BREAKING CHANGE: <migration text>');
  for(const note of notes)if(!footer.includes(breakingTrailer(note)))fail('missing BREAKING CHANGE migration text in final paragraph');

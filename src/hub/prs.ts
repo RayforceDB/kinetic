@@ -654,7 +654,7 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
   ||coord.tasksForPull(repo,number).length>0||db.exists('pr_state',{repo:repo.toLowerCase(),number});
  const pullOf=(url:unknown)=>{const m=/^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/(\d{1,9})$/.exec(String(url??''));return m?{repo:m[1]!,number:Number(m[2])}:null};
  const taskTypes=new Set(['task.opened','task.started','task.done','task.stale','task.superseded','task.cancelled','task.abandoned','task.reopened','task.waiting','task.resumed','task.released']);
- const scopeTypes=new Set(['task.context','task.scope_given','task.reopened','task.done','draft.revised','draft.published','draft.scope_settled']);
+ const scopeTypes=new Set(['task.context','task.scope_given','task.reopened','task.done','draft.revised','draft.published','draft.scope_settled','draft.footer']);
  store.listen((e:HubEvent)=>{
   let at:{repo:string,number:number}|null=null;
   if(e.type.startsWith('item.')&&e.data?.kind==='pr')at={repo:e.data.repo,number:e.data.number};

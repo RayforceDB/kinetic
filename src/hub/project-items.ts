@@ -154,7 +154,7 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
  async function gate(inst:number,full:string,head:string,baseRef:string,expected?:string[],read?:Awaited<ReturnType<typeof checksAt>>){
   const jobs=kineticMain(full,baseRef)?kineticJobs:[];
   if(jobs.length&&!/^[0-9a-f]{40}$/.test(head)){
-   return {checks:{sha:head,state:'pending',failing:[],runs:[]},required:null,failing:[],pending:[...jobs]};
+   return {complete:false,checks:{sha:head,state:'pending',failing:[],runs:[]},required:null,failing:[],pending:[...jobs]};
   }
   const {checks,raw,complete}=read??await checksAt(inst,full,head,expected);
   const b=baseRef?await call(inst,'GET',`/repos/${full}/branches/${baseRef}`).catch(()=>({status:0,body:null})):{status:0,body:null};
@@ -176,24 +176,33 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
   // An empty array proves a complete read with no failures. Undefined proves neither.
   const failedRuns=complete&&!checks.runs.slice(raw.length).some(r=>failing.has(r.name))&&failed.every(r=>Number.isSafeInteger(r.id)&&r.id>0)&&
    [...failing].every(name=>failed.some(r=>r.name===name))?failed.map(r=>Number(r.id)).sort((a,b)=>a-b):undefined;
-  return {checks,required,failedRuns,failing:[...failing],pending:[...pending].filter(n=>!failing.has(n))};
+  return {complete,checks,required,failedRuns,failing:[...failing],pending:[...pending].filter(n=>!failing.has(n))};
  }
  async function pendingMetadata(repo:string,head:string,baseRef:string,current:Awaited<ReturnType<typeof gate>>){
   // Consecutive metadata commits can land before any checks start. Carry
   // requirements through the whole chain, including runs on intermediate heads.
   // A prepared commit counts as soon as it is written: the branch can move to it
   // before the hub records it as landed.
-  const metadata=(sha:string)=>db.find<{data:string}>('event',{type:oneOf(['draft.credited','draft.breaking_corrected','draft.breaking','draft.credit_prepared','draft.breaking_prepared']),data:like(`%"sha":"${sha}"%`)},{cols:['data']}).map(e=>JSON.parse(e.data))
-   .find(d=>d?.sha===sha&&String(d.repo).toLowerCase()===repo.toLowerCase()&&typeof d.parent==='string');
+  const metadata=(sha:string)=>db.find<{type:string,data:string}>('event',{
+   type:oneOf(['draft.credited','draft.breaking_corrected','draft.breaking','draft.credit_prepared','draft.breaking_prepared','draft.footer','draft.footer_prepared']),data:like(`%"sha":"${sha}"%`)},
+   {cols:['type','data']}).map(e=>({...JSON.parse(e.data),footer:e.type==='draft.footer'||e.type==='draft.footer_prepared'}))
+   .find(d=>d.sha===sha&&String(d.repo).toLowerCase()===repo.toLowerCase()&&typeof d.parent==='string');
   if(head&&!current.failing.length){
    const here=new Set([...current.checks.runs.map(r=>r.name),...current.pending]),seen=new Set([head]);
-   for(let at=metadata(head);at;at=metadata(at.parent)){
+   const incomplete=(sha:string)=>`checks pending: cannot verify all check runs and statuses at ${sha.slice(0,12)}`;
+   const tip=metadata(head);
+   for(let at=tip;at;at=metadata(at.parent)){
+    if(!current.complete)return incomplete(head);
     if(seen.has(at.parent))throw Error('Invalid metadata commit ancestry');
     seen.add(at.parent);
     const before=await gate(project(repo).installation_id,repo,at.parent,baseRef);
+    if(!before.complete)return incomplete(at.parent);
     const missing=[...new Set(before.required??before.checks.runs.map(r=>r.name))].filter(n=>!here.has(n));
     if(missing.length)return `checks pending: ${missing.join(', ')} ran at ${at.parent.slice(0,12)} and not yet at ${head.slice(0,12)}`;
    }
+   // The repair can beat CI registration on every ancestor, leaving no job names to inherit.
+   if(tip?.footer&&!current.pending.length&&!current.checks.runs.some(r=>r.status==='completed'&&r.conclusion==='success'))
+    return `checks pending: waiting for successful CI at ${head.slice(0,12)}`;
   }
   return null;
  }

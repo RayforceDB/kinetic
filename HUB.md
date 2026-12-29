@@ -2476,6 +2476,7 @@ claude mcp add --transport http kinetic https://kinetic.example.org/mcp \
 | `draft_consolidate {repo, number, supersedes, why}` | Mark an unpublished draft as a consolidation of Kinetic's own open pull requests, pinning each one's head, before review: the hub no longer publishes it by itself, its reviews are told the sources, and `draft_publish` must name exactly them, unmoved, after a review given since approved it (see Publishing). The lead or an operator |
 | `draft_credit {repo, number, why}` | Add the verified co-author trailers of the pull requests a published consolidation replaced (or carries, as `draft_credit_sources` recorded and a review since approved), missing from its commits, as one commit that changes no file (see Publishing); `already` when nothing is missing. The lead or an operator |
 | `draft_credit_sources {repo, number, head, sources, why}` | For a consolidation published without its sources: record the Kinetic pull requests it carries and every head, checked against GitHub, for `draft_credit` after a review of their coverage; writes nothing to GitHub and closes nothing (see Publishing). The lead or an operator |
+| `draft_footer {repo, number, revision, head, tree, scope, why}` | On Rayforce `dev`, repair the squash footer of a published pull request settled as a fix with `draft_scope` whose final footer still says partial work: one pinned commit that changes no file, then `draft_scope` again at the head it answers (see *A stale Rayforce footer after partial → fix* under [A scope that changed](#a-scope-that-changed)). The lead or an operator |
 | `draft_scope {repo, number, scope, why, head?}` | Settle whether a published draft's pull request is partial work or a fix after another scope was given or reported, once its title and description on GitHub say so; until then nothing merges it through the hub (see [A scope that changed](#a-scope-that-changed)). The lead or an operator |
 | `draft_waive {task, pull_url, why}` | For an issue reopened after Kinetic's fix of it merged: waive that merged pull request for the issue's new draft, until the issue is closed or reopened again; every other blocker stays. At once from an operator token, as a proposal the operators approve from the lead's (see Publishing) |
 
@@ -5633,12 +5634,12 @@ pull request when the work is ready, and later only ready revisions of it.
   checks it. A changed tree, a merge, more than one commit, a closed or
   merged pull request, another head ref, a ref or head other than the
   pins, a pending push (`pending_sha`) or a prepared
-  `draft_credit`/`draft_breaking` commit not recorded as pushed are
+  `draft_credit`, `draft_breaking` or `draft_footer` commit not recorded as pushed are
   refused, nothing recorded (if that write landed, its tool run again
   records it; if someone's commit is there instead, the tool refuses too
   and a person decides: moving the branch back drops that commit). The
   acknowledgment waits for the draft's other writes (draft_publish,
-  draft_credit, draft_breaking) and checks Kinetic's own writes again when
+  draft_credit, draft_breaking, draft_footer) and checks Kinetic's own writes again when
   it records; a new revision, another head or any other change since the
   preview is refused as stale. Anyone else (anonymous, a maintainer, a
   node, a token) is refused. The acknowledgment is a private
@@ -7357,6 +7358,90 @@ Rayforce `dev`, whose squash takes the commits as they are, `draft_scope
 issue again with `item_give {scope: "partial"}`, which begins a new draft. The
 issue's next draft is not blocked by a pull request merged as partial
 (`fixed-elsewhere`), unless its head moved after the decision.
+
+**A stale Rayforce footer after partial → fix.** Rayforce `dev` takes the
+squash message from the commits. Editing the PR and running `draft_scope`
+leaves the last commit's `Partial work on #N (…)` footer in place. If
+`pr_status` still reports `squash-scope` after settlement, the lead or an
+operator can repair the footer without another code revision.
+
+1. Publish the latest revision, edit the title and description as above and
+   run `draft_scope {repo, number, scope: "fix", head, why}`.
+2. Take the published `revision` from `draft_status`. Check the full SHA of
+   the PR head and its tree on GitHub. Use the issue number for `number`.
+3. Run `draft_footer {repo, number, revision, head, tree, scope: "fix", why}`.
+   It checks the reviewed tree and previews the squash before writing one
+   commit with parent `head` and the same tree. Its footer carries `Fixes #N.`,
+   every active migration line and all co-author credits, including manual
+   trailers. Lines retired by `draft_breaking` stay out. Preview rejects extra
+   closing directives such as `Fixes GH-7.` before creating the commit.
+   The hub records `why` in the audit and issue room and keeps it out of the commit.
+4. Check the returned `sha` and run the `draft_scope` call in `next` for that
+   head. Until then `pr_status` shows `scope-mismatch`. The old decision still
+   belongs to the old head. Auto-merge and ordinary `item_merge` wait for
+   fresh settlement and checks on the new commit even if its parent passed.
+   Even if no ancestor has registered checks, the repaired head needs at least
+   one successful check run or commit status. Checks stay pending if the hub
+   cannot verify the check runs and commit
+   statuses at the new head or along the chain of metadata commits through
+   the last code revision. That rule covers every head made of metadata
+   commits (`draft_credit` and `draft_breaking` too), and GitHub lists at
+   most 100 check runs and statuses together: a head with more stays pending
+   for the hub and needs a merge by hand.
+   After settlement, `item_merge` with `force: true` can still bypass the
+   hub's CI check. It cannot bypass scope settlement or GitHub protection.
+5. Publish later revisions normally on top of the repair. No successor
+   acknowledgement is needed.
+
+The tool requires an open, unmerged PR, matching text and a current fix
+decision. A hold, active writer, pending publication or stale pin stops
+the repair. The branch moves only from the pinned head. If it moves during
+preparation, the new commit may exist on GitHub but the hub leaves the branch
+alone.
+
+If an answer is lost, repeat the same call with the original pins. An
+incomplete confirmation gives the SHA and retry call. Before creating the
+commit the hub records its expected Git SHA and the signature date
+(`draft.footer_creating`), so the same commit can be rebuilt after a hub
+restart. If the response is lost, a retry looks up the expected object and
+checks its parent, tree and message against a fresh preview before
+continuing; when it exists, no second creation request is sent.
+
+Only when GitHub answers the lookup with 404 (the request never reached it,
+or a server error created nothing) does a retry send the creation again,
+and only the identical object: same tree, parent, message and recorded date,
+so it can only produce the recorded SHA. Before that it rechecks the pins,
+that no writer is at work, the reviewed tree, the `draft_scope` decision and
+the squash preview. If anything in the preview changed, nothing is sent. Any
+other failed lookup (timeout, 5xx) counts as uncertain and sends nothing.
+There is no automatic retry: each `draft_footer` call sends at most one
+creation request, and the retries are limited only by the operator calling
+again. If GitHub answers creation with a SHA other than the expected one, the
+branch is never moved to it. A retry uses the expected object only if GitHub
+has it. Otherwise each retry refuses again; ask an operator to inspect.
+
+To predict that SHA the hub supplies the author and committer. GitHub
+[does not automatically verify such bot commits](https://docs.github.com/en/authentication/managing-commit-signature-verification/about-commit-signature-verification#signature-verification-for-bots).
+A branch requiring signed commits may reject the repair. A PR containing
+the unverified commit cannot supply verified credits to a consolidation.
+
+The hub records the confirmed object (`draft.footer_prepared`) and marks
+the branch update attempt (`draft.footer_updating`) before sending it.
+After a successful or uncertain update, retries only read GitHub, even if
+both heads show the parent.
+Once the branch and PR both show the prepared SHA, a retry confirms it.
+If the heads never agree on the repair, ask an operator to inspect the
+recorded attempt and branch history. An uncertain branch update is never
+sent again.
+
+If GitHub explicitly refuses creation or the branch update (for example,
+HTTP 429 or a GraphQL rate limit before execution), wait for the restriction
+to clear and repeat the original call.
+The hub rechecks the pins and squash preview and reuses any prepared commit.
+A timeout or server error still counts as uncertain.
+
+The hub records `draft.footer`, audits `action.draft_footer` and posts a note
+in the issue room. Only `draft_scope` records a decision.
 
 **What the hub cannot stop.** A merge made on GitHub itself (its button, its own
 auto-merge, a merge queue, another tool) does not go through the hub and is not

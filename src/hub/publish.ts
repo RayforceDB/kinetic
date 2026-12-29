@@ -1,5 +1,6 @@
 import {historyCredits,historyDeclarations,publishedNotes,pullCommitsMax,squashHistory} from './live-squash';
-import {breakingOf,breakingTrailer,migrationLines,trailer,rayforceDev,previewSquash,raySubject,commitMessage,type MigrationFix} from './squash';
+import {breakingOf,breakingTrailer,migrationLines,trailer,rayforceDev,previewSquash,raySubject,commitMessage,rayFooter,squashMessage,type MigrationFix} from './squash';
+import {decisionHolds,draftScope,liveText,scopeConflict} from './scope-conflict';
 export {breakingOf,breakingTrailer,trailer} from './squash';
 import {createRoom,ensureRoom,itemOf,itemRoom,textLimit} from './rooms';
 import {ci,gt,like,lt,notNull,oneOf} from './rdb';
@@ -1530,9 +1531,9 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   const how=(tool:string)=>`If it landed, ${tool} run again records it. If someone's commit is on the branch instead, ${tool} refuses too (someone pushed meanwhile) `+
    `and a person decides: moving the branch back to ${String(d.pushed_sha).slice(0,12)} drops that commit. Nothing is acknowledged until then`;
   if(d.pending_sha&&!prepared)return `Kinetic's push of revision ${d.pending_rev} (${d.pending_sha.slice(0,12)}) to ${d.pull_url} is pending: its answer may have been lost. ${how('draft_publish')}`;
-  for(const [type,done] of [['draft.credit_prepared','draft.credited'],['draft.breaking_prepared','draft.breaking']] as const){
+  for(const [type,done] of [['draft.credit_prepared','draft.credited'],['draft.breaking_prepared','draft.breaking'],['draft.footer_prepared','draft.footer']] as const){
    const p=eventsOf(db,{subject:`${d.repo}#${d.number}`,type}).filter(e=>e.data?.draft===d.id&&e.data?.parent===d.pushed_sha).at(-1)?.data;
-   const tool=type==='draft.credit_prepared'?'draft_credit':'draft_breaking';
+   const tool=type==='draft.credit_prepared'?'draft_credit':type==='draft.footer_prepared'?'draft_footer':'draft_breaking';
    if(p&&!eventsOf(db,{subject:`${d.repo}#${d.number}`,type:done}).some(e=>e.data?.draft===d.id&&e.data?.sha===p.sha))
     return `Kinetic prepared commit ${String(p.sha).slice(0,12)} (${tool}) on ${String(d.pushed_sha).slice(0,12)} and its push is not recorded. ${how(tool)}`;
   }
@@ -1677,6 +1678,41 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   for(const f of fixes.values())if(f.superseded_by&&old.has(key(f.superseded_by)))throw new Refused('invalid','A retired line would have no successor');
  }
 
+ // Published migration corrections and footer repairs share the same branch and reviewed-tree pins.
+ function metadataReader(inst:number,d:Draft,pullNo:number,branch:string,correction:boolean){
+  const readRef=async()=>{
+   const at=await call(inst,'GET',`/repos/${d.repo}/git/ref/heads/${branch}`,undefined,[200,404]);
+   const live=record(record(at.body)?.object)?.sha;
+   return typeof live==='string'?live:null;
+  };
+  const read=async()=>{
+   // Read PR state last for a correction. Only the ref has an atomic precondition.
+   const ref=correction?await readRef():null;
+   const got=await call(inst,'GET',`/repos/${d.repo}/pulls/${pullNo}`,undefined,[200,404]);
+   const pr=got.status===200?record(got.body):null;
+   if(!pr||pr.state!=='open'||pr.merged===true)throw new Refused('stale',`${d.pull_url} is ${pr?.merged===true?'merged':pr?'closed':'gone'}: Kinetic updates only an open pull request`);
+   if(record(pr.head)?.ref!==branch)throw new Refused('stale',`${d.pull_url} is not on ${branch}`);
+   if(correction&&(!rayforceDev(d.repo,d.base)||pr.base?.ref!=='dev'||pr.head.repo?.full_name?.toLowerCase()!==d.repo.toLowerCase()))
+    throw new Refused('stale','Published corrections require the Rayforce dev draft branch');
+   return {pr,live:correction?ref:await readRef(),head:String(record(pr.head)?.sha??'')};
+  };
+  return read;
+ }
+ async function checkReviewedTree(inst:number,d:Draft,head:string,tree:string){
+  const rev=latestRevision(db,d.id)!;
+  if((await commitAt(inst,d.repo,head)).tree!==tree||rev.compacted||
+   !await matchesTree(rev.patch,reader(inst,d.repo),(await commitAt(inst,d.repo,rev.base_ref??d.base_ref)).tree,tree))
+   throw new Refused('stale','Head tree does not match the pinned reviewed revision');
+ }
+ // A REST fast-forward can silently undo a concurrent rewind. Require the exact old object.
+ function movePinned(inst:number,repositoryId:unknown,branch:string,parent:string,sha:string,before:()=>void,sending?:()=>void){
+  if(typeof repositoryId!=='string'||!repositoryId)throw new Refused('invalid','Missing repository node ID');
+  const input={repositoryId,refUpdates:[{name:`refs/heads/${branch}`,beforeOid:parent,afterOid:sha,force:false}]};
+  const query='mutation CorrectMetadata($input:UpdateRefsInput!){updateRefs(input:$input){clientMutationId}}';
+  before();
+  return call(inst,'POST','/graphql',{query,variables:{input}},undefined,undefined,()=>{before();sending?.()});
+ }
+
  // draft_breaking: what a published draft's pull request breaks for users, as a BREAKING CHANGE: line the project's
  // release notes read from commit messages, added the way draft_credit adds credit: one commit on its branch that
  // changes no file (its parent the head Kinetic last wrote), repeating the complete squash footer on Rayforce dev. The
@@ -1712,22 +1748,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
      current.published_rev!==correction.revision||latestRevision(db,d.id)?.n!==correction.revision||writersOn(db,d.id).length)
      throw new Refused('stale','Pin the latest revision, already published, with no pending push');
    };
-   const readRef=async()=>{
-    const at=await call(inst,'GET',`/repos/${d.repo}/git/ref/heads/${branch}`,undefined,[200,404]);
-    const live=record(record(at.body)?.object)?.sha;
-    return typeof live==='string'?live:null;
-   };
-   const read=async()=>{
-    // Read PR state last for a correction. Only the ref has an atomic precondition.
-    const ref=correction?await readRef():null;
-    const got=await call(inst,'GET',`/repos/${d.repo}/pulls/${pullNo}`,undefined,[200,404]);
-    const pr=got.status===200?record(got.body):null;
-    if(!pr||pr.state!=='open'||pr.merged===true)throw new Refused('stale',`${d.pull_url} is ${pr?.merged===true?'merged':pr?'closed':'gone'}: Kinetic adds a breaking change only to an open pull request`);
-    if(record(pr.head)?.ref!==branch)throw new Refused('stale',`${d.pull_url} is not on ${branch}`);
-    if(correction&&(!rayforceDev(d.repo,d.base)||pr.base?.ref!=='dev'||pr.head.repo?.full_name?.toLowerCase()!==d.repo.toLowerCase()))
-     throw new Refused('stale','Published corrections require the Rayforce dev draft branch');
-    return {pr,live:correction?ref:await readRef(),head:String(record(pr.head)?.sha??'')};
-   };
+   const read=metadataReader(inst,d,pullNo,branch,!!correction);
    const landed=(sha:string,already:boolean)=>store.write(emit=>{
     db.update('draft',{id:d.id},{pushed_sha:sha,updated_at:store.now()});
     emit(correction?'draft.breaking_corrected':'draft.breaking',`${d.repo}#${d.number}`,{...base,sha,parent:d.pushed_sha,...pins,why,by},false);
@@ -1761,12 +1782,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    if(now.live!==d.pushed_sha||now.head!==d.pushed_sha)
     throw new Refused('stale',`${d.pull_url} is at ${(now.live??now.head??'nothing').slice(0,12)}${now.live!==now.head?` (its pull request at ${now.head.slice(0,12)})`:''}, not at ${d.pushed_sha.slice(0,12)} Kinetic last wrote: nothing was written`);
    const ray=rayforceDev(d.repo,d.base)||rayforceDev(d.repo,now.pr.base?.ref);
-   if(correction){
-    const rev=latestRevision(db,d.id)!;
-    if((await commitAt(inst,d.repo,d.pushed_sha)).tree!==correction.tree||rev.compacted||
-     !await matchesTree(rev.patch,reader(inst,d.repo),(await commitAt(inst,d.repo,rev.base_ref??d.base_ref)).tree,correction.tree!))
-     throw new Refused('stale','Head tree does not match the pinned reviewed revision');
-   }
+   if(correction)await checkReviewedTree(inst,d,d.pushed_sha,correction.tree!);
    const normalized=!correction&&ray?breakingOf(breakingTrailer(line),true)[0]!:line;
    const commits=await draftCommits(inst,d.repo,pullNo,now.pr);
    if(normalized&&ray&&d.published_rev&&breakingCorrections(db,d.id).some(c=>c.sha)){
@@ -1801,13 +1817,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
     if(now.live!==d.pushed_sha||now.head!==d.pushed_sha)throw new Refused('stale',`${d.pull_url} moved while the commit was written; nothing was pushed (commit ${made.slice(0,12)} is on no branch)`);
    }
    if(correction){
-    // A REST fast-forward can silently undo a concurrent rewind. Require
-    // the pinned old object even when the new tip descends from both.
-    const repositoryId=now.pr.head.repo.node_id;
-    if(typeof repositoryId!=='string'||!repositoryId)throw new Refused('invalid','Missing repository node ID');
-    const input={repositoryId,refUpdates:[{name:`refs/heads/${branch}`,beforeOid:d.pushed_sha,afterOid:made,force:false}]};
-    const query='mutation CorrectMigration($input:UpdateRefsInput!){updateRefs(input:$input){clientMutationId}}';
-    const result=await post(inst,'/graphql',{query,variables:{input}},alone);
+    const result=await movePinned(inst,now.pr.head.repo.node_id,branch,d.pushed_sha,made,alone);
     const after=await read();
     if(after.live===made&&after.head===made)return landed(made,false);
     if(after.live===d.pushed_sha&&after.head===d.pushed_sha&&!record(result.body)?.data?.updateRefs)
@@ -1817,6 +1827,183 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
     if(moved.status===200||moved.status===201||(await read()).live===made)return landed(made,false);
    }
    throw new Refused('stale',`Branch ${branch} of ${d.pull_url} moved while the commit was written; Kinetic does not overwrite work pushed since`);
+  }).catch(e=>{
+   if(e instanceof PatchError)throw new Refused('invalid',e.message);
+   throw e;
+  });
+ }
+
+ // Repair only the partial footer left after draft_scope settled a fix. Like a published retirement,
+ // a prepared commit counts as landed only when the branch and pull request both confirm it.
+ async function footerDraft(repo:string,number:number,pins:{revision:number,head:string,tree:string,scope:string},why:string,by:Record<string,unknown>){
+  if(!drafts)throw new Refused('invalid','Drafts are not available');
+  if(!app)throw new Refused('invalid','This hub does not act as a GitHub App');
+  if(!sha40(pins.head)||!sha40(pins.tree)||!Number.isSafeInteger(pins.revision)||pins.revision<1)throw new Refused('invalid','Pin revision, head and tree (full SHAs) as draft_status and GitHub read them');
+  if(pins.scope!=='fix')throw new Refused('invalid',`draft_footer repairs the footer of a pull request settled as a fix: scope is "fix". Partial work on Rayforce dev is not settled: close the pull request and give the issue again with item_give scope partial; nothing written`);
+  const d0=liveDraft(db,repo,number);
+  if(!d0)throw new Refused('not-found',`${repo}#${number} has no draft`);
+  const inst=installation(d0.repo);
+  if(inst===null)throw new Refused('invalid','The project is not registered');
+  return serial(`${d0.repo.toLowerCase()}#${d0.number}`,async()=>{
+   const d=draftById(db,d0.id);
+   if(!d||d.state!=='published'||!d.pull_url||!d.pull_task||!d.pushed_sha)throw new Refused('invalid',`The draft of ${d0.repo}#${d0.number} has no pull request Kinetic wrote yet`);
+   if(!rayforceDev(d.repo,d.base))throw new Refused('invalid','draft_footer repairs the squash footer of a Rayforce dev draft only; nothing written');
+   const pullNo=Number(/\/pull\/(\d+)$/.exec(d.pull_url)?.[1]),branch=branchName(d.pull_task),base={repo:d.repo,number:d.number,draft:d.id,pull_url:d.pull_url};
+   const pinned={revision:pins.revision,head:pins.head,tree:pins.tree,scope:pins.scope};
+   const retry=`draft_footer {repo: "${d.repo}", number: ${d.number}, revision: ${pins.revision}, head: "${pins.head}", tree: "${pins.tree}", scope: "${pins.scope}", why: ${JSON.stringify(why)}}`;
+   const next=(sha:string)=>`draft_scope {repo: "${d.repo}", number: ${d.number}, scope: "${pins.scope}", head: "${sha}", why: "Confirm the settled fix after footer repair."}`;
+   const same=(data:Record<string,any>)=>data?.draft===d.id&&data.parent===pins.head&&data.revision===pins.revision&&data.tree===pins.tree&&data.scope===pins.scope;
+   const last=(type:string)=>eventsOf(db,{subject:`${d.repo}#${d.number}`,type}).filter(e=>same(e.data)).at(-1);
+   const previous=(type:string)=>{
+    const event=last(type);
+    // Only a refusal after this attempt clears it. A later attempt can have the very same SHA.
+    if(!event||(type==='draft.footer_creating'||type==='draft.footer_updating')&&(last(type+'_refused')?.seq??0)>event.seq)return;
+    return event.data as {sha:string,date?:number};
+   };
+   const prepared=previous('draft.footer_prepared'),creating=previous('draft.footer_creating');
+   const recordAttempt=(type:string,sha:string,extra:Record<string,unknown>={})=>store.write(emit=>emit(type,`${d.repo}#${d.number}`,{...base,sha,parent:pins.head,...pinned,...extra},false));
+   // As for proposal creation, a timeout or server error can hide a successful write.
+   const attempt=async<T>(type:string,sha:string,send:(sending:()=>void)=>Promise<T>,uncertain:()=>Error,extra?:Record<string,unknown>)=>{
+    let sent=false;
+    try{return await send(()=>{recordAttempt(type,sha,extra);sent=true})}
+    catch(e){
+     if(!sent)throw e;
+     if(e instanceof GitHubError&&e.status>=400&&e.status<500&&e.status!==408){
+      recordAttempt(type+'_refused',sha);
+      throw new Refused('stale',`${e.message}. Retry with the same pins, ${retry}`);
+     }
+     throw uncertain();
+    }
+   };
+   const checkDecision=(current:Draft)=>{
+    const s=draftScope(db,current);
+    if(!s?.decision)throw new Refused('invalid','No recovery without settlement: no draft_scope decision');
+    if(s.decision.scope!==pins.scope||s.recorded!==pins.scope||!decisionHolds(s,live))
+     throw new Refused('stale',`The draft_scope decision does not hold for ${pins.scope} at ${pins.head}: settle it again first`);
+    const conflict=scopeConflict(s,live);
+    if(conflict)throw new Refused('invalid',`Pull request does not agree with the decision: ${conflict.reason}`);
+   };
+   // Recheck local state immediately before each write, including after token acquisition.
+   const alone=()=>{
+    const other=mergedBeside(d);if(other)throw other;
+    const stop=halted(d,'lead');
+    if(stop)throw stop;
+    const x=draftById(db,d.id),w=writersOn(db,d.id);
+    if(w.length)throw new Refused('stale',`${w.map(t=>`${t.role} (task ${t.id})`).join(', ')} is writing the next revision: nothing written`);
+    if(x?.state!=='published'||x.pushed_sha!==pins.head||x.pending_sha||x.published_rev!==pins.revision||latestRevision(db,d.id)?.n!==pins.revision)
+     throw new Refused('stale',`Pin the latest revision (${latestRevision(db,d.id)?.n}), already published, at the head Kinetic last wrote (${String(x?.pushed_sha).slice(0,12)}), with no push pending: nothing written`);
+    checkDecision(x);
+   };
+   const read=metadataReader(inst,d,pullNo,branch,true);
+   const landed=(sha:string,already:boolean)=>store.write(emit=>{
+    if(!already||draftById(db,d.id)?.pushed_sha!==sha){
+     db.update('draft',{id:d.id},{pushed_sha:sha,updated_at:store.now()});
+     emit('draft.footer',`${d.repo}#${d.number}`,{...base,sha,parent:pins.head,...pinned,why,by},false);
+     const t=coord.task(d.pull_task!);
+     if(t){
+      const room=ensureRoom(emit,store,t);
+      emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',text:
+       `Squash footer of ${d.pull_url} repaired for its ${pins.scope} scope as ${sha.slice(0,12)} on ${pins.head.slice(0,12)} (no file changed), revision ${pins.revision}. `+
+       `The draft_scope decision was made at the old head: settle the new one with ${next(sha)}. Its checks run again at the new head. Why: ${why}`,mentions:[],...itemOf(room)?{task:t.id}:{}},false);
+     }
+    }
+    return {...base,...pinned,parent:pins.head,sha,url:`${d.pull_url}/commits/${sha}`,next:next(sha),...already?{already:true}:{}};
+   });
+   const unconfirmed=(sha:string,reason:string)=>new Refused('stale',`Commit ${sha} was prepared on ${pins.head.slice(0,12)}, but ${reason}. Retry with the same pins, ${retry}`);
+   const missing=(sha:string)=>new Refused('stale',`Creation of commit ${sha} could not be confirmed. Nothing pushed. Retry with the same pins, ${retry}`);
+   const readHeads=(sha?:string)=>read().catch(e=>{
+    if(sha)throw unconfirmed(sha,e instanceof Refused?e.message:'GitHub could not be read');
+    if(e instanceof Refused)throw e;
+    if(creating)throw missing(creating.sha);
+    throw e;
+   });
+   const landedSha=previous('draft.footer')?.sha??prepared?.sha;
+   const now=await readHeads(landedSha);
+   if(landedSha&&(now.live===landedSha||now.head===landedSha)){
+    if(now.live!==now.head)throw unconfirmed(landedSha,'the branch and PR heads disagree');
+    if(d.pushed_sha===landedSha||d.pushed_sha===pins.head)return landed(landedSha,true);
+   }
+   // The update may have landed even when its answer never arrived. Seeing the parent
+   // again cannot distinguish a lagging read from an intentional rewind.
+   if(landedSha&&previous('draft.footer_updating')?.sha===landedSha)
+    throw unconfirmed(landedSha,'the branch and PR do not confirm the attempted update. No further update will be sent');
+   if(pins.head!==d.pushed_sha)throw new Refused('stale',`Pin the head Kinetic last wrote (${d.pushed_sha.slice(0,12)}), not ${pins.head.slice(0,12)}: nothing written`);
+   if(now.live!==pins.head||now.head!==pins.head)
+    throw new Refused('stale',`${d.pull_url} is at ${(now.live??now.head??'nothing').slice(0,12)}${now.live!==now.head?` (its pull request at ${now.head.slice(0,12)})`:''}, not at ${pins.head.slice(0,12)}: nothing written`);
+   const live=liveText(now.pr);
+   alone();
+   await checkReviewedTree(inst,d,pins.head,pins.tree);
+   const original=coord.task(d.pull_task);
+   if(!original)throw new Refused('invalid',`The task that opened ${d.pull_url} is gone: nothing written`);
+   const commits=await draftCommits(inst,d.repo,pullNo,now.pr);
+   const {message:joined}=squashMessage(now.pr.title,commits.map(c=>String(record(c.commit)?.message??'')));
+   if(!scopeWritten(original,rayFooter(joined).lines[0])?.partial)
+    throw new Refused('invalid',`No partial footer for #${d.number} to repair`);
+   const subject=`Repair the squash footer of #${pullNo} for its settled scope`;
+   const extra=await inheritedOf(original,inst);
+   const squash=squashAppend(d,pins.revision,original,now.pr,commits,extra,subject,undefined,pins.head);
+   const recheck=async(sha?:string)=>{
+    const current=await readHeads(sha);
+    if(sha&&(!sha40(current.live)||!sha40(current.head)))throw unconfirmed(sha,'the branch or PR head is unavailable');
+    if(current.live!==pins.head||current.head!==pins.head)throw new Refused('stale',`${d.pull_url} moved while the footer was being prepared: nothing pushed`);
+    if(current.pr.title!==now.pr.title||current.pr.body!==now.pr.body)throw new Refused('stale',`${d.pull_url} changed while the footer was being prepared: nothing pushed`);
+    return current.pr;
+   };
+   const prior=prepared?.sha??creating?.sha;
+   // Git objects are content-addressed. When GitHub definitively has no object at the recorded SHA (404, not an
+   // error or timeout), an explicit retry may send the very same creation again: same tree, parent, message and the
+   // signature date recorded with the attempt, so it can only yield that SHA. Nothing else is ever created for these pins.
+   let replay:number|undefined;
+   if(prior){
+    const got=await call(inst,'GET',`/repos/${d.repo}/git/commits/${prior}`,undefined,[200,404]).catch(()=>{throw missing(prior)});
+    const commit=got.status===200?record(got.body):null;
+    if(!commit){
+     if(got.status!==404||creating?.sha!==prior||!Number.isSafeInteger(creating.date))throw missing(prior);
+     replay=creating.date;
+    }else if(commit.sha!==prior||commit.message!==squash||commit.tree?.sha!==pins.tree||commit.parents?.length!==1||commit.parents[0]?.sha!==pins.head)
+     throw new Refused('stale',`Prepared commit ${prior} differs from the current squash preview: nothing pushed`);
+   }
+   const create=async(date?:number)=>{
+    // Pin author, committer and UTC second. With server-chosen dates a lost POST
+    // response leaves no way to look up the unreferenced Git object by its SHA.
+    const name=await appLogin(),id=now.pr.user?.id;
+    if(!byApp(now.pr,name)||!Number.isSafeInteger(id))throw new Refused('invalid','Cannot verify the GitHub App that opened the pull request');
+    const seconds=date??Math.floor(store.now()/1000),email=`${id}+${name}@users.noreply.github.com`;
+    const author={name,email,date:new Date(seconds*1000).toISOString().replace('.000Z','Z')};
+    const signature=`${name} <${email}> ${seconds} +0000`;
+    const raw=`tree ${pins.tree}\nparent ${pins.head}\nauthor ${signature}\ncommitter ${signature}\n\n${squash}`;
+    const expected=createHash('sha1').update(`commit ${Buffer.byteLength(raw)}\0`).update(raw).digest('hex');
+    // A replay sends only the identical object: anything that changed since (the preview, the app) refuses.
+    if(date!==undefined&&expected!==prior)
+     throw new Refused('stale',`Commit ${prior} was never created, and the current squash preview gives another commit: nothing pushed`);
+    await recheck();
+    alone();
+    const body={message:squash,tree:pins.tree,parents:[pins.head],author,committer:author};
+    const result=await attempt('draft.footer_creating',expected,sending=>
+     call(inst,'POST',`/repos/${d.repo}/git/commits`,body,undefined,undefined,()=>{alone();sending()}),()=>missing(expected),{date:seconds});
+    const sha=sha40(record(result.body)?.sha);
+    // Never push an object other than the one computed and previewed here.
+    if(sha&&sha!==expected)
+     throw new Refused('stale',`GitHub answered commit ${sha} for the creation of ${expected}; only ${expected} can be pushed, and nothing was. Retry with the same pins, ${retry}`);
+    if(sha!==expected)throw missing(expected);
+    return sha;
+   };
+   const made=prior&&replay===undefined?prior:await create(replay);
+   if(!prepared)recordAttempt('draft.footer_prepared',made);
+   const pr=await recheck(made);
+   const update=await attempt('draft.footer_updating',made,sending=>
+    movePinned(inst,pr.head.repo.node_id,branch,pins.head,made,alone,sending),()=>unconfirmed(made,"GitHub's answer to the branch update was lost"));
+   // GraphQL can refuse the request at HTTP 200. Partial results or execution errors remain uncertain.
+   const response=record(update.body),errors=response?.errors;
+   if(response?.data==null&&Array.isArray(errors)&&errors.length&&errors.every(e=>e?.type==='RATE_LIMITED'&&!e.path)){
+    recordAttempt('draft.footer_updating_refused',made);
+    throw new Refused('stale',`GitHub rate limited the branch update for ${made}. Retry with the same pins, ${retry}`);
+   }
+   const after=await readHeads(made);
+   if(after.live===made&&after.head===made)return landed(made,false);
+   if(after.live===made||after.head===made||[after.live,after.head].every(head=>!sha40(head)||head===pins.head))
+    throw unconfirmed(made,'the branch and PR do not yet confirm it');
+   throw new Refused('stale',`Branch ${branch} of ${d.pull_url} moved while the footer was written; Kinetic does not overwrite work pushed since`);
   }).catch(e=>{
    if(e instanceof PatchError)throw new Refused('invalid',e.message);
    throw e;
@@ -3309,7 +3496,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   if(at)void released(at.repo,at.number).catch(x=>log({level:'error',job:'publish',released:String((x as Error)?.message??x).slice(0,300)}));
  });
  const api={
-  publish,publishDraft,recover,regranted,creditDraft,breakingDraft,migrationView,previewRetire,retireLines,successorPreview,acknowledgeSuccessor,recordCreditSources,markConsolidation,refreshed,compared,mergeBlocker,
+  publish,publishDraft,recover,regranted,creditDraft,breakingDraft,footerDraft,migrationView,previewRetire,retireLines,successorPreview,acknowledgeSuccessor,recordCreditSources,markConsolidation,refreshed,compared,mergeBlocker,
   // drafts.ts (a waived draft's status): the timeline's fixing pull requests, or why they cannot be read.
   async timelineFixes(repo:string,number:number,own:number[]){
    if(!app)throw Error('This hub does not act as a GitHub App');
