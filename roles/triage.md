@@ -17,5 +17,5 @@ When a choice belongs to a person (scope, behaviour, compatibility), do not gues
 
 End your report with these lines, which the hub reads; writers and reviews get the ACCEPT lines with their task, and the lead compares the PATHS with other live work to keep parallel work independent:
 
-- `PATHS: <path>, <directory>/` the files and directories the fix is expected to touch, comma separated, a trailing `/` for a directory; `PATHS: none` when no change is needed (e.g. `PATHS: src/io.c, test/io/`)
+- `PATHS: <path>, <directory>/` the files and directories the fix is expected to touch, comma separated, a trailing `/` for a directory (e.g. `PATHS: src/io.c, test/io/`). Use `PATHS: unknown` when implementation is needed but filenames are uncertain. Use `PATHS: none` alone on its line when the issue needs no repository change (for example, a completed design). This completes triage without an automatic writer even with acceptance criteria. Give only the criteria after it.
 - `ACCEPT: <criterion>` one line per acceptance criterion (e.g. `ACCEPT: a short read is retried until the buffer is full or the input ends`)

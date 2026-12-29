@@ -1,7 +1,7 @@
 import {test,expect} from 'bun:test';
 import {createToken} from './tokens';
 import {fakeGitHub,startHub,type BusClient,type StartedHub} from './testing';
-import {acceptanceLeftOut,acceptanceSaid,acceptanceSnapshot,claimsSaid,evidenceSaid,overlap,pathsSaid,shownCriterion,touches} from './quality';
+import {acceptanceLeftOut,acceptanceSaid,acceptanceSnapshot,claimsSaid,evidenceSaid,noImplementation,overlap,pathsSaid,shownCriterion,touches} from './quality';
 import {checkFromHub} from '../shared/bus';
 
 // Quality over quantity (HUB.md, Independence and evidence): triage first, overlaps between live work,
@@ -107,6 +107,18 @@ test('claims bound records and mark shortened evidence without splitting Unicode
  expect(result.claims).toHaveLength(20);
  expect(result.claims[0]!.evidence).toBe('x'.repeat(495)+' […]');
  expect(claimsSaid(prefix+'"'+'a'.repeat(4096)+'"',assigned)).toEqual({claims:[],omitted:true});
+});
+
+test('only an explicit PATHS: none result completes triage without implementation',()=>{
+ const criteria='\nACCEPT: design specifies ownership';
+ for(const plan of ['PATHS: none','> PATHS: unknown\nPATHS: none','**PATHS:** None','- `PATHS: none`']){
+  expect(noImplementation(plan+criteria)).toBe(true);
+  expect(acceptanceSaid(plan+criteria)).toEqual(['design specifies ownership']);
+ }
+ for(const plan of ['','No implementation needed.','Example: PATHS: none','> PATHS: none','- > PATHS: none','PATHS: src/a>b\nPATHS: none','```\nPATHS: none\n```',
+  'PATHS: unknown','PATHS: none, src/a.ts','PATHS: src/a.ts\nPATHS: none','PATHS: none\nPATHS: unknown']){
+  expect(noImplementation(plan+criteria)).toBe(false);
+ }
 });
 
 test('the lines the hub reads: PATHS, ACCEPT, RAN and CHECKED, plain or in Markdown',()=>{

@@ -18,6 +18,7 @@ test('the catalog: eight roles from roles/*.md with their kind, parsed from fron
  // a role defines only its own: triage PATHS and ACCEPT, retro RECOMMEND and its verdict.
  for(const r of catalog)expect([r.name,/\b(FINDING|SCOPE|RAN|CHECKED):/.test(r.prompt)]).toEqual([r.name,false]);
  expect(catalog.find(r=>r.name==='triage')!.prompt).toContain('- `PATHS: <path>, <directory>/`');
+ for(const marker of ['PATHS: none','PATHS: unknown'])expect(catalog.find(r=>r.name==='triage')!.prompt).toContain(marker);
  expect(catalog.find(r=>r.name==='triage')!.prompt).toContain('- `ACCEPT: <criterion>`');
  expect(catalog.find(r=>r.name==='retro')!.prompt).toContain('RECOMMEND: <role:NAME|lead|instructions|docs>');
  expect(parseRole('---\nname: x-ray\nkind: writes\nrequires: [python, make]\nmodel: strong\neffort: high\n---\nDo it.\n')).toEqual({name:'x-ray',kind:'writes',prompt:'Do it.',requires:['python','make'],model:'strong',effort:'high'});

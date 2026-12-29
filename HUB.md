@@ -2888,7 +2888,7 @@ App it uses the items webhooks told it about.
 | Step | When | `next_role` |
 | --- | --- | --- |
 | `triage` | An open issue no Kinetic task ever touched (a person's pull request: its review, `courtesy`); an issue worked on only without a triage (before the catalog: review, audit, benchmark and the like), which no open Kinetic pull request fixes (`untriaged`; why "worked before the catalog: last audit-memory on 2026-09-20; no triage with acceptance criteria") | `triage` (`fix` where the project has no triage role); `review` |
-| `fix` | An issue whose finished triage gave `PATHS` or `ACCEPT` lines, no writer since and no draft; a draft whose current revision a review asked changes on, with no writer | `fix` |
+| `fix` | An issue whose finished triage gave concrete `PATHS` or `ACCEPT` lines (except `PATHS: none`), no writer since and no draft; a draft whose current revision a review asked changes on, with no writer | `fix` |
 | `review` | A draft revision lacks a role the project's rules require, and none runs (rules normally open it: the backlog lists only what is missing); a Kinetic pull request whose head lacks a role the rules want (`missing-role`), or, from before drafts, any Kinetic review at its head; a person's pull request Kinetic worked on before (opened before `people-pr-review`, or pushed to since) with no Kinetic review at its current head (`courtesy`), where `people-pr-review` is on | that role; `review` |
 | `round` | A draft's pull request whose checks fail at Kinetic's head with no round for that head, or a person asked for changes since the last round, with no writer: give it with `draft_round {from: checks \| review}`. A Kinetic pull request (below) that conflicts with its base (`from: conflict`), whose checks fail (`checks`) or whose Kinetic reviews asked for changes (`verdict-changes`, `findings-unresolved`: `findings`, with those reviews in `round.tasks`) | `fix` |
 | `relook` | A person commented, edited, reviewed or reopened the item (on GitHub or in its room) after its last result | the last result's role (`triage` after a writer) |
@@ -2935,6 +2935,7 @@ counts them, also without `accounted`):
 | `ready-to-merge` | A Kinetic pull request ready to merge: a person's or the lead's call (or auto-merge's) |
 | `ready-to-publish` | An approved revision awaits publication, even if the earlier revision on GitHub could merge or conflicts with its base. A push by someone else leaves the decision to the lead (`lead-decides`) |
 | `waits` | A Kinetic pull request whose blockers are not agents' work: checks pending, an approval the base branch requires, a dependency, behind its base, jobs the hub re-ran because GitHub never ran them; `detail` names them |
+| `complete` | The issue's triage reported `PATHS: none`. A later request from a person can still trigger `relook`, and the lead can still give work explicitly |
 | `reviewed` | A person's pull request Kinetic reviewed at its head (with the verdict) |
 | `own` | A pull request by the lead's account (a lead token's GitHub login): normally people merge it (see The lead's merges below); it still gets its courtesy review |
 | `bot` | A bot's pull request (not the App's) |
@@ -3763,8 +3764,9 @@ Routine is:
   or none at its current head, only where `people-pr-review` is on (else
   `not_autofilled: rule-off`); it is posted on GitHub as the project's
   `review_delivery` says;
-- `fix` on an issue whose finished triage gave `ACCEPT` lines, with no
-  writer since, no draft, and paths that touch no live writer: an entry
+- `fix` on an issue whose finished triage gave `ACCEPT` lines without
+  `PATHS: none`, with no writer since, no draft, and paths that touch no
+  live writer: an entry
   whose triage `PATHS` touch an item a writer works on now (or an entry
   placed first) is skipped, not ordered by guesswork (`not_autofilled:
   overlaps`, its `detail` naming only the live ones). Open drafts with no
@@ -6474,7 +6476,7 @@ few lines in final messages, one per line, plain or in Markdown
 
 | Line | Written by | Read as |
 | --- | --- | --- |
-| `PATHS: src/a.ts, src/b/` | triage | The paths the fix is expected to touch, comma or space separated; a trailing `/` is a directory. `PATHS: none`: no change |
+| `PATHS: src/a.ts, src/b/` | triage | The paths the fix is expected to touch, comma or space separated; a trailing `/` is a directory. `PATHS: unknown` or omitted filenames allow a fix with acceptance criteria. Use `PATHS: none` as the sole unquoted path line at the end, followed only by any `ACCEPT` lines, when no repository change is needed. The hub keeps the criteria and opens no automatic writer |
 | `ACCEPT: ...` | triage | One acceptance criterion per line, read whole whatever its length; the first 20 are used, and what gives them says how many more there are |
 | `RAN: ...`, `CHECKED: ...` | a read on a pull request or draft revision | What it ran and with what outcome; what it read or verified against what. `RAN: parent ...` and `RAN: integration ...` say where (see [Integration evidence](#integration-evidence)) |
 | `FINDING: <low\|medium\|high> <path[:line]> — <title>` | any role (the node asks every task) | A problem seen outside the task; the lines right after it are its evidence (see [Findings](#findings)) |

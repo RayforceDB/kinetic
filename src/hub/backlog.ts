@@ -11,7 +11,7 @@ import {keptEvents} from './kept-events';
 import type {Item,ProjectItems} from './project-items';
 import {liveText,replacementIssues} from './scope-conflict';
 import {closingIssues,failedRuns,squashCurrent,type PrStatus,type PrStatusApi} from './prs';
-import {acceptanceLeftOut,acceptanceSaid,acceptanceSnapshot,assignedCriteria,claimsSaid,maxAccept,overlap,overlapsWith,pathsSaid,shownCriterion,triageOf} from './quality';
+import {acceptanceLeftOut,acceptanceSaid,acceptanceSnapshot,assignedCriteria,claimsSaid,maxAccept,noImplementation,overlap,overlapsWith,pathsSaid,shownCriterion,triageOf} from './quality';
 import {itemRoom} from './room-names';
 import {isWriter} from './rules';
 import {leadMergeRepo,ruleOff,settingsOf} from './settings';
@@ -86,7 +86,7 @@ export type Excluded={in_flight:number,held:number,asked:number,out_of_rounds:nu
 // Why an open item of an active project has no entry (HUB.md, Backlog, Accounted for): every open item is
 // either an entry or accounted for with one of these, never silently missing.
 export type AccountReason='in-flight'|'held'|'asked'|'out-of-rounds'|'decided'|'github-draft'|'draft-pull'|'chain-link'|'fixed-by'
- |'ready-to-merge'|'ready-to-publish'|'waits'|'reviewed'|'own'|'bot'|'status-pending'|'closed'|'rule-off'|'no-role'|'lead-decides'|'draft'|'fixed-elsewhere'|'blocked'|'planned'|'superseded'|'unclassified';
+ |'ready-to-merge'|'ready-to-publish'|'waits'|'complete'|'reviewed'|'own'|'bot'|'status-pending'|'closed'|'rule-off'|'no-role'|'lead-decides'|'draft'|'fixed-elsewhere'|'blocked'|'planned'|'superseded'|'unclassified';
 // A writer's statement about a merged part, never a gate or proof of completion.
 type PartReport={task:number,attempt:number,pull:number,report:string};
 type PartClaim=PartReport&Omit<ReturnType<typeof claimsSaid>['claims'][number],'ref'>;
@@ -812,7 +812,8 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   const newest=writer&&writer.id>(tried?.id??0)?writer:tried;
   const takeover=newest?.state==='cancelled'&&newest.pull_url===null?replacement(repo,newest,pass):null;
   if(takeover)return [takeover];
-  if(tr&&!writer){
+  const complete=tr&&!writer&&noImplementation(tr.output);
+  if(tr&&!writer&&!complete){
    const output=db.get<{output:string|null,ended_at:number|null}>('task',{id:tr.id},{cols:['output','ended_at']})!;
    const paths=pathsSaid(output.output)??[],accept=acceptanceSaid(output.output),over=acceptanceLeftOut(output.output);
    if(paths.length||accept.length){
@@ -824,6 +825,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   }
   const rl=relook(base,tasks,people,role=>isWriter(role)||!hasRole(role,repo)?(hasRole('triage',repo)?'triage':role):role);
   if(rl)return [rl];
+  if(complete)return [acc('complete',`triage (task ${tr.id}) reported PATHS: none; no implementation needed`)];
   if(tr&&writer){
    const parts=db.find<Part>('task',{credit_selection:null,repo:ci(repo),number:i.number,kind:'issue',parent:null,
     id:gt(tr.id),scope:'part',pull_url:notNull,merged_at:notNull},{order:'id',cols:['id','attempts','role','state','pull_url','output','merged_at']});
