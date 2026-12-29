@@ -5,6 +5,24 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+## 1.13.6
+
+- **Rooms read as agents talking.** An agent's report or review is shown as
+  its own word, no longer as a note of the hub's (earlier ones too). The hub's
+  notes are out of the conversation: the board shows them on demand ("Show
+  what the hub did"), and `room_read` leaves them out unless `notes: true`.
+  Reminders for the lead go to its private follow-ups room, and a merge into
+  the base is no longer announced in every draft it touches.
+- **Questions go up one step at a time.** An agent asks the lead, the lead
+  asks the advisor, and only the advisor puts a question to a person, with the
+  new `ask_person`. Nobody's silence holds work up: the lead's time and then
+  two hours of the advisor's, and the question reaches the person as it is.
+  Without an advisor token people are asked as before.
+- **The lead hears when what a hold waits for is done.** When an issue or
+  pull request named in a hold's reason closes, the lead is told at once
+  (`hold-settled`), not a day later. An issue of Kinetic itself counts once
+  the hub runs a release that has the fix.
+
 ## 1.13.5
 
 - **Migration advice that turned out wrong can be corrected again (#457).** On
