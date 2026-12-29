@@ -5,6 +5,15 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+- **A change proves itself before anyone reviews it.** A writer ends its report
+  with one to three `CHECK: <command>` lines. Its node runs them on a clean
+  checkout with the change, then without it but with its tests. A change that
+  fails its own check goes back to a writer once, with the output, and costs no
+  review and no round. Otherwise the review is told what the node saw, also
+  that a check passes without the change and so proves nothing. Reports
+  without the line work as before. Nodes and the hub may be updated in any
+  order.
+
 ## 1.12.0
 
 - **A draft that keeps being refused changes its approach by itself.** Before,
