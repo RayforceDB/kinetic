@@ -5,7 +5,7 @@ import type {Rdb} from './rdb';
 // still here, in order. Journal and checkpoint messages carry a per-attempt `n`, and done, yield
 // and fail end an attempt, so a message the hub already had is harmless when it comes again.
 // room.delivered: a room message the hub pushed is in the agent's inbox, or the agent read it.
-export type Method='task.journal'|'task.usage'|'task.checkpoint'|'task.done'|'task.yield'|'task.fail'|'room.delivered';
+export type Method='task.journal'|'task.usage'|'task.checkpoint'|'task.done'|'task.yield'|'task.fail'|'task.checked_out'|'room.delivered';
 export type Item={id:number,method:Method,params:Record<string,unknown>};
 export function outbox(db:Rdb){
  const listeners=new Set<(i:Item)=>void>();

@@ -243,7 +243,7 @@ export function createHub(options:Options){
  const found=makeFindings(store,{items:app?items:null});
  const retros=makeRetro(store,coord,{enabled:options.retro===true,log});
  const roleProposals=proposals(store,coord,rooms,acl,switcher,found);
- const bus=makeBus(store,coord,rooms,{onLead:()=>idleWatch.look(),onAssigned:a=>peerNotes.started(Number(a.task)),proposals:roleProposals,projects:switcher,pingMs:options.pingMs,after:options.after,log,access:acl,board:boardData,push,sessions:web,items,releases:release,prs,updates,metrics:measure,findings:found,retro:retros,settings:projectSettings,rules:pipeline,backlog:work,capacity,
+ const bus=makeBus(store,coord,rooms,{onLead:()=>idleWatch.look(),onRetry:()=>idleWatch.look(),onAssigned:a=>peerNotes.started(Number(a.task)),proposals:roleProposals,projects:switcher,pingMs:options.pingMs,after:options.after,log,access:acl,board:boardData,push,sessions:web,items,releases:release,prs,updates,metrics:measure,findings:found,retro:retros,settings:projectSettings,rules:pipeline,backlog:work,capacity,
   migration:{view:(repo,number)=>publish.migrationView(repo,number),preview:(repo,number,r)=>publish.previewRetire(repo,number,r),
    retire:(repo,number,r,fingerprint,why,by)=>publish.retireLines(repo,number,r,fingerprint,why,by)},
   successor:{preview:(repo,number)=>publish.successorPreview(repo,number),acknowledge:(repo,number,pins,why,by)=>publish.acknowledgeSuccessor(repo,number,pins,why,by)}});

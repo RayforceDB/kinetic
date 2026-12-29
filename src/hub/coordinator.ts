@@ -275,7 +275,7 @@ export type Attempt={task:number,n:number,node:string,account:number|null,login:
  // What its node ran it with (task.usage): the model's tier, the effort applied, or one asked for its CLI has no option for.
  tier?:string|null,effort?:string|null,effort_unsupported?:string|null,
  // After a checkout failure below the cap: when its node may be given the task again (#380).
- retry_at?:number|null};
+ retry_at?:number|null,checkout_generation?:number|null};
 export type Opening={repo:string,kind:Kind,number:number,ref:string,base?:string|null,target?:string|null,role:string,title:string,body?:string|null,authorId?:number|null,
  // Who asks (default rule), and what the task is given with when it opens: context and scope (item_give).
  origin?:Origin,context?:ContextEntry[],scope?:'partial'|'fix',
@@ -427,6 +427,33 @@ export function coordinator(store:Store,origin?:string){
  // The head GitHub last said a pull request is at (item-events.ts), or null.
  const currentHead=(repo:string,number:number)=>db.get<{head:string|null}>('item',{repo:ci(repo),number,kind:'pr'},{cols:['head']})?.head??null;
  const attempt=(id:number,n:number)=>db.get<Attempt>('attempt',{task:id,n});
+ // A pause starts a new generation, as does a confirmed recovery. Even attempts
+ // assigned in the same millisecond before the pause can never affect the next one.
+ const recoveryState=(pin:string)=>db.get<{generation:number,deadline:number|null}>('checkout_recovery',{pin})??{generation:0,deadline:null};
+ function checkoutStatus(pin:string,{generation,deadline}=recoveryState(pin)){
+  if(deadline===null)return {limit:Infinity};
+  // The live attempt itself reserves the slot. Every way it can end (including
+  // restart, cancellation and send failure) releases it without another write.
+  const state=deadline>store.now()?'cooldown':db.exists('attempt',{node:pin,checkout_generation:generation,outcome:null})?'checking':'ready';
+  return {limit:state==='ready'?1:0,checkout:{state,deadline}};
+ }
+ function checkoutFailed(a:Attempt,now:number){
+  const pin=a.node,{generation,deadline}=recoveryState(pin);
+  if(a.checkout_generation!==generation)return;
+  if(deadline===null){
+   const recent=db.find<{task:number}>('attempt',{node:pin,checkout_generation:generation,checkout_failed_at:gt(now-15*60_000)},{cols:['task']});
+   const ids=new Set(recent.map(r=>r.task));
+   if(ids.size<3||new Set([...ids].map(id=>task(id)!.repo.toLowerCase())).size<2)return;
+  }
+  db.upsert('checkout_recovery',{pin,generation:generation+1,deadline:now+120_000});
+ }
+ function checkedOut(emit:Emit,a:Attempt){
+  const pin=a.node,{generation,deadline}=recoveryState(pin);
+  if(a.outcome!==null||deadline===null||a.checkout_generation!==generation)return {duplicate:true};
+  db.update('checkout_recovery',{pin},{generation:generation+1,deadline:null});
+  emit('node.checked_out',pin,{task:a.task,attempt:a.n});
+  return {duplicate:false};
+ }
  // A role as a task in repo gets it: the project's own role of that name wins over the hub-wide one.
  // Without repo, only the hub-wide role.
  type RoleRow={name:string,project:string|null,prompt:string,version:number,updated_at:number,requires:string|null,model:string|null,effort:string|null};
@@ -473,8 +500,10 @@ export function coordinator(store:Store,origin?:string){
  // before it may be given the task again (retry_at, in the released event too), and nobody else does.
  function end(emit:Emit,t:Task,a:Attempt,outcome:Exclude<Attempt['outcome'],null>,reason:string|null,incomplete=false,checkout=false){
   const failures=t.failures+(outcome==='failed'?1:0);
-  const retry_at=outcome==='failed'&&checkout&&!incomplete&&failures<maxFailures?store.now()+checkoutRetryMs:null;
-  db.update('attempt',{task:a.task,n:a.n},{outcome,reason,ended_at:store.now(),...retry_at!==null?{retry_at}:{}});
+  const now=store.now();
+  const retry_at=outcome==='failed'&&checkout&&!incomplete&&failures<maxFailures?now+checkoutRetryMs:null;
+  db.update('attempt',{task:a.task,n:a.n},{outcome,reason,ended_at:now,...checkout?{checkout_failed_at:now}:{},...retry_at!==null?{retry_at}:{}});
+  if(checkout)checkoutFailed(a,now);
   if(outcome==='done')return;
   emit('task.released',String(t.id),{attempt:a.n,reason:outcome,...reason?{detail:reason.slice(0,500)}:{},...retry_at!==null?{stage:'checkout',retry_at}:{}},true);
   if(outcome==='cancelled')return;
@@ -641,13 +670,16 @@ export function coordinator(store:Store,origin?:string){
    const fresh=task(id)!;
    // What it must be told does not fit (oversize): it stays open, with no attempt made of it.
    if(fresh.state!=='open'||oversize(fresh,contextOf(nodeRow(n.pin)?.detail)))return null;
+   const state=recoveryState(n.pin);
+   if(!checkoutStatus(n.pin,state).limit)return null;
    const k=fresh.attempts+1,token='kta_'+randomBytes(24).toString('base64url');
-   db.insert('attempt',{task:id,n:k,node:n.pin,account:n.account,login:n.login,assigned_at:store.now(),token:hashToken(token)});
+   db.insert('attempt',{task:id,n:k,node:n.pin,checkout_generation:state.generation,account:n.account,login:n.login,assigned_at:store.now(),token:hashToken(token)});
    // A patch an older hub saved, or a draft's revision, may still have the gitlink of a nested repository: git would
    // apply it as an empty directory, and the next capture would miss it without a word.
    const cut=withoutGitlinks(fresh.patch);
    db.update('task',{id},{state:'assigned',attempts:k,...cut.paths.length?{patch:cut.patch,omitted:omittedJson({attempt:k,own:[],before:omittedPaths([...inherited(fresh,k),...cut.paths])})}:{}});
    const prepared=prepareAssignment(id,k,token);
+   if(state.deadline!==null)prepared.assign.confirm_checkout=true;
    emit('task.assigned',String(id),{attempt:k,node:n.pin,account:n.account,context_fit:prepared.context_fit});
    // A comparison the instructions could not hold whole goes to the thread, privately, before the journal is read: once per task.
    // Both choices of withJournal carry the same comparison text, so the note stands whichever is sent.
@@ -836,8 +868,34 @@ export function coordinator(store:Store,origin?:string){
   if(!takes(n,{...t,needs:api.needs(t),run:api.runNeeds(t,r),reviews:true,fits:api.fits(t)}))return `the node does not meet task ${t.id}'s project, author, toolchains, model or size`;
   return null;
  }
+ // A paused project's queued tasks wait until it is on again; subtasks serve live work, which finishes.
+ const projectAdmits=(t:Task,paused:Set<string>)=>t.parent!==null||!paused.has(t.repo.toLowerCase());
+ function queueRole(t:Task){
+  // A review claimed by the lead is never given to a node.
+  if(!admits(t)||db.exists('review_claim',{task:t.id}))return null;
+  return role(t.role,t.repo);
+ }
+ function dispatchNodes(){
+  const busy=new Map<string,number>();
+  for(const a of db.find<{node:string}>('attempt',{outcome:null},{cols:['node']}))busy.set(a.node,(busy.get(a.node)??0)+1);
+  const all=db.find<{pin:string,account:number|null,login:string|null,agents:number,projects:string,seen_at:number,detail:string}>('node',{online:1,agents:gt(0),hold:0})
+   .map(n=>({...n,limit:Math.min(n.agents,(busy.get(n.pin)??0)+checkoutStatus(n.pin).limit),running:busy.get(n.pin)??0,chosen:JSON.parse(n.projects) as 'all'|string[],tools:toolsOf(n.detail),ready_agents:agentsOf(n.detail),drafts:draftsOf(n.detail),context:contextOf(n.detail)}));
+  api.claimSent(all);
+  return all;
+ }
+ function available(nodes:ReturnType<typeof dispatchNodes>,job:Task&Parameters<typeof takes>[1],prior:Prior[]){
+  // An account whose attempt failed or was handed back waits while someone else is eligible, even a busy one; one
+  // that only stopped waits for nobody busy. Review independence (HUB.md, Independence and evidence): a review of a
+  // draft revision is not run on the node that wrote it while any other eligible node is online, even a busy one.
+  const {may,untried}=eligibility(nodes,job,api.reviewWriter(job),prior);
+  // Free: a slot open, and for a task that needs a model tier or effort, an agent that runs it with room under
+  // a limit of its own (ready agents_detail max); otherwise the node would hand it straight back.
+  const free=may.filter(n=>n.running<n.limit&&runsNeedsNow(n.ready_agents,job.run)),fresh=free.filter(untried);
+  return fresh.length?fresh:free;
+ }
+
  const api={
-  task,attempt,role,roleIn,contributors,draftContributors,
+  checkoutStatus,task,attempt,role,roleIn,contributors,draftContributors,
   // The review a node is bound to (recovery_node), or null; and every bound node's key.
   recovery:(pin:string)=>db.get<Bound>('recovery_node',{pin})??null,
   boundPins:()=>new Set(db.find<{pin:string}>('recovery_node',{},{cols:['pin']}).map(r=>r.pin)),
@@ -855,12 +913,11 @@ export function coordinator(store:Store,origin?:string){
     out.set(a.task,[...out.get(a.task)??[],{...a,retry_at:a.retry_at!=null&&a.retry_at>now?a.retry_at:null}]);
    return out;
   },
-  // The earliest time after since (the hub's now) a node that could not check out an open task may be given it again, or
-  // null (#380): the hub pumps then.
+  // The hub pumps at the earliest future task retry or node cooldown, even if the queue drained.
   nextRetry(since=store.now()):number|null{
    const open=db.find<{id:number}>('task',{state:'open'},{cols:['id']}).map(t=>t.id);
-   if(!open.length)return null;
-   const due=db.find<{retry_at:number}>('attempt',{task:oneOf(open),retry_at:gt(since)},{cols:['retry_at']}).map(r=>r.retry_at);
+   const due=db.find<{deadline:number}>('checkout_recovery',{deadline:gt(since)}).map(r=>r.deadline);
+   if(open.length)due.push(...db.find<{retry_at:number}>('attempt',{task:oneOf(open),retry_at:gt(since)},{cols:['retry_at']}).map(r=>r.retry_at));
    return due.length?Math.min(...due):null;
   },
   oversize,
@@ -1322,16 +1379,12 @@ export function coordinator(store:Store,origin?:string){
   // Assigns open tasks to free, eligible agents. Returns what to send.
   pump():{pin:string,assign:TaskAssign}[]{
    const out:{pin:string,assign:TaskAssign}[]=[];
-   const busy=new Map<string,number>();
-   for(const a of db.find<{node:string}>('attempt',{outcome:null},{cols:['node']}))busy.set(a.node,(busy.get(a.node)??0)+1);
-   const all=db.find<{pin:string,account:number|null,login:string|null,agents:number,projects:string,seen_at:number,detail:string}>('node',{online:1,agents:gt(0),hold:0})
-    .map(n=>({...n,running:busy.get(n.pin)??0,chosen:JSON.parse(n.projects) as 'all'|string[],tools:toolsOf(n.detail),ready_agents:agentsOf(n.detail),drafts:draftsOf(n.detail),context:contextOf(n.detail)}));
-   if(!all.some(n=>n.running<n.agents))return out;
-   api.claimSent(all);
+   const all=dispatchNodes();
+   if(!all.some(n=>n.running<n.limit))return out;
    // A node bound to one interrupted review (recovery_node) is given that review, with one free slot, and nothing else;
    // the others never see it. Its task is handed out the usual way (assignTo), so only one attempt is ever open.
    const bound=api.boundPins(),nodes=all.filter(n=>!bound.has(n.pin));
-   for(const n of all.filter(n=>bound.has(n.pin)&&n.running<n.agents)){
+   for(const n of all.filter(n=>bound.has(n.pin)&&n.running<n.limit)){
     const b=api.recovery(n.pin)!;
     if(recoveryRefusal(n,b)!==null)continue;
     const t=task(b.task)!,run=api.runNeeds(t);
@@ -1341,10 +1394,9 @@ export function coordinator(store:Store,origin?:string){
     n.running++;n.seen_at=store.now();claim(n.ready_agents,run);
     out.push({pin:n.pin,assign});
    }
-   if(!nodes.some(n=>n.running<n.agents))return out;
-   // A paused project's queued tasks wait until it is on again; subtasks serve live work, which finishes.
+   if(!nodes.some(n=>n.running<n.limit))return out;
    const paused=pausedRepos(db);
-   const open=db.find<Task>('task',{state:'open'},{order:[['priority','desc'],['id','asc']]}).filter(t=>t.parent!==null||!paused.has(t.repo.toLowerCase()));
+   const open=db.find<Task>('task',{state:'open'},{order:[['priority','desc'],['id','asc']]}).filter(t=>projectAdmits(t,paused));
    const prior=api.prior(open),load=loads(db);
    // Highest priority first; within one, each slot goes to the project with the least running for its importance (share.ts).
    const queue=function*(){
@@ -1354,21 +1406,12 @@ export function coordinator(store:Store,origin?:string){
     }
    };
    for(const t of queue()){
-    if(!admits(t))continue;
-    // The lead claimed its review (review-claim.ts): it is done with a GitHub review, never given to a node.
-    if(db.exists('review_claim',{task:t.id}))continue;
-    const r=role(t.role,t.repo);
+    const r=queueRole(t);
     if(!r)continue;
     const needs=parseRequires(t.requires)??parseRequires(r.requires)??[],run=api.runNeeds(t,r);
     // None also while what it must be told does not fit (oversize): it waits, and the others are given.
     const job={...t,needs,run,reviews:reviewsDraft(t),fits:api.fits(t)};
-    // An account whose attempt failed or was handed back waits while someone else is eligible, even a busy one; one
-    // that only stopped waits for nobody busy. Review independence (HUB.md, Independence and evidence): a review of a
-    // draft revision is not run on the node that wrote it while any other eligible node is online, even a busy one.
-    const {may,untried}=eligibility(nodes,job,api.reviewWriter(t),prior.get(t.id)??[]);
-    // Free: a slot open, and for a task that needs a model tier or effort, an agent that runs it with room under
-    // a limit of its own (ready agents_detail max); otherwise the node would hand it straight back.
-    const free=may.filter(n=>n.running<n.agents&&runsNeedsNow(n.ready_agents,run)),fresh=free.filter(untried),pool=fresh.length?fresh:free;
+    const pool=available(nodes,job,prior.get(t.id)??[]);
     if(!pool.length)continue;
     // The least busy node first, then the one waiting longest; continuity first for a writer that
     // continues a draft: the node that wrote the latest revision, when it is free (its agent CLI is
@@ -1380,7 +1423,7 @@ export function coordinator(store:Store,origin?:string){
     if(!assign)continue;
     n.running++;n.seen_at=store.now();claim(n.ready_agents,run);load.take(t.repo);
     out.push({pin:n.pin,assign});
-    if(!nodes.some(n=>n.running<n.agents))break;
+    if(!nodes.some(n=>n.running<n.limit))break;
    }
    return out;
   },
@@ -1439,6 +1482,10 @@ export function coordinator(store:Store,origin?:string){
    const {t,a}=owned(pin,p);
    return store.write(emit=>{agentOf(a,p.agent);return usageIn(emit,t,a,p)});
   },
+  checkedOut(pin:string,p:{task:string,attempt:number}){
+   const {a}=owned(pin,p);
+   return store.write(emit=>checkedOut(emit,a));
+  },
   done(pin:string,p:TaskDone){
    const {t,a}=owned(pin,p);
    return store.write(emit=>{
@@ -1448,6 +1495,8 @@ export function coordinator(store:Store,origin?:string){
     // A result that arrives after its connection dropped is still taken while nobody else has the task.
     const late=a.outcome==='lost'||a.outcome==='yield';
     if(a.outcome!==null&&!(late&&t.state==='open'&&t.attempts===a.n))throw new Refused('stale','The attempt has ended');
+    // Older nodes do not report the checkout separately. A live result proves it too.
+    checkedOut(emit,a);
     // A partial result is none (#225). A node that knows refuses it itself (task.fail); an older one does not. What this
     // attempt's own checkpoints left out does not count: the result is a later capture of the same workspace.
     const cut=withoutGitlinks(p.patch),before=inherited(t,a.n);
@@ -1598,11 +1647,19 @@ export function coordinator(store:Store,origin?:string){
     const other=Number(p.to.slice('agent:'.length));
     const run=Number.isSafeInteger(other)?db.get<{node:string}>('attempt',{task:other,outcome:null},{cols:['node']}):null;
     const n=run&&!db.exists('recovery_node',{pin:run.node})?nodeRow(run.node):null;
-    const busy=n?db.count('attempt',{node:n.pin,outcome:null}):0;
-    const chosen:'all'|string[]=n?JSON.parse(n.projects):[];
-    // Nor one that waits to retry this task after a checkout failure there (#380): the queue gives it to another meanwhile.
-    const waits=!!n&&(api.prior([t0]).get(t0.id)??[]).some(x=>x.node===n.pin&&x.retry_at!=null);
-    if(n&&n.online&&busy<n.agents&&n.pin!==a.node&&!waits&&takes({chosen,account:n.account,tools:toolsOf(n.detail),ready_agents:agentsOf(n.detail),drafts:draftsOf(n.detail),context:contextOf(n.detail)},{...t0,needs:api.needs(t0),run:api.runNeeds(t0),reviews:reviewsDraft(t0),fits:api.fits(t0)}))target=n;
+    if(n&&n.online&&n.pin!==a.node){
+     const {limit}=checkoutStatus(n.pin),prior=api.prior([t0]).get(t0.id)??[];
+     const job={...t0,needs:api.needs(t0),run:api.runNeeds(t0),reviews:reviewsDraft(t0),fits:api.fits(t0)};
+     if(limit===1&&projectAdmits(t0,pausedRepos(db))&&queueRole(t0)){
+      // A recovery handoff must qualify for the same slot as queued work. Count the
+      // sender's handoff too, just as the pump will once this attempt ends.
+      const bound=api.boundPins(),nodes=dispatchNodes().filter(x=>!bound.has(x.pin));
+      if(available(nodes,job,[...prior,{...a,outcome:'handoff'}]).some(x=>x.pin===n.pin))target=n;
+     }else if(limit===Infinity&&db.count('attempt',{node:n.pin,outcome:null})<n.agents){
+      const waits=prior.some(x=>x.node===n.pin&&x.retry_at!=null);
+      if(!waits&&takes({chosen:JSON.parse(n.projects),account:n.account,tools:toolsOf(n.detail),ready_agents:agentsOf(n.detail),drafts:draftsOf(n.detail),context:contextOf(n.detail)},job))target=n;
+     }
+    }
    }
    store.write(emit=>{
     const t=task(a.task)!;

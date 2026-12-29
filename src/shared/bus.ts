@@ -171,6 +171,7 @@ export type TaskYield = { task: string; attempt: number; reason: YieldReason };
 // and a failure without it is any other.
 export type TaskFail = { task: string; attempt: number; reason: string; incomplete?: true; stage?: 'checkout' };
 export type TaskAssign = {
+  confirm_checkout?: true;
   task: string; attempt: number; role: Role;
   repo: string; kind: Kind; number: number; ref: string; base?: string; title: string; body?: string;
   journal: JournalEntry[]; patch: string;
@@ -315,7 +316,7 @@ export const FOR_BRAIN = LEAD_WIRE;
 // Methods each side may call, with their params.
 export type NodeToHub = {
   auth: Auth; ready: Ready; subscribe: Subscribe; snapshot: Record<string, never>;
-  'task.journal': TaskJournal; 'task.checkpoint': TaskCheckpoint; 'task.done': TaskDone; 'task.yield': TaskYield; 'task.fail': TaskFail;
+  'task.journal': TaskJournal; 'task.checkpoint': TaskCheckpoint; 'task.done': TaskDone; 'task.yield': TaskYield; 'task.fail': TaskFail; 'task.checked_out': {task:string;attempt:number};
   'room.post': RoomPost; 'room.read': RoomRead; 'task.usage': TaskUsage;
   'task.get': TaskGet; 'messages.by': MessagesBy;
   'project.items': ProjectItemsQuery; 'project.give': ProjectGive; 'project.withdraw': ProjectWithdraw; 'project.set': ProjectSet; 'project.settings': PrRepo; 'project.configure': ProjectConfigure; 'project.backlog': PrRepo; 'hub.backlog': Record<string, never>;
@@ -414,6 +415,7 @@ export const check = {
     && (p.omitted === undefined || (Array.isArray(p.omitted) && p.omitted.length <= 64 && p.omitted.every(x => str(x, 1024)))) ? p as TaskCheckpoint : null,
   'task.done': (p: unknown): TaskDone | null => isObj(p) && task(p) && text(p.output, limits.output) && text(p.patch, limits.patch) && agent(p) ? p as TaskDone : null,
   'task.yield': (p: unknown): TaskYield | null => isObj(p) && task(p) && ['paused', 'limit', 'quota', 'stopped'].includes(p.reason as string) ? p as TaskYield : null,
+  'task.checked_out': (p: unknown) => isObj(p) && task(p) ? {task:p.task as string,attempt:p.attempt as number} : null,
   'task.fail': (p: unknown): TaskFail | null => isObj(p) && task(p) && text(p.reason, 4096) ? p as TaskFail : null,
   'room.post': (p: unknown): RoomPost | null => isObj(p) && isRoom(p.room) && (str(p.text, 16 * 1024) || (str(p.choice, 200) && (p.text === undefined || p.text === ''))) && (p.reply_to === undefined || pos(p.reply_to))
     && (p.choice === undefined || (str(p.choice, 200) && p.kind === 'answer' && pos(p.reply_to)))

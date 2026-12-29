@@ -764,3 +764,12 @@ test('a refused capture with no checkpoint sent says so',async()=>{
  expect(h.of('task.checkpoint')).toEqual([]);
  expect(h.notes().at(-1)).toEndWith('No checkpoint was sent in this attempt: the hub keeps what it had before it.');
 });
+
+test('only a requested, completed checkout reports success, before a later model failure',async()=>{
+ const a=assignment({confirm_checkout:true});
+ const ok=harness('fail',a),bad=harness('edit',{...a,ref:'no-such-branch'});
+ for(const h of [ok,bad])expect((await h.run.end).outcome).toBe('failed');
+ expect(ok.of('task.checked_out')).toEqual([{task:a.task,attempt:a.attempt}]);
+ expect(ok.sent[0]!.method).toBe('task.checked_out');
+ expect(bad.of('task.checked_out')).toEqual([]);
+});
