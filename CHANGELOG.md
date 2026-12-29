@@ -5,6 +5,8 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+## 1.12.0
+
 - **A draft that keeps being refused changes its approach by itself.** Before,
   a draft got three writer rounds and then waited for the lead or a person.
   Now it gets one, and once that is refused too the hub opens a `design` task
