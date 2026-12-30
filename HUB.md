@@ -385,9 +385,10 @@ before 1.0 cannot talk to a 1.0 hub: contributors install the new node with
 
 Nodes update themselves (README, Updates). The hub says which release is the
 newest: the latest release of RayforceDB/kinetic on GitHub (`/releases/latest`,
-asked at start, then every 6 hours, and when a node connects after that long
-without an answer). A release is announced once it has been out 3 hours, when
-its container images are published. The hub's own version is no exception: a
+asked at start, then every hour, and when a node connects after that long
+without an answer). A release is announced as soon as the registry (ghcr.io)
+has the node's image of it, asked every 5 minutes; when the registry does not
+say so, once the release has been out 3 hours. The hub's own version is no exception: a
 hub deployed before its release is published announces the previous release
 until GitHub has published its own and it has settled, so nodes never drain
 for a version their updater cannot install. Until GitHub first answers the hub

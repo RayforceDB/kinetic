@@ -55,7 +55,7 @@ import {peers as makePeers} from './peers';
 import {findings as makeFindings} from './findings';
 import {retro as makeRetro} from './retro';
 import {memory as makeMemory} from './memory';
-import {GITHUB_LATEST,releases as makeReleases} from './releases';
+import {GITHUB_LATEST,nodeImagePublished,releases as makeReleases} from './releases';
 // Imported, not read at run time, so the version travels with the code.
 import pkg from '../../package.json';
 import {BUS_PATH,type TaskAssign} from '../shared/bus';
@@ -228,7 +228,7 @@ export function createHub(options:Options){
   timeline:(repo,number,own)=>publish.timelineFixes(repo,number,own),
   ...app?{pullText:(repo:string,number:number)=>items.scopeRead.pull(repo,number).then(pr=>({...liveText(pr),state:String(pr.state)}))}:{}});
  const release=makeReleases({current:options.releases?.current??pkg.version,url:options.releases?(options.releases.url??GITHUB_LATEST):null,
-  fetch:options.releases?.fetch,refreshMs:options.releases?.refreshMs,settleMs:options.releases?.settleMs,now,log,onChange:latest=>bus.announce(latest)});
+  fetch:options.releases?.fetch,refreshMs:options.releases?.refreshMs,settleMs:options.releases?.settleMs,published:v=>nodeImagePublished(v,options.releases?.fetch),now,log,onChange:latest=>bus.announce(latest)});
  const items=projectItems(options.db,app,{now,log,coord,write:f=>store.write(()=>f()),push:rooms.push,seen:(repo,pr)=>github.seen(repo,pr),
   mergeBlocker:(repo,number,head,base)=>publish.mergeBlocker(repo,number,head,base)});
  const prs=prStatus(store,coord,app?items:null,pipeline,{delayMs:options.prStatus?.delayMs,recheckMs:options.prStatus?.recheckMs,later:options.prStatus?.later,log});

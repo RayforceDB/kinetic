@@ -1,6 +1,6 @@
 import {test,expect} from 'bun:test';
 import {codes} from '../shared/bus';
-import {releases} from './releases';
+import {nodeImagePublished,releases} from './releases';
 import {fakeGitHub,startHub} from './testing';
 
 // The newest release the hub tells its nodes (README, Updates; HUB.md, Updates).
@@ -46,6 +46,45 @@ test('the latest is the newest settled release on GitHub',async()=>{
  const off=releases({current:'1.0.3',url:null});
  await off.check();
  expect(off.latest()).toBe('1.0.3');
+});
+
+test('a release is announced as soon as the registry has its image; three hours only when the registry does not say so',async()=>{
+ let now=Date.UTC(2026,11,30,19),say:()=>Promise<boolean>=async()=>false;
+ const gh=github([{tag:'v1.0.3',published:now-10*hour},{tag:'v1.0.4',published:now}]),asked:string[]=[],lines:Record<string,unknown>[]=[],changes:string[]=[];
+ const r=releases({current:'1.0.3',url:'https://api.example/latest',fetch:gh.fetch,now:()=>now,retryMs:1000,log:l=>lines.push(l),onChange:v=>changes.push(v),published:v=>{asked.push(v);return say()}});
+ try{
+  await r.check();
+  expect(asked).toEqual([]);   // long out: nothing to ask
+  await r.check();
+  expect(r.latest()).toBe('1.0.3');
+  // Asked again by itself, soon.
+  say=async()=>true;
+  for(let i=0;i<300&&r.latest()!=='1.0.4';i++)await Bun.sleep(10);
+  expect(changes).toEqual(['1.0.3','1.0.4']);
+  expect(asked).toEqual(['1.0.4','1.0.4']);
+ }finally{r.stop()}
+ // A registry that does not answer holds nobody back for longer than before.
+ const down=releases({current:'1.0.3',url:'https://api.example/latest',fetch:github([{tag:'v1.0.4',published:now}]).fetch,now:()=>now,log:l=>lines.push(l),published:async()=>{throw Error('no answer')}});
+ try{
+  await down.check();expect(down.latest()).toBe(null);
+  expect(lines).toContainEqual({level:'warn',job:'releases',error:'no answer'});
+  now+=3*hour+1;await down.check();expect(down.latest()).toBe('1.0.4');
+ }finally{down.stop()}
+});
+
+test('the registry: an image there, one not there yet, and trouble',async()=>{
+ const registry=(status:number,token=200)=>{
+  const calls:[string,RequestInit|undefined][]=[];
+  const f=(async(url:string,init?:RequestInit)=>{calls.push([url,init]);return url.includes('/token')?Response.json({token:'t'},{status:token}):new Response(null,{status})}) as unknown as typeof fetch;
+  return {f,calls};
+ };
+ const ok=registry(200);
+ expect(await nodeImagePublished('1.0.4',ok.f)).toBe(true);
+ expect(ok.calls[1]![0]).toBe('https://ghcr.io/v2/rayforcedb/kinetic-node/manifests/1.0.4');
+ expect(ok.calls[1]![1]).toMatchObject({method:'HEAD',headers:{authorization:'Bearer t'}});
+ expect(await nodeImagePublished('1.0.4',registry(404).f)).toBe(false);
+ await expect(nodeImagePublished('1.0.4',registry(500).f)).rejects.toThrow('500');
+ await expect(nodeImagePublished('1.0.4',registry(200,429).f)).rejects.toThrow('429');
 });
 
 test('a hub deployed before its own release is announced only once GitHub has published it and it settled',async()=>{

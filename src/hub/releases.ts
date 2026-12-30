@@ -2,26 +2,41 @@ import {isVersion,newer} from '../shared/version';
 
 // The newest Kinetic release, which the hub tells its nodes (hello's latest, hub.latest) so that an
 // older node updates itself (README, Updates). It is the newest release GitHub has published
-// (/releases/latest): asked when the hub starts, then every refreshMs (6 hours), and when a node
-// connects after that long without an answer. A release younger than settleMs (3 hours) waits: its
-// container images are still being built and pushed, and a node that pulls too soon would build its
-// image itself. The hub's own version counts only once GitHub has published it the same way: a hub
+// (/releases/latest): asked when the hub starts, then every refreshMs (an hour), and when a node
+// connects after that long without an answer. A release is out before its container images are built
+// and pushed, and a node that pulls too soon would build its image itself: so it waits until the
+// registry has the node's image (published, asked every retryMs), or settleMs (3 hours) at most when
+// the registry does not say so. The hub's own version counts only once GitHub has published it the same way: a hub
 // deployed before its release exists must not send nodes to their updater for a version the
 // updater cannot install yet (it installs GitHub's latest, finds nothing newer, and the node drains
 // for nothing). Until GitHub answers the hub knows no latest. Without a URL (release check off) the
-// hub's own version is the latest. There is no other polling; a failure is logged and tried again
+// hub's own version is the latest. A failure is logged and tried again
 // at the next refresh.
 export const GITHUB_LATEST='https://api.github.com/repos/RayforceDB/kinetic/releases/latest';
+/** Whether the registry has the node's image of a release: anyone may pull it, with a token anyone gets. */
+export async function nodeImagePublished(version:string,f:typeof fetch=fetch):Promise<boolean>{
+ const image='rayforcedb/kinetic-node',signal=AbortSignal.timeout(10_000);
+ const t=await f(`https://ghcr.io/token?scope=repository:${image}:pull&service=ghcr.io`,{signal});
+ if(!t.ok)throw Error(`the image registry answered ${t.status}`);
+ const {token}=await t.json() as {token?:unknown};
+ const r=await f(`https://ghcr.io/v2/${image}/manifests/${version}`,{method:'HEAD',signal,headers:{authorization:`Bearer ${token}`,
+  accept:'application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json'}});
+ if(r.status===404)return false;
+ if(!r.ok)throw Error(`the image registry answered ${r.status}`);
+ return true;
+}
 export type ReleaseOptions={
  current:string,
  // null: do not ask GitHub, the hub's own version is the latest.
  url?:string|null,fetch?:typeof fetch,now?:()=>number,
- refreshMs?:number,settleMs?:number,
+ refreshMs?:number,settleMs?:number,retryMs?:number,
+ // Whether a release's images can be pulled; without it a release waits settleMs.
+ published?:(version:string)=>Promise<boolean>,
  log?:(line:Record<string,unknown>)=>void,
  onChange?:(latest:string)=>void,
 };
 export function releases(o:ReleaseOptions){
- const now=o.now??Date.now,refreshMs=o.refreshMs??6*3600_000,settleMs=o.settleMs??3*3600_000,log=o.log??(()=>{});
+ const now=o.now??Date.now,refreshMs=o.refreshMs??3600_000,settleMs=o.settleMs??3*3600_000,retryMs=o.retryMs??5*60_000,log=o.log??(()=>{});
  const doFetch=o.fetch??fetch;
  let latest=!o.url&&isVersion(o.current)?o.current:null,checked=-Infinity,timer:ReturnType<typeof setTimeout>|null=null,inflight:Promise<void>|null=null,stopped=false;
  const schedule=(ms:number)=>{
@@ -45,7 +60,9 @@ export function releases(o:ReleaseOptions){
     const published=typeof body.published_at==='string'?Date.parse(body.published_at):NaN;
     const ready=Number.isFinite(published)?published+settleMs:checked;
     if(latest===null||newer(tag,latest)){
-     if(ready>checked){next=Math.min(refreshMs,ready-checked+60_000);log({level:'info',job:'releases',waiting:tag,until:new Date(ready).toISOString()})}
+     const young=ready>checked,out=young&&!!o.published&&await o.published(tag).catch(e=>{log({level:'warn',job:'releases',error:String((e as Error)?.message??e).slice(0,200)});return false});
+     if(stopped)return;
+     if(young&&!out){next=Math.min(o.published?retryMs:refreshMs,ready-checked+60_000);log({level:'info',job:'releases',waiting:tag,until:new Date(ready).toISOString()})}
      else{latest=tag;log({level:'info',job:'releases',latest:tag});o.onChange?.(tag)}
     }
    }catch(e){log({level:'warn',job:'releases',error:String((e as Error)?.message??e).slice(0,200)})}

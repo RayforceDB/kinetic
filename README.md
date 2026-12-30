@@ -209,8 +209,7 @@ your terminal's colours at the depth it supports (24-bit with
 ### Updates
 
 Kinetic updates itself, by default. The hub tells each node the newest
-release (from GitHub, once it has been out three hours so its container
-images are published), and the node shows it: an amber line in the
+release (from GitHub, as soon as its container image is published), and the node shows it: an amber line in the
 dashboard, a line in `kinetic status` and `kinetic version`, once in `kinetic
 logs`, and a badge on the board's Nodes view, the node's page and its
 owner's page. When the node is older, it **drains**: it takes no new work and
