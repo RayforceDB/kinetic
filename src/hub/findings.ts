@@ -8,9 +8,9 @@ import {ci,oneOf,raw,type Where} from './rdb';
 // Findings (HUB.md, Findings; design/1.3.0-plan.md Q4): problems agents notice outside their task and
 // report on FINDING lines (quality.ts, findingsSaid) instead of fixing them on the side. The hub keeps
 // them per project, one per (path, normalized title): the same problem reported again counts another
-// report on the finding, with the highest severity said. A person merges two that are the same. Nothing
-// but what an audit proved (audit.ts) is filed by itself: a maintainer of the project or an operator files one as a
-// GitHub issue (finding_file, the board), or the lead proposes it and an operator approves (proposals.ts);
+// report on the finding, with the highest severity said. A person merges two that are the same. What an
+// audit proved (audit.ts) and what a check found to stand (finding-checks.ts) is filed by itself where the project has audit
+// on. Else a maintainer of the project or an operator files one as a GitHub issue (finding_file, the board), or the lead proposes it and an operator approves (proposals.ts);
 // or they dismiss it, saying why. A filed finding keeps its issue's URL. A filed issue is an ordinary
 // plain issue: like any other, it becomes work only when someone gives it to agents.
 //
@@ -18,6 +18,7 @@ import {ci,oneOf,raw,type Where} from './rdb';
 // finding.filed     subject the finding id, data {repo, finding, url, number, why?, by}
 // finding.dismissed subject the finding id, data {repo, finding, why, by}
 // finding.reopened  subject the finding id, data {repo, finding, by}
+// finding.lowered   subject the finding id, data {repo, finding, was, why, by}   a check found it minor: its severity is low
 // finding.merged    subject the finding id, data {repo, finding, into, by}
 
 export type FindingState='open'|'filed'|'dismissed'|'merged';
@@ -123,7 +124,7 @@ export function findings(store:Store,o:{items?:ProjectItems|null}={}){
     const body=[
      `**Severity:** ${r.severity}${r.path?` · **Where:** \`${r.path}${r.line?`:${r.line}`:''}\``:''}`,
      ...r.evidence?['','```',r.evidence.replace(/```/g,"'''"),'```']:[],
-     '',first?.role===AUDIT?`Kinetic's audit of the code found this.`:`Kinetic's agents noticed this outside their task${r.reports>1?` ${r.reports} times`:''}${first?`, first while working on #${first.number} (${first.role})`:''}.`,
+     '',first?.role===AUDIT?`Kinetic's audit of the code found this.`:`Kinetic's agents noticed this outside their task${r.reports>1?` ${r.reports} times`:''}${first?.number?`, first while working on #${first.number} (${first.role})`:''}.`,
      ...reason?['',`Filed because: ${reason}`]:[],
     ].join('\n');
     const made=await o.items.createIssue(r.repo,r.title,body);
@@ -142,6 +143,16 @@ export function findings(store:Store,o:{items?:ProjectItems|null}={}){
     emit('finding.dismissed',String(id),{repo:r.repo,finding:id,why:reason,by});
    });
    return {finding:id,state:'dismissed' as const};
+  },
+  // Real, but not worth an issue: it stays on the list as low.
+  lower(id:number,why:unknown,by:By){
+   const r=need(id),reason=whyText(why,true)!;
+   if(r.state!=='open'||r.severity==='low')return {finding:id,severity:r.severity};
+   store.write(emit=>{
+    db.update('finding',{id},{severity:'low',why:reason,updated_at:store.now()});
+    emit('finding.lowered',String(id),{repo:r.repo,finding:id,was:r.severity,why:reason,by});
+   });
+   return {finding:id,severity:'low'};
   },
   // A dismissed finding back on the list.
   reopen(id:number,by:By){

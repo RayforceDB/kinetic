@@ -2867,8 +2867,9 @@ done) it keeps as notes in the hub's database (`src/hub/memory.ts`, table
 - **A person's note is theirs** (`by` begins with `@`): the lead neither
   changes nor forgets it, and may add a note about it. A note of the lead's
   that a person corrected is theirs from then on.
-- **Where the lead gets them.** With the playbook, whole up to 14,000 bytes,
-  the newest first, the others by title.
+- **Where the lead gets them.** With the playbook, whole up to 14,000 bytes:
+  people's first, marked `set by @who, keep to it`, then the newest, the others
+  by title. So a rule people set is not pushed out by what the lead notes.
 - **Search.** `recall {query}` looks in the notes, the newest 5000 decisions,
   the final reports of the newest 4000 tasks (an item once, by its best, `more`
   for the rest), the newest 5000 messages in rooms and the titles of all issues
@@ -2880,7 +2881,9 @@ done) it keeps as notes in the hub's database (`src/hub/memory.ts`, table
   topic's, `recall {}` all of them with the topics. The advisor may search
   too, in the rooms it may read.
 - **People.** Operators read, search, correct and add notes on the board
-  (Lead's memory); bus `memory.list`, `memory.keep`, `memory.forget`.
+  (Lead's memory); bus `memory.list`, `memory.keep`, `memory.forget`. On the
+  hub's machine: `kinetic-hub note add --title=TITLE --text-file=FILE
+  [--project=OWNER/NAME]` and `note rm ID --why=TEXT` (by `@operator`).
 - Events, private: `memory.kept` (with what it said before),
   `memory.forgotten` (with what it said and why).
 
@@ -7237,8 +7240,23 @@ FINDING: medium src/io.ts:88 — read() ignores a short read
   findings that are the same problem in other words (`finding_merge`):
   the merged one's reports, and later reports of its path and title, count
   on the other.
-- **Only what an audit proved is filed by itself** (see [Audits](#audits)),
-  and a finding opens no task. A maintainer of the project or an operator (board, or an operator
+- **Checked by free agents, then filed.** Where a project has `audit` on,
+  agents that would sit idle check open findings of `medium` or `high`
+  severity with evidence before they audit (`src/hub/finding-checks.ts`): a
+  task of the role `verify` on the project as a whole (`number: 0`, nothing on
+  GitHub), at most 8 findings of one file, one task per file at a time, as many
+  files at once as agents are free. Its `CHECK: <id> ...` lines settle each:
+  `stands` is filed as an issue and goes the way of any other; `same-as <id>`
+  is merged into that one, so one cause is one issue; `fixed` and
+  `known #<issue>` are dismissed with why; `minor` (real, but in a form nobody
+  meets) becomes `low` and stays on the list; `unclear`, or no line, stays as it
+  is. A finding is checked once, and again only when it is reported again or
+  its check did not finish (after a day). What a check itself reports as a
+  `FINDING` is for people: checks do not feed themselves. Event:
+  `finding.checking` (`{repo, path, task, findings}`), private.
+- **Else a person decides.** What an audit proved is filed at once (see
+  [Audits](#audits)). Any other finding, and every one where `audit` is off,
+  waits for people: a maintainer of the project or an operator (board, or an operator
   token) files one as an issue (`finding_file`): the App opens an
   issue with the title, severity, place and evidence, the
   finding records its URL and becomes `filed`, and like any issue it
@@ -7250,7 +7268,8 @@ FINDING: medium src/io.ts:88 — read() ignores a short read
   as `why`; the lead may too), and a person may reopen a dismissed one.
 - **Where they show.** The board's Findings view (maintainers see their
   projects', operators every project's), `findings_list` for the lead.
-  Events: `finding.reported`, `finding.filed`, `finding.dismissed`,
+  Events: `finding.reported`, `finding.checking`, `finding.lowered`,
+  `finding.filed`, `finding.dismissed`,
   `finding.reopened`, `finding.merged` (private).
 
 ### Audits

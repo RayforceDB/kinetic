@@ -209,7 +209,7 @@ export const SEVERITIES:readonly Severity[]=['low','medium','high'];
 export type FindingSaid={severity:Severity,path:string|null,line:number|null,title:string,evidence:string|null};
 export type RecommendAbout='lead'|'instructions'|'docs'|'other'|`role:${string}`;
 export type RecommendationSaid={about:RecommendAbout,text:string};
-const marker=(word:string)=>new RegExp(`^[ \\t>#*_\`-]*(?:${word})[ \\t*_\`]*:[ \\t*_\`]*(.*)$`,'i');
+export const marker=(word:string)=>new RegExp(`^[ \\t>#*_\`-]*(?:${word})[ \\t*_\`]*:[ \\t*_\`]*(.*)$`,'i');
 const findingLine=marker('finding'),recommendLine=marker('recommend'),anyKey=/^[ \t>#*_`-]*[A-Z][A-Z_]{2,}[ \t*_`]*:/;
 const sep=/^\s*(?:—|–|--|-|:)\s*/;
 const maxSaid=20;

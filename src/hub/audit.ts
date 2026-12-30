@@ -1,4 +1,5 @@
 import {AUDIT} from './catalog';
+import {findingChecks} from './finding-checks';
 import {projectWorkOf,type Coordinator} from './coordinator';
 import type {Findings} from './findings';
 import type {ProjectItems} from './project-items';
@@ -31,12 +32,14 @@ export const restMs=3*24*3600_000;
 const by={token:'hub',scope:'hub'};
 type Opened={repo:string,kind:string,task:number,ref:string};
 
-export function audits(store:Store,coord:Coordinator,found:Pick<Findings,'file'>,o:{items?:ProjectItems|null,log?:(line:Record<string,unknown>)=>void,
+export function audits(store:Store,coord:Coordinator,found:Pick<Findings,'file'|'dismiss'|'merge'|'lower'>,o:{items?:ProjectItems|null,log?:(line:Record<string,unknown>)=>void,
  // How many agents are free for a project now (capacity.ts).
  free?:(repo:string)=>number}={}){
  const {db}=store,log=o.log??(()=>{});
  let stopped=false,running:Promise<void>|null=null,again=false;
  const live=['open','assigned','waiting'];
+ // What agents reported outside their task, checked by free agents before it is filed (finding-checks.ts).
+ const checks=findingChecks(store,coord,found,{log,wanted:repo=>settingsOf(db,repo).audit});
 
  /** What was done of each kind, the last one that ended well. */
  function last(repo:string){
@@ -71,19 +74,21 @@ export function audits(store:Store,coord:Coordinator,found:Pick<Findings,'file'>
    }
   });
  }
- /** Audits not given to an agent yet: the free agents they wait for are spoken for. */
- const queued=()=>db.find('task',{role:AUDIT,state:'open'},{cols:['id']}).length;
+ /** Work on a project as a whole not given to an agent yet: the free agents it waits for are spoken for. */
+ const queued=()=>db.find('task',{number:0,state:'open'},{cols:['id']}).length;
+ const spare=(repo:string)=>Math.max(0,(o.free?.(repo)??1)-queued());
  async function open(repo:string){
-  if(!settingsOf(db,repo).audit||!coord.role(AUDIT,repo))return;
+  if(!settingsOf(db,repo).audit)return;
   // An older node refuses work without an issue: it would only sit in the queue.
   if(!db.find<{detail:string}>('node',{online:1},{cols:['detail']}).some(n=>projectWorkOf(n.detail)))return;
-  // As many as agents are free, so none waits in the queue before other work. One that was given is no longer free.
-  const now=due(repo).slice(0,Math.max(0,(o.free?.(repo)??1)-queued()));
-  if(!now.length)return;
+  // As many as agents are free, so none waits in the queue before other work. What was seen already comes before looking for more.
+  const verify=!!coord.role('verify',repo),audit=!!coord.role(AUDIT,repo);
+  if(!spare(repo)||!(verify&&checks.due(repo).length||audit&&due(repo).length))return;
   const at=await o.items!.wholeProject(repo,'');
   // Turned off, paused or stopped while GitHub answered.
   if(stopped||!settingsOf(db,repo).audit||isPaused(db,repo))return;
-  for(const next of now)store.write(emit=>{
+  if(verify)checks.open(repo,spare(repo),{...at,role:'verify'});
+  if(audit)for(const next of due(repo).slice(0,spare(repo)))store.write(emit=>{
    const kind=KINDS[next.kind]!,t=coord.open({...at,title:`Audit: ${kind.title}`,role:AUDIT,origin:'hub'});
    coord.instruct(t.id,`Audit: ${kind.title}.\n\n${kind.text}\n\n${next.since?`This kind was last done at ${next.since}: go through what changed since (git log ${next.since}..HEAD; fetch the history if the checkout lacks it) and the code it touches.`:'It was never done here: go through the whole source. Split it into parts and say which you covered; the next one reads only what changes from here.'}`,{by});
    coord.explain(t.id,`agents are free and nothing waits for them: an audit, ${kind.title}${next.since?`, of what changed since ${next.since.slice(0,12)}`:', of the whole source'}`,by);
@@ -104,6 +109,7 @@ export function audits(store:Store,coord:Coordinator,found:Pick<Findings,'file'>
  const idle=()=>db.get<{type:string}>('event',{type:oneOf(['hub.idle','hub.busy'])},{order:[['seq','desc']],cols:['type']})?.type==='hub.idle';
  async function once(){
   await file();
+  await checks.apply(()=>stopped);
   if(!idle())return;
   for(const p of projectStates(db)){
    if(stopped)return;
@@ -119,8 +125,8 @@ export function audits(store:Store,coord:Coordinator,found:Pick<Findings,'file'>
  const off=store.listen(e=>{
   // After the finding is kept (findings.ts hears the end first).
   if(e.type==='hub.idle'||e.type==='project.setting'&&e.data?.key==='audit'
-   ||e.type==='task.done'&&db.exists('task',{id:Number(e.subject),role:AUDIT}))queueMicrotask(look);
+   ||e.type==='finding.reported'&&e.data?.new===true||e.type==='task.done'&&db.exists('task',{id:Number(e.subject),number:0}))queueMicrotask(look);
  });
- return {look,due,idle:async()=>{while(running)await running},stop(){stopped=true;off()}};
+ return {look,due,checks,idle:async()=>{while(running)await running},stop(){stopped=true;off()}};
 }
 export type Audits=ReturnType<typeof audits>;

@@ -321,6 +321,10 @@ socket that misses two pings is closed. A closed socket is the event
   was done is read from `audit.opened` and its task. Its proved findings are
   filed. `project_setting` key `audit_issue` is the issue audits were kept on
   before 1.13.12.
+- **Findings checked** (`finding-checks.ts`, HUB.md Findings), beside the
+  audits: on `hub.idle` tasks of the role `verify` on the project as a whole go
+  through what agents reported outside their tasks (`finding.checking`), and
+  what their `CHECK:` lines say is applied to the findings.
 - **Retrospectives** (`retro.ts`, HUB.md Retrospective), with
   `KINETIC_HUB_RETRO=on`: on `draft.closed` the hub opens one task of the
   built-in role `retro` on the draft's issue (its `task.draft` the ended
