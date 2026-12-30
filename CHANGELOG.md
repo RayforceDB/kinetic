@@ -5,6 +5,35 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+## 1.13.7
+
+- **A round starts with what the writers before it knew.** When a review asks
+  for changes, the next writer, on whatever node, gets the journals, notes and
+  reports of the writers of the draft's earlier revisions, not only their
+  changes: what was tried, what was rejected and why. Until now that crossed
+  only from one attempt to the next of the same task, and each round is a new
+  task. A review still judges the change alone. The rounds are edges of the
+  work graph (`produces`, `continues`, `reviews`), shown by `graph`.
+- **A hold can say what it waits for.** `pr_hold` and `draft_hold` take
+  `until`: issues, pull requests, tasks, its own checks or a time. The hub
+  releases the hold itself once all are met, and gives the lead a
+  `hold-failed` action when one no longer can be. Holds, questions, checks and
+  times are gates of the work graph, so `graph` says what an item waits for.
+- **Author and reviewer keep their part of a draft over its rounds.** An agent
+  that hands in sleeps on its node and is woken for the next round in its own
+  session, with what it tried still known to it, instead of a stranger who
+  starts from the text. The author answers every finding in the item's room.
+  One it holds for wrong goes back to the reviewer with the answer, and where
+  the two still disagree the lead decides, instead of another round. When the
+  session or the node is gone, another agent takes over with the journals.
+  Works with Claude Code and Codex.
+- **One planner decides what the hub gives by itself.** Rules, the pipeline,
+  rounds and auto-fill each had their own idea of what stops work, and some
+  missed a dependency, a planned step or an open question. They now ask one
+  place, over the work graph. A draft's round that waited for something is
+  given as soon as that is settled; before, one held back by a `blocks` edge
+  or a question could wait for the hub's next restart.
+
 ## 1.13.6
 
 - **Rooms read as agents talking.** An agent's report or review is shown as
