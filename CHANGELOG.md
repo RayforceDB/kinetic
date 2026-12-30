@@ -5,6 +5,22 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+## 1.13.13
+
+- **Free agents audit side by side (#469).** A project's audits ran one at a
+  time, whatever was free. Every kind that is due now starts at once, as many
+  as there are free agents for the project; none waits in the queue before
+  other work.
+- **What agents notice becomes work without a person (#470).** Where a
+  project has `audit` on, free agents check the findings other agents reported
+  outside their tasks: only what stands is filed as an issue, once per cause;
+  what is fixed, known or the same is settled inside the hub. Before, findings
+  waited for a person to file them. Projects with `audit` off are as before.
+- **What people tell the lead stays in front of it (#471).** People's notes
+  come first in the lead's playbook, marked as theirs; the lead's own newer
+  notes no longer push them out. `kinetic-hub note add` gives the lead a note
+  from the command line, `note rm` takes one away.
+
 ## 1.13.12
 
 - **Audits no longer need an issue in the project (#467).** Free agents go
