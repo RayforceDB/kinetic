@@ -5,6 +5,14 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+## 1.13.8
+
+- **A decision that waits on you is on "Needs you" again.** When the lead
+  worded a hold anew and then put the question about it to a person, the board
+  took the question for one about the hold before and showed "Nothing needs
+  you", while the pull request waited for that person's answer. It now stays on
+  their list until it is answered or the hold is released.
+
 ## 1.13.7
 
 - **A round starts with what the writers before it knew.** When a review asks
