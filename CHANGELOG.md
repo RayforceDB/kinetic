@@ -5,6 +5,29 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+## 1.13.9
+
+- **Free agents can audit a project's code (#463).** Reviews see only what a
+  change touches. With the new project setting `audit` on (default off;
+  `kinetic-hub project audit OWNER/NAME on`), agents with nothing else to do
+  go through the code for one kind of problem at a time, and what they prove
+  is filed as an issue. The hub keeps the audits on one issue it opens;
+  closing that issue stops them.
+- **No two roles for the same work (#463).** `docs` and `benchmark` left the
+  role catalog: `fix` writes documentation, `verify` measures. The hub removes
+  them at its start unless a live task, a project role or a rule still uses
+  them (`kinetic-hub check` lists what stays); giving one names the role that
+  does its work. `review` now also names special cases for known data, assumptions about the
+  machine, names of third parties and silent limits.
+- **The lead has a memory (#464).** Its session ends when it grows long, and
+  the next one knew only the playbook and the newest 30 decisions. Now it
+  keeps notes on the hub, tied in the work graph to items, tasks, topics and
+  each other; each new session starts with them, and before a session ends it
+  has a turn to write down what only it knows. It searches notes, all
+  decisions and task reports at once, and sees the notes about an item when it
+  looks at that item. Operators read and correct them on the board, under
+  Lead's memory. Update the hub before the lead.
+
 ## 1.13.8
 
 - **A decision that waits on you is on "Needs you" again.** When the lead
