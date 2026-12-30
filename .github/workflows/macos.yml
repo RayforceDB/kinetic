@@ -2,7 +2,7 @@
 name: Node on macOS
 on:
   push:
-    branches: [main, mac-node]
+    branches: [main]
     paths: ['src/node/**', 'src/shared/**', 'packaging/node/**', 'scripts/rayforce.sh', 'rayforce.json', '.github/workflows/macos.yml']
 permissions:
   contents: read
