@@ -44,6 +44,8 @@ export function refsIn(text:string,repo:string):Ref[]{
  }
  return [...out].slice(0,noteLimits.links);
 }
+/** Whose note it is: a person's is marked with @. */
+const person=(by:string)=>by.startsWith('@');
 const flat=(s:string)=>s.replace(/\s+/g,' ').trim();
 
 // Words as people search: lower case, a plain English ending dropped so that "retries" finds "retry". A name with a dot, a
@@ -96,15 +98,15 @@ export function excerpt(text:string,words:readonly string[],size=400):string{
 }
 
 const rows=(db:Rdb,repo?:string)=>db.find<Row>('memory',repo===undefined?{}:{repo:repo.toLowerCase()},{order:[['updated_at','desc'],['id','desc']]});
-/** For the playbook: hub-wide notes and those of the projects that are on, by project; the newest whole, the rest by title once the room is used up. */
+/** For the playbook: hub-wide notes and those of the projects that are on, by project; people's first, then the newest, whole, the rest by title once the room is used up. */
 export function noteLines(db:Rdb,active:readonly string[]):string{
- const on=new Set(['',...active.map(r=>r.toLowerCase())]),all=withLinks(db,rows(db).filter(r=>on.has(r.repo)));
+ const on=new Set(['',...active.map(r=>r.toLowerCase())]),all=withLinks(db,rows(db).filter(r=>on.has(r.repo)).sort((a,b)=>Number(person(b.by))-Number(person(a.by))));   // what people set stands: newer notes of a lead's never push it out
  if(!all.length)return '';
  let left=noteLimits.playbook;
  const by=new Map<string,string[]>();
  for(const n of all){
   const tied=[...n.topics,...n.links.map(l=>(n.repo&&l.startsWith(`${n.repo}#`)?l.slice(n.repo.length):l)+(n.closed?.includes(l)?' closed':''))].join(', ');
-  const head=`- [${n.id}] ${new Date(n.updated_at).toISOString().slice(0,10)}${tied?` (${tied})`:''}: ${n.title}`,whole=`${head}. ${flat(n.text)}`,size=Buffer.byteLength(whole),fits=size<=left;
+  const head=`- [${n.id}] ${person(n.by)?`set by ${n.by}, keep to it, `:''}${new Date(n.updated_at).toISOString().slice(0,10)}${tied?` (${tied})`:''}: ${n.title}`,whole=`${head}. ${flat(n.text)}`,size=Buffer.byteLength(whole),fits=size<=left;
   if(fits)left-=size;
   const k=n.repo??'Every project';
   by.set(k,[...by.get(k)??[],fits?whole:`${head} (recall gives it)`]);
@@ -150,8 +152,8 @@ export function memory(store:Store){
   return ids.filter(x=>got.has(x.id)).map(x=>({...got.get(x.id)!,via:x.via.replace(/^item:/,'')}));
  };
  // A person's note is marked with @: the lead builds on it and says when it seems wrong, but does not change it.
- const name=(by:By)=>'login' in by?`@${by.login}`:by.scope==='operator'?`@${by.token}`:by.token;
- const mayChange=(r:Row,by:By)=>{if(r.by.startsWith('@')&&!('login' in by)&&by.scope!=='operator')throw new Refused('denied',`Note ${r.id} is ${r.by}'s: people change it on the board. If it is wrong or over, tell them; to add to it, keep a note about note:${r.id}`)};
+ const name=(by:By)=>'login' in by?`@${by.login}`:by.scope==='operator'?`@${by.token.startsWith('cli-')?'operator':by.token}`:by.token;
+ const mayChange=(r:Row,by:By)=>{if(person(r.by)&&!('login' in by)&&by.scope!=='operator')throw new Refused('denied',`Note ${r.id} is ${r.by}'s: people change it on the board. If it is wrong or over, tell them; to add to it, keep a note about note:${r.id}`)};
  return {
   list:(repo?:string)=>withLinks(db,rows(db,repo)),
   /** The titles of notes about an item, or about one the graph ties it to (what it fixes, waits for or replaces). */

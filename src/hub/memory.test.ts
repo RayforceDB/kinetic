@@ -1,4 +1,8 @@
 import {expect,test} from 'bun:test';
+import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {admin} from './admin';
 import {answerLimit} from './fit';
 import {excerpt,noteLimits,rank,searchWords} from './memory';
 import {fakeGitHub,startHub} from './testing';
@@ -179,6 +183,30 @@ test('the playbook gives as many notes whole as fit, the others by title; a full
   await expect(h.tool(lead,'remember',{repo,title:'One more',text:'x'})).rejects.toThrow('replaces');
   await h.tool(lead,'remember',{repo,title:'One more',text:'x',replaces:[1,2]});
  }finally{await h.stop()}
+});
+
+test('a rule people set comes first and whole, however many newer notes the lead keeps; an operator gives one from the command line',async()=>{
+ const {h,lead}=await world(),dir=mkdtempSync(join(tmpdir(),'note-'));
+ try{
+  const file=join(dir,'n.md'),err:string[]=[],io={out:()=>{},err:(l:string)=>{err.push(l)}};
+  writeFileSync(file,'No check for what cannot happen. THE-WHOLE-RULE');
+  const reach=async(name:string,args:Record<string,unknown>,token:string)=>{
+   try{return {ok:true,text:JSON.stringify(await h.tool(token,name,args))}}catch(e){return {ok:false,text:String((e as Error).message)}}
+  };
+  const flags=new Map([['title','Speed comes first'],['text-file',file],['project',repo]]);
+  expect(await admin(h.db,'note',['add'],flags,io,async()=>null)).toBe(1);   // the hub has to run
+  expect(await admin(h.db,'note',['add'],flags,io,reach)).toBe(0);
+  const {id,by}=h.db.get<{id:number,by:string}>('memory',{title:'Speed comes first'})!;
+  expect(by).toBe('@operator');
+  for(let i=0;i<20;i++)await h.tool(lead,'remember',{repo,title:`Lesson ${i}`,text:`${'long words '.repeat(100)}${i}`});
+  const {noteLines}=await import('./memory'),lines=noteLines(h.db,[repo]).split('\n').filter(l=>l.startsWith('- ['));
+  expect(lines[0]).toStartWith(`- [${id}] set by @operator, keep to it, `);
+  expect(lines[0]).toContain('THE-WHOLE-RULE');
+  expect(lines.at(-1)).toEndWith('(recall gives it)');
+  await expect(h.tool(lead,'forget',{id,why:'old'})).rejects.toThrow("@operator's");
+  expect(await admin(h.db,'note',['rm',String(id)],new Map([['why','over']]),io,reach)).toBe(0);
+  expect(h.db.exists('memory',{id})).toBe(false);
+ }finally{rmSync(dir,{recursive:true});await h.stop()}
 });
 
 test('operators read and correct the notes on the board, nobody else',async()=>{

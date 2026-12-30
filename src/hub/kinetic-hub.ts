@@ -18,6 +18,7 @@ const usage=`Usage: kinetic-hub [serve] [--config=FILE] [--option=VALUE ...]
        kinetic-hub health [--config=FILE]
        kinetic-hub role list | role show NAME | role set NAME --prompt-file=FILE [--model=fast|standard|strong|none] [--effort=low|medium|high|xhigh|max|none] | role rm NAME  (each with --project=OWNER/NAME for a project's role)
        kinetic-hub rule list | rule show NAME | rule set NAME --file=RULE.json | rule rm NAME | rule on|off NAME  (each with --project=OWNER/NAME for a project's rule)
+       kinetic-hub note add --title=TITLE --text-file=FILE [--project=OWNER/NAME] | note rm ID --why=TEXT  (what the lead keeps to; the hub has to run)
        kinetic-hub token create NAME [--lead|--advisor [--github LOGIN]] | token github NAME LOGIN|--clear
        kinetic-hub token list | token revoke NAME
        kinetic-hub mute [LOGIN|TOKEN] | unmute LOGIN|TOKEN
@@ -76,12 +77,12 @@ export async function main(argv:string[]):Promise<number>{
  const args=command==='serve'&&argv[0]!=='serve'?argv:argv.slice(1);
  if(command==='version'||command==='--version'){console.log(pkg.version);return 0}
  if(command==='help'||command==='--help'||command==='-h'){console.log(usage);return 0}
- const adminCommands=['role','rule','token','mute','unmute','waiting','approve','deny','project','labels'];
+ const adminCommands=['role','rule','note','token','mute','unmute','waiting','approve','deny','project','labels'];
  // --prompt-file FILE as well as --prompt-file=FILE (and --model, --effort; token's --github).
  const spaced=['--prompt-file','--file','--model','--effort',...command==='token'?['--github']:[]];
  const joined=args.flatMap((a,i)=>spaced.includes(a)&&args[i+1]!==undefined?[`${a}=${args[i+1]}`]:spaced.includes(args[i-1]!)?[]:[a]);
  const {flags,rest,errors}=parseFlags(joined);
- const extra=({serve:[],init:['force'],check:['offline'],backup:[],health:[],role:['prompt-file','project','model','effort'],rule:['file','project'],token:['lead','brain','advisor','github','clear'],labels:['apply']} as Record<string,string[]>)[command]??(adminCommands.includes(command)?[]:undefined);
+ const extra=({serve:[],init:['force'],check:['offline'],backup:[],health:[],role:['prompt-file','project','model','effort'],rule:['file','project'],note:['title','text-file','project','why'],token:['lead','brain','advisor','github','clear'],labels:['apply']} as Record<string,string[]>)[command]??(adminCommands.includes(command)?[]:undefined);
  if(!extra){say(`Unknown command ${command}.\n\n${usage}`);return 2}
  if(!adminCommands.includes(command)&&rest.length!==(command==='backup'?1:0)){say(usage);return 2}
  const env={...process.env};

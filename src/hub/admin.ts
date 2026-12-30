@@ -79,6 +79,32 @@ export async function admin(db:Rdb,command:string,args:string[],flags:Map<string
    }
    return usage('role list | role show NAME [--project=OWNER/NAME] | role set NAME --prompt-file=FILE [--model=TIER|none] [--effort=LEVEL|none] [--project=OWNER/NAME] | role rm NAME [--project=OWNER/NAME]');
   }
+  // What people want the lead to keep to (memory.ts): theirs, so the lead does not change it.
+  if(command==='note'){
+   const [sub,id]=args,project=flags.get('project'),title=flags.get('title'),file=flags.get('text-file');
+   const how='note add --title=TITLE --text-file=FILE [--project=OWNER/NAME] | note rm ID --why=TEXT';
+   if(project==='true')return usage(how);
+   const run=async(tool:string,a:Record<string,unknown>)=>{
+    const r=await viaHub(tool,a);
+    if(!r){io.err('The hub does not answer: it has to run for this.');return null}
+    if(!r.ok){io.err(r.text);return null}
+    return JSON.parse(r.text);
+   };
+   if(sub==='add'&&!id&&title&&title!=='true'&&file&&file!=='true'){
+    let text:string;
+    try{text=readFileSync(file,'utf8')}catch(e){io.err(`Cannot read ${file}: ${(e as NodeJS.ErrnoException).code??(e as Error).message}`);return 1}
+    const r=await run('remember',{title,text,...project?{repo:project}:{}});
+    if(!r)return 1;
+    io.err(`The lead has note ${r.note.id}${project?` for ${project}`:''}.`);
+    return 0;
+   }
+   if(sub==='rm'&&/^\d+$/.test(id??'')&&flags.get('why')){
+    if(!await run('forget',{id:Number(id),why:flags.get('why')}))return 1;
+    io.err(`Note ${id} is gone.`);
+    return 0;
+   }
+   return usage(how);
+  }
   if(command==='rule'){
    const [sub,name]=args;
    const project=flags.get('project');
