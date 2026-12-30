@@ -1,14 +1,13 @@
 import {test,expect,afterAll} from 'bun:test';
 import {mkdtempSync,readdirSync,readFileSync,existsSync,rmSync,chmodSync} from 'node:fs';
 import {join} from 'node:path';
-import {tmpdir} from 'node:os';
 import {check,limits} from '../shared/bus';
 import {verdictOf} from '../hub/coordinator';
-import {fixtureRepo,fakeClaude,assignment,hangingGit} from './fixtures';
+import {fixtureRepo,fakeClaude,assignment,hangingGit,fixtureDir} from './fixtures';
 import {withAddendum,hasHubLines,supplement,finalPicker} from './harness/claude';
 import {runAgent,buildPrompt,clip,quotaReset,batches,fitEntry,usageTracker,type RunOptions} from './agent-run';
 
-const root=mkdtempSync(join(tmpdir(),'kinetic-run-'));
+const root=fixtureDir('kinetic-run-');
 afterAll(()=>rmSync(root,{recursive:true,force:true}));
 const {gitBase,head}=fixtureRepo(root);
 const claude=fakeClaude(root);

@@ -41,7 +41,7 @@ test('the node finds toolchains on the agents\' PATH, with their versions, and t
  fake(join(st,'cache','cargo','bin'),'cargo','echo "cargo 1.100.1 (abc 2026-11-25)"');
  writeFileSync(join(st,'packages.txt'),'libpq-dev\n\nnot a package!\nlibpq-dev\ncowsay\n');
  expect(readPackages(st)).toEqual(['libpq-dev','cowsay']);
- const tools=await detectTools(st,{env:{PATH:bin},packages:async names=>(expect(names).toEqual(['libpq-dev','cowsay']),{'libpq-dev':'17.2-1'})});
+ const tools=await detectTools(st,{platform:'linux',env:{PATH:bin},packages:async names=>(expect(names).toEqual(['libpq-dev','cowsay']),{'libpq-dev':'17.2-1'})});
  expect(tools).toEqual({python3:'3.13.5',gcc:'14.2.0',go:'1.27.5',java:'25.0.1',node:'26.15.0',cargo:'1.100.1','pkg:libpq-dev':'17.2-1'});
 });
 
@@ -85,7 +85,7 @@ test('kinetic-install installs with sudo apt-get, records what it installed and 
 });
 
 test('the agent is told what the node has and where what it adds must go',()=>{
- const note=toolchainNote({python3:'3.13.5',gcc:'14.2.0'});
+ const note=toolchainNote({python3:'3.13.5',gcc:'14.2.0'},false);
  expect(note).toContain('Installed: python3 3.13.5, gcc 14.2.0.');
  expect(note).toContain('kinetic-install');
  expect(note).toContain('$KINETIC_TOOLS');

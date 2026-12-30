@@ -15,7 +15,7 @@ const claude=fakeClaude(root),ident='-c user.name=t -c user.email=t@t',file='-c 
 const sh=(cmd:string,cwd:string)=>{const r=Bun.spawnSync(['sh','-ec',cmd],{cwd});if(r.exitCode)throw Error(r.stderr.toString());return r.stdout.toString()};
 const until=async(f:()=>unknown,ms=20_000)=>{const end=Date.now()+ms;while(!f()){if(Date.now()>end)throw Error('timed out');await Bun.sleep(20)}};
 // What fake claude adds to README.md in every run, taken back: the agent leaves the workspace as it found it.
-const nothing=`sed -i '$d' README.md`;
+const nothing=`sed '$d' README.md > .git/back; cat .git/back > README.md; rm .git/back`;
 
 // A GitHub stand-in at <base>/octo/demo: README.md, f, an executable script.sh, pin.txt reading "Subproject commit
 // C1", and the submodule lib at C1 of <base>/lib (commits C1, C2, C3). On the branch moved: lib at C3, README.md changed.

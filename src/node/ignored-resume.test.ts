@@ -13,7 +13,7 @@ const claude=fakeClaude(root),ident='-c user.name=t -c user.email=t@t';
 const sh=(cmd:string,cwd:string)=>{const r=Bun.spawnSync(['sh','-ec',cmd],{cwd});if(r.exitCode)throw Error(r.stderr.toString());return r.stdout.toString()};
 const until=async(f:()=>unknown,ms=20_000)=>{const end=Date.now()+ms;while(!f()){if(Date.now()>end)throw Error('timed out');await Bun.sleep(20)}};
 // What fake claude adds to README.md in every run, taken back: the agent leaves the workspace as it found it.
-const nothing=`sed -i '$d' README.md`;
+const nothing=`sed '$d' README.md > .git/back; cat .git/back > README.md; rm .git/back`;
 // Ignored files nobody asked for, beside the carried ones: none may ever be in a patch.
 const noise='mkdir -p build; echo noise > build/other.o; echo noise > noise.log; echo noise > .kinetic/noise';
 
@@ -114,7 +114,8 @@ test('a mode the workspace cannot show (core.fileMode = false) stays as the patc
  expect(w.of('task.done')[0].patch).toBe(patch);
 },60_000);
 
-test('a path whose bytes are not UTF-8 is kept as it is',async()=>{
+// macOS's filesystem takes no such name.
+test.skipIf(process.platform==='darwin')('a path whose bytes are not UTF-8 is kept as it is',async()=>{
  const base=fixture('bytes'),patch=patchOf(base,`p=$(printf 'b\\377.log'); echo x > "$p"; git add -f "$p"`);
  expect(patch).toContain('b\\377.log');
  const w=worker([nothing],{gitBase:base,a:{attempt:2,patch}});

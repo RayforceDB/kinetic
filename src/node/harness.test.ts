@@ -3,7 +3,7 @@ import {mkdtempSync,readdirSync,readFileSync,rmSync,writeFileSync,mkdirSync,exis
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {check} from '../shared/bus';
-import {fixtureRepo,fakeAgents,assignment} from './fixtures';
+import {fixtureRepo,fakeAgents,assignment,fixtureDir} from './fixtures';
 import {runAgent} from './agent-run';
 import {AGENT_NAMES,EFFORTS,HARNESSES,agentEnv,appliedEffort,authStatus,isEffort,type AgentName,type Effort} from './harness';
 import {quotaReset,duration} from './harness/quota';
@@ -11,7 +11,7 @@ import {geminiApiKey} from './harness/gemini';
 import {opencode} from './harness/opencode';
 
 // Every agent CLI through the same runner, with fakes that print each CLI's real event format.
-const root=mkdtempSync(join(tmpdir(),'kinetic-harness-'));
+const root=fixtureDir('kinetic-harness-');
 afterAll(()=>rmSync(root,{recursive:true,force:true}));
 const {gitBase}=fixtureRepo(root);
 const bins=fakeAgents(root),state=join(root,'state');
