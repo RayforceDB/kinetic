@@ -213,6 +213,11 @@ export type TaskAssign = {
   omitted?: string[];
   // The rounds before a writer's on its draft, oldest first (hub: earlier.ts). A review has none. Older nodes ignore the field.
   earlier?: EarlierRound[];
+  // The task whose agent this round is for (1.13.7): the writer of the revision it continues, or who reviewed the draft before, when
+  // that ran on this node. The node goes on with that agent's session if it still has it (node: sleep.ts), else starts afresh.
+  resume?: string;
+  // For a writer: the reviews that asked for changes, as messages of the room to answer point by point.
+  reviews?: { room: string; seq: number; task: string }[];
 };
 export type TaskCancel = { task: string; attempt: number; reason: string };
 export type Subscribe = { topics: string[]; since?: number };
@@ -545,6 +550,8 @@ export const checkFromHub = {
     && (p.instructions === undefined || text(p.instructions, limits.instructions))
     && (p.draft === undefined || (isObj(p.draft) && pos(p.draft.revision) && (p.draft.patch === undefined || text(p.draft.patch, limits.patch))))
     && (p.prefer_agent === undefined || isAgent(p.prefer_agent))
+    && (p.resume === undefined || str(p.resume, 128))
+    && (p.reviews === undefined || (Array.isArray(p.reviews) && p.reviews.every(r => isObj(r) && isRoom(r.room) && pos(r.seq) && str(r.task, 128))))
     && (p.earlier === undefined || (Array.isArray(p.earlier) && p.earlier.every(isEarlier)))
     && (p.context === undefined || isContext(p.context)) && (p.scope === undefined || p.scope === 'partial' || p.scope === 'fix')
     && (p.mcp === undefined || (isObj(p.mcp) && typeof p.mcp.url === 'string' && /^https?:\/\//.test(p.mcp.url) && str(p.mcp.token, 256))) ? p as TaskAssign : null,

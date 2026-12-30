@@ -308,19 +308,25 @@ Done on the branch `rayforce-store` (2026-12-17):
    `continues` and `reviews` are read as derived edges. Context follows them:
    a writer gets the journals of the writers before it (`src/hub/earlier.ts`).
 
-Next (order agreed 2026-12-29: gates, participants, then one planner):
+4. **Gates** (2026-12-29): a person's answer, checks at a head, a hold and a
+   time are vertices (`src/hub/gates.ts`), read as derived edges, so `held_by`
+   names everything an item waits on. A hold says what it waits for (`until`)
+   and is released once that is met.
+5. **Participants** (2026-12-29): who writes and who reviews a draft, across
+   its rounds (`src/hub/participants.ts`, `src/node/sleep.ts`). A writer that
+   handed in sleeps (its CLI's session kept; no checkout, no slot) and is woken
+   by findings in that session, at the same path. It answers point by point in
+   the room; refused again on an answer alone, the lead decides. When its node
+   is gone, another writer takes over with the rounds before.
 
-4. **Gates** as vertices: a person's answer, checks at a head, a hold, a time,
-   so `held_by` names everything an item waits on, not only `blocks` edges
-   (the backlog already accounts for these itself: `held`, `asked`, `decided`).
-   A gate closed by its event wakes who waits on it.
-5. **Participants**: who writes and who reviews an item, across its rounds. A
-   writer that handed in sleeps (its session and checkout kept, no slot) and is
-   woken by findings, which it answers point by point in the room; when its
-   node is gone, another writer takes over with the rounds before.
-6. **Readiness from rules**: Datalog `ready` and `accounted` beside the
-   backlog's own derivation, the difference logged until it is empty on prod
-   for a week.
+6. **One planner** (2026-12-29): `src/hub/planner.ts` alone says what stands
+   before a piece of work the hub would give by itself; rules, the pipeline and
+   auto-fill ask it instead of checking on their own. It was first computed
+   beside them over the whole test suite (7255 openings, the differences each
+   settled), then their checks went. Production had no such run.
+
+Next:
+
 7. **Planned tasks**: rules expand the graph one step ahead; auto-fill assigns
    ready tasks; the backlog becomes a view of the frontier; then the per-case
    derivation in `backlog.ts` goes.

@@ -116,7 +116,7 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
  // and the comparisons of refreshed revisions.
  push?:(notes:Noted[])=>boolean}){
  const kg=graph(store);
- const {db}=store,{rules,drafts}=o,log=o.log??(()=>{});
+ const {db}=store,{rules,drafts}=o,{plan}=rules,log=o.log??(()=>{});
  const autopublishOn=o.autopublish!==false,deliveryOn=o.delivery!==false;
  const work=new Set<Promise<unknown>>(),chains=new Map<string,Promise<unknown>>();
  // One thing at a time per item: its reads of GitHub and the hub's writes never interleave.
@@ -130,18 +130,6 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
  const held=(repo:string,number:number)=>db.exists('pr_hold',{repo:repo.toLowerCase(),number});
  // The events of a type (on a subject), their data read, newest first.
  const eventsOf=(type:string,subject?:string)=>db.find<{seq:number,data:string}>('event',subject===undefined?{type}:{type,subject},{order:[['seq','desc']],cols:['seq','data']}).map(e=>({seq:e.seq,data:JSON.parse(e.data) as Record<string,any>}));
- // A question to people in the item's room nobody answered (as backlog.ts reads it).
- // except: the question about the draft's rounds; with it, none of the hub's about the draft count: a round that
- // only brings it up to its base takes no writer round, and waits for its own question by itself (advance).
- const asked=(repo:string,number:number,except?:number)=>{
-  const ms=eventsOf('room.message',itemRoom(repo,number));
-  // Messages with a reply (settle.ts, repliedTo): the lead's own word under a question, not given as its answer, is none,
-  // nor that of somebody who does not decide it.
-  const replied=new Set<number>();
-  for(const r of ms)if(typeof r.data.reply_to==='number'&&r.seq>r.data.reply_to&&r.data.undecided!==true&&!((r.data.from?.scope??'')==='lead'&&!['answer','approval.reply'].includes(r.data.kind??'message')))replied.add(r.data.reply_to);
-  return ms.some(q=>(except===undefined||(q.seq!==except&&q.data.about==null))&&q.data.kind==='question'&&!nonBlocking.has(q.data.about)
-   &&Array.isArray(q.data.mentions)&&q.data.mentions.some((m:unknown)=>m!=null&&m!=='lead'&&m!=='brain'&&m!=='advisor')&&!replied.has(q.seq));
- };
  const say=(emit:Emit,repo:string,number:number,text:string)=>{
   const room=itemRoom(repo,number);
   createRoom(emit,store,room,false);
@@ -161,6 +149,18 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
  // replacement, the hub brings the draft up to its base by no round of its own. Unlinking the edge ends it; a round
  // someone gives (item_give) is theirs and opens as ever. Never read from a hold's reason or any other text.
  const supersededBy=(d:Draft):Replacement[]=>{const pull=pullOf(d);return pull?kg.supersededBy(d.repo,pull):[]};
+
+ // Drafts whose round something stood before (planner.ts), looked at again once a gate closed or an edge went: what the
+ // round waited for says nothing to the draft itself. Lost at a restart, whose sweep looks at every draft.
+ const waiting=new Set<number>();
+ let waking=false;
+ const wakes=(type:string)=>/^(item\.closed|graph\.unlinked|plan\.(opened|cancelled)|project\.resumed|(pr|draft)\.released|task\.(done|cancelled|abandoned|superseded)|room\.message|graph\.observed)$/.test(type);
+ // Once for all that one write said.
+ function wake(){
+  if(waking||!waiting.size)return;
+  waking=true;
+  queueMicrotask(()=>{waking=false;const ids=[...waiting];waiting.clear();for(const id of ids)void serial(`draft:${id}`,()=>advance(id))});
+ }
 
  // ---- Rounds on a draft: draft.changes and draft.conflict ----
 
@@ -218,8 +218,8 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
   try{context=await resolveContext(db,null,reviews.map(t=>({kind:'task' as const,task:t.id,note:`the ${t.role} of revision ${t.draft_rev} that asked for changes`})) as any)}
   catch(e){log({level:'warn',job:'pipeline',draft:d.id,context:String((e as Error)?.message??e).slice(0,200)})}
   store.write(()=>{
-   const now=draftById(db,d.id)!,pull=pullOf(now);
-   if(now.state==='closed'||!drafts.rethinking(now)||coord.liveTasks(d.repo,d.number).length||blocked?.()||isPaused(db,d.repo)||held(d.repo,d.number)||workHeld(db,kg,d.repo,d.number,...pull?[pull]:[]))return;
+   const now=draftById(db,d.id)!,stopped=()=>{const s=plan.stops({repo:d.repo,number:d.number,kind:'issue',role:'design'}).length>0;if(s)waiting.add(d.id);return s};
+   if(now.state==='closed'||!drafts.rethinking(now)||coord.liveTasks(d.repo,d.number).length||blocked?.()||stopped())return;
    const t=coord.open({...opening,role:'design',...context.length?{context}:{}}),by={token:'pipeline',scope:'lead' as const};
    coord.instruct(t.id,reapproachText(rev.n,why),{by});
    coord.explain(t.id,`the writer rounds of draft revision ${rev.n} are spent: another approach, once`,by);
@@ -261,14 +261,12 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
    if(changes&&eligible(changes,now)?.tasks.length!==changes.tasks.length)return false;
    // Superseded while GitHub was read.
    if((refresh||!changes&&!starts)&&supersededBy(now).length)return false;
-   if(blocked?.()||isPaused(db,d.repo)||held(d.repo,d.number))return false;
-   // Review completions and conflict retries can both advance outside auto-fill.
-   const pull=pullOf(now);
-   if(workHeld(db,kg,d.repo,d.number,...pull?[pull]:[]))return false;
-   if(writerStopped(db,now,!changes&&!starts))return false;
-   // Only bringing it up to its base is no writer round: an open question about rounds does not hold it.
-   // One answered with "No more rounds" for an earlier revision holds nothing either: the round asks what becomes of this one.
-   return changes||starts?!asked(d.repo,d.number):!asked(d.repo,d.number,now.question??0);
+   // Review completions and conflict retries advance outside auto-fill too: what stands before the round is asked here
+   // (planner.ts). Spent rounds let the rules say so: the question about them follows from it.
+   if(blocked?.())return false;
+   if(!plan.stops({repo:d.repo,number:d.number,kind:'issue',role:'fix',refresh:!changes&&!starts,reviews:!!changes}).some(x=>x.reason!=='rounds'))return true;
+   waiting.add(d.id);
+   return false;
   };
   if(!still())return;
   // The revision merged into its base branch as that is now: where the round starts, so its revision is
@@ -743,6 +741,7 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
 
  store.listen(e=>{
   const data=e.data??{};
+  if(wakes(e.type)&&(e.type!=='room.message'||typeof data.reply_to==='number'))wake();
   if(e.type==='rule.defined'||e.type==='rule.removed')ruleUpdates.set((data.project??'').toLowerCase(),e.seq);
   else if(e.type==='project.setting'&&data.key?.startsWith('rule:'))ruleUpdates.set(e.subject==='hub'?'':e.subject.toLowerCase(),e.seq);
   else if(e.type==='draft.ready'&&typeof data.repo==='string')void serial(`publish:${k(data.repo,data.number)}`,()=>autopublish(data.repo,data.number));

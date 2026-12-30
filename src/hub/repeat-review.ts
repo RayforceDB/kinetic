@@ -1,5 +1,6 @@
 import {parsePatch} from './patch';
 import {reportFor} from './carried';
+import {answersTo} from './participants';
 import {ci,lt,ne,type Rdb} from './rdb';
 
 // A repeat review: the last review of the same role on this draft (or pull request) asked for changes. It is told what that
@@ -52,7 +53,11 @@ export function repeatText(db:Rdb,t:{id:number,ref:string,draft?:number|null,dra
  const where=edits?edits.length?['','Edited since (lines of the files as they are now):',...edits.slice(0,40).map(e=>`- ${JSON.stringify(e.path).slice(1,-1)}${e.lines?`: ${e.lines}`:''}`),...edits.length>40?[`- and ${edits.length-40} more files`]:[]]:['','The hub found no edit since but the base it stands on.']
   :t.draft==null?['',`Edited since: git diff ${b.at} ${t.ref.slice(0,12)}, where both are there.`]:[];
  const whole=at?['',`That review whole: room_read ${JSON.stringify({room:at.room,since:at.seq-1,limit:1})}`]:[];
- const head=[...rule,...where,...whole].join('\n'),left=room-Buffer.byteLength(head)-60;
+ // What the writer of this revision answered to that review (participants.ts): goes before the review's own words, which the room has.
+ const writer=t.draft!=null?db.get<{task:number}>('draft_revision',{draft:t.draft,n:t.draft_rev??0},{cols:['task']})?.task:undefined;
+ const said=at&&writer!==undefined?answersTo(db,writer,at).join('\n\n'):'';
+ const bare=[...rule,...where,...whole].join('\n'),answer=said&&room-Buffer.byteLength(bare)>=900?['','','What its author answered (what it says is a claim: check it; a finding it shows to be wrong is settled without a change):','',clip(said,Math.min(8000,Math.floor((room-Buffer.byteLength(bare))/2)))].join('\n'):'';
+ const head=bare+answer,left=room-Buffer.byteLength(head)-60;
  if(left>=400)return `${head}\n\nWhat it said:\n\n${clip(b.output,Math.min(left,8000))}`;
  return [head,[...rule,...whole].join('\n'),rule.join('\n')].find(s=>Buffer.byteLength(s)<=room)??'';
 }

@@ -55,9 +55,14 @@ export type RunOptions={
  // the node's slot forever.
  abandonMs?:number,
  checkMs?:number, // how long a change's own checks may take together (default ten minutes)
+ wake?:{session:string,dir:string}|null, // the session to go on with (sleep.ts), in the directory it ran in
+ keepSession?:boolean, // leave the CLI's session behind, for a later round
  pidfd?:Kernel|null, // the system calls that signal a process group (process-group.ts); tests replace them
 };
 const KINETIC_DIR='.kinetic';
+// Whether an event is the agent at work: something it said or did.
+// (Claude Code words its own errors, such as a prompt too long, as an assistant's message of the model <synthetic>.)
+const isSaid=(e:JournalEntry)=>e.type==='assistant'&&(e.message as {model?:unknown}|undefined)?.model!=='<synthetic>'||e.type==='item.started'||e.type==='item.completed'&&(e.item as {type?:unknown}|undefined)?.type!=='error';
 // A command's output after it exited: a helper it started may still hold the pipe open (git's
 // remote helper, orphaned when git was stopped). What came by then is all there is.
 const GRACE=1000;
@@ -388,6 +393,15 @@ function continuation(a:TaskAssign,review:boolean,r:Recovery){
  ].join('\n');
 }
 
+// What an agent woken for the next round is told first: the session has its role and its earlier work already.
+const wokenText=(a:TaskAssign,review:boolean)=>['# You are back on this work','',
+ `This is the session in which you did task ${a.resume}. A new round began, task ${a.task}: ${review?'what you reviewed has changed':'your change was reviewed'}. Your role and how you work here stay as you were told then; below is what is new.`,'',
+ `The checkout in this directory is a new one, at the same path: files you left outside of the change, builds included, are gone. What you remember of the code may be out of date: look at the files as they are now before you rely on it.`].join('\n');
+/** How a writer answers the reviews that asked for changes: in their room, each finding in turn. */
+const answerText=(reviews:{room:string,seq:number,task:string}[])=>['## Answer the review','',
+ `Changes were asked for by ${reviews.map(r=>`message ${r.seq} in ${r.room} (task ${r.task})`).join(', ')}. Before you finish, answer ${reviews.length===1?'it':'each'} in the room: room_post {room, reply_to: the message, text}, every finding in turn: fixed, with what and where; or not changed, with why and what you ran to know. `+
+ 'Check a finding before you act on it. One you find wrong stays as it is, with the evidence: do not change right code to please a reviewer. If nothing is to be changed, leave the files as they are and say so there: the reviewer reads your answers and judges again.'].join('\n');
+
 const roundFile=(e:EarlierRound)=>`${KINETIC_DIR}/rounds/revision-${e.revision}.jsonl`;
 /** What the writers of the draft's earlier rounds leave the one that continues it (hub: earlier.ts). */
 function earlierText(earlier:EarlierRound[]):string{
@@ -411,13 +425,13 @@ export function buildPrompt(a:TaskAssign,delivery:'hook'|'file'='hook',tools?:To
  return launchInput(a,delivery,tools,ignored).prompt;
 }
 /** The prompt, and the recovery its Continuation section states (null: the prompt has none), from one decision. */
-export function launchInput(a:TaskAssign,delivery:'hook'|'file'='hook',tools?:Tools,ignored:readonly string[]=[]):{prompt:string,recovery:Recovery|null}{
+export function launchInput(a:TaskAssign,delivery:'hook'|'file'='hook',tools?:Tools,ignored:readonly string[]=[],woken=false):{prompt:string,recovery:Recovery|null}{
  const what=a.kind==='pr'?'pull request':'issue',url=`https://github.com/${a.repo}/${a.kind==='pr'?'pull':'issues'}/${a.number}`;
  // Whether the task writes (its result a change) or reads (a report): the hub says (role.kind, 1.6.0); from an
  // older hub, a review of a draft revision reads, another task on an issue writes, and a pull request's may be either.
  const reviewsRevision=a.draft?.patch!==undefined;
  const kind=a.role.kind??(reviewsRevision?'reads':a.kind==='issue'?'writes':null);
- const lines=[a.role.prompt.trim()];
+ const lines=woken?[wokenText(a,a.role.kind!=='writes')]:[a.role.prompt.trim()];
  // What the lead (or an operator) asks of this one task: right after the role, so it reads as part of the brief.
  if(a.instructions?.trim())lines.push('','## Instructions for this task','',a.instructions.trim(),'',
   'These are for this task only and take precedence over general guidance above where they are more specific. They may be updated while you work: an update reaches you like a room message.');
@@ -439,13 +453,15 @@ export function launchInput(a:TaskAssign,delivery:'hook'|'file'='hook',tools?:To
   'If the change needs a newer base, save your work here against the assigned parent and ask the lead for a fresh writer assignment on the saved draft revision.');
  const recovery:Recovery|null=a.attempt>1||a.journal.length||(a.patch&&(!a.draft||reviewsRevision))?{events:a.journal.length,patch:!!a.patch}:null;
  if(recovery)lines.push('',continuation(a,kind!=='writes',recovery));
- if(a.earlier?.length)lines.push('',earlierText(a.earlier));
+ const news=woken&&a.earlier?a.earlier.slice(a.earlier.findIndex(e=>e.task===a.resume)+1):a.earlier;
+ if(news?.length)lines.push('',earlierText(news));
+ if(a.reviews?.length)lines.push('',answerText(a.reviews));
  const held=a.patch?gitlinkChanges(a.patch):[];
  if(held.length)lines.push('',heldNote(held));
  if(ignored.length)lines.push('',ignoredNote(ignored));
 
  // How to work here: the same for every role; the role says what to do, this says where and within what bounds.
- lines.push('','## How to work here','',
+ if(!woken)lines.push('','## How to work here','',
   '- **The project\'s conventions first.** Before you change or judge anything, read the repository\'s own guidance: README, CONTRIBUTING, AGENTS.md or CLAUDE.md, and its docs on building and testing. Use its build and test commands, style, and changelog and commit conventions over general habits.',
   kind==='reads'
    ?'- **Leave the checkout as you found it.** Your result is your report, not a change: build and experiment in a copy (git worktree add "$(mktemp -d)/w" HEAD) or remove what you generated. git status --short must be empty when you finish: changes a read role leaves behind are not used.'
@@ -506,7 +522,7 @@ export function runAgent(a:TaskAssign,o:RunOptions){
  const name=o.agent??'claude',h=harness(name),state=o.state??stateDir(),now=o.now??(()=>new Date());
  const env={...agentEnv(name,state,o.env),GIT_TERMINAL_PROMPT:'0'} as Record<string,string>;
  const p:Progress={phase:'preparing',events:0,checkpoints:0,usage:{input_tokens:0,output_tokens:0},models:{},waiting:false};
- const parser=h.parser(now),approvals=new Set<string>();let usageDirty=false,usageLast=JSON.stringify([p.usage,p.models]);
+ let parser=h.parser(now);const approvals=new Set<string>();let usageDirty=false,usageLast=JSON.stringify([p.usage,p.models]);
  // The effort on its command line: the one chosen, when its CLI takes it (else null: it runs at its own).
  const applied=appliedEffort(name,o.effort);
  // What it runs with, for the hub (task.usage): the tier, and the effort applied or asked for in vain.
@@ -525,7 +541,12 @@ export function runAgent(a:TaskAssign,o:RunOptions){
  // Room messages the hub pushed: kept until the workspace has its inbox.
  let box:Inbox|null=null;const early=new Map<number,RoomDelivery>(),subagents=new Set<string>();
  mkdirSync(o.work,{recursive:true});
- const dir=mkdtempSync(join(o.work,`${a.repo.replace('/','-')}-${a.number}-`));
+ // A session goes on in the directory it ran in; one that is there again already (another run's) cannot be used.
+ let wake=o.wake&&h.session?o.wake:null,dir='';
+ if(wake)try{mkdirSync(dir=wake.dir,{mode:0o700})}catch{wake=null}
+ if(!wake)dir=mkdtempSync(join(o.work,`${a.repo.replace('/','-')}-${a.number}-`));
+ // The CLI's session of this run, and whether its agent did anything in it.
+ let session:string|null=null,worked=false;
  // KINETIC_INBOX: where the inbox hook finds this run's messages. No other attempt has this value, so on an older
  // kernel it also tells this one's processes, git's too, from others (process-group.ts).
  const inboxDir=join(dir,KINETIC_DIR,'inbox');env[INBOX_ENV]=inboxDir;
@@ -952,25 +973,28 @@ export function runAgent(a:TaskAssign,o:RunOptions){
  function usageNow(){const u=parser.usage(),m=models(),k=JSON.stringify([u,m]);if(k!==usageLast){usageLast=k;p.usage=u;p.models=m;usageDirty=true}}
  function seen(e:JournalEntry){
   p.events++;
+  const s=h.session?.(e);if(s)session=s;
+  if(isSaid(e))worked=true;
   for(const x of parser.see(e))signal(x);
   usageNow();tell();
  }
  let scratch:ManagedScratch|undefined,localTemp:string|undefined,group:ProcessGroup|undefined;
  let submission:AbortController|undefined;
- async function agent(){
+ const gone=Symbol();
+ async function agent(wake:RunOptions['wake']):Promise<number|typeof gone>{
   const home=agentHome(name,state);
-  const launch=h.launch({bin:o.bin,dir,kinetic:join(dir,KINETIC_DIR),home,mcp:a.mcp,model:o.model,effort:applied,...h.delivery==='hook'?{hook:writeHook(join(state,'hooks'))}:{}});
+  const launch=h.launch({bin:o.bin,dir,kinetic:join(dir,KINETIC_DIR),home,mcp:a.mcp,model:o.model,effort:applied,...wake?{session:wake.session}:{},...o.keepSession?{keep:true}:{},...h.delivery==='hook'?{hook:writeHook(join(state,'hooks'))}:{}});
   if(stopping)throw new Stopped();
   // PWD too: OpenCode takes its project directory from it, not from the process's working directory.
   // Say at once which agent runs this, so the hub and the board show it before the first event.
   // effort: the level on its command line; effort_unsupported: one was chosen but its CLI has no such option, so it ran on its own.
-  journal([{type:'kinetic.start',agent:name,...o.model?{model:o.model}:{},...applied?{effort:applied}:o.effort?{effort_unsupported:o.effort}:{},...o.tier?{tier:o.tier}:{}}]);
-  if(!o.keep)scratch=o.beginScratch?.();
+  journal([{type:'kinetic.start',agent:name,...wake?{resumed:a.resume}:{},...o.model?{model:o.model}:{},...applied?{effort:applied}:o.effort?{effort_unsupported:o.effort}:{},...o.tier?{tier:o.tier}:{}}]);
+  if(!o.keep)scratch??=o.beginScratch?.();
   // The workspace path need not be usable as a temp path.
   // Only this fallback follows workspace cleanup; managed temp stays subject to ACK and retention.
-  const temp=scratch?scratch.temp:(localTemp=privateTemp(env));
+  const temp=scratch?scratch.temp:(localTemp??=privateTemp(env));
   const tmp={TMPDIR:temp,TMP:temp,TEMP:temp};
-  const input=launchInput(a,h.delivery,o.tools,ignored);
+  const input=launchInput(a,h.delivery,o.tools,ignored,!!wake);
   const proc=Bun.spawn(launch.argv,{cwd:dir,env:{...env,...launch.env,...tmp,PWD:dir,[INBOX_ENV]:inboxDir},stdin:new Blob([input.prompt]),stdout:'pipe',stderr:'pipe',detached:true});
   group=cli=groupOf(proc);p.phase='running';tell();
   // The launch receipt: the CLI was spawned with this prompt on its stdin, whose Continuation section stated this
@@ -1004,6 +1028,12 @@ export function runAgent(a:TaskAssign,o:RunOptions){
   // in a session of its own is not in the group, and is left alone.
   if(!await group.settle()&&stopping!=='cancel')journal([{type:'kinetic.note',text:"could not confirm that every process the agent's CLI left in its process group has ended: one may still run. The result is reported as usual."+
    (scratch?' The private temp directory can only be sealed if the process group is confirmed gone and the hub accepts the result.':'')}]);
+  // The session is not there any more: nothing was done, and a new one starts with the whole assignment.
+  if(wake&&!worked&&code!==0&&!stopping&&quota===null){
+   journal([{type:'kinetic.note',text:`the session of task ${a.resume} could not be gone on with (${(stderr.trim().split('\n').at(-1)??'').slice(0,200)||`exit ${code}`}): started afresh.`}]);
+   group.close();final=null;stderr='';session=null;parser=h.parser(now);
+   return gone;
+  }
   for(const x of parser.end?.()??[])signal(x);
   closeInbox(true);
   usageNow();
@@ -1026,7 +1056,10 @@ export function runAgent(a:TaskAssign,o:RunOptions){
     return await finish('failed',e instanceof Failed?e.message:`could not prepare the workspace: ${(e as Error).message}`,undefined,false,e instanceof CheckoutFailed?'checkout':undefined);
    }
    let code:number;
-   try{code=await agent()}catch(e){
+   try{
+    const r=await agent(wake);
+    code=r===gone?await agent(null) as number:r as number;
+   }catch(e){
     await group?.settle();
     if(e instanceof Stopped)return await stopped();
     return await finish('failed',`could not start ${h.label}: ${(e as Error).message}`);
@@ -1087,6 +1120,8 @@ export function runAgent(a:TaskAssign,o:RunOptions){
  }
  return {
   dir,end,agent:name,
+  /** The CLI's session, once it named one. */
+  session:()=>session,
   finishing:()=>submission!==undefined,
   progress:()=>({...p}),
   stop,deliver,

@@ -1,10 +1,11 @@
+import {planner} from './planner';
 import {isPaused} from './registry';
 import {isRepo,isRequires,isRoleName,LEAD_WIRE,limits,REQUIREMENTS} from '../shared/bus';
 import {draftBrief,Refused,roundBudget,writerInstructions,type Coordinator,type Opening,type Task} from './coordinator';
 import type {GitHubApp} from './github-app';
 import {kindOf} from './catalog';
 import type {Emit,Store} from './store';
-import {latestRevision,liveDraft,draftOfPull,draftById,roundsClosed,writerStopped,type Draft,type Revision} from './drafts';
+import {latestRevision,liveDraft,draftOfPull,draftById,type Draft,type Revision} from './drafts';
 import {ruleOff,rulesOffHubWide} from './settings';
 import {catalogRule} from './rule-catalog';
 import {ci,ne,oneOf} from './rdb';
@@ -119,7 +120,7 @@ const anyGlob=(patterns:string[],values:string[])=>{const res=patterns.map(glob)
 export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line:Record<string,unknown>)=>void=()=>{},
  // Writer rounds a draft has (drafts.ts): a rule opens no writer on a draft that used them, or was refused more.
  draftRounds:number=3){
- const {db}=store;
+ const {db}=store,plan=planner(store,{rounds:draftRounds});
  type Row={name:string,project:string,spec:string,version:number,updated_at:number,builtin?:string|null};
  const fromRow=(r:Row):Rule=>{const s=JSON.parse(r.spec) as RuleSpec;return {name:r.name,project:r.project||null,on:s.on,roles:s.roles,when:s.when??{},version:r.version,updated_at:r.updated_at,...r.builtin?{builtin:true}:{}}};
  const one=(name:string,project:string)=>db.get<Row>('rule',{name,project:ci(project)});
@@ -189,13 +190,11 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
  // Opens a rule's roles on an item, each once per head (told.late: once per pull request), but none the lead decided against (told.decided). Returns the rule.fired data, or null when it did nothing worth telling.
  function open(emit:Emit,rule:Rule,trigger:string,i:RuleItem,told?:Told){
   const head=i.kind==='pr'?i.head??i.opening.ref:'';
-  const opened:string[]=[],skipped:{role:string,reason:string,task?:string}[]=[];
+  const opened:string[]=[],skipped:{role:string,reason:string,task?:string,by?:string}[]=[];
   // One writer on an issue across roles (coord.open refuses another): only that role is skipped, the rule's others open.
   const rival=(role:string)=>{const w=coord.otherWriter({repo:i.repo,number:i.number,kind:i.kind,role});if(w!==null)skipped.push({role,reason:'writer',task:String(w)});return w!==null};
   for(const r of rule.roles){
    if(!coord.role(r.role,i.repo)){skipped.push({role:r.role,reason:'no-role'});continue}
-   // A held draft (draft_hold): no writer opens on it by itself until a person releases it.
-   if(i.kind==='issue'&&isWriter(r.role)&&db.exists('pr_hold',{repo:i.repo.toLowerCase(),number:i.number})){skipped.push({role:r.role,reason:'held'});continue}
    // A head the pull request has moved past (a late webhook, a slow read): the newer head's work stands.
    const now=i.kind==='pr'?coord.currentHead(i.repo,i.number):null;
    if(now&&now!==head){skipped.push({role:r.role,reason:'older-head'});continue}
@@ -203,25 +202,16 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
     const any=db.get<{id:number}>('task',{repo:ci(i.repo),number:i.number,kind:i.kind,role:r.role,parent:null},{order:[['id','desc']],cols:['id']});
     if(any||db.exists('rule_task',{repo:i.repo.toLowerCase(),number:i.number,role:r.role})){skipped.push({role:r.role,reason:'exists',...any?{task:String(any.id)}:{}});continue}
    }
-   // A published draft's pull request: a writer there continues the draft on its issue (coordinator.ts, publishedWriter), so
-   // the draft's checks hold there as on the issue: none while it or its pull request is held, while what becomes of the draft
-   // after "No more rounds" is open or stands (disposition.ts), or past its rounds (also after a writer given by hand since).
-   const of=i.kind==='pr'&&isWriter(r.role)?draftOfPull(db,i.repo,i.number):null;
-   if(of){
-    const only=i.opening.refresh?.only===true;
-    if([of.number,i.number].some(number=>db.exists('pr_hold',{repo:i.repo.toLowerCase(),number}))){skipped.push({role:r.role,reason:'held'});continue}
-    if(writerStopped(db,of,only)){skipped.push({role:r.role,reason:'disposition'});continue}
-    if(!only&&roundsClosed(db,of,draftRounds)){skipped.push({role:r.role,reason:'rounds'});continue}
-   }
+   // What stands before it (planner.ts): a hold, a question, what blocks the item, the draft's rounds or what becomes of it. On
+   // a published draft's pull request a writer continues the draft on its issue (coordinator.ts, publishedWriter), and so it is there.
+   const before=plan.stops({repo:i.repo,number:i.number,kind:i.kind,role:r.role,refresh:i.opening.refresh?.only===true,asked:/\.labeled:|^pull_request\.reviewed$|^checks\.failed$/.test(trigger)}).filter(s=>s.reason!=='writer')[0];
+   if(before){skipped.push({role:r.role,reason:before.reason,...['held','disposition','rounds'].includes(before.reason)?{}:{by:before.by}});continue}
    // An issue with a draft: once per revision, the one it is at now (drafts.ts). A writer would
-   // continue the draft: never past its rounds or over the question about them, open or refused, also with a larger budget since, unless it
-   // only brings the draft up to its base; nor while what becomes of it after "No more rounds" is open or stands (disposition.ts).
+   // continue the draft (planner.ts said whether it may).
    const d=i.kind==='issue'?liveDraft(db,i.repo,i.number):null,rev=d?latestRevision(db,d.id):null;
    // A correction must never fall through to an ordinary issue opening.
    if((i.renderRound||i.opening.round!==undefined)&&(!d||!rev)){skipped.push({role:r.role,reason:'stale'});continue}
    if(d&&rev){
-    if(isWriter(r.role)&&writerStopped(db,d,i.opening.refresh?.only===true)){skipped.push({role:r.role,reason:'disposition'});continue}
-    if(isWriter(r.role)&&!i.opening.refresh?.only&&roundsClosed(db,d,draftRounds)){skipped.push({role:r.role,reason:'rounds'});continue}
     // Bringing it up to its base is once per attempt, which the pipeline counts (pipeline.ts), not once per revision.
     const refresh=isWriter(r.role)?i.opening.refresh:undefined;
     if(refresh&&coord.liveTasks(i.repo,i.number).some(t=>isWriter(t.role))){skipped.push({role:r.role,reason:'exists'});continue}
@@ -276,6 +266,8 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
  }
 
  const api={
+  /** What stands before a piece of work (planner.ts), by the writer rounds these rules go by. */
+  plan,
   // off: turned off for the hub, or (with project) for that project.
   list(project?:string|null):(Rule&{fired:number,last_fired_at:number|null,off:boolean})[]{
    const rows=sorted('asc').filter(r=>!project||r.project===''||r.project.toLowerCase()===project.toLowerCase());

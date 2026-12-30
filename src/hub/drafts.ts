@@ -12,6 +12,7 @@ import {describeFixing,fixingPulls,reopenWaiver,type FixingPull,type ReopenWaive
 import {parsePatch,PatchError} from './patch';
 import {markerOurs} from './merge3';
 import {carriedFor,unasked} from './carried';
+import {answered,toAnswer} from './participants';
 import {migrationLines,type MigrationFix} from './squash';
 import {proposalsShown,supersessionRefusal,type Proposal} from './supersession';
 import {scopeKey,scopeOf,scopeSaid,scopeStored,type Scope} from './scope';
@@ -635,7 +636,8 @@ export function revise(emit:Emit,db:Rdb,now:number,t:{id:number,repo:string,kind
   if(t.draft!==d.id)return kept(`It did not start from the draft of ${subject}, which another task began meanwhile: the result is kept on this task, not made a revision.`,d.id);
   if(!isWriter(t.role))return kept(`Role ${t.role} reviews draft revisions: its changes are kept on this task, not made a revision. Give a writer (fix) to change the draft.`,d.id);
   if(last&&t.draft_rev!==last.n)return kept(`It started from revision ${t.draft_rev}, and the draft is at revision ${last.n} now: the result is kept on this task, not made a revision.`,d.id);
-  if(last&&last.patch===t.patch&&t.ref===d.base_ref)return kept(`It changed nothing past revision ${last.n}.`,d.id);
+  // The same change, with an answer to each review that refused it: the reviewers judge the answers, at a revision of its own.
+  if(last&&last.patch===t.patch&&t.ref===d.base_ref&&!answered(db,t))return kept(`It changed nothing past revision ${last.n}${toAnswer(db,t).length?', and did not answer every review that asked for changes':''}.`,d.id);
   // Conflict markers the hub put into the files for this round (merge3.ts), still there: not a result.
   if(t.ref!==d.base_ref&&unresolved(db,t.id,t.patch,last?.n??0,d.base))return kept('It left merge conflicts unresolved: the result is kept on this task, not made a revision.',d.id);
  }else{

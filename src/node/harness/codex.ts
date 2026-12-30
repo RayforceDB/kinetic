@@ -86,7 +86,9 @@ export function finalReport(answers:string[]):string{
 export const codex:Harness={
  name:'codex',label:'Codex',bin:'codex',package:'@openai/codex',limit:'Codex usage limit',delivery:'hook',
  env:home=>({CODEX_HOME:home}),
- launch({bin,home,mcp,model,effort,hook}){
+ // `codex exec OPTIONS resume ID -` goes on with a thread kept under CODEX_HOME/sessions; --ephemeral keeps none.
+ session:e=>e.type==='thread.started'&&typeof e.thread_id==='string'?e.thread_id:null,
+ launch({bin,home,mcp,model,effort,hook,session,keep}){
   let profile:string[]=[];
   if(hook){
    mkdirSync(home,{recursive:true,mode:0o700});
@@ -102,7 +104,7 @@ export const codex:Harness={
    renameSync(tmp,file);
    profile=['-p','kinetic'];
   }
-  return {argv:[bin,'exec','--json','--color','never','--dangerously-bypass-approvals-and-sandbox','--skip-git-repo-check','--ephemeral',...hook?['--dangerously-bypass-hook-trust']:[],...profile,...model?['-m',model]:[],...effort&&codex.efforts!.includes(effort)?['-c',`model_reasoning_effort=${toml(effort)}`]:[],'-'],
+  return {argv:[bin,'exec','--json','--color','never','--dangerously-bypass-approvals-and-sandbox','--skip-git-repo-check',...session||keep?[]:['--ephemeral'],...hook?['--dangerously-bypass-hook-trust']:[],...profile,...model?['-m',model]:[],...effort&&codex.efforts!.includes(effort)?['-c',`model_reasoning_effort=${toml(effort)}`]:[],...session?['resume',session]:[],'-'],
    env:(mcp?{[MCP_TOKEN_ENV]:mcp.token}:{}) as Record<string,string>};
  },
  parser(now){

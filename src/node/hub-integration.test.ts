@@ -398,3 +398,44 @@ maybe('after a review asked for changes, the writer on another node starts with 
   expect(prompt).toContain('leave with task_note what the diff does not show');
  }finally{await second?.stop(3000);db?.close();await t.close();rmSync(root,{recursive:true,force:true})}
 },60000);
+
+// The author sleeps once it handed in, and is woken for the findings in its own session and directory. Where the session is
+// gone, the same run starts afresh with the whole assignment.
+for(const gone of [false,true])maybe(`the writer of a refused revision is woken in its session on its node${gone?'; a session that is gone is replaced by a fresh start':''}`,async()=>{
+ const env:Record<string,string>={FAKE_SAY:'SCOPE: fix',...gone?{FAKE_GONE:'1'}:{}};
+ const t=await setup('edit',{github:true,env}),log=join(t.root,'log');mkdirSync(log);env.FAKE_LOG=log;
+ const calls=()=>readdirSync(log).sort().map(f=>JSON.parse(readFileSync(join(log,f),'utf8')) as {argv:string[],prompt:string,cwd:string});
+ try{
+  await t.until(()=>t.node.bus.online());
+  const op=t.h.token('chief'),give=async(role:string)=>(await t.h.tool(op,'item_give',{repo:'octo/demo',number:3,role})).task as string;
+  const done=(id:string)=>t.until(()=>t.events('task.done').some(e=>e.subject===id)&&!t.node.snapshot().running.length);
+  const first=await give('fix');await done(first);
+  expect(t.db.find('sleeping',{},{cols:['task','agent']})).toEqual([{task:first,agent:'claude'}]);
+  pause(t.db);t.node.refresh();
+  const r=await t.h.connect(t.h.pairNode({login:'reviewer',id:78}));
+  await r.request('ready',{agents:1,projects:'all',drafts:true});
+  const review=await give('review');await r.next('task.assign');
+  await r.request('task.done',{task:review,attempt:1,output:'The note is not explained.\nVERDICT: changes',patch:''});
+  // The reviewer's node stays online and free: the author goes on all the same.
+  resume(t.db);t.node.refresh();
+  const next=await give('fix');await done(next);
+  const [was,...woken]=calls(),at=was!.cwd;
+  expect(was!.argv).not.toContain('--resume');
+  expect(woken).toHaveLength(gone?2:1);
+  const [w,fresh]=woken;
+  expect(w!.argv.slice(w!.argv.indexOf('--resume')).slice(0,2)).toEqual(['--resume','0f6d1c1e-5a3b-4c55-9d1a-3f8f1b2c4d5e']);
+  expect(w!.cwd).toBe(at);
+  expect(w!.prompt).toStartWith('# You are back on this work');
+  expect(w!.prompt).toContain('## Answer the review');
+  expect(w!.prompt).not.toContain('## How to work here');
+  // Its own round is in the session: not told again.
+  expect(w!.prompt).not.toContain('## Earlier rounds of this draft');
+  if(gone){
+   expect(fresh!.argv).not.toContain('--resume');
+   for(const part of ['## How to work here','## Earlier rounds of this draft','## Answer the review'])expect(fresh!.prompt).toContain(part);
+   expect(fresh!.prompt).not.toContain('You are back');
+  }
+  expect(t.db.find('sleeping',{},{cols:['task']})).toEqual([{task:next}]);
+  expect(t.h.db.count('draft_revision',{})).toBe(2);
+ }finally{await t.close()}
+},60000);

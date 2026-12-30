@@ -37,7 +37,9 @@ export type Parser={
 export type Mcp={url:string,token:string};
 // effort: passed only to a harness whose efforts include it (appliedEffort); null or absent leaves the command line as it was.
 // hook: the inbox hook script (inbox.ts), for CLIs that run a command after each tool call.
-export type LaunchInput={bin:string,dir:string,kinetic:string,home:string,mcp?:Mcp,model?:string|null,effort?:Effort|null,hook?:string};
+export type LaunchInput={bin:string,dir:string,kinetic:string,home:string,mcp?:Mcp,model?:string|null,effort?:Effort|null,hook?:string,
+ // session: go on with that session of the CLI (sleep.ts). keep: leave this one behind, so that a later run can.
+ session?:string,keep?:boolean};
 // The prompt always goes on stdin, so its size is not bound by the command line.
 export type Launch={argv:string[],env:Record<string,string>};
 export type AuthState='ready'|'signed-out'|'missing'|'unknown';
@@ -55,6 +57,8 @@ export type Harness={
  status(bin:string,env:Record<string,string>,home:string):Promise<AuthState>,
  /** The interactive sign-in, run on the contributor's terminal, and what to tell them first. */
  login:{argv:(bin:string)=>string[],env?:Record<string,string>,help:string[]},
+ /** The CLI's session an event names, for one that can go on with a session by its id later (launch, session); absent: it cannot. */
+ session?(e:JournalEntry):string|null,
  /** What the CLI says once it is out of quota, for the contributor. */
  limit:string,
  /** How room messages reach the running agent: its own hook after each tool call, or the inbox file it is told to read. */

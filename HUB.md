@@ -3291,7 +3291,10 @@ acknowledgement. The answer to an ack has `ack {id, state}` beside
 An id that is no lead action, such as another event's number, is refused
 with `No such active lead action`.
 
-`hold-settled` is a hold (`pr_hold`, `draft_hold`) whose reason names
+`hold-failed` is a hold with `until` of which something can no longer come:
+release it, hold it for something else, or give the work that is missing.
+
+`hold-settled` is a hold without `until` (`pr_hold`, `draft_hold`) whose reason names
 another issue or pull request (`#12`, `name#12`, `owner/name#12` or its
 link) that closed after the hold was set. The lead is told in the held
 item's room, once for each such closing, with what the hold names that is
@@ -3625,6 +3628,14 @@ The hub evaluates each dependency separately. Each change
 is an event, `graph.linked {from, to, kind, why, by}` or `graph.unlinked`
 (private). The edges are the table `edge`; schema `design/work-graph.md`.
 
+**Gates.** What work waits for outside of agents' tasks is a vertex too, and
+an event closes it: `hold:OWNER/REPO#N` (a held merge or draft),
+`question:SEQ` (a question in a room, closed by its answer),
+`checks:OWNER/REPO#N` (a pull request's checks, closed once they pass)
+and `time:DATE` (ISO). The hub derives the holds and questions of an item, so
+`held_by` in `graph` names them with the items it waits for. A hold may say
+what it waits for with `until`: see [Holding a merge](#holding-a-merge).
+
 **Outcome conditions.** For a `blocks` link, set `condition: "task_success"`
 to require a task in state `done` whose result is not stale, or set
 `condition: "pr_merged", base: "main"` to require a PR merged into that
@@ -3645,6 +3656,23 @@ Missing or conflicting evidence (`unknown`) and unfinished work (`pending`)
 keep a step waiting. Once all dependencies have settled, a failed condition
 (`terminal_unsatisfied`), such as a merge into another branch, causes refusal.
 Only `satisfied` dependencies let the step proceed.
+
+**The planner.** Work the hub gives by itself comes from several places that
+see something happen: [rules](#rules), [the pipeline](#the-pipeline), rounds
+from GitHub and [auto-fill](#auto-fill). They prepare it; whether it may be
+given now is decided in one place (`src/hub/planner.ts`), over the graph, in
+the write that opens it. What can stand before a piece of work: a paused
+project, a closed item, a `blocks` edge that is not met, a planned step, a
+hold (for writers), a question to people nobody answered, a writer at work,
+spent rounds or what becomes of the draft after "No more rounds", an author
+and a reviewer who disagree, a triage that said no change is needed. A review
+of a revision that is there waits for none of these, and bringing a draft up
+to its base spends no round. A rule that is held back says so in
+`rule.fired` (`skipped`, with `reason` and `by`, the vertex). A draft's round
+is given once what it waited for is gone. What is asked for from outside and
+will not be asked again (a label, a review on GitHub, a failed check) is not
+held back by an edge, a planned step or an open question. What the lead or a person gives is
+theirs to decide and is not asked about here.
 
 **Planned steps.** `item_plan {repo, number, role, why, after?, instructions?,
 context?, requires?, scope?, priority?, trivial?}` keeps an `item_give` for
@@ -6839,6 +6867,29 @@ few lines in final messages, one per line, plain or in Markdown
   the task) says why. Nodes from 1.2.0 ask reviews of drafts for these lines (only they
   review drafts); from 1.6.0 they ask every read on a pull request too,
   where they are not enforced.
+- **Participants.** A round is a task of its own, but who works in it stays.
+  A writer that hands in sleeps: its node keeps the session of its CLI (Claude
+  Code and Codex, for five days, at most a hundred), and nothing else: no
+  process, no slot, no checkout. The next round of the draft goes first to
+  that node when it is free; `task.assign` names the earlier task (`resume`),
+  and the node makes a fresh checkout at the same path and goes on in that
+  session, so the author still knows what it tried and why. A reviewer is
+  woken the same way for the next revision in its role. When the session is
+  gone, the same run starts afresh with the whole assignment; when the node
+  is busy or away, another takes the round over and gets the
+  journals, notes and reports of the rounds before (`earlier`). Older nodes
+  ignore the fields.
+- **Answers.** A writer that goes on from a refused revision gets the reviews
+  as messages of the item's room (`reviews`) and answers every finding there:
+  fixed, or not changed and why. The next review of that role is shown the
+  answers. An author who holds a finding for wrong leaves the change as it is:
+  once each such review is answered, the same change becomes a revision of its
+  own (it counts as a writer round), and the reviewer judges the answer. If
+  the reviewer asks for changes again, the two disagree: the hub gives no
+  further round, and the item is `lead-decides`. A writer or a review the lead
+  gives then starts in no session of the two, as a second opinion. Where that
+  spent the draft's last round, what follows spent rounds follows
+  (`KINETIC_HUB_DRAFT_ROUNDS_THEN`).
 - **Continuity.** A writer that continues a draft from its latest revision
   goes first to the node whose attempt wrote that revision when it is free
   (otherwise as usual, least busy first), and its `task.assign` carries
@@ -7741,7 +7792,17 @@ While it is held:
   say what it still waits for. A `pr.status` that is not ready to merge would
   not wake it.
 
-Holding again replaces the reason. `pr_release {repo, number}` releases it: a
+A hold can say what it waits for, and then nobody has to come back to it:
+`until` (in `pr_hold` and `draft_hold`) lists issues and pull requests
+(`owner/repo#12`, `#12`) the hub knows, tasks (`task:345`, done with success),
+`checks` (those of its own pull request, once one finished at its head and
+none fails or is pending) and times (ISO, within 90 days). Each is an edge of
+[the work graph](#the-work-graph) into the hold. Once all are met the hub
+releases the hold and tells the lead in its follow-ups room. When one cannot be met any more (a pull request closed
+without merging, a task that failed), the hold stands and the lead has the
+action `hold-failed`. Without `until`, a hold waits for whoever set it.
+
+Holding again replaces the reason and `until`. `pr_release {repo, number}` releases it: a
 lead token releases only a hold a lead gave; an operator, or a maintainer of
 the repository on the board, releases any. The holds are kept in the hub's
 database (`pr_hold`, schema version 28), not on GitHub. Each hold and release

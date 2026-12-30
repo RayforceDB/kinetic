@@ -1,5 +1,7 @@
 import {outcome,type Requirement} from './outcomes';
 import {kindOf} from './catalog';
+import {eventsOf,repliedTo} from './drafts';
+import {itemRoom} from './room-names';
 import {ci,oneOf,type Rdb} from './rdb';
 import type {Store} from './store';
 
@@ -11,7 +13,8 @@ import type {Store} from './store';
 // structural reachability and cycles, independently of the current outcomes.
 
 /** A vertex: `item:owner/repo#12` (the repository in lower case), `task:345`, `plan:7` (a planned step, plans.ts),
- * `revision:9/2` (revision 2 of draft 9, drafts.ts). */
+ * `revision:9/2` (revision 2 of draft 9, drafts.ts). Gates, what work waits on outside of agents: `hold:owner/repo#12`
+ * (gates.ts), `question:678` (a message people or the lead are to answer), `checks:owner/repo#12`, `time:ISO`. */
 export type Ref=string;
 export const KINDS=['blocks','part-of','fixes','supersedes','duplicates','relates','produces'] as const;
 /** What the hub's own records alone say, never drawn: a writer's task `continues` a revision, a reader's `reviews` it. */
@@ -47,6 +50,10 @@ export const itemOf=(ref:Ref)=>{const m=itemRe.exec(ref);return m?{repo:m[1]!,nu
 const taskOf=(ref:Ref)=>{const m=taskRe.exec(ref);return m?Number(m[1]):null};
 export const planOf=(ref:Ref)=>{const m=planRe.exec(ref);return m?Number(m[1]):null};
 
+/** The hold on an item (pr_hold): a gate its conditions close. */
+export const holdRef=(repo:string,number:number):Ref=>`hold:${repo.toLowerCase()}#${number}`;
+const heldItem=(ref:Ref)=>{const m=/^hold:(.+)#(\d{1,9})$/.exec(ref);return m?{repo:m[1]!,number:Number(m[2])}:null};
+const questionOf=(ref:Ref)=>{const m=/^question:(\d{1,15})$/.exec(ref);return m?Number(m[1]):null};
 const revisionOf=(ref:Ref)=>{const m=revisionRe.exec(ref);return m?{draft:Number(m[1]),n:Number(m[2])}:null};
 
 export class GraphError extends Error{}
@@ -83,6 +90,10 @@ export function graph(store:Store){
   // A revision is open while it is its open draft's latest: a newer one, or the draft's end, closes it.
   const v=revisionOf(ref);
   if(v)return db.get<{state:string}>('draft',{id:v.draft},{cols:['state']})?.state==='open'&&db.exists('draft_revision',{draft:v.draft,n:v.n})&&!db.exists('draft_revision',{draft:v.draft,n:v.n+1});
+  // A gate is open while it stands.
+  const h=heldItem(ref);if(h)return db.exists('pr_hold',{repo:ci(h.repo),number:h.number});
+  const q=questionOf(ref);if(q!==null)return asks({seq:q}).length>0;
+  if(/^(checks|time):/.test(ref))return evaluate({from:ref,to:ref,kind:'blocks',why:'',by:null,at:null}).status!=='satisfied';
   return false;
  }
  const exists=(ref:Ref)=>{const t=taskOf(ref),p=planOf(ref);const v=revisionOf(ref);return t!==null?db.exists('task',{id:t}):p!==null?db.exists('plan',{id:p}):v?db.exists('draft_revision',v):true};
@@ -125,9 +136,14 @@ export function graph(store:Store){
    said(planRef(p.id),itemRef(p.repo,p.number),'part-of','a planned step on the item','plan');
    if(p.task!==null)said(planRef(p.id),taskRef(p.task),'produces','the task it opened','plan.task');
   }
+  for(const ref of refs){const h=heldItem(ref),r=h&&db.get<{why:string}>('pr_hold',{repo:ci(h.repo),number:h.number},{cols:['why']});if(h&&r)said(ref,itemRef(h.repo,h.number),'blocks',r.why,'pr_hold')}
   for(const p of tasks.length?db.find<{id:number,task:number}>('plan',{task:oneOf(tasks)},{cols:['id','task']}):[])
    said(planRef(p.id),taskRef(p.task),'produces','the task it opened','plan.task');
   for(const i of items){
+   const it=itemRef(i.repo,i.number),h=db.get<{why:string}>('pr_hold',{repo:ci(i.repo),number:i.number},{cols:['why']});
+   if(h)said(holdRef(i.repo,i.number),it,'blocks',h.why,'pr_hold');
+   for(const q of asks({subject:itemRoom(i.repo,i.number)}))
+    said(`question:${q.seq}`,q.data.from?.kind==='agent'&&q.data.from.task?taskRef(Number(q.data.from.task)):it,'blocks',String(q.data.text??'').split('\n')[0]!.slice(0,200),'room');
    for(const p of db.find<{id:number}>('plan',{repo:ci(i.repo),number:i.number},{cols:['id'],order:'id'}))
     said(planRef(p.id),itemRef(i.repo,i.number),'part-of','a planned step on the item','plan');
    for(const t of db.find<{id:number,parent:number|null}>('task',{repo:ci(i.repo),number:i.number},{cols:['id','parent'],order:'id'}))
@@ -161,7 +177,9 @@ export function graph(store:Store){
  }
 
  // Satisfaction belongs to an edge: two targets can require different outcomes of one source.
- const evaluate=(e:Edge)=>outcome(db,e,itemOf(e.from),planOf(e.to)!==null);
+ const evaluate=(e:Edge)=>outcome(db,e,itemOf(e.from),planOf(e.to)!==null||heldItem(e.to)!==null,{now:store.now(),hold:heldItem(e.to)!==null});
+ // Questions nobody answered nor put aside, for the lead or a person.
+ const asks=(where:Record<string,any>)=>eventsOf(db,{type:'room.message',...where}).filter(e=>e.data.kind==='question'&&!db.exists('need_dismissed',{seq:e.seq})&&!repliedTo(db,e));
  const outcomes=(dst?:Ref)=>stored({kind:'blocks',...dst?{dst}:{}}).map(evaluate);
  function dependencies(ref:Ref){
   const id=planOf(ref);
@@ -276,10 +294,11 @@ export function graph(store:Store){
    }
    const f=facts();
    const checks=dependencies(ref);
-   const held=[...new Set(checks.filter(x=>x.status!=='satisfied').map(x=>x.path[0]))];
+   // The gates of the hub's own records stand as long as they are there: a hold, a question.
+   const held=[...new Set([...checks.filter(x=>x.status!=='satisfied').map(x=>x.path[0]),...edges.filter(e=>e.kind==='blocks'&&e.derived&&e.to===ref).map(e=>e.from)])];
    const upstream=f.upstream().filter(([,t])=>t===ref).map(([x])=>x);
    return {ref,open:open(ref),held_by:held,waits_for:upstream,outcomes:checks,
-    vertices:[...seen].map(r=>({ref:r,open:open(r)})),edges:edges.map(e=>e.kind==='blocks'?{...e,outcome:evaluate(e)}:e)};
+    vertices:[...seen].map(r=>({ref:r,open:open(r)})),edges:edges.map(e=>e.kind==='blocks'&&!e.derived?{...e,outcome:evaluate(e)}:e)};
   },
  };
 }

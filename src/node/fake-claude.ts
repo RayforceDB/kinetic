@@ -19,6 +19,11 @@ if(log)writeFileSync(join(log,`call-${Date.now()}-${process.pid}.json`),JSON.str
  readme:existsSync('README.md')?readFileSync('README.md','utf8'):null}));
 const session='0f6d1c1e-5a3b-4c55-9d1a-3f8f1b2c4d5e';
 const out=(e:object)=>process.stdout.write(JSON.stringify({...e,session_id:session})+'\n');
+// FAKE_GONE=1: a session to go on with is not there any more, as Claude Code 2.1.358 says it.
+if(process.env.FAKE_GONE&&process.argv.includes('--resume')){
+ process.stderr.write('No conversation found with session ID: '+session+'\n');
+ out({type:'result',subtype:'error_during_execution',is_error:true,num_turns:0,total_cost_usd:0,usage:{input_tokens:0,output_tokens:0}});process.exit(1);
+}
 let msg=0;
 const usage=(i:number,o:number)=>({input_tokens:i,cache_creation_input_tokens:100,cache_read_input_tokens:1000,output_tokens:o,service_tier:'standard'});
 const assistant=(content:object[],u=usage(3,20))=>out({type:'assistant',message:{id:`msg_${++msg}`,type:'message',role:'assistant',model:'claude-fable-5',content,usage:u},parent_tool_use_id:null});
