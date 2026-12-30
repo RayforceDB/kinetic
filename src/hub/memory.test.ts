@@ -1,4 +1,5 @@
 import {expect,test} from 'bun:test';
+import {answerLimit} from './fit';
 import {excerpt,noteLimits,rank,searchWords} from './memory';
 import {fakeGitHub,startHub} from './testing';
 import {createToken} from './tokens';
@@ -191,5 +192,28 @@ test('operators read and correct the notes on the board, nobody else',async()=>{
   await expect(bo.request('memory.forget',{id:k.note.id})).rejects.toThrow();
   await boss.request('memory.forget',{id:k.note.id});
   expect((await boss.request('memory.list',{})).notes).toEqual([]);
+ }finally{await h.stop()}
+});
+
+test('the lead gets the part of an answer its client can show, and what is missing; an operator gets it whole',async()=>{
+ const {h,lead}=await world();
+ try{
+  const room='#lobby',op=createToken(h.db,'ops',Date.now(),'operator');
+  for(let i=0;i<16;i++)await h.tool(op,'room_post',{room,text:`${i} ${'long '.repeat(1200)}`});
+  const read=async(token:string,args:Record<string,unknown>)=>(await h.mcp(token,'tools/call',{name:'room_read',arguments:{room,...args}})).result;
+  const whole=await read(op,{});
+  expect(JSON.parse(whole.content[0].text)).toHaveLength(16);
+  expect(whole.structuredContent.left_out).toBeUndefined();
+  const seen:number[]=[];
+  for(let since=0,n=0;n<9;n++){
+   const r=await read(lead,{since}),list=JSON.parse(r.content[0].text);
+   expect(r.content[0].text.length).toBeLessThanOrEqual(answerLimit);
+   seen.push(...list.map((m:any)=>m.seq));
+   if(!r.structuredContent.left_out)break;
+   since=list.at(-1).seq;
+   expect(JSON.parse(r.content[1].text).left_out).toContain(`since: ${since}`);
+  }
+  expect(seen).toEqual(JSON.parse(whole.content[0].text).map((m:any)=>m.seq));
+  expect(seen.length).toBe(16);
  }finally{await h.stop()}
 });

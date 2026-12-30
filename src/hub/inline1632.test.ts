@@ -108,7 +108,8 @@ test('item_get: PR-only, empty, unavailable and one page of recent inline commen
  gh.items.get(repo)!.push({number:1,title:'Issue',labels:[],user:author},{number,title:'Contribution',labels:[],user:author,pr:{head:current}});
  const h=await startHub({fake:gh,autofill:false});
  try{
-  const lead=createToken(h.db,'lead',Date.now(),'lead');
+  // An operator's token: the lead gets what fits (fit.ts).
+  const lead=createToken(h.db,'ops',Date.now(),'operator');
   await h.hub.start();
   const get=(n=number)=>h.tool(lead,'item_get',{repo,number:n});
   const reads=()=>gh.calls.filter(c=>/\/pulls\/\d+\/comments/.test(c));

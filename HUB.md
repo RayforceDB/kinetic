@@ -2831,6 +2831,18 @@ One lead at a time: before `act`, revoke the token of the lead before it. An
 observing one also counts as a lead online on the hub, so observe on a test
 hub, not beside a lead at work.
 
+### What an answer to the lead holds
+
+A lead's client puts an answer of more than about 50,000 characters in a file
+the lead cannot open. So the hub sends a lead token at most 45,000 characters
+(`src/hub/fit.ts`), and when it left something out the answer says so in
+`left_out`: which parts, how much of each is there, and how to read on. A list
+is kept from its start (`Go on with since: N`). In an object the task's journal
+goes first, then whatever is largest; comments, reviews, attempts and journals
+keep their newest. The lead's notes on the item (`your_notes`) and its playbook
+(`guide`) are never cut, and a page of `task_patch_read` is at most 30 KiB for
+it, always exact. Answers to operators and agents are whole.
+
 ### The lead's memory
 
 A lead's session ends when it grows long, and the next one knows only what the

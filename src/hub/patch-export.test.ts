@@ -73,7 +73,7 @@ test('task_patch_read pages a large multibyte and binary patch exactly; it appli
   // The digest is the one the checkpoint event recorded.
   const cp=h.db.find<{data:string}>('event',{type:'task.checkpoint'},{cols:['data']}).map(e=>JSON.parse(e.data).patch_sha);
   expect(cp).toEqual([digest.slice('sha256:'.length)]);
-  // An odd page size splits multibyte characters across pages; the default size and a lead token read the same.
+  // An odd page size splits multibyte characters across pages; a lead token reads the same, in pages it can show.
   for(const [token,limit] of [[op,7001],[lead,undefined],[op,192*1024]] as const){
    const pages=await readAll(h,token,id,limit);
    expect(pages.length).toBeGreaterThan(1);

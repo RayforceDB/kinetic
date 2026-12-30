@@ -1963,7 +1963,8 @@ test('the backlog lists an undecided draft past 200 other accounted items, with 
   const rounds=w.h.hub.drafts.ask(w.h.hub.drafts.live(repo,250)!,'The review asked for changes.')!;
   await w.board.request('room.post',{room:'#octo/project/250',kind:'answer',reply_to:rounds,choice:'No more rounds',text:''});
   await settle(w.h);
-  const b=await w.h.tool(w.token,'backlog',{repo,accounted:true});
+  // An operator's token: the lead gets what fits (fit.ts).
+  const b=await w.h.tool(createToken(w.h.db,'ops',Date.now(),'operator'),'backlog',{repo,accounted:true});
   expect(b.accounted).toHaveLength(200);
   expect(b.accounted.some((x:any)=>x.number===250)).toBe(false);
   expect(b.undecided_total).toBe(1);

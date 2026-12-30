@@ -1,3 +1,4 @@
+import {fit} from './fit';
 import {unavailableUpdates,type UpdateControl} from './update-control';
 import {graph,GraphError,KINDS as GRAPH_KINDS} from './graph';
 import type {RequestNode} from './node-requests';
@@ -37,7 +38,7 @@ import {migrationPage} from './supersession';
 import {approvedBefore,comparedFor,comparisonOf,comparisonText} from './revision-compare';
 import {isWriter} from './rules';
 import {expectedPaths,overlapsWith} from './quality';
-import {builtinRefusal} from './catalog';
+import {builtinRefusal,catalog} from './catalog';
 import {advisorPlaybook,catalogLines,playbook} from './playbook';
 import {decisionLines,decisions} from './decisions';
 import {plans as makePlans,type Plan} from './plans';
@@ -263,7 +264,8 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
 
  // task_patch_read: the stored patch whole, as pages of its UTF-8 bytes, each pinned to its digest (HUB.md,
  // Reading a whole patch). It only reads: no task, attempt or event changes to serve it.
- const patchPage=48*1024,patchPageMax=192*1024;
+ // A page to the lead fits what it can read whole (fit.ts): it is never cut there.
+ const patchPage=48*1024,patchPageMax=192*1024,leadPatchPage=30*1024;
  function patchRead(a:Record<string,any>){
   const n=id(a.id);
   const t=coord.task(n);
@@ -316,7 +318,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
   'task_get':{description:'One task with its attempts, subtasks, usage, latest patch and, unless journal is false, its whole journal and thread.',
    inputSchema:obj({id:taskId,journal:B},['id']),run:a=>taskView(id(a.id),a.journal!==false)},
   'task_patch_read':{description:'The latest stored patch of a task, whole and exact, in pages: its UTF-8 bytes from offset (default 0), at most limit bytes (default 49152, at most 196608), base64 in data. Each page gives digest (sha256 of the whole patch), bytes (its whole length), next (the offset to read next, null on the last page) and eof. Pass the first page\'s digest with every later page: a patch that changed since is refused. ref, base and relative_to say what it applies to (relative_to draft_revision: ref with draft revision draft_rev applied). Read-only; task_get shows only a 200,000-character preview.',
-   inputSchema:obj({id:taskId,digest:{type:'string',description:'sha256:<hex>, from the first page; required when offset > 0'},offset:{...I,minimum:0,description:'Byte offset: 0, then each page\'s next'},limit:{...I,minimum:1,maximum:patchPageMax,description:'Bytes per page at most'}},['id']),run:a=>patchRead(a)},
+   inputSchema:obj({id:taskId,digest:{type:'string',description:'sha256:<hex>, from the first page; required when offset > 0'},offset:{...I,minimum:0,description:'Byte offset: 0, then each page\'s next'},limit:{...I,minimum:1,maximum:patchPageMax,description:'Bytes per page at most'}},['id']),run:(a,c)=>patchRead(c.kind==='brain'&&c.scope==='lead'&&(a.limit===undefined||a.limit>leadPatchPage)?{...a,limit:leadPatchPage}:a)},
   'events_since':{description:'Events after a sequence number, oldest first: the hub\'s whole history.',
    inputSchema:obj({since:{...I,minimum:0},limit:{...I,minimum:1,maximum:1000},types:{type:'array',items:S}}),
    run:a=>store.since(Math.max(0,a.since??0),Math.min(1000,a.limit??200),{types:Array.isArray(a.types)?a.types:undefined})},
@@ -362,7 +364,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
   'guide':{description:'The lead\'s playbook: the role catalog and when to use each role, roles versus instructions, drafts and the ready gate (triage first, one writer per item, one result per role per revision, rounds, evidence in reviews, overlaps), why for every task, filling free agents from the real backlog, asking people. The same as the instructions MCP gives on connecting.',
    inputSchema:obj({}),run:()=>({guide:leadPlaybook(),roles:catalogLines()})},
   'waiting_list':{description:'Approval requests waiting on a person: what the agent asked, on which task.',inputSchema:obj({}),run:()=>rooms.waiting()},
-  'role_define':{description:'Create or replace a role: a name and the prompt agents get for tasks with it. A role is a lasting way of working, never one task: the hub ships a catalog (triage, design, fix, docs, review, verify, benchmark; guide), and what one task needs goes in its instructions (item_give instructions, task_instruct), which complement the role. The catalog\'s roles are built in hub-wide (their prompt is the catalog\'s; requires, model and effort may be set with it); a project role of the same name adds to one for that project. Look at the roles there are first: a copy of one under another name is refused. From a lead token this is a proposal: it asks the operators (#operators, their "Needs you") and the role is defined when one approves; why says what lasting need it serves. With project (OWNER/NAME), the role is that project\'s only. Where a hub-wide role has that name, prompt is only what the project adds: its tasks get the hub-wide prompt, then that, and lines copied from the hub-wide prompt are dropped.',
+  'role_define':{description:'Create or replace a role: a name and the prompt agents get for tasks with it. A role is a lasting way of working, never one task: the hub ships a catalog ('+catalog.map(r=>r.name).join(', ')+'; guide), and what one task needs goes in its instructions (item_give instructions, task_instruct), which complement the role. The catalog\'s roles are built in hub-wide (their prompt is the catalog\'s; requires, model and effort may be set with it); a project role of the same name adds to one for that project. Look at the roles there are first: a copy of one under another name is refused. From a lead token this is a proposal: it asks the operators (#operators, their "Needs you") and the role is defined when one approves; why says what lasting need it serves. With project (OWNER/NAME), the role is that project\'s only. Where a hub-wide role has that name, prompt is only what the project adds: its tasks get the hub-wide prompt, then that, and lines copied from the hub-wide prompt are dropped.',
    inputSchema:obj({name:S,prompt:S,project:{type:'string',description:'A registered project, OWNER/NAME; omit for a hub-wide role'},requires:{...requiresSchema,description:'What its tasks need on a node by default (a task\'s own requires wins); omit to keep, [] to clear. '+requiresSchema.description},
     model:{type:['string','null'],enum:[...TIERS,null],description:modelSchema.description+' Omit to keep, null to clear.'},effort:{type:['string','null'],enum:[...EFFORTS,null],description:effortSchema.description+' Omit to keep, null to clear.'},why:{type:'string',maxLength:whyLimit,description:'From the lead: the lasting need the role serves, for the operators who decide'}},['name','prompt']),
    run:(a,c)=>{
@@ -1383,9 +1385,13 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
      // What the lead noted about the item it looks at or acts on, by title.
      const at=c.kind==='brain'&&options.memory&&value&&typeof value==='object'?itemIn(m.params.name,m.params.arguments):null,notes=at?options.memory!.about(at.repo,at.number):[];
      if(notes.length&&!Array.isArray(value))value={...value as object,your_notes:notes};
+     // What the lead cannot read whole comes as the part that fits, and says so first (fit.ts). Never its playbook, which
+     // it was given when it connected, nor a patch's page, which is exact and small enough.
+     const fitted=c.kind==='brain'&&c.scope==='lead'&&!['guide','task_patch_read'].includes(m.params.name)?fit(value):{value,left:null},extra={...fitted.left?{left_out:fitted.left}:{},...notes.length&&Array.isArray(value)?{your_notes:notes}:{}};
+     value=fitted.value;
      // A list stays the list it is.
-     else if(notes.length)return ok({content:[{type:'text',text:JSON.stringify(value)},{type:'text',text:JSON.stringify({your_notes:notes})}],structuredContent:{items:value,your_notes:notes}});
-     return ok({content:[{type:'text',text:JSON.stringify(value)}],structuredContent:Array.isArray(value)?{items:value}:value??{}});
+     if(!Array.isArray(value))return ok({content:[{type:'text',text:JSON.stringify(fitted.left?{...extra,...value as object}:value)}],structuredContent:fitted.left?{...extra,...value as object}:value??{}});
+     return ok({content:[{type:'text',text:JSON.stringify(value)},...Object.keys(extra).length?[{type:'text',text:JSON.stringify(extra)}]:[]],structuredContent:{items:value,...extra}});
     }catch(e){
      if(e instanceof ToolError||e instanceof Refused||e instanceof RoomError)return ok({content:[{type:'text',text:e.message}],isError:true});
      throw e;
