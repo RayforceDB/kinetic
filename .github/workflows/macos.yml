@@ -38,5 +38,6 @@ jobs:
           git config --global user.name 'Kinetic test fixture'
           git config --global user.email 'fixture@example.invalid'
           bun install --frozen-lockfile --ignore-scripts
-          bun test src/node src/shared > out.txt 2>&1 || true
+          code=0; bun test src/node src/shared > out.txt 2>&1 || code=$?
           grep -E "^\(fail\)|^error:|pass$|fail$|^Ran" out.txt | head -150
+          exit $code

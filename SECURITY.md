@@ -51,6 +51,21 @@ Only the latest release receives fixes.
   can reach there is exposed to a hijacked agent. Off by default; `kinetic
   network default` turns it off again. `kinetic status` and the dashboard
   show which one runs.
+- **The node on macOS (opt-in).** `kinetic mac` runs a second node on the Mac
+  itself, where the boundary is a sandbox of macOS (`sandbox-exec`, a profile
+  the launcher writes outside the agents' reach), not a container. In it the
+  node and its agents write only to `~/.kinetic-mac` and the temporary
+  directories, cannot read the contributor's home beyond that directory and
+  their own programs, nor other volumes, cannot signal processes outside the
+  sandbox, start programs through launchd or Apple events, or use `sudo`.
+  It is weaker than the container: agents run as the contributor's own user on
+  the Mac's own system and network, so they reach services on its localhost,
+  can read what every user of the Mac can (installed applications, the
+  temporary directories, the list of processes), and a flaw in macOS's sandbox
+  would open the account. Apple calls `sandbox-exec` deprecated, though macOS
+  still ships it. The node's own secrets are within the agents' reach there
+  too. On a Mac that holds what must not leak, run it under a separate account
+  or not at all.
 - **Persisted installs.** Tool caches and user-space toolchains (pip, uv,
   cargo, go, npm, zig, mise) live in `~/.kinetic/cache` and Debian packages
   added with `kinetic-install` are installed again in every new container,

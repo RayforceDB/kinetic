@@ -324,6 +324,30 @@ task; the board shows them on the node's card. A task may require some
 (`python`, `cc`, `make`, `rust`, ...; see [HUB.md](HUB.md#what-a-task-requires)),
 and then only a node that has them takes it.
 
+### A node on macOS itself
+
+In a container a Mac is Linux, so a task that must build or test on macOS
+cannot run there. `kinetic mac` sets up a second node on the Mac itself, for
+those tasks only:
+
+```sh
+xcode-select --install   # Apple's command line tools, if missing
+kinetic mac
+```
+
+It runs beside the node in the container or without it, and does not need
+Docker. Every command has its twin: `kinetic mac status`, `kinetic mac limits
+agents 1`, `kinetic mac down`. It pairs and signs its agents in on its own and
+keeps its own `~/.kinetic-mac`; Bun, Claude Code and the Rayforce library go
+to `~/.local/share/kinetic/mac`. launchd starts it again after you log in.
+
+Its agents work in a sandbox of macOS, not in a container. They cannot read or
+change your files and have no `sudo`, but the boundary is weaker than a
+container: read [what it does and does not
+stop](SECURITY.md#what-kinetic-protects) first. They use the tools the Mac
+has, Homebrew's included, and cannot add any there: install what a project
+needs yourself.
+
 ### Remove Kinetic
 
 ```sh
@@ -332,6 +356,9 @@ docker rmi -f $(docker images -q kinetic-node) $(docker images -q ghcr.io/rayfor
 rm ~/.local/bin/kinetic
 rm -rf ~/.local/share/kinetic ~/.kinetic   # sources, history, settings, pairing key, agents and their logins
 ```
+
+With a node on macOS itself, run `kinetic mac down` first and also remove
+`~/.kinetic-mac`.
 
 ## Bring your project
 
