@@ -46,6 +46,8 @@ export const TABLES:Record<string,TableSpec>={
  // Which question that was the lead's first, or that the lead passed on, a person's browsers were told of (push.ts): written before it is sent.
  push_told:{name:'push_told',key:['account','seq'],cols:[{name:'account',type:'int',notNull:true},{name:'seq',type:'int',notNull:true},{name:'at',type:'int',notNull:true}]},
  push_sub:{name:'push_sub',key:['endpoint'],cols:[{name:'endpoint',type:'text',notNull:true},{name:'account',type:'int',notNull:true},{name:'login',type:'text',notNull:true},{name:'p256dh',type:'text',notNull:true},{name:'auth',type:'text',notNull:true},{name:'created_at',type:'int',notNull:true},{name:'sent_at',type:'int',notNull:false}]},
+ // What the lead noted for whoever leads after it (memory.ts). repo: in lower case, '' for every project.
+ memory:{name:'memory',key:['id'],autoinc:'id',cols:[{name:'id',type:'int',notNull:true},{name:'repo',type:'text',notNull:true},{name:'title',type:'text',notNull:true},{name:'text',type:'text',notNull:true},{name:'by',type:'text',notNull:true},{name:'created_at',type:'int',notNull:true},{name:'updated_at',type:'int',notNull:true}]},
  mute:{name:'mute',key:['who'],cols:[{name:'who',type:'text',notNull:true},{name:'at',type:'int',notNull:true}]},
  need_dismissed:{name:'need_dismissed',key:['account','seq'],cols:[{name:'account',type:'int',notNull:true},{name:'seq',type:'int',notNull:true},{name:'at',type:'int',notNull:true},
   // until: a question put aside for later comes back then; none (and every row from before 1.11.9): off the list for good.

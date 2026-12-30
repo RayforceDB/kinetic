@@ -34,7 +34,8 @@ function useViews(): { front: Item[]; more: Item[] } {
     { to: "/roles", label: "Roles", icon: NavIcon.roles, views: ["roles", "role"] },
     // Findings for maintainers and operators; recommendations of retrospectives for operators.
     ...(signedIn && (s.viewer.operator || s.viewer.maintains.length) ? [{ to: "/findings", label: "Findings", icon: NavIcon.findings, views: ["findings"] as Route["view"][] }] : []),
-    ...(s.viewer.operator ? [{ to: "/recommendations", label: "Recommendations", icon: NavIcon.recommendations, views: ["recommendations"] as Route["view"][] }] : []),
+    ...(s.viewer.operator ? [{ to: "/recommendations", label: "Recommendations", icon: NavIcon.recommendations, views: ["recommendations"] as Route["view"][] },
+      { to: "/memory", label: "Lead's memory", icon: NavIcon.memory, views: ["memory"] as Route["view"][] }] : []),
   ];
   if (!signedIn) return { front: [everything, tasks, nodes], more: rest };
   return {

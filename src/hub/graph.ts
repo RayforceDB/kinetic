@@ -14,9 +14,10 @@ import type {Store} from './store';
 
 /** A vertex: `item:owner/repo#12` (the repository in lower case), `task:345`, `plan:7` (a planned step, plans.ts),
  * `revision:9/2` (revision 2 of draft 9, drafts.ts). Gates, what work waits on outside of agents: `hold:owner/repo#12`
- * (gates.ts), `question:678` (a message people or the lead are to answer), `checks:owner/repo#12`, `time:ISO`. */
+ * (gates.ts), `question:678` (a message people or the lead are to answer), `checks:owner/repo#12`, `time:ISO`.
+ * What the lead keeps in mind (memory.ts): `note:5`, and `topic:joins`, by which notes are grouped. */
 export type Ref=string;
-export const KINDS=['blocks','part-of','fixes','supersedes','duplicates','relates','produces'] as const;
+export const KINDS=['blocks','part-of','fixes','supersedes','duplicates','relates','produces','about'] as const;
 /** What the hub's own records alone say, never drawn: a writer's task `continues` a revision, a reader's `reviews` it. */
 export type Kind=typeof KINDS[number]|'continues'|'reviews';
 /** A round before a writer's: the task and attempt that made the revision, and that revision. */
@@ -30,11 +31,15 @@ const live=new Set(['open','assigned','waiting']);
 const itemRe=/^(?:item:)?([A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100})#(\d{1,9})$/;
 const taskRe=/^task:(\d{1,12})$/;
 const planRe=/^plan:(\d{1,12})$/;
+const noteRe=/^note:(\d{1,12})$/;
+const topicRe=/^topic:([a-z0-9][a-z0-9-]{1,39})$/;
 const revisionRe=/^revision:(\d{1,12})\/(\d{1,6})$/;
 
 export const itemRef=(repo:string,number:number):Ref=>`item:${repo.toLowerCase()}#${number}`;
 export const taskRef=(id:number):Ref=>`task:${id}`;
 export const planRef=(id:number):Ref=>`plan:${id}`;
+export const noteRef=(id:number):Ref=>`note:${id}`;
+export const topicRef=(name:string):Ref=>`topic:${name}`;
 export const revisionRef=(draft:number,n:number):Ref=>`revision:${draft}/${n}`;
 
 /** A ref as written by a person or the lead: `owner/repo#12`, `item:owner/repo#12`, `task:345`, `plan:7`, `revision:9/2`; null if it is none. */
@@ -44,8 +49,11 @@ export function parseRef(text:string):Ref|null{
  const t=taskRe.exec(s);if(t)return taskRef(Number(t[1]));
  const p=planRe.exec(s);if(p)return planRef(Number(p[1]));
  const r=revisionRe.exec(s);if(r)return revisionRef(Number(r[1]),Number(r[2]));
+ if(noteRe.test(s)||topicRe.test(s))return s;
  return null;
 }
+export const noteOf=(ref:Ref)=>{const m=noteRe.exec(ref);return m?Number(m[1]):null};
+export const topicOf=(ref:Ref)=>topicRe.exec(ref)?.[1]??null;
 export const itemOf=(ref:Ref)=>{const m=itemRe.exec(ref);return m?{repo:m[1]!,number:Number(m[2])}:null};
 const taskOf=(ref:Ref)=>{const m=taskRe.exec(ref);return m?Number(m[1]):null};
 export const planOf=(ref:Ref)=>{const m=planRe.exec(ref);return m?Number(m[1]):null};
@@ -90,13 +98,16 @@ export function graph(store:Store){
   // A revision is open while it is its open draft's latest: a newer one, or the draft's end, closes it.
   const v=revisionOf(ref);
   if(v)return db.get<{state:string}>('draft',{id:v.draft},{cols:['state']})?.state==='open'&&db.exists('draft_revision',{draft:v.draft,n:v.n})&&!db.exists('draft_revision',{draft:v.draft,n:v.n+1});
+  // A note holds until it is forgotten; a topic is only a name.
+  const n=noteOf(ref);if(n!==null)return db.exists('memory',{id:n});
+  if(topicOf(ref))return true;
   // A gate is open while it stands.
   const h=heldItem(ref);if(h)return db.exists('pr_hold',{repo:ci(h.repo),number:h.number});
   const q=questionOf(ref);if(q!==null)return asks({seq:q}).length>0;
   if(/^(checks|time):/.test(ref))return evaluate({from:ref,to:ref,kind:'blocks',why:'',by:null,at:null}).status!=='satisfied';
   return false;
  }
- const exists=(ref:Ref)=>{const t=taskOf(ref),p=planOf(ref);const v=revisionOf(ref);return t!==null?db.exists('task',{id:t}):p!==null?db.exists('plan',{id:p}):v?db.exists('draft_revision',v):true};
+ const exists=(ref:Ref)=>{const m=noteOf(ref);if(m!==null)return db.exists('memory',{id:m});const t=taskOf(ref),p=planOf(ref);const v=revisionOf(ref);return t!==null?db.exists('task',{id:t}):p!==null?db.exists('plan',{id:p}):v?db.exists('draft_revision',v):true};
 
  const stored=(where:Record<string,any>={})=>db.find<{src:string,dst:string,kind:Kind,why:string,by:string|null,at:number,requirement:Requirement|null,expected_base:string|null}>('edge',where)
   .map(e=>({from:e.src,to:e.dst,kind:e.kind,why:e.why,by:e.by,at:e.at,...e.requirement?{condition:e.requirement,base:e.expected_base??undefined}:{}} as Edge));
@@ -239,10 +250,13 @@ export function graph(store:Store){
   /** Draws an edge. A `blocks` edge that would close a cycle is refused. */
   link(o:{from:string,to:string,kind:string,why:string,by:string,condition?:Requirement,base?:string}):Edge{
    const from=parseRef(o.from),to=parseRef(o.to);
-   if(!from||!to)throw new GraphError('from and to are items (owner/repo#12), tasks (task:345) or planned steps (plan:7)');
+   if(!from||!to)throw new GraphError('from and to are items (owner/repo#12), tasks (task:345), planned steps (plan:7) or notes (note:5)');
    if(from===to)throw new GraphError('An edge joins two different things');
    if(!(KINDS as readonly string[]).includes(o.kind))throw new GraphError(`kind is one of ${KINDS.join(', ')}`);
-   if(!exists(from)||!exists(to))throw new GraphError('No such task or planned step');
+   // A note is about things, or relates to another note; it holds nothing back.
+   const noted=noteOf(from)!==null,ends=noted||noteOf(to)!==null||topicOf(from)!==null||topicOf(to)!==null;
+   if(o.kind==='about'?!noted:ends&&!(o.kind==='relates'&&noted&&noteOf(to)!==null))throw new GraphError('A note is about an item, a task or a topic (from the note), or relates to another note');
+   if(!exists(from)||!exists(to))throw new GraphError('No such task, planned step or note');
    const why=String(o.why??'').trim().slice(0,500);
    if(!why)throw new GraphError('why: in a sentence');
    const edge:Edge={from,to,kind:o.kind as Kind,why,by:o.by,at:store.now()};
@@ -278,6 +292,16 @@ export function graph(store:Store){
     return n>0;
    });
   },
+  /** The vertices within depth links of one, itself left out, nearest first: around without its outcomes. */
+  neighbours(ref:Ref,depth=1):Ref[]{
+   const seen=new Set<Ref>([ref]);let at=[ref];
+   for(let d=0;d<depth&&at.length;d++){
+    const next:Ref[]=[];
+    for(const e of [...stored({src:oneOf(at)}),...stored({dst:oneOf(at)}),...derived(at)])for(const r of [e.from,e.to])if(!seen.has(r)){seen.add(r);next.push(r)}
+    at=next;
+   }
+   return [...seen].slice(1);
+  },
   /**
    * A vertex and what is around it, to `depth` links: the edges drawn and those the hub's tables say,
    * whether each vertex is open, and what holds it back now, directly and through other edges.
@@ -292,12 +316,14 @@ export function graph(store:Store){
     for(const e of found){if(have.has(key(e)))continue;have.add(key(e));edges.push(e);for(const r of [e.from,e.to])if(!seen.has(r)){seen.add(r);next.push(r)}}
     frontier=next;
    }
+   const notes=[...seen].map(noteOf).filter((n):n is number=>n!==null);
    const f=facts();
    const checks=dependencies(ref);
    // The gates of the hub's own records stand as long as they are there: a hold, a question.
    const held=[...new Set([...checks.filter(x=>x.status!=='satisfied').map(x=>x.path[0]),...edges.filter(e=>e.kind==='blocks'&&e.derived&&e.to===ref).map(e=>e.from)])];
    const upstream=f.upstream().filter(([,t])=>t===ref).map(([x])=>x);
    return {ref,open:open(ref),held_by:held,waits_for:upstream,outcomes:checks,
+    ...notes.length?{notes:db.find<{id:number,title:string}>('memory',{id:oneOf(notes)},{cols:['id','title'],order:'id'})}:{},
     vertices:[...seen].map(r=>({ref:r,open:open(r)})),edges:edges.map(e=>e.kind==='blocks'&&!e.derived?{...e,outcome:evaluate(e)}:e)};
   },
  };

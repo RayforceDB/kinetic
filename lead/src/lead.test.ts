@@ -1,5 +1,5 @@
 import {expect,test} from 'bun:test';
-import {pending,turnText,worth,type HubEvent} from './digest';
+import {farewell,pending,turnText,worth,type HubEvent} from './digest';
 import {feed,playbook} from './hub';
 import {lead,type LeadOptions,type State} from './lead';
 import {claude,gate,prefix,subscriptionEnv,type Turn} from './model';
@@ -129,6 +129,22 @@ test('a session that fails twice is given up, and one grown long is followed by 
  expect(w.turns[2]).toContain('remembers nothing');
  w.l.event(ask(2));await until(()=>w.disk.state.seq===2);
  expect(w.starts.at(-1).resume).toBeUndefined();expect(w.starts).toHaveLength(4);
+ await w.l.stop();
+});
+
+test('a session grown long has a last turn to keep what it learned; at a limit it waits for that turn',async()=>{
+ let limited=true;
+ const w=loop(t=>t===farewell?limited?{outcome:'limit',until:null} as any:{context:200_100}:{context:200_000},{});
+ w.l.event(ask(1));await until(()=>w.turns.length===2);
+ expect(w.turns[1]).toBe(farewell);
+ await Bun.sleep(20);
+ // Its events are dealt with, and it goes on until it could say goodbye.
+ expect(w.disk.state).toMatchObject({seq:1,again:false,session:'s1'});
+ limited=false;
+ w.l.event(ask(2));await until(()=>w.disk.state.session===undefined);
+ expect(w.turns).toHaveLength(4);expect(w.starts).toHaveLength(1);
+ w.l.event(ask(3));await until(()=>w.starts.length===2);
+ expect(w.starts[1].resume).toBeUndefined();expect(w.turns[4]).toContain('remembers nothing');
  await w.l.stop();
 });
 

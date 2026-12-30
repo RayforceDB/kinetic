@@ -3,7 +3,7 @@
 // class). Brand marks of the agent CLIs stay as they are (ui.tsx, AgentMark).
 // Views take their icons from here, so one meaning has one icon everywhere.
 import {
-  Activity, ArrowRightLeft, Ban, Bot, BrainCircuit, Bug, Lightbulb, CircleCheck, CircleDashed, CircleDot, CircleSlash, CircleX, Columns3, Coins, FileText, FolderGit2,
+  Activity, ArrowRightLeft, Ban, Bot, BrainCircuit, Bug, Lightbulb, NotebookPen, CircleCheck, CircleDashed, CircleDot, CircleSlash, CircleX, Columns3, Coins, FileText, FolderGit2,
   GitPullRequest, GitPullRequestDraft, Hand, Server, Hash, Inbox, LayoutGrid, Lock, MessagesSquare, ScrollText, Tag, Users, Wrench, CircleDotDashed,
   type LucideIcon,
 } from "lucide-react";
@@ -20,6 +20,7 @@ export const NavIcon = {
   nodes: Server,
   findings: Bug,
   recommendations: Lightbulb,
+  memory: NotebookPen,
 } satisfies Record<string, LucideIcon>;
 
 /** Each task state's icon (and the board's column icons). */

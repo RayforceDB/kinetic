@@ -2190,6 +2190,8 @@ part of every handoff. Operators and the lead may create more rooms
   connecting) lists the newest 30, so a lead that starts again knows them;
   `decisions {room?, limit?}` over MCP gives the rest to the lead, and
   `decisions.list {room?}` on the bus those of the rooms a person may read.
+- **What the lead learned** besides, it keeps as notes: see
+  [The lead's memory](#the-leads-memory).
 - **Asking a person** is explicit: `room.ask {room, who, text, options?}` on
   the bus (people, and the lead with `task`), `ask {who, text, room? | task,
   options?}` over MCP for the lead, `room_ask {room, question, who, options?}`
@@ -2785,8 +2787,9 @@ Events are gathered for a minute and become one turn; a person or a question
 waits two seconds. The model has the hub's MCP tools and nothing else: no
 shell, files, web or GitHub login. Tokens (`token_create`, `token_github`,
 `token_revoke`) are refused it. One session goes on over turns and restarts,
-and a new one starts past 150,000 tokens of context, since what was decided
-is on the hub. The number of the last event dealt with is on disk, written
+and a new one starts past 150,000 tokens of context: before that the old one
+has a last turn to keep what only it knows ([The lead's memory](#the-leads-memory)),
+and what was decided is on the hub. The number of the last event dealt with is on disk, written
 when its turn ended: after a stop the rest is told again. At a usage limit it
 says so (`lead.status`, with when it goes on), waits and loses no event.
 
@@ -2817,6 +2820,38 @@ volume. From a checkout: `cd lead && bun install --frozen-lockfile`, then
 One lead at a time: before `act`, revoke the token of the lead before it. An
 observing one also counts as a lead online on the hub, so observe on a test
 hub, not beside a lead at work.
+
+### The lead's memory
+
+A lead's session ends when it grows long, and the next one knows only what the
+hub tells it. What it learned that no task, room or decision says (an approach
+that failed and why, a test that fails by chance, how people want a thing
+done) it keeps as notes in the hub's database (`src/hub/memory.ts`, table
+`memory`), so they outlive the session, the model and whoever leads.
+
+- **A note** is one fact: a title of at most 120 characters and a text of at
+  most 1200 bytes, for one project or for every one. `remember {title, text,
+  repo?, topics?, about?, id?, replaces?}` keeps, corrects (`id`) or merges
+  (`replaces`); `forget {id, why}` takes one away. At most 60 a project: then
+  the lead has to merge or forget. The answer names similar notes.
+- **In the work graph** a note is a vertex, `note:5`. It is `about` items and
+  tasks (those given and those its text names) and topics (`topic:joins`, by
+  which notes are grouped), and `relates` to other notes. A merge carries the
+  ties over. `link` ties one more, with why; `graph` shows notes among what is
+  around an item. When the lead calls a tool on an item, the answer lists the
+  titles of the notes tied to it or to its direct neighbours (`your_notes`).
+- **Where the lead gets them.** With the playbook, whole up to 14,000 bytes,
+  the newest first, the others by title.
+- **Search.** `recall {query}` looks in the notes, every recorded decision and
+  the final reports of the newest 4000 tasks. An entry needs at least half of
+  the words; rare words weigh more. It also gives the notes linked to what was
+  found (`linked`, and `via` what). `recall {at}` gives the notes about an
+  item, task, note or topic and about the work around it, `recall {topic}` a
+  topic's, `recall {}` all of them with the topics. The advisor may search too.
+- **People.** Operators read, search, correct and add notes on the board
+  (Lead's memory); bus `memory.list`, `memory.keep`, `memory.forget`.
+- Events, private: `memory.kept` (with what it said before),
+  `memory.forgotten` (with what it said and why).
 
 ### The lead's avatar
 

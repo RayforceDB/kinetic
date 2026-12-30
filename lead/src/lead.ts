@@ -1,4 +1,4 @@
-import {pending,turnText,worth,type HubEvent} from './digest';
+import {farewell,pending,turnText,worth,type HubEvent} from './digest';
 import type {Model,Start,Turn} from './model';
 
 // The loop: the hub's events, gathered into one turn at a time. What was dealt with is a sequence number on disk, written only
@@ -40,7 +40,6 @@ export function lead(o:LeadOptions){
    if(queue.some(e=>worth(e)!=='kept'))due=now();
   };
   if(!events.length)return settle();
-  if(model&&(state.context??0)>(o.freshAt??150_000)){drop();save({session:undefined,context:0})}
   const fresh=!state.session;
   if(!model){
    const system=await o.system();
@@ -56,7 +55,16 @@ export function lead(o:LeadOptions){
    failures=0;blocked=0;
    if(down){down=false;o.status({state:'ok'})}
    save({session:t.session??state.session,context:t.context});
-   return settle();
+   settle();
+   if(t.context<=(o.freshAt??150_000))return;
+   // Grown long: a last turn to keep what only this session knows (memory.ts on the hub), then the next one starts afresh.
+   const bye=await model.turn(farewell);
+   if(stopped)return;
+   log({level:bye.outcome==='done'?'info':'warn',turn:'farewell',outcome:bye.outcome,calls:bye.calls,text:bye.text.slice(0,2000)});
+   // At a limit the session waits for its last turn; anything else does not hold up the next one.
+   if(bye.outcome==='limit'||bye.outcome==='signin')return;
+   drop();
+   return save({session:undefined,context:0});
   }
   // A session that cannot be taken up again (its file is gone, or it is too long) must not fail every turn.
   if(t.outcome==='failed'&&failures>=1)save({session:undefined,context:0});

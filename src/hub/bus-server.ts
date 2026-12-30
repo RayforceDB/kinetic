@@ -27,6 +27,7 @@ import type {PrStatus,PrStatusApi} from './prs';
 import type {MetricsApi} from './metrics';
 import type {Findings} from './findings';
 import type {Retro} from './retro';
+import type {Memory} from './memory';
 import {itemOf,itemRoom,mentionsIn,taskOf} from './rooms';
 import {nodes as nodeViews} from './nodes';
 
@@ -70,7 +71,7 @@ export type BusOptions={pingMs?:number,renewMs?:number,
  proposals?:Proposals,projects?:ProjectSwitch,log?:(line:Record<string,unknown>)=>void,
  // The newest Kinetic release (releases.ts): told to every node in hello; asked again when a node connects.
  releases?:{latest():string|null,touch():void},
- access?:Access,board?:Board,push?:Pushes,items?:ProjectItems,prs?:PrStatusApi,updates?:UpdateControl,metrics?:MetricsApi,findings?:Findings,retro?:Retro,settings?:ProjectSettings,rules?:Rules,
+ access?:Access,board?:Board,push?:Pushes,items?:ProjectItems,prs?:PrStatusApi,updates?:UpdateControl,metrics?:MetricsApi,findings?:Findings,retro?:Retro,memory?:Memory,settings?:ProjectSettings,rules?:Rules,
  // The backlog (backlog.ts) and what free agents could take of it (capacity.ts): the board's Backlog panel.
  backlog?:Backlog,capacity?:Capacity,
  // A draft's report migration lines and their correction before its first publication (publish.ts, #146): the board's
@@ -751,6 +752,15 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
    const actor=p.kind==='person'?{login:p.login!}:{token:p.name!,scope:tokenScope(db,p.name!)};
    if(method==='recommendations.list')return {enabled:rt.enabled,recommendations:rt.list({repos:r.repo?[r.repo]:null,state:r.state})};
    return r.state==='merged'?rt.merge(r.id,r.into,actor):rt.decide(r.id,r.state,r.note,actor);
+  }
+  // The lead's notes (memory.ts): the operators read and correct them.
+  if(method==='memory.list'||method==='memory.keep'||method==='memory.forget'){
+   const m=options.memory,r=check[method](params) as Record<string,any>|null;
+   if(!r||!m)throw new Refused('invalid',method==='memory.list'?'memory.list takes {query?, at?, topic?, repo?}':method==='memory.keep'?'memory.keep takes {title, text, repo?, topics?, about?, id?}':'memory.forget takes {id, why?}');
+   if(!(p.kind==='person'?options.access?.operator(who(p)):p.kind==='token'&&tokenScope(db,p.name!)==='operator'))throw new Refused('denied','Only the hub\'s operators see the lead\'s notes');
+   const actor=p.kind==='person'?{login:p.login!}:{token:p.name!,scope:tokenScope(db,p.name!)};
+   if(method==='memory.list')return m.recall(r);
+   return method==='memory.keep'?m.keep(r,actor):m.forget(r.id,r.why,actor);
   }
   if(method==='room.post'||method==='room.read'||method==='room.route'){
    const speaker=person(p);

@@ -311,6 +311,10 @@ socket that misses two pings is closed. A closed socket is the event
   maintainer's or operator's call (bus `finding.file`, MCP `finding_file`);
   a lead token's is a proposal in `#operators` (`proposals.ts`, kind
   `finding`), filed when an operator approves.
+- **The lead's memory** (`memory.ts`, HUB.md The lead's memory): notes in the
+  table `memory`, their ties in `edge` as vertices `note:N` and `topic:NAME`
+  (`graph.ts`). `noteLines` goes with the playbook; `recall` ranks notes,
+  decisions and task reports by words, then walks one edge from what it found.
 - **Audits** (`audit.ts`, HUB.md Audits), where a project has them on: on
   `hub.idle` a task of the built-in role `audit` for one kind of problem, on
   one issue kept for that (`project_setting` key `audit_issue`); what was done

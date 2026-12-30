@@ -1000,6 +1000,15 @@ button.choice:disabled { opacity: 0.6; cursor: default; }
 .finding .actions:empty { display: none; }
 .finding pre.evidence { margin: 6px 0; padding: 8px 10px; background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; font: 0.75rem/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 14em; overflow: auto; }
 .filters { display: inline-flex; gap: 8px; }
+/* The lead's notes (views/memory.tsx). */
+.findings > li.note { display: block; }
+.note-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.note-ties { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+button.tag { background: none; cursor: pointer; font: inherit; font-size: 0.75rem; }
+button.tag.on { border-color: var(--accent); color: var(--accent); }
+.linkish { padding: 0; border: 0; background: none; color: var(--accent); font: inherit; cursor: pointer; }
+.note-form { display: grid; gap: 8px; margin: 8px 0; }
+.note-form .actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; }
 
 /* An action's short answer in place of a browser dialog (learn.tsx, Ask). */
 .inline-ask { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }

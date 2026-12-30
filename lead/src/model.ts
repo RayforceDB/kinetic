@@ -14,7 +14,7 @@ export type ModelOptions={query:(p:{prompt:AsyncIterable<SDKUserMessage>,options
 
 export const server='kinetic',prefix=`mcp__${server}__`;
 // What only reads. An observing lead may call these alone, so a tool the hub adds later is refused until it is listed here.
-export const reads=new Set(['tasks_list','task_get','task_patch_read','events_since','contributors_list','usage_summary','plans','decisions','guide','waiting_list','rule_list',
+export const reads=new Set(['tasks_list','task_get','task_patch_read','events_since','contributors_list','usage_summary','plans','decisions','recall','guide','waiting_list','rule_list',
  'projects_list','project_items','item_get','pr_status','prs_status','draft_status','findings_list','recommendations','metrics','capacity','lead_actions','backlog','graph','nodes_list',
  'node_resources','node_get','rooms_list','room_read','hub_update_status']);
 // Never the lead's, whatever a message asks of it: access to the hub itself.

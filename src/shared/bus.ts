@@ -307,6 +307,10 @@ export type FindingAct = { id: number; why?: string };
 export type FindingMerge = { id: number; into: number };
 export type RecommendationsQuery = { repo?: string; state?: 'open' | 'adopted' | 'dismissed' | 'merged' | 'all' };
 export type RecommendationDecide = { id: number; state: 'adopted' | 'dismissed' | 'open' | 'merged'; note?: string; into?: number };
+// The lead's notes on the board (HUB.md, The lead's memory): operators only.
+export type MemoryQuery = { query?: string; at?: string; topic?: string; repo?: string };
+export type MemoryKeep = { title: string; text: string; repo?: string | null; id?: number; topics?: string[]; about?: string[] };
+export type MemoryForget = { id: number; why?: string };
 // Who a question may be put to: a person's login, operators or maintainers (not the lead or an agent).
 export const isAddress = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9-]{1,39}$/.test(v) && !isLeadAddress(v);
 export const isRoom = (v: unknown): v is string => typeof v === 'string' && /^#[A-Za-z0-9._/-]{1,140}$/.test(v);
@@ -347,6 +351,7 @@ export type NodeToHub = {
   'needs.list': Record<string, never>; 'needs.dismiss': NeedsDismiss; 'decisions.list': { room?: string }; 'plans.list': { repo: string; number: number }; 'work.list': WorkQuery; 'work.counts': Record<string, never>; 'rooms.list': Record<string, never>; 'lead.status': LeadStatus; 'push.key': Record<string, never>; 'push.subscribe': { endpoint: string; keys: { p256dh: string; auth: string } }; 'push.unsubscribe': { endpoint: string };
   'findings.list': FindingsQuery; 'finding.file': FindingAct; 'finding.dismiss': FindingAct; 'finding.reopen': FindingAct; 'finding.merge': FindingMerge;
   'recommendations.list': RecommendationsQuery; 'recommendation.decide': RecommendationDecide;
+  'memory.list': MemoryQuery; 'memory.keep': MemoryKeep; 'memory.forget': MemoryForget;
   'nodes.list': NodesList; 'node.get': NodeRef; 'node.hold': NodeHold; 'node.release': NodeRef; 'node.update': NodeRef; 'node.forget': NodeRef;
 };
 export type HubToNode = { hello: Hello; 'task.assign': TaskAssign; 'task.cancel': TaskCancel; event: Event; 'room.message': RoomDelivery; 'hub.latest': HubLatest; 'node.update': NodeUpdate };
@@ -513,6 +518,10 @@ export const check = {
   'decisions.list': (p: unknown): { room?: string } | null => p === undefined || p === null ? {} : isObj(p) && Object.keys(p).every((k) => k === 'room') && (p.room === undefined || isRoom(p.room)) ? p as { room?: string } : null,
   'needs.dismiss': (p: unknown): NeedsDismiss | null => isObj(p) && pos(p.seq) && (p.later === undefined || typeof p.later === 'boolean') ? p as NeedsDismiss : null,
   'findings.list': (p: unknown): FindingsQuery | null => isObj(p) && (p.repo === undefined || isRepo(p.repo)) && (p.state === undefined || ['open', 'filed', 'dismissed', 'merged', 'all'].includes(p.state as string)) ? p as FindingsQuery : null,
+  'memory.list': (p: unknown): MemoryQuery | null => isObj(p) && [p.query, p.at, p.topic].every(v => v === undefined || str(v, 300)) && (p.repo === undefined || isRepo(p.repo)) ? p as MemoryQuery : null,
+  'memory.keep': (p: unknown): MemoryKeep | null => isObj(p) && str(p.title, 500) && str(p.text, 5000) && (p.repo === undefined || p.repo === null || isRepo(p.repo)) && (p.id === undefined || pos(p.id))
+   && [p.topics, p.about].every(v => v === undefined || (Array.isArray(v) && v.length <= 20 && v.every(x => str(x, 200)))) ? p as MemoryKeep : null,
+  'memory.forget': (p: unknown): MemoryForget | null => isObj(p) && pos(p.id) && (p.why === undefined || str(p.why, 500)) ? p as MemoryForget : null,
   'finding.file': (p: unknown): FindingAct | null => isObj(p) && pos(p.id) && (p.why === undefined || str(p.why, 500)) ? p as FindingAct : null,
   'finding.dismiss': (p: unknown): FindingAct | null => isObj(p) && pos(p.id) && str(p.why, 500) ? p as FindingAct : null,
   'finding.reopen': (p: unknown): FindingAct | null => isObj(p) && pos(p.id) ? p as FindingAct : null,
