@@ -5,6 +5,25 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+## 1.13.11
+
+- **A Mac can take the tasks that need macOS (#465).** Kinetic's container is
+  Linux on a Mac too, so no agent could build or test on macOS. `kinetic mac`
+  sets up a second node on the Mac itself, beside the one in the container, in
+  a sandbox of macOS that keeps your files out of its agents' reach. It needs
+  Apple's command line tools, not Docker. The hub gives it only tasks that
+  require `macos`: those the lead marks, and those whose title is about macOS
+  while such a node is online. The sandbox is weaker than the container: read
+  *The node on macOS* in `SECURITY.md` before you turn it on.
+- **Agents and the lead hear what the hub already knows (#466).** A task on an
+  issue now carries what people answered and what was decided in the issue's
+  room, also when the hub opens it by itself. A task given up after its last
+  attempt wakes the lead (`task.abandoned` names the item, the role and the
+  last reason). `draft_breaking` and `draft_footer` wait a few seconds for
+  GitHub to show the commit they wrote instead of saying that the branch moved.
+  `pr_status` gives the newest read of a pull request instead of
+  `squash-unknown` when two reads overlap.
+
 ## 1.13.10
 
 - **The lead's memory finds more and guards what people wrote (#464).**
