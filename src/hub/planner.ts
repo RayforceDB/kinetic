@@ -7,7 +7,8 @@ import {noImplementation,triageOf} from './quality';
 import {isPaused} from './registry';
 import {itemRoom} from './room-names';
 import {isWriter} from './rules';
-import {RETRO} from './catalog';
+import {isAuditIssue} from './settings';
+import {AUDIT,RETRO} from './catalog';
 import {ci,oneOf,type Rdb} from './rdb';
 import type {Store} from './store';
 
@@ -25,7 +26,7 @@ export type Work={repo:string,number:number,kind:'issue'|'pr',role:string,
  asked?:boolean,
  // reviews: a round for the reviews that asked for changes.
  reviews?:boolean};
-export type Stop={reason:'paused'|'closed'|'blocked'|'planned'|'held'|'asked'|'writer'|'disposition'|'rounds'|'disagree'|'complete',
+export type Stop={reason:'paused'|'closed'|'blocked'|'planned'|'held'|'asked'|'writer'|'disposition'|'rounds'|'disagree'|'complete'|'audit',
  // The vertex that stands before it, as graph names it.
  by:string,detail:string};
 
@@ -57,6 +58,8 @@ export function planner(store:Store,o:{rounds:number}){
   // something (a triage, a first fix, a round, another approach to a draft) waits for what blocks its item.
   const writes=isWriter(w.role);
   if(d&&!writes&&w.role!=='design'||w.role===RETRO)return out;
+  // The issue a project's audits are kept on asks for nothing else.
+  if(w.role!==AUDIT&&!w.asked&&isAuditIssue(db,w.repo,w.number))stop('audit',itemRef(w.repo,w.number),`#${w.number} is where its audits are kept`);
   for(const n of on)if(db.exists('item',{repo:ci(w.repo),number:n,state:'closed'}))stop('closed',itemRef(w.repo,n),`#${n} is closed`);
   const begins=!w.asked&&(writes||w.role==='triage'||w.role==='design');
   if(begins)for(const n of on)for(const by of kg.heldBy(w.repo,n))stop('blocked',by,`#${n} waits for ${by}`);

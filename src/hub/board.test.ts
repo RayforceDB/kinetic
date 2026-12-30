@@ -207,7 +207,7 @@ test('roles: anyone reads them with their prompts; only operators define or remo
   // Labels ask for nothing since 1.5.0: a role has none.
   expect(list.roles.every((r:any)=>!('label' in r))).toBe(true);
   // Built in: the catalog's roles where its prompts are in force (the hub's start installs them; this hub did not).
-  expect(list.builtin).toEqual(['triage','design','fix','docs','review','verify','benchmark','retro']);
+  expect(list.builtin).toEqual(['triage','design','fix','review','verify','audit','retro']);
   expect(list.roles.map((r:any)=>r.kind)).toEqual(['writes','reads']);
   // The world's task used fix and is still live.
   expect(list.roles[0]).toMatchObject({version:1,tasks:{total:1,live:1}});

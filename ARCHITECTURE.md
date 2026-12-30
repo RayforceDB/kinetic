@@ -311,6 +311,10 @@ socket that misses two pings is closed. A closed socket is the event
   maintainer's or operator's call (bus `finding.file`, MCP `finding_file`);
   a lead token's is a proposal in `#operators` (`proposals.ts`, kind
   `finding`), filed when an operator approves.
+- **Audits** (`audit.ts`, HUB.md Audits), where a project has them on: on
+  `hub.idle` a task of the built-in role `audit` for one kind of problem, on
+  one issue kept for that (`project_setting` key `audit_issue`); what was done
+  is read from `audit.opened` and its task. Its proved findings are filed.
 - **Retrospectives** (`retro.ts`, HUB.md Retrospective), with
   `KINETIC_HUB_RETRO=on`: on `draft.closed` the hub opens one task of the
   built-in role `retro` on the draft's issue (its `task.draft` the ended

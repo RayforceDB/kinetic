@@ -1757,11 +1757,10 @@ into the hub binary and the same on every hub:
 | --- | --- | --- |
 | `triage` | reads | understand an issue before anyone writes code: reproduce, cause, scope, `PATHS` and `ACCEPT` |
 | `design` | reads | settle a contract or approach before code |
-| `fix` | writes | take an issue to a ready draft, or continue a draft with its reviews' findings |
-| `docs` | writes | write or correct documentation and examples |
+| `fix` | writes | take an issue (code or documentation) to a ready draft, or continue a draft with its reviews' findings |
 | `review` | reads | review a draft revision or pull request completely, with `RAN:`/`CHECKED:` evidence |
-| `verify` | reads | check one specific claim with an executable probe |
-| `benchmark` | reads | measure performance, baseline against candidate |
+| `verify` | reads | check one specific claim with an executable probe, or a measurement of baseline against candidate |
+| `audit` | reads | go through the code for one kind of problem; the hub opens it by itself where the project has `audit` on (see [Audits](#audits)) |
 | `retro` | reads | look back at a draft that ended and recommend changes (`RECOMMEND:`); the hub opens it by itself when `KINETIC_HUB_RETRO=on`, never the lead (see [Retrospective](#retrospective)) |
 
 Every task also reports problems outside it as `FINDING:` lines (see
@@ -1790,6 +1789,12 @@ write: roles outside the catalog keep what they were before it (`revise`,
 while hubs have them; `kinetic-hub check` lists every hub-wide role outside the
 catalog with what supersedes it (`revise` by `fix`, `audit-*` by `review`), as
 a candidate to remove once its tasks ended.
+
+Roles the catalog no longer has: `docs` is `fix` on documentation, `benchmark`
+is `verify` of a claim about performance. At its start the hub removes one of
+them (`role.removed`) when it is as a catalog installed it and no live task,
+project role or rule uses it; giving it afterwards is refused with the role
+that does its work. Old tasks keep their role's name and kind.
 
 Define project roles, or more hub-wide ones, with
 
@@ -5713,9 +5718,10 @@ affected; operator tokens and people are not held to it.
 
 **Settings.** Per project, by operators: `project_set {repo, autopublish?:
 on|off, automerge?: off|kinetic, review_delivery?:
-comment|request_changes|off, lead_merges_people_prs?: on|off, lead_merges_own_prs?: on|off, importance?: low|normal|high, rules?:
+comment|request_changes|off, lead_merges_people_prs?: on|off, lead_merges_own_prs?: on|off, importance?: low|normal|high,
+audit?: on|off, rules?:
 {NAME: on|off}}`; from the shell `kinetic-hub project show OWNER/NAME`,
-`project autopublish|automerge|reviews|lead-merges|importance OWNER/NAME VALUE`,
+`project autopublish|automerge|reviews|lead-merges|importance|audit OWNER/NAME VALUE`,
 `project lead-merges-own RayforceDB/kinetic on|off` and
 `project rule OWNER/NAME RULE on|off`; on the board, the Pipeline panel of a
 project's page (operators change it, the project's maintainers read it; bus
@@ -5731,6 +5737,7 @@ change is a private `project.setting {key, value, was, by}`. Schema version
 | `lead_merges_people_prs` | `off` |
 | `lead_merges_own_prs` | `off` |
 | `importance` | `normal` |
+| `audit` | `off` |
 | `rules` | every rule on |
 
 ### Drafts
@@ -5741,7 +5748,7 @@ pull request when the work is ready, and later only ready revisions of it.
 - **One draft per issue.** A top-level task on an issue that finishes with
   a patch makes the first revision of the issue's draft (`draft`,
   `draft_revision`, migration 21): its patch against the commit the task
-  started from (the draft's base). A writer (`fix`, `revise`, `docs`, ...;
+  started from (the draft's base). A writer (`fix`, `revise`, ...;
   see the writer roles) given on the issue afterwards continues the draft:
   its task starts on the draft's base with the latest revision applied (as a
   previous agent's work is, `task.assign` `patch` and `draft {revision}`),
@@ -7158,8 +7165,8 @@ FINDING: medium src/io.ts:88 — read() ignores a short read
   findings that are the same problem in other words (`finding_merge`):
   the merged one's reports, and later reports of its path and title, count
   on the other.
-- **Nothing is filed by itself**, under any setting, and a finding opens no
-  task. A maintainer of the project or an operator (board, or an operator
+- **Only what an audit proved is filed by itself** (see [Audits](#audits)),
+  and a finding opens no task. A maintainer of the project or an operator (board, or an operator
   token) files one as an issue (`finding_file`): the App opens an
   issue with the title, severity, place and evidence, the
   finding records its URL and becomes `filed`, and like any issue it
@@ -7173,6 +7180,33 @@ FINDING: medium src/io.ts:88 — read() ignores a short read
   projects', operators every project's), `findings_list` for the lead.
   Events: `finding.reported`, `finding.filed`, `finding.dismissed`,
   `finding.reopened`, `finding.merged` (private).
+
+### Audits
+
+A review sees one change. What was in the code before it, or came in piece by
+piece, is read again only by an audit (`src/hub/audit.ts`). Off by default;
+operators turn it on per project (`project_set {audit: on}`,
+`kinetic-hub project audit OWNER/NAME on`, or the project page's Pipeline).
+
+- **When.** Only agents that would sit idle: on `hub.idle` (free agents, and
+  nothing in the queue or the backlog they may take), one audit at a time per
+  project. Nothing runs by the clock.
+- **What.** One kind of problem per task: `limits` (caps nobody asked for,
+  results cut short or wrong without a word), `portability` (assumptions about
+  the machine), `integrity` (special cases for a benchmark or known data),
+  `naming` (names of third parties where the project does not allow them).
+  The first time the whole source, later what changed since that kind was last
+  done. A kind rests three days, and until something was merged. What a
+  project means by them is its addition to the role `audit`.
+- **Where.** On one issue the hub opens for it, "Kinetic: audits of the code".
+  Nothing else is given there. Closing it stops the project's audits; opening
+  it again lets them go on.
+- **What comes of it.** A finding of `medium` or `high` severity with evidence
+  is filed as an issue at once, by the hub, and goes the way of any other
+  issue: a triage reproduces it before anyone fixes it. The others stay on the
+  findings list for people. A finding dismissed or filed before is not filed
+  again.
+- Event: `audit.opened` (`{repo, number, kind, task, ref, since?}`).
 
 ### Retrospective
 

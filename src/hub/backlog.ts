@@ -17,6 +17,7 @@ import {closingIssues,failedRuns,squashCurrent,type PrStatus,type PrStatusApi} f
 import {acceptanceLeftOut,acceptanceSaid,acceptanceSnapshot,assignedCriteria,claimsSaid,maxAccept,noImplementation,overlap,overlapsWith,pathsSaid,sameCauseSaid,shownCriterion,triageOf} from './quality';
 import {itemRoom} from './room-names';
 import {isWriter} from './rules';
+import {isAuditIssue} from './settings';
 import {leadMergeRepo,ruleOff,settingsOf} from './settings';
 import {RETRO} from './catalog';
 import {inTurns,loads} from './share';
@@ -88,7 +89,7 @@ export type Excluded={in_flight:number,held:number,asked:number,out_of_rounds:nu
 // Why an open item of an active project has no entry (HUB.md, Backlog, Accounted for): every open item is
 // either an entry or accounted for with one of these, never silently missing.
 export type AccountReason='in-flight'|'held'|'asked'|'out-of-rounds'|'decided'|'github-draft'|'draft-pull'|'chain-link'|'fixed-by'
- |'ready-to-merge'|'ready-to-publish'|'waits'|'complete'|'reviewed'|'own'|'bot'|'status-pending'|'closed'|'rule-off'|'no-role'|'lead-decides'|'draft'|'fixed-elsewhere'|'blocked'|'planned'|'superseded'|'unclassified';
+ |'ready-to-merge'|'ready-to-publish'|'waits'|'complete'|'reviewed'|'own'|'bot'|'status-pending'|'closed'|'rule-off'|'no-role'|'lead-decides'|'draft'|'fixed-elsewhere'|'blocked'|'planned'|'superseded'|'unclassified'|'audit';
 // A writer's statement about a merged part, never a gate or proof of completion.
 type PartReport={task:number,attempt:number,pull:number,report:string};
 type PartClaim=PartReport&Omit<ReturnType<typeof claimsSaid>['claims'][number],'ref'>;
@@ -794,6 +795,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   const fx=pass.fixers.get(i.number)??tasksAt(repo,i.number).filter(t=>t.kind==='issue'&&t.parent===null&&t.pull_url!==null).reverse()
    .map(t=>Number(/\/pull\/(\d+)$/.exec(t.pull_url!)?.[1]??0)).find(n=>pass.openPulls.has(n));
   if(fx)return [acc('fixed-by',`Kinetic's open pull request #${fx} fixes it: its steps are accounted there`,fx)];
+  if(isAuditIssue(db,repo,i.number))return [acc('audit','its audits are kept here: the hub opens them while agents are free')];
   if(!tasks.length){
    const role=hasRole('triage',repo)?'triage':defaultRole.issue;
    if(!hasRole(role,repo))return [acc('no-role','no Kinetic task yet, and the project has neither a triage nor a fix role')];

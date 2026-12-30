@@ -1,3 +1,4 @@
+import {supersededBy} from './catalog';
 import {leadMergeRepo} from './settings';
 import {ci,like,ne,oneOf,type Rdb} from './rdb';
 import {isRepo,isRoleName} from '../shared/bus';
@@ -344,7 +345,7 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
       `Give ${to} instead: the hub attaches ${ids.length===1?'that task':'those tasks'} as context and asks for a DISPOSITION of each (carried to ${to}: tasks ${ids.join(', ')})`);
     }
    }
-   if(role!==undefined&&(!isRoleName(role)||!roleExists(role,p.full_name)))throw new ItemsError('invalid',`No role ${role} for ${p.full_name}`);
+   if(role!==undefined&&(!isRoleName(role)||!roleExists(role,p.full_name)))throw new ItemsError('invalid',`No role ${role} for ${p.full_name}${supersededBy(String(role))?`: ${supersededBy(String(role))} does that work, with what it is to do in its instructions`:''}`);
    const i=await readItem(p.installation_id,p.full_name,number),kind:'pr'|'issue'=i?.pull_request?'pr':'issue';
    if(i?.state!=='open')throw new ItemsError('invalid',`${p.full_name}#${number} is closed`);
    const name=role??defaultRole[kind];

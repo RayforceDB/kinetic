@@ -12,8 +12,8 @@ import {defaultRoles} from './default-roles';
 
 const events=(db:Rdb,type:string)=>db.find<{subject:string,data:string}>('event',{type},{order:'seq',cols:['seq','subject','data']}).map(e=>({subject:e.subject,...JSON.parse(e.data)}));
 
-test('the catalog: eight roles from roles/*.md with their kind, parsed from front matter',()=>{
- expect(catalog.map(r=>[r.name,r.kind])).toEqual([['triage','reads'],['design','reads'],['fix','writes'],['docs','writes'],['review','reads'],['verify','reads'],['benchmark','reads'],['retro','reads']]);
+test('the catalog: seven roles from roles/*.md with their kind, parsed from front matter',()=>{
+ expect(catalog.map(r=>[r.name,r.kind])).toEqual([['triage','reads'],['design','reads'],['fix','writes'],['review','reads'],['verify','reads'],['audit','reads'],['retro','reads']]);
  for(const r of catalog){expect(r.prompt.startsWith('---')).toBe(false);expect(r.prompt.length).toBeGreaterThan(100)}
  // The lines every task writes by its shape (FINDING, SCOPE, RAN, CHECKED, VERDICT) are the node's (prompt.test.ts);
  // a role defines only its own: triage PATHS and ACCEPT, retro RECOMMEND and its verdict.
@@ -42,7 +42,7 @@ test('the hub installs the catalog on start: missing roles, a new version where 
  try{
   // review and fix came with the schema; the catalog replaced their prompts, keeping the old in history.
   const roles=db.find<{name:string,version:number,prompt:string}>('role',{project:''},{order:'name',cols:['name','version','prompt']});
-  expect(roles.map(r=>r.name)).toEqual(['benchmark','design','docs','fix','retro','review','triage','verify']);
+  expect(roles.map(r=>r.name)).toEqual(['audit','design','fix','retro','review','triage','verify']);
   for(const r of roles)expect(r.prompt).toBe(catalog.find(c=>c.name===r.name)!.prompt);
   expect(roles.find(r=>r.name==='review')!.version).toBeGreaterThan(1);
   const history=events(db,'role.defined').filter(e=>e.subject==='review');
@@ -64,6 +64,31 @@ test('the hub installs the catalog on start: missing roles, a new version where 
  }finally{await h.stop()}
 });
 
+test('a role the catalog no longer has leaves the hub at its start, unless something uses it or it is the hub\'s own',async()=>{
+ const db=new Rdb();
+ let h=await startHub({db,catalog:true});
+ try{
+  const was={token:'catalog 1.13.8',scope:'hub'};
+  h.hub.coord.defineRole('docs','You write documentation.',was);
+  h.hub.coord.defineRole('benchmark','You measure performance.',was);
+  h.db.insert('rule',{name:'measure',project:'',spec:JSON.stringify({on:['issues.labeled:perf'],roles:[{role:'benchmark'}]}),version:1,updated_at:1});
+ }finally{await h.stop()}
+ h=await startHub({db,catalog:true});
+ try{
+  expect(db.exists('role',{name:'docs'})).toBe(false);
+  expect(events(db,'role.removed')).toEqual([expect.objectContaining({subject:'docs',by:expect.objectContaining({scope:'hub'})})]);
+  // A rule still gives it.
+  expect(db.exists('role',{name:'benchmark'})).toBe(true);
+  // What it did reads as before, and one asked for by its old name hears which does its work.
+  expect(kindOf('docs')).toBe('writes');
+  db.delete('rule',{name:'measure'});
+  // Written by an operator in its place: theirs.
+  h.hub.coord.defineRole('benchmark','Ours: run bench.sh.',{token:'boss',scope:'operator'});
+ }finally{await h.stop()}
+ h=await startHub({db,catalog:true});
+ try{expect(db.exists('role',{name:'benchmark'})).toBe(true)}finally{await h.stop()}
+});
+
 test('built-in roles: their prompt is the catalog\'s and they stay; a project overrides one; the board marks them',async()=>{
  const h=await startHub({catalog:true,operators:['boss']});
  try{
@@ -78,7 +103,7 @@ test('built-in roles: their prompt is the catalog\'s and they stay; a project ov
   await expect(boss.request('role.remove',{name:'triage'})).rejects.toMatchObject({message:expect.stringContaining('built-in role')});
   const list=await boss.request('roles.list');
   expect(list.builtin).toEqual(catalog.map(c=>c.name));
-  expect(list.roles.find((r:any)=>r.name==='docs')).toMatchObject({builtin:true,kind:'writes'});
+  expect(list.roles.find((r:any)=>r.name==='fix')).toMatchObject({builtin:true,kind:'writes'});
  }finally{await h.stop()}
 });
 

@@ -521,7 +521,7 @@ test('settings: operators set them through project_set, the CLI and the board; m
  expect(await admin(db,'project',['rule','octo/project','draft-conflict','off'],new Map(),io)).toBe(0);
  expect(await admin(db,'rule',['off','checks-failed'],new Map(),io)).toBe(0);
  expect(await admin(db,'project',['show','octo/project'],new Map(),io)).toBe(0);
- expect(out.join('\n')).toBe('autopublish\ton\nautomerge\tkinetic\nreview_delivery\tcomment\nlead_merges_people_prs\toff\nlead_merges_own_prs\toff\nimportance\tnormal\nrules off\tdraft-conflict');
+ expect(out.join('\n')).toBe('autopublish\ton\nautomerge\tkinetic\nreview_delivery\tcomment\nlead_merges_people_prs\toff\nlead_merges_own_prs\toff\nimportance\tnormal\naudit\toff\nrules off\tdraft-conflict');
  expect(err).toEqual(['octo/project: automerge is now kinetic.','octo/project: rule draft-conflict is now off.','Rule checks-failed is off for the hub.']);
 });
 
@@ -1966,6 +1966,7 @@ test('once a draft closed, a give where none of its writers runs keeps nothing o
    gh.push(repo,'main',{'docs/n.md':'n\n'});
    // Another writer role's task on the issue is not the one replaced.
    if(running==='docs'){
+    h.hub.coord.defineRole('docs','Write docs.');
     const docs=await h.tool(lead,'item_give',args({repo,number:6,role:'docs',trivial:true,why:'Docs.',scope:'partial',context:['two']}));
     await expect(h.hub.items.give(repo,6,'fix',undefined,{origin:'operator'})).rejects.toThrow('live writer');
     expect(h.hub.coord.liveTasks(repo,6)).toMatchObject([{id:Number(docs.task),role:'docs'}]);

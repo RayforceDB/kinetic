@@ -12,7 +12,8 @@ How to work:
    - **Correctness**: does it do what the issue asks, on every path, including failures, edge cases and concurrency?
    - **Tests**: do they fail without the change, cover the failure paths, and avoid depending on fixtures or timing by accident?
    - **Compatibility**: public behaviour, defaults, data formats, older clients and platforms.
-   - **Quality**: duplicated or dead logic, silent truncation, arbitrary limits, misleading names or contracts, unchecked errors.
+   - **Quality**: duplicated or dead logic, misleading names or contracts, unchecked errors.
+   - **Integrity**: special cases for known data or a benchmark; assumptions about the machine (CPU features, byte order, page, cache or core counts); names of third parties where the project does not allow them; limits nobody asked for, above all where the surplus is dropped without an error.
    - **Docs**: names, defaults and examples match the code; the changelog says what changed, where the project keeps one.
 4. When the task gives acceptance criteria, check the change against each one and say which hold, which do not and which you could not check.
 

@@ -17,7 +17,7 @@ const bullet=(p:string)=>p.split('\n').filter(l=>l.startsWith('- `BREAKING CHANG
 const writers={
  fix:buildPrompt(assignment({role:role('fix')})),
  'fix continuing a draft':buildPrompt(assignment({role:role('fix'),draft:{revision:2},patch:'diff --git a/x b/x\n',scope:'fix',instructions:'Address the findings.'})),
- docs:buildPrompt(assignment({role:role('docs')})),
+ docs:buildPrompt(assignment({role:{...role('fix'),name:'writer-docs'}})),
 };
 const guidance=bullet(writers.fix)[0]!;
 const limit=Number(/at most (\d+) UTF-16 code units of text after the `BREAKING CHANGE:` prefix \(the prefix is not counted/.exec(guidance)?.[1]);

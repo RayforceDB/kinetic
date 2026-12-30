@@ -1,3 +1,4 @@
+import {AUDIT} from './catalog';
 import {Refused} from './coordinator';
 import {findingsSaid,normalized,SEVERITIES,type Severity} from './quality';
 import type {ProjectItems} from './project-items';
@@ -8,7 +9,7 @@ import {ci,oneOf,raw,type Where} from './rdb';
 // report on FINDING lines (quality.ts, findingsSaid) instead of fixing them on the side. The hub keeps
 // them per project, one per (path, normalized title): the same problem reported again counts another
 // report on the finding, with the highest severity said. A person merges two that are the same. Nothing
-// is filed by itself, under any setting: a maintainer of the project or an operator files one as a
+// but what an audit proved (audit.ts) is filed by itself: a maintainer of the project or an operator files one as a
 // GitHub issue (finding_file, the board), or the lead proposes it and an operator approves (proposals.ts);
 // or they dismiss it, saying why. A filed finding keeps its issue's URL. A filed issue is an ordinary
 // plain issue: like any other, it becomes work only when someone gives it to agents.
@@ -122,7 +123,7 @@ export function findings(store:Store,o:{items?:ProjectItems|null}={}){
     const body=[
      `**Severity:** ${r.severity}${r.path?` · **Where:** \`${r.path}${r.line?`:${r.line}`:''}\``:''}`,
      ...r.evidence?['','```',r.evidence.replace(/```/g,"'''"),'```']:[],
-     '',`Kinetic's agents noticed this outside their task${r.reports>1?` ${r.reports} times`:''}${first?`, first while working on #${first.number} (${first.role})`:''}.`,
+     '',first?.role===AUDIT?`Kinetic's audit of the code found this (#${first.number}).`:`Kinetic's agents noticed this outside their task${r.reports>1?` ${r.reports} times`:''}${first?`, first while working on #${first.number} (${first.role})`:''}.`,
      ...reason?['',`Filed because: ${reason}`]:[],
     ].join('\n');
     const made=await o.items.createIssue(r.repo,r.title,body);

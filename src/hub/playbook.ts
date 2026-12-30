@@ -8,11 +8,10 @@ import {catalog} from './catalog';
 const when:Record<string,string>={
  triage:'first, for any issue that is not trivial: reproduce it, find the cause, agree scope, PATHS and ACCEPT before code',
  design:'a contract or approach to settle before code: options and a recommendation',
- fix:'the one writer of an item: takes an issue to a ready draft, and continues the draft with the findings of its reviews',
- docs:'documentation and examples only',
+ fix:'the one writer of an item, code or documentation: takes an issue to a ready draft, and continues the draft with the findings of its reviews',
  review:'one complete review per draft revision; counts only with RAN/CHECKED evidence',
- verify:'one specific claim checked with an executable probe',
- benchmark:'only where performance is in question: baseline against candidate',
+ verify:'one specific claim checked with an executable probe; where performance is in question, baseline against candidate',
+ audit:'not given: the hub runs one kind at a time where the project has audit on and agents are free, and files what it proves as issues',
  retro:'never given: the hub runs one by itself when a draft ends, if it runs retrospectives (KINETIC_HUB_RETRO=on); read what they recommend with recommendations',
 };
 export const catalogLines=()=>catalog.map(r=>({name:r.name,kind:r.kind,use:when[r.name]??r.prompt.split('\n')[0]!}));

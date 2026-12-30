@@ -178,6 +178,7 @@ test('reopening a cancelled writer cannot preempt a different role on the refres
  const {h,c,lead,b,refresh}=await world();
  try{
   const op=h.token();
+  h.hub.coord.defineRole('docs','Write docs.');
   await h.tool(lead,'item_give',{...item,role:'docs',why:'Document.'});
   const old=await c.next('task.assign');
   await c.request('task.checkpoint',{task:old.task,attempt:old.attempt,n:0,patch:first});
@@ -300,6 +301,7 @@ test('a delayed board give and a direct opening cannot add another issue writer 
  const {h,c,gh,b,refresh}=await world();
  try{
   const board=await h.board(h.signIn('boss',602));
+  h.hub.coord.defineRole('docs','Write docs.');
   const hold=gh.hold('GET /repos/'+repo+'/issues/6');
   const pending=board.request('project.give',{...item,role:'docs'});
   await hold.reached;

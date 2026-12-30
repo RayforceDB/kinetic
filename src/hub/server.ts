@@ -11,7 +11,8 @@ import {api} from './api';
 import {githubApp as makeApp,type GitHubApp} from './github-app';
 import {checkOrigin} from './origin';
 import {seed} from './seed';
-import {installCatalog} from './catalog';
+import {installCatalog,retireRoles} from './catalog';
+import {audits as makeAudits} from './audit';
 import {installRules} from './rule-catalog';
 import {pipeline as makePipeline,willAutopublish} from './pipeline';
 import {settings as makeSettings} from './settings';
@@ -190,6 +191,8 @@ export function createHub(options:Options){
   if(installed.length)log({level:'info',job:'roles',catalog:installed});
   const added=coord.rolesToAdditions({token:`catalog ${pkg.version}`,scope:'hub'});
   if(added.length)log({level:'info',job:'roles',additions:added});
+  const gone=retireRoles(options.db,(name,by)=>coord.removeRole(name,by));
+  if(gone.length)log({level:'info',job:'roles',retired:gone});
  }
  if(options.rules!==false){
   const installed=store.write(emit=>installRules(options.db,now(),(type,subject,data)=>{emit(type,subject,data,false)}));
@@ -256,6 +259,8 @@ export function createHub(options:Options){
  // The lead's role_define and project_set ask the operators (proposals.ts).
  // Findings agents report outside their task, and retrospectives of drafts that ended (findings.ts, retro.ts).
  const found=makeFindings(store,{items:app?items:null});
+ // Audits of the code while agents are free, and the issues they find (audit.ts).
+ const auditor=makeAudits(store,coord,found,{items:app?items:null,log});
  const retros=makeRetro(store,coord,{enabled:options.retro===true,log});
  const roleProposals=proposals(store,coord,rooms,acl,switcher,found);
  const bus=makeBus(store,coord,rooms,{onLead:()=>idleWatch.look(),onRetry:()=>idleWatch.look(),onAssigned:a=>peerNotes.started(Number(a.task)),proposals:roleProposals,projects:switcher,pingMs:options.pingMs,renewMs:options.renewMs,after:options.after,log,access:acl,board:boardData,push,sessions:web,items,releases:release,prs,updates,metrics:measure,findings:found,retro:retros,settings:projectSettings,rules:pipeline,backlog:work,capacity,
@@ -366,7 +371,7 @@ export function createHub(options:Options){
  };
  return Object.assign(handle,{
   websocket:bus.websocket,
-  store,coord,rooms,gates:gateKeeper,bus,publish,prs,pipeline:flow,settings:projectSettings,metrics:measure,drafts:draftsApi,releases:release,github,app,access:acl,web,board:boardData,items,capacity,backlog:work,idleWatch,answered,actions,nudges:nudger,push,behind,rules:pipeline,projects:switcher,pullRounds:githubRounds,findings:found,retro:retros,
+  store,coord,rooms,gates:gateKeeper,audits:auditor,bus,publish,prs,pipeline:flow,settings:projectSettings,metrics:measure,drafts:draftsApi,releases:release,github,app,access:acl,web,board:boardData,items,capacity,backlog:work,idleWatch,answered,actions,nudges:nudger,push,behind,rules:pipeline,projects:switcher,pullRounds:githubRounds,findings:found,retro:retros,
   // Once the listener is up: repair what an older hub's records say of its pull requests (outcome-repair.ts, no GitHub), reconcile
   // with GitHub, then publish what was left unpublished.
   async start(){
@@ -383,7 +388,7 @@ export function createHub(options:Options){
    if(!shutdown.signal.aborted)githubRounds.recheckAll();
   },
   async stop(){
-   stopDrain?.();peerNotes.stop();bus.stop();push.stop();actions.stop();idleWatch.stop();answered.stop();nudger.stop();behind.stop();gateKeeper.stop();stopRetention();release.stop();publish.stop();prs.stop();githubRounds.stop();shutdown.abort();
+   stopDrain?.();peerNotes.stop();bus.stop();push.stop();actions.stop();idleWatch.stop();answered.stop();nudger.stop();behind.stop();gateKeeper.stop();auditor.stop();stopRetention();release.stop();publish.stop();prs.stop();githubRounds.stop();shutdown.abort();
    await publish.idle().catch(()=>{});
   },
  });

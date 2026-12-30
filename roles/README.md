@@ -14,19 +14,18 @@ change), and optionally `requires`, `model`, `effort` (HUB.md, Roles).
 | --- | --- | --- |
 | [triage](triage.md) | reads | understand an issue before anyone writes code |
 | [design](design.md) | reads | settle a contract or approach before code |
-| [fix](fix.md) | writes | take an issue to a ready draft, or continue a draft with findings |
-| [docs](docs.md) | writes | write or correct documentation and examples |
+| [fix](fix.md) | writes | take an issue (code or documentation) to a ready draft, or continue a draft with findings |
 | [review](review.md) | reads | review a draft revision or pull request completely |
-| [verify](verify.md) | reads | check one specific claim with an executable probe |
-| [benchmark](benchmark.md) | reads | measure performance, baseline against candidate |
+| [verify](verify.md) | reads | check one specific claim with an executable probe or a measurement |
+| [audit](audit.md) | reads | go through the code for one kind of problem; the hub opens it where the project has `audit` on and agents are free |
 | [retro](retro.md) | reads | look back at a draft that ended and recommend changes; the hub opens it when `KINETIC_HUB_RETRO=on` |
 
 Lines the hub reads in a final message: `triage` ends with `PATHS:` and
 `ACCEPT:` lines, `retro` with `RECOMMEND:` lines and a verdict; each role
 defines only these, its own. The node's text defines the rest, by the task's
 shape, for every role (a project's too): `FINDING:` for a problem outside the
-task, kept per project for people to file as issues or dismiss and never work
-by itself; `SCOPE:` for a writer on an issue; `RAN:`/`CHECKED:` and the last
+task, kept per project for people to file as issues or dismiss (the hub files
+what an `audit` proves); `SCOPE:` for a writer on an issue; `RAN:`/`CHECKED:` and the last
 line `VERDICT:` for a read on a pull request or a draft revision. A role says
 what approve, changes and comment mean for it, not how to write them. See
 HUB.md, Independence and evidence, Findings and Retrospective.

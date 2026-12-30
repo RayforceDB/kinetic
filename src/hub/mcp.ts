@@ -434,14 +434,15 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
    inputSchema:obj({repo:S,active:B,watch_ci:B,autofill:B,autopublish:{anyOf:[B,{type:'string',enum:['on','off']}]},automerge:{type:'string',enum:['off','kinetic']},
     review_delivery:{type:'string',enum:['comment','request_changes','off']},lead_merges_own_prs:{anyOf:[B,{type:'string',enum:['on','off']}]},lead_merges_people_prs:{anyOf:[B,{type:'string',enum:['on','off']}]},
     importance:{type:'string',enum:['low','normal','high'],description:'How large a share of the free agents the project gets beside the others with work: low 1, normal 2, high 4'},
+    audit:{anyOf:[B,{type:'string',enum:['on','off']}],description:'Free agents go through the code for one kind of problem at a time, and what they prove is filed as issues'},
     rules:{type:'object',additionalProperties:{type:'string',enum:['on','off']},description:'Rules on or off in this project, by name'},why:{type:'string',maxLength:whyLimit,description:'From the lead: why the project should be on or off, for the operators who decide'}},['repo']),
    run:(a,c)=>{
     const repo=repoArg(a.repo);
-    const pipelineKeys=['autopublish','automerge','review_delivery','lead_merges_people_prs','lead_merges_own_prs','importance','rules'].filter(k=>a[k]!==undefined);
-    if(a.active===undefined&&a.watch_ci===undefined&&a.autofill===undefined&&!pipelineKeys.length)throw new ToolError('Give active, watch_ci, autofill or a pipeline setting (autopublish, automerge, review_delivery, lead_merges_people_prs, lead_merges_own_prs, importance, rules)');
+    const pipelineKeys=['autopublish','automerge','review_delivery','lead_merges_people_prs','lead_merges_own_prs','importance','audit','rules'].filter(k=>a[k]!==undefined);
+    if(a.active===undefined&&a.watch_ci===undefined&&a.autofill===undefined&&!pipelineKeys.length)throw new ToolError('Give active, watch_ci, autofill or a pipeline setting (autopublish, automerge, review_delivery, lead_merges_people_prs, lead_merges_own_prs, importance, audit, rules)');
     let pipelineSet:Record<string,unknown>|null=null;
     if(pipelineKeys.length){
-     if(c.kind!=='brain'||c.scope!=='operator')throw new ToolError('Only operators change a project\'s pipeline settings (autopublish, automerge, review_delivery, lead_merges_people_prs, lead_merges_own_prs, importance, rules)');
+     if(c.kind!=='brain'||c.scope!=='operator')throw new ToolError('Only operators change a project\'s pipeline settings (autopublish, automerge, review_delivery, lead_merges_people_prs, lead_merges_own_prs, importance, audit, rules)');
      if(!options.settings)throw new ToolError('Not available');
      pipelineSet=options.settings.apply(repo,a,by(c));
      if(a.active===undefined&&a.watch_ci===undefined&&a.autofill===undefined)return pipelineSet;

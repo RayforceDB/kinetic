@@ -13,13 +13,14 @@ import {isImportance,type Importance} from './share';
 // lead_merges_people_prs  on | off      a lead token may merge, approve and close pull requests other people opened; default off
 // lead_merges_own_prs     on | off      linked lead may self-merge into RayforceDB/kinetic main under strict gates; default off
 // importance              low | normal | high   how large a share of the free agents it gets (share.ts); default normal
+// audit                   on | off      free agents go through its code for one kind of problem at a time (audit.ts); default off
 // rule:NAME               on | off      a rule (built in or not) applies in the project; default on. repo '' is the hub.
 //
 // project.setting  subject OWNER/REPO, data {key, value, was, by}
 
-export type Settings={autopublish:boolean,automerge:'off'|'kinetic',review_delivery:'comment'|'request_changes'|'off',lead_merges_people_prs:boolean,lead_merges_own_prs:boolean,importance:Importance,rules_off:string[]};
-export const defaults:Settings={autopublish:true,automerge:'off',review_delivery:'comment',lead_merges_people_prs:false,lead_merges_own_prs:false,importance:'normal',rules_off:[]};
-const allowed:Record<string,readonly string[]>={autopublish:['on','off'],automerge:['off','kinetic'],review_delivery:['comment','request_changes','off'],lead_merges_people_prs:['on','off'],lead_merges_own_prs:['on','off'],importance:['low','normal','high']};
+export type Settings={autopublish:boolean,automerge:'off'|'kinetic',review_delivery:'comment'|'request_changes'|'off',lead_merges_people_prs:boolean,lead_merges_own_prs:boolean,importance:Importance,audit:boolean,rules_off:string[]};
+export const defaults:Settings={autopublish:true,automerge:'off',review_delivery:'comment',lead_merges_people_prs:false,lead_merges_own_prs:false,importance:'normal',audit:false,rules_off:[]};
+const allowed:Record<string,readonly string[]>={autopublish:['on','off'],automerge:['off','kinetic'],review_delivery:['comment','request_changes','off'],lead_merges_people_prs:['on','off'],lead_merges_own_prs:['on','off'],importance:['low','normal','high'],audit:['on','off']};
 export const settingKeys=Object.keys(allowed);
 
 const rows=(db:Rdb,repo:string)=>db.find<{key:string,value:string}>('project_setting',{repo:repo.toLowerCase()},{cols:['key','value']});
@@ -37,6 +38,7 @@ export function settingsOf(db:Rdb,repo:string):Settings{
   else if(r.key==='lead_merges_people_prs')s.lead_merges_people_prs=r.value==='on';
   else if(r.key==='lead_merges_own_prs')s.lead_merges_own_prs=leadMergeRepo(repo)&&r.value==='on';
   else if(r.key==='importance')s.importance=isImportance(r.value)?r.value:'normal';
+  else if(r.key==='audit')s.audit=r.value==='on';
   else if(r.key.startsWith('rule:')&&r.value==='off')s.rules_off.push(r.key.slice(5));
  }
  s.rules_off.sort();
@@ -46,6 +48,9 @@ export function settingsOf(db:Rdb,repo:string):Settings{
 export function ruleOff(db:Rdb,repo:string,name:string):boolean{
  return db.exists('project_setting',{repo:oneOf([repo.toLowerCase(),'']),key:`rule:${name}`,value:'off'});
 }
+// The issue a project's audits are kept on (audit.ts), opened by the hub; kept as a setting of its own, set by no one else.
+export const auditIssue=(db:Rdb,repo:string)=>Number(db.get<{value:string}>('project_setting',{repo:repo.toLowerCase(),key:'audit_issue'},{cols:['value']})?.value)||null;
+export const isAuditIssue=(db:Rdb,repo:string,number:number)=>auditIssue(db,repo)===number;
 export const rulesOffHubWide=(db:Rdb)=>db.find<{key:string}>('project_setting',{repo:'',key:like('rule:%'),value:'off'},{order:'key',cols:['key']}).map(r=>r.key.slice(5));
 
 export function settings(store:Store){
@@ -78,7 +83,7 @@ export function settings(store:Store){
   get:(repo:string)=>settingsOf(db,repo),
   set,
   // project_set's settings at once: each one given, in order; the answer lists what changed.
-  apply(repo:string,a:{autopublish?:unknown,automerge?:unknown,review_delivery?:unknown,lead_merges_people_prs?:unknown,lead_merges_own_prs?:unknown,importance?:unknown,rules?:unknown},by?:Record<string,unknown>){
+  apply(repo:string,a:{autopublish?:unknown,automerge?:unknown,review_delivery?:unknown,lead_merges_people_prs?:unknown,lead_merges_own_prs?:unknown,importance?:unknown,audit?:unknown,rules?:unknown},by?:Record<string,unknown>){
    const out:Record<string,unknown>={};
    const onOff=(k:string,v:unknown)=>{
     if(typeof v==='boolean')return v?'on':'off';
@@ -87,6 +92,7 @@ export function settings(store:Store){
    };
    const todo:[string,string][]=[];
    if(a.autopublish!==undefined)todo.push(['autopublish',onOff('autopublish',a.autopublish)]);
+   if(a.audit!==undefined)todo.push(['audit',onOff('audit',a.audit)]);
    if(a.lead_merges_people_prs!==undefined)todo.push(['lead_merges_people_prs',onOff('lead_merges_people_prs',a.lead_merges_people_prs)]);
    if(a.lead_merges_own_prs!==undefined){
     const value=onOff('lead_merges_own_prs',a.lead_merges_own_prs);

@@ -1,10 +1,9 @@
-import type {Rdb} from './rdb';
+import {ne,oneOf,type Rdb} from './rdb';
 import {isEffort,isRequires,isRoleName,isTier,type Effort,type Tier} from '../shared/bus';
 import pkg from '../../package.json';
 // Kinetic's roles (roles/*.md), imported as text so a compiled kinetic-hub embeds them.
-import benchmarkMd from '../../roles/benchmark.md' with {type:'text'};
+import auditMd from '../../roles/audit.md' with {type:'text'};
 import designMd from '../../roles/design.md' with {type:'text'};
-import docsMd from '../../roles/docs.md' with {type:'text'};
 import fixMd from '../../roles/fix.md' with {type:'text'};
 import retroMd from '../../roles/retro.md' with {type:'text'};
 import reviewMd from '../../roles/review.md' with {type:'text'};
@@ -52,24 +51,29 @@ export function parseRole(text:string,file='role'):CatalogRole{
 }
 
 export const catalog:readonly CatalogRole[]=Object.freeze(
- [triageMd,designMd,fixMd,docsMd,reviewMd,verifyMd,benchmarkMd,retroMd].map((t,i)=>parseRole(t as unknown as string,`roles/${['triage','design','fix','docs','review','verify','benchmark','retro'][i]}.md`)));
+ [triageMd,designMd,fixMd,reviewMd,verifyMd,auditMd,retroMd].map((t,i)=>parseRole(t as unknown as string,`roles/${['triage','design','fix','review','verify','audit','retro'][i]}.md`)));
 // The role the hub gives itself when a draft ends (retro.ts, KINETIC_HUB_RETRO): never given by the lead.
 export const RETRO='retro';
+// The role the hub gives while agents are free, where the project has audit on (audit.ts).
+export const AUDIT='audit';
+// Roles the catalog had until 1.13.8, each the same work as another under a second name: what answers for them now.
+const retired:Record<string,string>={docs:'fix',benchmark:'verify'};
 const byName=new Map(catalog.map(r=>[r.name,r]));
 export const catalogRole=(name:string)=>byName.get(name)??null;
 
 // Roles before the catalog that it replaces: kept on hubs that have them (their tasks go on), and
 // listed by kinetic-hub check as candidates to remove.
 export function supersededBy(name:string):string|null{
+ if(Object.hasOwn(retired,name)&&!byName.has(name))return retired[name]!;
  if(name==='revise'||name==='writer'||/^writer-/.test(name))return 'fix';
- if(/^audit(-|$)/.test(name)||name==='design-review'||name==='code-review')return 'review';
+ if(/^audit-/.test(name)||name==='design-review'||name==='code-review')return 'review';
  return null;
 }
 
 // Whether a role's tasks write (a change to the code) rather than read: the catalog's kind, and for
 // roles outside it the names that meant a writer before the catalog (revise, writer-*), so their
 // tasks go on as they did.
-const legacyWriters=new Set(['revise','writer','refactor','perf']);
+const legacyWriters=new Set(['revise','writer','refactor','perf','docs']);
 export function kindOf(role:string):RoleKind{
  const c=byName.get(role);
  if(c)return c.kind;
@@ -105,6 +109,18 @@ export function installCatalog(db:Rdb,define:Define):{name:string,version:number
   out.push({name:r.name,version});
  }
  return out;
+}
+
+// Takes a retired role off the hub, once nothing uses it: only as a catalog installed it, with no live task, no project's
+// addition to it and no rule that names it (kinetic-hub check lists what stays). Asked at every start.
+export function retireRoles(db:Rdb,remove:(name:string,by:{token:string,scope:string})=>boolean):string[]{
+ return Object.keys(retired).filter(name=>{
+  const r=db.get<{prompt:string}>('role',{name,project:''},{cols:['prompt']});
+  if(!r||byName.has(name)||db.exists('role',{name,project:ne('')})||db.exists('task',{role:name,state:oneOf(['open','assigned','waiting'])}))return false;
+  if(db.find<{spec:string}>('rule',{},{cols:['spec']}).some(x=>x.spec.includes(JSON.stringify(name))))return false;
+  if(!db.find<{data:string}>('event',{type:'role.defined',subject:name},{cols:['data']}).some(e=>{const d=JSON.parse(e.data);return !d.project&&d.prompt===r.prompt&&String(d.by?.token??'').startsWith('catalog ')}))return false;
+  return remove(name,{token:`catalog ${pkg.version}`,scope:'hub'});
+ });
 }
 
 // Hub-wide roles that are not in the catalog (kinetic-hub check): each with what supersedes it.

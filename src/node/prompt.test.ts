@@ -27,12 +27,12 @@ const cases:{name:string,a:TaskAssign,keys:Key[]}[]=[
  {name:'fix continuing a draft with findings',a:assignment({role:role('fix'),mcp,room,draft:{revision:2},patch:'diff --git a/x b/x\n',scope:'fix',
   instructions:'Address the review\'s two findings.\n\n'+accept,context:[{kind:'task',ref:'task 19',title:'review of revision 2',text:'The count is cut at 255 bytes.',note:'the findings'}]}),keys:['FINDING','SCOPE']},
  {name:'fix resumed from another agent',a:assignment({role:role('fix'),journal:[{type:'assistant',agent:'codex'}],patch:'diff --git a/x b/x\n'}),keys:['FINDING','SCOPE']},
- {name:'docs on an issue',a:assignment({role:role('docs'),mcp,room}),keys:['FINDING','SCOPE']},
+ {name:'docs on an issue',a:assignment({role:{...role('fix'),name:'writer-docs'},mcp,room}),keys:['FINDING','SCOPE']},
  {name:'review of a draft revision',a:assignment({role:role('review'),mcp,room,draft:revision,instructions:accept}),keys:['FINDING','RAN','CHECKED','VERDICT']},
  {name:'review of a pull request',a:assignment({role:role('review'),kind:'pr',number:9}),keys:['FINDING','RAN','CHECKED','VERDICT']},
  {name:'verify of a claim on a pull request',a:assignment({role:role('verify'),kind:'pr',number:9,instructions:'Claim: a remount after an append fails.'}),keys:['FINDING','RAN','CHECKED','VERDICT']},
  {name:'verify of a claim on an issue',a:assignment({role:role('verify'),instructions:'Claim: the bug exists on main.'}),keys:['FINDING']},
- {name:'benchmark of a draft revision',a:assignment({role:role('benchmark'),draft:revision}),keys:['FINDING','RAN','CHECKED','VERDICT']},
+ {name:'audit on an issue',a:assignment({role:role('audit'),mcp,room}),keys:['FINDING']},
  {name:'retro of an ended draft',a:assignment({role:role('retro'),instructions:'## The record of octo/demo#3 (draft 4)\n\nEnded: merged.'}),keys:['FINDING','RECOMMEND','VERDICT']},
  // From a hub before 1.6.0 (no role.kind): a writer on an issue, a read on a draft revision.
  {name:'an older hub\'s writer',a:assignment(),keys:['FINDING','SCOPE']},
@@ -81,7 +81,7 @@ test('the catalog\'s roles leave the node\'s lines to the node, and keep their f
   expect([r.name,mentions(r.prompt,'VERDICT')]).toEqual([r.name,r.name==='retro']);
   expect(['reads','writes']).toContain(r.kind);
  }
- expect(catalog.map(r=>`${r.name}:${r.kind}`)).toEqual(['triage:reads','design:reads','fix:writes','docs:writes','review:reads','verify:reads','benchmark:reads','retro:reads']);
+ expect(catalog.map(r=>`${r.name}:${r.kind}`)).toEqual(['triage:reads','design:reads','fix:writes','review:reads','verify:reads','audit:reads','retro:reads']);
 });
 
 test('a read leaves the checkout clean, a writer reads its whole diff, and every task is told about conventions, scratch and GitHub',()=>{

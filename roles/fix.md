@@ -16,4 +16,6 @@ When you continue a draft, address every finding you were given, one by one, or 
 
 End your report with one to three `CHECK: <command>` lines, the smallest commands that fail without your change and pass with it, usually the new tests alone. Your node runs them on a clean checkout before any review, so try them on one yourself first.
 
+When the work is documentation or examples, the docs are the change: check every name, default, limit and example against the source, write what the code does, run the examples and the project's documentation checks, and leave the code alone (code that is wrong is a finding). A `CHECK:` line is needed only where a command can show the difference.
+
 Done means every acceptance criterion holds and you can show it. In your report, say for each criterion and each finding what proves it (a test, a command and its result), what you changed and why, and what you could not check.
