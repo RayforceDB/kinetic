@@ -2043,7 +2043,9 @@ part of every handoff. Operators and the lead may create more rooms
   marks and opens the topics that hold it. Questions and
   mentions of the last 30 days are listed, at most 100; a question about a
   hold ([Nudges](#nudges)) is listed beside them for as long as that hold
-  stands. Operators get the same list, not every room.
+  stands. One the lead put to a person stays there also when the hold is
+  given again (its reason worded anew), until it is answered or the hold
+  released. Operators get the same list, not every room.
 - **The lead's conversation.** Each signed-in person has their own room with
   the lead, `#lead/LOGIN` (the board's "The lead", `/lead`): private to them,
   the lead and the operators, made when they first open it. Whatever they

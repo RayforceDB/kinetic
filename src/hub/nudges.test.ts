@@ -544,10 +544,12 @@ test('a released hold has no question on "Needs you", a replaced one only that o
   const q=await w.question(),[other]=w.asked(28) as [number];
   const copy=await w.ask('boss',{passes:q}),apart=await w.ask('boss',{text:'Which release is this for?'});
   expect((await w.needs()).boss).toEqual([apart,copy,other]);
-  // Given again: what was asked about the hold before it decides nothing now.
+  // Given again: what the hub asked about the hold before it decides nothing now; what the lead put to a person still waits
+  // for them, also once the hub asks anew and that is the lead's first.
   await w.hold();
-  expect(await w.needs()).toEqual({boss:[apart,other],mia:[other],eve:[]});
+  expect(await w.needs()).toEqual({boss:[apart,copy,other],mia:[other],eve:[]});
   w.pass(day);
+  expect((await w.needs()).boss).toEqual([apart,copy,other]);
   w.pass(leadWaitMs);
   const next=w.asked().at(-1)!;
   expect(w.asked()).toEqual([q,next]);
@@ -559,6 +561,28 @@ test('a released hold has no question on "Needs you", a replaced one only that o
   expect((await w.needs()).boss).toEqual([apart,other]);
   w.pass(1);
   expect(await w.needs()).toEqual({boss:[other],mia:[other],eve:[]});
+ }finally{await w.stop()}
+});
+
+test('a hold question passed on just after the hold was given again is on the list of whom it asks, until they answer or it is released',async()=>{
+ const w=await standing();
+ try{
+  await w.hold();
+  const q=await w.question();
+  await w.hold();
+  const copy=await w.ask('boss',{passes:q});
+  expect(await w.needs()).toEqual({boss:[copy],mia:[],eve:[]});
+  await w.answer('boss',copy,'Split it.');
+  expect(await w.needs()).toEqual(none);
+  const again=await w.ask('boss',{passes:w.asked().at(-1)!}).catch(()=>null);
+  expect(again).toBeNull();
+  // Released, then held for something else: an unanswered one of the hold before does not come back.
+  w.pass(day);
+  const next=w.asked().at(-1)!,last=await w.ask('boss',{passes:next});
+  expect((await w.needs()).boss).toEqual([last]);
+  await w.h.tool(w.lead,'pr_release',{repo,number:27});
+  await w.hold();
+  expect(await w.needs()).toEqual(none);
  }finally{await w.stop()}
 });
 

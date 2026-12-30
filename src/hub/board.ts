@@ -191,16 +191,23 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
   return out;
  }
  // The questions that decide the holds standing now, however old: of each hold on an item not known closed the newest
- // one the hub asked since it was given (one given again is another hold), and the lead's that passed that one on. By
- // message, the hub's question it is or passes on. Found by the holds' rooms, so what it reads grows with the holds.
+ // one the hub asked since it was given (one given again is another hold), and the lead's that passed one on since the item
+ // was last released: the lead gives a hold again to word it anew, before or after it asks, and its question stands until
+ // it is answered. By message, a number the questions of one hold share. Found by the holds' rooms, so what it reads grows with the holds.
  function holdDecisions():Map<number,number>{
   const held=new Map(db.find<{repo:string,number:number,at:number}>('pr_hold',{},{cols:['repo','number','at']}).map(h=>[itemRoom(h.repo,h.number),h]));
   const newest=new Map<string,number>();
   if(held.size)for(const q of db.find<{seq:number,room:string,ts:number}>('message',{room:oneOf([...held.keys()]),about:'hold',kind:'question',passes:null},{cols:['seq','room','ts']}))
    if(q.ts>held.get(q.room)!.at)newest.set(q.room,Math.max(newest.get(q.room)??0,q.seq));
-  const asked=[...newest].flatMap(([room,seq])=>{const h=held.get(room)!;return knownClosed(db,h.repo,h.number)?[]:[seq]});
-  const out=new Map(asked.map(seq=>[seq,seq]));
-  if(asked.length)for(const c of db.find<{seq:number,passes:number}>('message',{passes:oneOf(asked),kind:'question'},{cols:['seq','passes']}))out.set(c.seq,c.passes);
+  const passed=held.size?aboutHold(db.find<{seq:number,room:string,about:string|null,passes:number|null}>('message',{room:oneOf([...held.keys()]),kind:'question',passes:ne(null)},{cols:['seq','room','about','passes']})):[];
+  const out=new Map<number,number>();
+  for(const [room,h] of held){
+   const own=newest.get(room),copies=passed.filter(m=>m.room===room);
+   if(own===undefined&&!copies.length||knownClosed(db,h.repo,h.number))continue;
+   const released=copies.length?db.get<{seq:number}>('event',{type:oneOf(['pr.released','draft.released']),subject:ci(`${h.repo}#${h.number}`)},{order:[['seq','desc']],cols:['seq']})?.seq??0:0;
+   const all=[...own!==undefined?[own]:[],...copies.flatMap(m=>m.seq>released?[m.seq]:[])];
+   for(const seq of all)out.set(seq,all[0]!);
+  }
   return out;
  }
  // Of a room's messages since the viewer read it (rows): how many address them (unread, at most 99) and whether others wrote any (fresh).
@@ -347,6 +354,8 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
    // A hold is one entry: the newest question about it that reaches the viewer (what the lead put to them, else the
    // hub's), also while they have that one put aside.
    const hold=holds.get(r.seq);
+   // The hub's newer question that is still the lead's hides nothing the lead put to the viewer before.
+   if(hold!==undefined&&typeof d.lead_until==='number'&&t<d.lead_until)continue;
    if(hold!==undefined){if(decided.has(hold))continue;decided.add(hold)}
    // So is what becomes of a draft (disposition.ts): the newest of the hub's question and what the lead made of it for a
    // person that reaches the viewer, also once the lead's turn on it is over and the question is people's again.
