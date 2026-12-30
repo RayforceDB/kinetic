@@ -62,7 +62,68 @@ test('recall finds notes, decisions older than the playbook lists and reports of
   expect(r.decisions).toMatchObject([{room:`#${repo}/6`,text:'The export keeps its old column order.'}]);
   expect(r.reports).toMatchObject([{task:t.id,item:`${repo}#6`,role:'fix'}]);
   expect(r.reports[0].text).toContain('temporary table lost the column order');
-  expect(await h.tool(lead,'recall',{query:'kubernetes'})).toEqual({notes:[],decisions:[],reports:[]});
+  expect(await h.tool(lead,'recall',{query:'kubernetes'})).toEqual({notes:[],decisions:[],reports:[],messages:[],items:[]});
+ }finally{await h.stop()}
+});
+
+test('a search is precise: short words stand alone, words together weigh more, an item answers once, rooms and closed items count',async()=>{
+ const {h,lead}=await world();
+ try{
+  const end=(n:number,output:string,role='fix')=>{const id=h.hub.coord.open({repo,kind:'issue',number:n,ref:'a'.repeat(40),role,title:`I${n}`,origin:'hub'} as any).id;h.db.update('task',{id},{state:'done',ended_at:1,output});return id};
+  const items=async(query:string)=>(await h.tool(lead,'recall',{query})).reports.map((r:any)=>r.item.split('#')[1]);
+  end(1,'A specific and sufficient decision, see #1234.');end(2,'The CI job was red (#12).');
+  expect(await items('ci')).toEqual(['2']);expect(await items('#12')).toEqual(['2']);
+  end(3,`The parser is slow. ${'Filler here. '.repeat(60)} Trailing spaces. ${'Filler here. '.repeat(60)} Commas.`);
+  end(4,`${'Filler here. '.repeat(60)} The parser drops trailing commas.`);
+  expect(await items('parser trailing commas')).toEqual(['4','3']);
+  for(let i=0;i<5;i++)end(5,`The scanner loses tabs, round ${i}.`,`r${i}`);
+  end(6,'The scanner loses tabs in arrays too.');
+  const found=(await h.tool(lead,'recall',{query:'scanner tabs'})).reports;
+  expect(found.map((x:any)=>x.item).sort()).toEqual([`${repo}#5`,`${repo}#6`]);
+  expect(found.find((x:any)=>x.item===`${repo}#5`).more).toBe(4);
+  h.db.insert('item',{repo,number:77,kind:'issue',title:'Arrow nanoseconds are lost',state:'closed',url:'u',updated_at:1});
+  const boss=await h.board(h.signIn('boss',7));
+  await boss.request('room.post',{room:'#lead/boss',text:'The arrow export must keep nanoseconds.'});
+  const r=await h.tool(lead,'recall',{query:'arrow nanoseconds'});
+  expect(r.items).toEqual([{item:`${repo}#77`,kind:'issue',title:'Arrow nanoseconds are lost',state:'closed'}]);
+  expect(r.messages).toMatchObject([{room:'#lead/boss',from:'boss'}]);
+  // What a person tells the lead alone is not the advisor's to find.
+  const advisor=createToken(h.db,'wise',Date.now(),'advisor');
+  expect((await h.tool(advisor,'recall',{query:'arrow nanoseconds'})).messages).toEqual([]);
+ }finally{await h.stop()}
+});
+
+test('an item\'s own notes come before its neighbours\'; they show with its room and tasks too; what is closed is said',async()=>{
+ const {h,lead}=await world();
+ try{
+  const task=h.hub.coord.open({repo,kind:'issue',number:10,ref:'a'.repeat(40),role:'fix',title:'I10',origin:'hub'} as any).id;
+  for(let i=0;i<6;i++)await h.tool(lead,'remember',{repo,title:`Neighbour ${i}`,text:'x',about:['#11']});
+  await h.tool(lead,'link',{from:`${repo}#10`,to:`${repo}#11`,kind:'blocks',why:'w'});
+  const own=(await h.tool(lead,'remember',{repo,title:'Its own',text:'x',about:['#10']})).note.id;
+  expect(h.hub.memory.about(repo,10)[0]).toEqual({id:own,title:'Its own'});
+  expect(h.hub.memory.about(repo,10)).toHaveLength(5);
+  expect((await h.tool(lead,'task_get',{id:String(task)})).your_notes[0].id).toBe(own);
+  const read=(await h.mcp(lead,'tools/call',{name:'room_read',arguments:{room:`#${repo}/10`}})).result;
+  expect(Array.isArray(JSON.parse(read.content[0].text))).toBe(true);
+  expect(read.structuredContent.your_notes[0].id).toBe(own);
+  h.db.insert('item',{repo,number:10,kind:'issue',title:'x',state:'closed',url:'u',updated_at:1});
+  expect((await h.tool(lead,'recall',{at:`${repo}#10`})).notes[0].closed).toEqual([`${repo}#10`]);
+  expect(JSON.stringify(await h.tool(lead,'guide'))).toContain('(#10 closed): Its own');
+ }finally{await h.stop()}
+});
+
+test('what a person noted is theirs: the lead neither changes nor forgets it, and may add to it',async()=>{
+ const {h,lead}=await world();
+ try{
+  const boss=await h.board(h.signIn('boss',7));
+  const {note}=await boss.request('memory.keep',{repo,title:'Leave the docs folder alone',text:'It is generated.'});
+  for(const [tool,args] of [['remember',{repo,id:note.id,title:note.title,text:'Edit it.'}],['remember',{repo,title:'All of it',text:'x',replaces:[note.id]}],['forget',{id:note.id,why:'x'}]] as const)
+   await expect(h.tool(lead,tool,args)).rejects.toThrow('people change it on the board');
+  expect((await h.tool(lead,'remember',{repo,title:'The docs come from make docs',text:'x',about:[`note:${note.id}`]})).note.links).toEqual([`note:${note.id}`]);
+  // One of the lead's that a person corrected is theirs from then on.
+  const mine=(await h.tool(lead,'remember',{repo,title:'Tests take an hour',text:'x'})).note;
+  await boss.request('memory.keep',{id:mine.id,repo,title:mine.title,text:'Ten minutes.'});
+  await expect(h.tool(lead,'forget',{id:mine.id,why:'x'})).rejects.toThrow('@boss');
  }finally{await h.stop()}
 });
 
@@ -124,7 +185,7 @@ test('operators read and correct the notes on the board, nobody else',async()=>{
  try{
   const boss=await h.board(h.signIn('boss',7)),bo=await h.board(h.signIn('bo',8));
   const k=await boss.request('memory.keep',{repo,title:'Merge only on green',text:'The queue does the rest.'});
-  expect((await boss.request('memory.list',{})).notes).toMatchObject([{id:k.note.id,by:'boss'}]);
+  expect((await boss.request('memory.list',{})).notes).toMatchObject([{id:k.note.id,by:'@boss'}]);
   expect((await boss.request('memory.list',{query:'green queue'})).notes).toHaveLength(1);
   for(const c of [bo,await h.board()])await expect(c.request('memory.list',{})).rejects.toMatchObject({message:expect.stringContaining('operators')});
   await expect(bo.request('memory.forget',{id:k.note.id})).rejects.toThrow();

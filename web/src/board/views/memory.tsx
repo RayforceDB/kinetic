@@ -7,9 +7,10 @@ import { Empty, Link, Section } from "../ui";
 
 // The lead's memory (HUB.md, The lead's memory): what leads noted for the sessions after them. Operators read, search and
 // correct it; a search answers with decisions and task reports too, as the lead's own does.
-type Note = { id: number; repo: string | null; title: string; text: string; by: string; created_at: number; updated_at: number; topics: string[]; links: string[]; via?: string };
+type Note = { id: number; repo: string | null; title: string; text: string; by: string; created_at: number; updated_at: number; topics: string[]; links: string[]; closed?: string[]; via?: string };
 type Found = { notes: Note[]; linked?: Note[]; topics?: { topic: string; notes: number[] }[]; decisions?: { at: number; room: string; text: string }[];
-  reports?: { task: number; item: string; title: string; role: string; verdict: string | null; ended_at: number | null; text: string }[] };
+  reports?: { task: number; item: string; title: string; role: string; verdict: string | null; ended_at: number | null; text: string; more?: number }[];
+  messages?: { seq: number; room: string; at: number; from: string; text: string }[]; items?: { item: string; kind: string; title: string; state: string }[] };
 
 // What a note is tied to in the work graph: an item, a task or another note. Items and tasks open; a note shows what is around it.
 function Tie({ to, walk }: { to: string; walk: (at: string) => void }) {
@@ -61,7 +62,7 @@ function NoteItem({ n, projects, reload, walk, topic }: { n: Note; projects: str
       <p><strong>{n.title}</strong> <span className="muted small">#{n.id}</span></p>
       <p className="note-text">{n.text}</p>
       <p className="muted small">{n.repo ? <Link to={projectPath(n.repo)}>{n.repo}</Link> : "Every project"}{` · ${n.by}, ${ago(n.updated_at)}`}{n.via && ` · found through ${n.via.replace(/^(topic|note|task):/, "$1 ")}`}</p>
-      {(n.topics.length > 0 || n.links.length > 0) && <p className="note-ties small">{n.topics.map((t) => <button type="button" className="tag" key={t} onClick={() => topic(t)}>{t}</button>)}{n.links.map((l) => <Tie key={l} to={l} walk={walk} />)}</p>}
+      {(n.topics.length > 0 || n.links.length > 0) && <p className="note-ties small">{n.topics.map((t) => <button type="button" className="tag" key={t} onClick={() => topic(t)}>{t}</button>)}{n.links.map((l) => <span key={l}><Tie to={l} walk={walk} />{n.closed?.includes(l) && <span className="muted"> closed</span>}</span>)}</p>}
       <p className="actions">
         <button type="button" className="btn small" onClick={() => walk(`note:${n.id}`)}><L.Waypoints aria-hidden="true" /> Around it</button>
         <button type="button" className="btn small" onClick={() => setEdit(true)}><L.Pencil aria-hidden="true" /> Edit</button>
@@ -100,7 +101,7 @@ export function MemoryView() {
         <div>
           <p className="label accent">Lead's memory</p>
           <h1>What the lead keeps in mind</h1>
-          <p className="lede">The lead's session ends when it grows long. These notes are what it learned and the next one starts with. Correct what is wrong. A search also looks through every decision and every task's report, as the lead's does.</p>
+          <p className="lede">The lead's session ends when it grows long. These notes are what it learned and the next one starts with. Correct what is wrong. A search also looks through decisions, task reports, rooms and the titles of issues and pull requests, as the lead's does.</p>
         </div>
       </div>
       {!may ? (
@@ -123,7 +124,13 @@ export function MemoryView() {
           <ul className="plain-list findings">{data.decisions.map((d) => <li className="finding note" key={`${d.at}${d.room}`}><p>{d.text}</p><p className="muted small"><Link to={roomPath(d.room)}>{d.room}</Link> · {ago(d.at)}</p></li>)}</ul>
         </Section>}
         {!!data?.reports?.length && <Section title="Task reports" id="m-reports" icon={L.FileText}>
-          <ul className="plain-list findings">{data.reports.map((r) => <li className="finding note" key={r.task}><p><Link to={taskPath(r.task)}>{r.item} {r.role}</Link>: {r.title}</p><p className="note-text">{r.text}</p>{r.ended_at && <p className="muted small">{ago(r.ended_at)}</p>}</li>)}</ul>
+          <ul className="plain-list findings">{data.reports.map((r) => <li className="finding note" key={r.task}><p><Link to={taskPath(r.task)}>{r.item} {r.role}</Link>: {r.title}</p><p className="note-text">{r.text}</p>{r.ended_at && <p className="muted small">{ago(r.ended_at)}{r.more ? ` · ${r.more} more report${r.more === 1 ? "" : "s"} on it say so` : ""}</p>}</li>)}</ul>
+        </Section>}
+        {!!data?.messages?.length && <Section title="Said in rooms" id="m-messages" icon={L.MessagesSquare}>
+          <ul className="plain-list findings">{data.messages.map((x) => <li className="finding note" key={x.seq}><p className="note-text">{x.text}</p><p className="muted small">{x.from} in <Link to={roomPath(x.room)}>{x.room}</Link> · {ago(x.at)}</p></li>)}</ul>
+        </Section>}
+        {!!data?.items?.length && <Section title="Issues and pull requests" id="m-items" icon={L.CircleDot}>
+          <ul className="plain-list findings">{data.items.map((x) => <li className="finding note" key={x.item}><p><Link to={roomPath(`#${x.item.replace("#", "/")}`)}>{x.item}</Link> {x.title} <span className="muted small">{x.state}</span></p></li>)}</ul>
         </Section>}
       </>}
     </div>

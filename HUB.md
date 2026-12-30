@@ -2838,16 +2838,25 @@ done) it keeps as notes in the hub's database (`src/hub/memory.ts`, table
   tasks (those given and those its text names) and topics (`topic:joins`, by
   which notes are grouped), and `relates` to other notes. A merge carries the
   ties over. `link` ties one more, with why; `graph` shows notes among what is
-  around an item. When the lead calls a tool on an item, the answer lists the
-  titles of the notes tied to it or to its direct neighbours (`your_notes`).
+  around an item. When the lead calls a tool on an item, its room or its task,
+  the answer lists the titles of at most five notes tied to it, then to its
+  direct neighbours (`your_notes`). `closed` names the items a note is about
+  that are closed: is it over?
+- **A person's note is theirs** (`by` begins with `@`): the lead neither
+  changes nor forgets it, and may add a note about it. A note of the lead's
+  that a person corrected is theirs from then on.
 - **Where the lead gets them.** With the playbook, whole up to 14,000 bytes,
   the newest first, the others by title.
-- **Search.** `recall {query}` looks in the notes, every recorded decision and
-  the final reports of the newest 4000 tasks. An entry needs at least half of
-  the words; rare words weigh more. It also gives the notes linked to what was
+- **Search.** `recall {query}` looks in the notes, the newest 5000 decisions,
+  the final reports of the newest 4000 tasks (an item once, by its best, `more`
+  for the rest), the newest 5000 messages in rooms and the titles of all issues
+  and pull requests, closed ones too. An entry needs at least half of the
+  words; rare words weigh more, and words that stand together. Words of up to
+  three letters and numbers count only on their own. It also gives the notes linked to what was
   found (`linked`, and `via` what). `recall {at}` gives the notes about an
   item, task, note or topic and about the work around it, `recall {topic}` a
-  topic's, `recall {}` all of them with the topics. The advisor may search too.
+  topic's, `recall {}` all of them with the topics. The advisor may search
+  too, in the rooms it may read.
 - **People.** Operators read, search, correct and add notes on the board
   (Lead's memory); bus `memory.list`, `memory.keep`, `memory.forget`.
 - Events, private: `memory.kept` (with what it said before),

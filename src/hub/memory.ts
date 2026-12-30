@@ -17,7 +17,9 @@ import type {Store} from './store';
 // memory.kept       subject the note's id, data {id, repo, title, text, was?, by}
 // memory.forgotten  subject the note's id, data {id, repo, title, text, why, by}     both private; what a note said stays readable there
 
-export type Note={id:number,repo:string|null,title:string,text:string,by:string,created_at:number,updated_at:number,topics:string[],links:Ref[]};
+export type Note={id:number,repo:string|null,title:string,text:string,by:string,created_at:number,updated_at:number,topics:string[],links:Ref[],
+ /** Items it is about that are closed: is it over? */
+ closed?:Ref[]};
 type By={token:string,scope:string}|{login:string};
 export const noteLimits={title:120,text:1200,scope:60,topics:5,links:12,playbook:14_000};
 type Row=Omit<Note,'repo'|'topics'|'links'>&{repo:string};
@@ -27,9 +29,9 @@ function withLinks(db:Rdb,rs:readonly Row[]):Note[]{
  const refs=rs.map(r=>noteRef(r.id)),to=new Map<Ref,Set<Ref>>(refs.map(r=>[r,new Set<Ref>()]));
  if(refs.length)for(const e of [...db.find<Tie>('edge',{src:oneOf(refs)}),...db.find<Tie>('edge',{dst:oneOf(refs)})]){to.get(e.src)?.add(e.dst);to.get(e.dst)?.add(e.src)}
  return rs.map(r=>{
-  const all=[...to.get(noteRef(r.id))!];
+  const all=[...to.get(noteRef(r.id))!],closed=all.filter(x=>{const i=itemOf(x);return i&&db.exists('item',{repo:ci(i.repo),number:i.number,state:'closed'})}).map(x=>x.replace(/^item:/,''));
   return {id:r.id,repo:r.repo||null,title:r.title,text:r.text,by:r.by,created_at:r.created_at,updated_at:r.updated_at,
-   topics:all.map(topicOf).filter((t):t is string=>t!==null).sort(),links:all.filter(x=>topicOf(x)===null).map(x=>x.replace(/^item:/,''))};
+   topics:all.map(topicOf).filter((t):t is string=>t!==null).sort(),links:all.filter(x=>topicOf(x)===null).map(x=>x.replace(/^item:/,'')),...closed.length?{closed}:{}};
  });
 }
 const named='its text names it';
@@ -52,24 +54,44 @@ export function searchWords(q:string):string[]{
   .map(w=>/^[a-z]+$/.test(w)?w.length>5?w.replace(/(?:ies|ing|ied|ed|es|s|y|e)$/,''):w.length>3?w.replace(/s$/,''):w:w);
  return [...new Set(out)].slice(0,12);
 }
-/** How well each text answers the words: rare words weigh more, one in the title twice as much. Only those with half of the words or more. */
+// A short word (gc, ci) or a number (#12) counts only as a word of its own: it stands inside too many others.
+const whole=(w:string)=>w.length<4||/^#?\d+$/.test(w);
+const finder=(w:string)=>{
+ if(!whole(w))return (t:string,from=0)=>t.indexOf(w,from);
+ const re=new RegExp(`(?<![\\p{L}\\p{N}_])${w.replace(/[.*+?^${}()|[\]\\/-]/g,'\\$&')}s?(?![\\p{L}\\p{N}_])`,'gu');
+ return (t:string,from=0)=>{re.lastIndex=from;return re.exec(t)?.index??-1};
+};
+/** Where most of the words stand together in a text, and how many of them do. */
+function together(low:string,words:readonly string[],size:number):{at:number,of:number}{
+ const find=words.map(finder),places=find.flatMap((f,w)=>{const out:{i:number,w:number}[]=[];for(let i=f(low),n=0;i>=0&&n<200;i=f(low,i+1),n++)out.push({i,w});return out}).sort((a,b)=>a.i-b.i);
+ let at=0,of=0;
+ for(let a=0,b=0;a<places.length;a++){
+  while(b<places.length&&places[b]!.i<places[a]!.i+size)b++;
+  const k=new Set(places.slice(a,b).map(p=>p.w)).size;
+  if(k>of){of=k;at=places[a]!.i}
+ }
+ return {at,of};
+}
+/** How well each text answers the words: rare words weigh more, one in the title twice as much, and words that stand together more than words far apart. Only those with half of the words or more. */
 export function rank<T>(all:readonly T[],words:readonly string[],of:(x:T)=>{title:string,text:string}):{x:T,score:number}[]{
  if(!words.length)return [];
- const seen=all.map(x=>{const {title,text}=of(x),t=title.toLowerCase(),b=text.toLowerCase();return {x,hits:words.map(w=>t.includes(w)?2:b.includes(w)?1:0)}});
+ const find=words.map(finder);
+ const seen=all.map(x=>{const {title,text}=of(x),t=title.toLowerCase(),b=text.toLowerCase();return {x,hits:find.map(f=>f(t)>=0?2:f(b)>=0?1:0)}});
  const weight=words.map((_,i)=>Math.log(1+all.length/(1+seen.filter(s=>s.hits[i]).length)));
  return seen.filter(s=>s.hits.filter(Boolean).length*2>=words.length)
   .map(s=>({x:s.x,score:s.hits.reduce<number>((n,h,i)=>n+h*weight[i]!,0)*s.hits.filter(Boolean).length/words.length}))
-  .sort((a,b)=>b.score-a.score);
+  .sort((a,b)=>b.score-a.score).map((r,i)=>{
+   // A long report has most words somewhere: the best are looked at for whether it says them of one thing.
+   if(i>=100||words.length<2)return i<100?r:{...r,score:r.score/2};
+   const {title,text}=of(r.x);
+   return {...r,score:r.score*(1+together(`${title} ${text}`.toLowerCase(),words,300).of/words.length)/2};
+  }).sort((a,b)=>b.score-a.score);
 }
 /** The part of a long text where most of the words stand together. */
 export function excerpt(text:string,words:readonly string[],size=400):string{
- const s=flat(text),low=s.toLowerCase();
+ const s=flat(text);
  if(s.length<=size)return s;
- let best=0,most=-1;
- for(const w of words)for(let i=low.indexOf(w),n=0;i>=0&&n<20;i=low.indexOf(w,i+1),n++){
-  const from=Math.max(0,i-60),part=low.slice(from,from+size),k=words.filter(x=>part.includes(x)).length;
-  if(k>most){most=k;best=from}
- }
+ const best=Math.max(0,together(s.toLowerCase(),words,size-60).at-60);
  return `${best?'…':''}${s.slice(best,best+size).trim()}${best+size<s.length?'…':''}`;
 }
 
@@ -81,7 +103,7 @@ export function noteLines(db:Rdb,active:readonly string[]):string{
  let left=noteLimits.playbook;
  const by=new Map<string,string[]>();
  for(const n of all){
-  const tied=[...n.topics,...n.links.map(l=>n.repo&&l.startsWith(`${n.repo}#`)?l.slice(n.repo.length):l)].join(', ');
+  const tied=[...n.topics,...n.links.map(l=>(n.repo&&l.startsWith(`${n.repo}#`)?l.slice(n.repo.length):l)+(n.closed?.includes(l)?' closed':''))].join(', ');
   const head=`- [${n.id}] ${new Date(n.updated_at).toISOString().slice(0,10)}${tied?` (${tied})`:''}: ${n.title}`,whole=`${head}. ${flat(n.text)}`,size=Buffer.byteLength(whole),fits=size<=left;
   if(fits)left-=size;
   const k=n.repo??'Every project';
@@ -127,7 +149,9 @@ export function memory(store:Store){
   const got=new Map(withLinks(db,ids.length?db.find<Row>('memory',{id:oneOf(ids.map(x=>x.id))}):[]).map(n=>[n.id,n]));
   return ids.filter(x=>got.has(x.id)).map(x=>({...got.get(x.id)!,via:x.via.replace(/^item:/,'')}));
  };
- const name=(by:By)=>'login' in by?by.login:by.token;
+ // A person's note is marked with @: the lead builds on it and says when it seems wrong, but does not change it.
+ const name=(by:By)=>'login' in by?`@${by.login}`:by.scope==='operator'?`@${by.token}`:by.token;
+ const mayChange=(r:Row,by:By)=>{if(r.by.startsWith('@')&&!('login' in by)&&by.scope!=='operator')throw new Refused('denied',`Note ${r.id} is ${r.by}'s: people change it on the board. If it is wrong or over, tell them; to add to it, keep a note about note:${r.id}`)};
  return {
   list:(repo?:string)=>withLinks(db,rows(db,repo)),
   /** The titles of notes about an item, or about one the graph ties it to (what it fixes, waits for or replaces). */
@@ -135,7 +159,8 @@ export function memory(store:Store){
    const at=itemRef(repo,number);
    if(!db.exists('memory',{}))return [];
    const tied=[at,...kg.neighbours(at).filter(x=>itemOf(x)||x.startsWith('task:'))];
-   return pick(near(tied,1)).slice(0,5).map(n=>({id:n.id,title:n.title}));
+   const own=near([at],1),ids=new Set(own.map(x=>x.id));
+   return pick([...own,...near(tied,1).filter(x=>!ids.has(x.id))].slice(0,5)).map(n=>({id:n.id,title:n.title}));
   },
   /** Keeps a note; with id it takes that one's place, and those in replaces go: what they said is in this one. */
   keep(a:{id?:number,repo?:unknown,title?:unknown,text?:unknown,replaces?:readonly number[],topics?:unknown,about?:unknown},by:By):{note:Note,similar?:{id:number,title:string}[]}{
@@ -145,6 +170,7 @@ export function memory(store:Store){
    return store.write(emit=>{
     const old=a.id===undefined?null:get(a.id),repo=a.repo===undefined&&old?old.repo:scopeOf(a.repo);
     const gone=[...new Set(a.replaces??[])].filter(i=>i!==a.id).map(get);
+    for(const r of [...old?[old]:[],...gone])mayChange(r,by);
     const mine=rows(db,repo).filter(r=>r.id!==a.id&&!gone.some(g=>g.id===r.id));
     const twin=mine.find(r=>r.title.toLowerCase()===title.toLowerCase());
     if(twin)throw new Refused('invalid',`Note ${twin.id} has this title already: give id ${twin.id} to put this in its place`);
@@ -174,6 +200,7 @@ export function memory(store:Store){
   forget(id:number,why:string|undefined,by:By){
    return store.write(emit=>{
     const r=get(id);
+    mayChange(r,by);
     db.delete('memory',{id});
     db.delete('edge',{src:noteRef(id)});db.delete('edge',{dst:noteRef(id)});
     emit('memory.forgotten',String(id),{id,repo:r.repo||null,title:r.title,text:r.text,why:why?.slice(0,500)??null,by},false);
@@ -181,7 +208,7 @@ export function memory(store:Store){
    });
   },
   /** What is known: about a vertex of the graph (at), of a topic, in words (query), or every note. A search also gives the notes linked to what it found. */
-  recall(o:{query?:string,at?:string,topic?:string,repo?:unknown,limit?:number}){
+  recall(o:{query?:string,at?:string,topic?:string,repo?:unknown,limit?:number},reads:(room:string)=>boolean=()=>true){
    const repo=o.repo===undefined?undefined:scopeOf(o.repo),limit=Math.min(20,Math.max(1,o.limit??6));
    const mine=(n:{repo:string|null})=>repo===undefined||!n.repo||n.repo===repo;
    if(o.at!==undefined){
@@ -201,18 +228,31 @@ export function memory(store:Store){
    const words=searchWords(o.query);
    if(!words.length)throw new Refused('invalid','query is words to look for');
    const room=repo?`#${repo}/`:null;
-   const said=decisions(db,{limit:5000}).filter(d=>!room||d.room.toLowerCase().startsWith(room)||!d.room.includes('/')||d.room.startsWith('#lead/'));
+   const here=(r:string)=>(!room||r.toLowerCase().startsWith(room)||!r.includes('/')||r.startsWith('#lead/')||r.startsWith('#task/'))&&reads(r);
+   const said=decisions(db,{limit:5000}).filter(d=>here(d.room));
    const tasks=db.find<{id:number,repo:string,number:number,role:string,title:string,verdict:string|null,ended_at:number|null,output:string}>('task',{output:notNull,...repo?{repo:ci(repo)}:{}},
     {order:[['id','desc']],limit:4000,cols:['id','repo','number','role','title','verdict','ended_at','output']});
    const notes=rank(all,words,n=>({title:`${n.title} ${n.topics.join(' ')}`,text:n.text})).slice(0,limit).map(r=>r.x);
-   const decided=rank(said,words,d=>({title:'',text:d.text})).slice(0,limit).map(r=>r.x),reports=rank(tasks,words,t=>({title:t.title,text:t.output})).slice(0,limit).map(r=>r.x);
+   const decided=rank(said,words,d=>({title:'',text:d.text})).slice(0,limit).map(r=>r.x),ranked=rank(tasks,words,t=>({title:t.title,text:t.output})).map(r=>r.x);
+   // One report of an item, its best: the rounds of one piece of work would be the whole answer. more: how many others say it too.
+   const rounds=new Map<string,typeof ranked>();
+   for(const t of ranked){const k=itemRef(t.repo,t.number);rounds.set(k,[...rounds.get(k)??[],t])}
+   const reports=[...rounds.values()].slice(0,limit).map(r=>r[0]!);
+   // What was said in rooms and never recorded as decided, and items, closed ones too: whether something was discussed or asked for before.
+   const spoken=db.find<{seq:number,room:string,ts:number,from_name:string|null}>('message',{kind:oneOf(['message','question','answer'])},{order:[['seq','desc']],limit:5000,cols:['seq','room','ts','from_name']}).filter(m=>m.from_name!=='hub'&&here(m.room));
+   const texts=new Map(spoken.length?db.find<{seq:number,data:string}>('event',{seq:oneOf(spoken.map(m=>m.seq))},{cols:['seq','data']}).map(e=>[e.seq,JSON.parse(e.data)] as const):[]);
+   const messages=rank(spoken.filter(m=>texts.has(m.seq)),words,m=>({title:'',text:`${texts.get(m.seq).text??''} ${texts.get(m.seq).choice??''}`})).slice(0,limit).map(r=>r.x);
+   const known=rank(db.find<{repo:string,number:number,kind:string,title:string,state:string,merged:number}>('item',repo?{repo:ci(repo)}:{},{cols:['repo','number','kind','title','state','merged']}),words,i=>({title:i.title,text:''})).slice(0,limit).map(r=>r.x);
    // One link from what was found: a note on the same item, task or topic that says it in other words.
    const items=decided.flatMap(d=>{const m=/^#([^/]+\/[^/]+)\/(\d+)$/.exec(d.room);return m?[itemRef(m[1]!,Number(m[2]))]:[]});
+   for(const i of known)items.push(itemRef(i.repo,i.number));
    const seeds=[...new Set([...reports.flatMap(t=>[taskRef(t.id),itemRef(t.repo,t.number)]),...items,...notes.flatMap(n=>[noteRef(n.id),...n.topics.map(topicRef),...n.links.map(l=>parseRef(l)!).filter(l=>l&&noteOf(l)===null)])])];
    const have=new Set(notes.map(n=>n.id)),linked=pick(near(seeds,1).filter(x=>!have.has(x.id))).filter(mine).slice(0,limit);
    return {notes,...linked.length?{linked}:{},
     decisions:decided.map(x=>({at:x.ts,room:x.room,text:excerpt(x.text,words,600)})),
-    reports:reports.map(x=>({task:x.id,item:`${x.repo}#${x.number}`,title:x.title,role:x.role,verdict:x.verdict,ended_at:x.ended_at,text:excerpt(x.output,words)})),
+    reports:reports.map(x=>({task:x.id,item:`${x.repo}#${x.number}`,title:x.title,role:x.role,verdict:x.verdict,ended_at:x.ended_at,text:excerpt(x.output,words),...rounds.get(itemRef(x.repo,x.number))!.length>1?{more:rounds.get(itemRef(x.repo,x.number))!.length-1}:{}})),
+    messages:messages.map(x=>{const d=texts.get(x.seq);return {seq:x.seq,room:x.room,at:x.ts,from:String(d.from?.login??d.from?.name??'agent'),text:excerpt(String(d.text??''),words)}}),
+    items:known.map(i=>({item:`${i.repo}#${i.number}`,kind:i.kind,title:i.title,state:i.merged?'merged':i.state})),
    };
   },
  };
