@@ -3,7 +3,7 @@ import { KindIcon, NavIcon } from "../icons";
 import { useEffect, useState } from "react";
 import { ExternalLink } from "lucide-react";
 import { call, callWhenLive, useCards, useHub, weekCards } from "../hub";
-import { cost, tokens } from "../format";
+import { cost, tokens, num } from "../format";
 import { projectPath, roomPath, taskPath } from "../route";
 import type { Usage } from "../types";
 import { AgentMark, Avatar, Empty, Link, Section, StateBadge, useTick, WaitingItem } from "../ui";
@@ -352,7 +352,7 @@ export function Project({ repo }: { repo: string }) {
               <ul className="plain-list">
                 {working.map((c) => (
                   <li key={c.id}>
-                    <AgentMark agent={c.live!.agent} model={c.live!.model} /> {c.live!.login ? <Link to={`/u/${c.live!.login}`}>@{c.live!.login}</Link> : "An agent"} on <Link to={taskPath(c.id)}>#{c.number} {c.role}</Link>
+                    <AgentMark agent={c.live!.agent} model={c.live!.model} /> {c.live!.login ? <Link to={`/u/${c.live!.login}`}>@{c.live!.login}</Link> : "An agent"} on <Link to={taskPath(c.id)}>{num(c.number)} {c.role}</Link>
                   </li>
                 ))}
               </ul>

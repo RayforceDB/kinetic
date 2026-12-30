@@ -48,7 +48,7 @@ export function settingsOf(db:Rdb,repo:string):Settings{
 export function ruleOff(db:Rdb,repo:string,name:string):boolean{
  return db.exists('project_setting',{repo:oneOf([repo.toLowerCase(),'']),key:`rule:${name}`,value:'off'});
 }
-// The issue a project's audits are kept on (audit.ts), opened by the hub; kept as a setting of its own, set by no one else.
+// The issue a project's audits were kept on before 1.13.12 (audit.ts), opened by the hub: it asks for no work.
 export const auditIssue=(db:Rdb,repo:string)=>Number(db.get<{value:string}>('project_setting',{repo:repo.toLowerCase(),key:'audit_issue'},{cols:['value']})?.value)||null;
 export const isAuditIssue=(db:Rdb,repo:string,number:number)=>auditIssue(db,repo)===number;
 export const rulesOffHubWide=(db:Rdb)=>db.find<{key:string}>('project_setting',{repo:'',key:like('rule:%'),value:'off'},{order:'key',cols:['key']}).map(r=>r.key.slice(5));

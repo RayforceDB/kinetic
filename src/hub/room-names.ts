@@ -22,10 +22,11 @@ export const itemOf=(room:string)=>{const m=itemPattern.exec(room);return m?{rep
 export const reservedRoom=(room:string)=>/^#(task|lead)\//.test(room)||/^#[^/]+\/[^/]+\/\d+$/.test(room);
 
 export type TaskRef={id:number,repo:string,number:number,parent:number|null};
-// The room a task talks in: its own thread when it is a subtask or already has one, else its item's.
+// The room a task talks in: its own thread when it is a subtask, already has one or has no item (number 0, the project
+// as a whole), else its item's.
 export function roomFor(db:Rdb,t:TaskRef):string{
  const own=taskRoom(t.id);
- if(t.parent!==null||db.exists('room',{name:own}))return own;
+ if(t.parent!==null||!t.number||db.exists('room',{name:own}))return own;
  return itemRoom(t.repo,t.number);
 }
 export const taskRef=(db:Rdb,id:number)=>db.get<TaskRef>('task',{id},{cols:['id','repo','number','parent']});

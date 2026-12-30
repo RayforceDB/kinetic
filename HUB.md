@@ -7258,15 +7258,22 @@ operators turn it on per project (`project_set {audit: on}`,
   The first time the whole source, later what changed since that kind was last
   done. A kind rests three days, and until something was merged. What a
   project means by them is its addition to the role `audit`.
-- **Where.** On one issue the hub opens for it, "Kinetic: audits of the code".
-  Nothing else is given there. Closing it stops the project's audits; opening
-  it again lets them go on.
+- **Where.** On the project as a whole: the task has no issue (`number: 0`) and
+  a room of its own (`#task/ID`), and nothing is written to GitHub until
+  something is proved. The setting alone turns audits on and off. Only nodes
+  that say `project_work: true` in `ready` (1.13.12) are given one; with none
+  of them online no audit opens.
+- **Before 1.13.12** audits were kept on an issue the hub opened, "Kinetic:
+  audits of the code", and closing it stopped them. A project where it is
+  closed at the update gets `audit` turned off. Where it is open the audits go
+  on without it, with what was done kept, and it may be closed: that cancels
+  nothing.
 - **What comes of it.** A finding of `medium` or `high` severity with evidence
   is filed as an issue at once, by the hub, and goes the way of any other
   issue: a triage reproduces it before anyone fixes it. The others stay on the
   findings list for people. A finding dismissed or filed before is not filed
   again.
-- Event: `audit.opened` (`{repo, number, kind, task, ref, since?}`).
+- Event: `audit.opened` (`{repo, kind, task, ref, since?}`).
 
 ### Retrospective
 

@@ -1,7 +1,7 @@
 import {LEAD_WIRE} from '../shared/bus';
 import type {Backlog} from './backlog';
 import {oversizeText} from './assignment-sections';
-import {agentsOf,contextOf,draftsOf,takes,toolsOf,type Coordinator,type Task} from './coordinator';
+import {agentsOf,contextOf,draftsOf,projectWorkOf,takes,toolsOf,type Coordinator,type Task} from './coordinator';
 import {blockingFixing,draftOfPull,eventsOf,latestRevision,liveDraft,repliedTo,revisionAt,reviewsDraft,type Draft} from './drafts';
 import {knownClosed} from './item-events';
 import {inEffect} from './shipped';
@@ -149,7 +149,7 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
   const counted=countedNodes(db);
   // Not a node bound to one interrupted review (coordinator, recovery): it takes nothing else.
   const nodes=db.find<{pin:string,projects:string,account:number|null,detail:string}>('node',{online:1,hold:0,agents:gt(0)}).filter(n=>!db.exists('recovery_node',{pin:n.pin}))
-   .map(n=>({pin:n.pin,name:nameOf(n.detail),chosen:JSON.parse(n.projects),account:n.account,tools:toolsOf(n.detail),ready_agents:agentsOf(n.detail),drafts:draftsOf(n.detail),context:contextOf(n.detail)}));
+   .map(n=>({pin:n.pin,name:nameOf(n.detail),chosen:JSON.parse(n.projects),account:n.account,tools:toolsOf(n.detail),ready_agents:agentsOf(n.detail),drafts:draftsOf(n.detail),context:contextOf(n.detail),project_work:projectWorkOf(n.detail)}));
   // Online and not held, with no slot because it drains for an update (update.state draining or updating; not paused
   // by its owner): compatibility is checked as for any node, and the task waits for it (node-updating), never assigned.
   // since: its first node.ready of this drain, ready by ready back to one that did not drain.
@@ -168,7 +168,7 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
      }
     }
     return {pin:n.pin,name:typeof d.name==='string'?d.name:null,state:u.state,...typeof u.to==='string'?{to:u.to}:{},since:since??store.now(),
-     chosen:JSON.parse(n.projects),account:n.account,tools:toolsOf(n.detail),ready_agents:agentsOf(n.detail),drafts:draftsOf(n.detail),context:contextOf(n.detail)};
+     chosen:JSON.parse(n.projects),account:n.account,tools:toolsOf(n.detail),ready_agents:agentsOf(n.detail),drafts:draftsOf(n.detail),context:contextOf(n.detail),project_work:projectWorkOf(n.detail)};
    });
   const questions=(room:string)=>eventsOf(db,{type:'room.message',subject:room})
    .filter(q=>q.data.kind==='question'&&!db.exists('need_dismissed',{seq:q.seq})&&!repliedTo(db,q));

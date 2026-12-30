@@ -109,6 +109,14 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
   if(!p)throw new ItemsError('not-found',`${repo} is not a project on this hub`);
   return p;
  }
+ // The commit to start from: the default branch as it is now, so the final patch applies to a known commit.
+ async function tip(p:{full_name:string,installation_id:number}){
+  const r=await call(p.installation_id,'GET',`/repos/${p.full_name}`);
+  const branch=r.status===200&&typeof (r.body as any)?.default_branch==='string'?(r.body as any).default_branch as string:'main';
+  const c=await call(p.installation_id,'GET',`/repos/${p.full_name}/commits/${branch}`);
+  const sha=c.status===200&&typeof (c.body as any)?.sha==='string'&&/^[0-9a-f]{40}$/.test((c.body as any).sha)?(c.body as any).sha as string:null;
+  return {branch,sha:sha??branch,known:sha!==null};
+ }
  async function fetchAll(full:string,inst:number,state:ItemState){
   const items:Item[]=[];
   let truncated=false;
@@ -375,11 +383,7 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
      const tip=await call(p.installation_id,'GET',`/repos/${p.full_name}/git/ref/heads/${branch}`);
      if(tip.status!==200||(tip.body as any)?.object?.sha!==sha)throw new ItemsError('invalid','Draft target moved or is unavailable; retry the refresh');
     }else{
-     // The commit to start from: the default branch as it is now, so the final patch applies to a known commit.
-     const r=await call(p.installation_id,'GET',`/repos/${p.full_name}`);
-     branch=r.status===200&&typeof (r.body as any)?.default_branch==='string'?(r.body as any).default_branch as string:'main';
-     const c=await call(p.installation_id,'GET',`/repos/${p.full_name}/commits/${branch}`);
-     sha=c.status===200&&typeof (c.body as any)?.sha==='string'&&/^[0-9a-f]{40}$/.test((c.body as any).sha)?(c.body as any).sha as string:branch;
+     ({branch,sha}=await tip(p));
     }
     o={repo:p.full_name,kind:'issue',number,ref:sha,base:branch,target:branch,title:String(i.title??'').slice(0,1024)||`${p.full_name}#${number}`,
      body:typeof i.body==='string'?i.body:null,authorId:Number.isSafeInteger(i.user?.id)&&i.user.id>0?i.user.id:null};
@@ -403,6 +407,12 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
    catch(e){throw e instanceof Refused?new ItemsError(e.code==='not-found'?'not-found':'invalid',e.message):e}
    if(!how.noted)options.push?.(noted);
    return {repo:p.full_name,number,kind,role:name,task:opened.id,created:opened.created||had!==opened.id};
+  },
+  // Where work on the project as a whole starts (number 0: no issue, nothing on GitHub; audit.ts), as an opening without its role.
+  async wholeProject(repo:string,title:string):Promise<Omit<Opening,'role'>>{
+   const p=project(repo),{branch,sha,known}=await tip(p);
+   if(!known)throw new ItemsError('unavailable',`Could not read ${branch} of ${p.full_name}`);
+   return {repo:p.full_name,kind:'issue',number:0,ref:sha,base:branch,target:branch,title,body:null,authorId:null};
   },
   // Ends the item's live tasks (or only those of role), on the hub; GitHub is not touched. A writer on a
   // draft's pull request works on the draft's issue, so withdrawing it there ends that one.

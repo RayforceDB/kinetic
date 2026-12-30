@@ -2,7 +2,7 @@ import * as L from "lucide-react";
 import { useEffect, useState } from "react";
 import { call, callWhenLive, HubError, onEvent, signInUrl, useHub } from "../hub";
 import { NavIcon } from "../icons";
-import { ago, cost, span, tokens } from "../format";
+import { ago, cost, span, tokens, num } from "../format";
 import { nodePath, personPath, projectPath, taskPath } from "../route";
 import { AgentMark, Avatar, Empty, Link, Section, useTick, RoleTag } from "../ui";
 import { groupNodes, nodesByNeed, nodesLine, nodeState } from "../node-groups";
@@ -151,7 +151,7 @@ function NodeRow({ n }: { n: NodeCard }) {
             <li key={`${r.task}-${r.attempt}`}>
               <span className="dot live" aria-hidden="true" />
               <AgentMark agent={r.agent} model={r.model} />
-              <Link to={taskPath(r.task)}>{r.repo.split("/")[1]}#{r.number}</Link>
+              <Link to={taskPath(r.task)}>{r.repo.split("/")[1]}{num(r.number)}</Link>
               {r.model ? <span className="muted small mono">{r.model}</span> : null}
               <span className="ellipsis">{r.title}</span>
               <RoleTag role={r.role} />
@@ -181,7 +181,7 @@ export function NodeLine({ n }: { n: NodeCard }) {
       <span className="nline-st">{SHORT[st]}{st === "working" ? ` ${n.running.length}/${n.limit ?? n.agents}` : st === "paused" && n.reason ? `: ${n.reason}` : st === "offline" ? ` · ${ago(n.seen_at)}` : ""}</span>
       {n.running.length > 0 && (
         <span className="nline-work">
-          {n.running.map((r) => <Link key={`${r.task}-${r.attempt}`} to={taskPath(r.task)} label={`${r.role} on ${r.repo}#${r.number}: ${r.title}`}>{r.role} {r.repo.split("/")[1]}#{r.number} <span className="muted">{span(r.since, Date.now())}</span></Link>)}
+          {n.running.map((r) => <Link key={`${r.task}-${r.attempt}`} to={taskPath(r.task)} label={`${r.role} on ${r.repo}${num(r.number)}: ${r.title}`}>{r.role} {r.repo.split("/")[1]}{num(r.number)} <span className="muted">{span(r.since, Date.now())}</span></Link>)}
         </span>
       )}
       <UpdateBadge n={n} />
@@ -352,7 +352,7 @@ export function NodeView({ pin }: { pin: string }) {
               <tbody>
                 {data.attempts.map((a) => (
                   <tr key={`${a.task}-${a.attempt}`}>
-                    <td><Link to={taskPath(a.task)}>{a.repo.split("/")[1]}#{a.number}</Link> <span className="muted ellipsis">{a.title}</span></td>
+                    <td><Link to={taskPath(a.task)}>{a.repo.split("/")[1]}{num(a.number)}</Link> <span className="muted ellipsis">{a.title}</span></td>
                     <td><AgentMark agent={a.agent} withName model={a.model} /></td>
                     <td className="muted">{ago(a.assigned_at)}</td>
                     <td className="muted">{a.ended_at ? span(a.assigned_at, a.ended_at) : "running"}</td>

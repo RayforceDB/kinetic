@@ -25,6 +25,9 @@ test('assignments are validated by the node', () => {
   expect(checkFromHub['task.assign'](a)).not.toBeNull();
   expect(checkFromHub['task.assign']({ ...a, role: { name: 'Bad Name', prompt: '' } })).toBeNull();
   expect(checkFromHub['task.assign']({ ...a, kind: 'commit' })).toBeNull();
+  // Number 0: the project as a whole, never a pull request.
+  expect(checkFromHub['task.assign']({ ...a, kind: 'issue', number: 0 })).not.toBeNull();
+  expect(checkFromHub['task.assign']({ ...a, kind: 'pr', number: 0 })).toBeNull();
   // A draft (1.2.0): the revision, and for a review its patch.
   expect(checkFromHub['task.assign']({ ...a, draft: { revision: 2, patch: 'diff --git a/x b/x\n' } })).not.toBeNull();
   expect(checkFromHub['task.assign']({ ...a, draft: { revision: 1 } })).not.toBeNull();

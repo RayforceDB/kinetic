@@ -1,6 +1,6 @@
 import * as L from "lucide-react";
 import { signInUrl, useCards, useHub } from "../hub";
-import { ago } from "../format";
+import { ago, num } from "../format";
 import { taskPath } from "../route";
 import { Empty, Link, Section, useTick, WaitingItem } from "../ui";
 
@@ -44,7 +44,7 @@ export function WaitingView() {
       {held.length > 0 && (
         <details className="fold"><summary>Tasks waiting on a person · {held.length}</summary>
           <ul className="plain-list">
-            {held.map((c) => <li key={c.id}><Link to={taskPath(c.id)}>{c.title}</Link> <span className="muted">· {c.repo}#{c.number} · since {ago(c.live?.since)}</span></li>)}
+            {held.map((c) => <li key={c.id}><Link to={taskPath(c.id)}>{c.title}</Link> <span className="muted">· {c.repo}{num(c.number)} · since {ago(c.live?.since)}</span></li>)}
           </ul>
         </details>
       )}

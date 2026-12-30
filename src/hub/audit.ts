@@ -1,21 +1,23 @@
 import {AUDIT} from './catalog';
-import type {Coordinator} from './coordinator';
+import {projectWorkOf,type Coordinator} from './coordinator';
 import type {Findings} from './findings';
 import type {ProjectItems} from './project-items';
 import {ci,ge,gt,oneOf} from './rdb';
-import {projectStates} from './registry';
-import {auditIssue,settingsOf} from './settings';
+import {isPaused,projectStates} from './registry';
+import {settingsOf} from './settings';
 import type {Store} from './store';
 
 // Audits (HUB.md, Audits). A review sees one change; what was there before it, or came in piece by piece, nobody reads
 // again. Where a project has audit on, agents that would sit idle (hub.idle: free, and nothing in the queue or the backlog
-// they may take) go through its code for one kind of problem at a time: a task of the built-in role audit on one issue
-// kept for that, which the hub opens. The whole source the first time, then what changed since that kind was last done,
+// they may take) go through its code for one kind of problem at a time: a task of the built-in role audit on the project
+// as a whole (number 0: no issue, nothing on GitHub until something is proved). The whole source the first time, then what changed since that kind was last done,
 // and only once something was merged and it has rested. What an audit proves (a finding of medium or high severity with
 // its evidence) is filed as an issue, once, and goes the way of any other: a triage reproduces it before anyone fixes it.
-// Closing the audits' issue stops them for the project; opening it again lets them go on.
+// The project's audit setting alone starts and stops them. Until 1.13.12 they were kept on an issue the hub opened, and
+// closing it stopped them: a project that had closed it has audit off since (settle), and one still open may be closed.
 //
-// audit.opened  subject OWNER/REPO#N, data {repo, number, kind, task, ref, since?}   since: the commit of the one before
+// audit.opened  subject OWNER/REPO, data {repo, kind, task, ref, since?}   since: the commit of the one before
+//               (before 1.13.12: subject OWNER/REPO#N, and number)
 
 /** What an audit looks for, one at a time, in this order until each was done once. A project's own terms are its addition to the role. */
 export const KINDS:Record<string,{title:string,text:string}>={
@@ -26,11 +28,8 @@ export const KINDS:Record<string,{title:string,text:string}>={
 };
 /** How long a kind rests after it was done. */
 export const restMs=3*24*3600_000;
-export const auditTitle='Kinetic: audits of the code';
-const issueBody=['While Kinetic\'s agents have nothing else to do here, they go through the code for one kind of problem at a time: limits and silent loss, assumptions about the machine, special cases for benchmarks, names of third parties.','',
- 'What an audit proves becomes an issue of its own. This one only keeps them together and asks for no change. Close it to stop the audits; open it again to let them go on.'].join('\n');
 const by={token:'hub',scope:'hub'};
-type Opened={repo:string,number:number,kind:string,task:number,ref:string};
+type Opened={repo:string,kind:string,task:number,ref:string};
 
 export function audits(store:Store,coord:Coordinator,found:Pick<Findings,'file'>,o:{items?:ProjectItems|null,log?:(line:Record<string,unknown>)=>void}={}){
  const {db}=store,log=o.log??(()=>{});
@@ -40,7 +39,8 @@ export function audits(store:Store,coord:Coordinator,found:Pick<Findings,'file'>
  /** What was done of each kind, the last one that ended well. */
  function last(repo:string){
   const out=new Map<string,{at:number,ref:string}>();
-  const all=db.find<{ts:number,data:string}>('event',{type:'audit.opened',subject:ci(`${repo}#${auditIssue(db,repo)}`)},{order:'seq',cols:['ts','data']}).map(e=>({ts:e.ts,...JSON.parse(e.data) as Opened}));
+  const all=db.find<{ts:number,data:string}>('event',{type:'audit.opened'},{order:'seq',cols:['ts','data']}).map(e=>({ts:e.ts,...JSON.parse(e.data) as Opened}))
+   .filter(a=>a.repo.toLowerCase()===repo.toLowerCase());
   const done=new Set(db.find<{id:number}>('task',{id:oneOf(all.map(a=>a.task)),state:'done'},{cols:['id']}).map(t=>t.id));
   for(const a of all)if(done.has(a.task))out.set(a.kind,{at:a.ts,ref:a.ref});
   return {done:out,tried:new Map(all.map(a=>[a.kind,a.ts]))};
@@ -57,33 +57,35 @@ export function audits(store:Store,coord:Coordinator,found:Pick<Findings,'file'>
   }
   return null;
  }
- async function issueOf(repo:string):Promise<number|null>{
-  const had=auditIssue(db,repo);
-  if(had)return db.exists('item',{repo:ci(repo),number:had,state:'closed'})?null:had;
-  const made=await o.items!.createIssue(repo,auditTitle,issueBody);
-  store.write(()=>db.upsert('project_setting',{repo:repo.toLowerCase(),key:'audit_issue',value:String(made.number),updated_at:store.now()},['value','updated_at']));
-  // GitHub may have told of it before it answered: what a rule opened on it meanwhile is not wanted.
-  coord.cancelItem(repo,made.number,'This issue keeps the audits: it asks for no change.');
-  return made.number;
+ // Audits kept on an issue (before 1.13.12): one closed by now meant no more of them, which is the setting's to say.
+ function settle(){
+  store.write(emit=>{
+   for(const {repo,value} of db.find<{repo:string,value:string}>('project_setting',{key:'audit_issue'},{cols:['repo','value']})){
+    if(db.exists('project_setting',{repo,key:'audit_moved'}))continue;
+    db.insert('project_setting',{repo,key:'audit_moved',value:'1',updated_at:store.now()});
+    if(!settingsOf(db,repo).audit||!db.exists('item',{repo:ci(repo),number:Number(value),state:'closed'}))continue;
+    db.upsert('project_setting',{repo,key:'audit',value:'off',updated_at:store.now()},['value','updated_at']);
+    emit('project.setting',db.get<{full_name:string}>('projects',{full_name:ci(repo)},{cols:['full_name']})?.full_name??repo,{key:'audit',value:'off',was:'on',why:`the issue its audits were kept on, #${value}, is closed`,by},false);
+   }
+  });
  }
  async function open(repo:string){
   if(!settingsOf(db,repo).audit||!coord.role(AUDIT,repo))return;
-  const had=auditIssue(db,repo);
-  if(had&&db.exists('task',{repo:ci(repo),number:had,role:AUDIT,state:oneOf(live)}))return;
+  if(db.exists('task',{repo:ci(repo),role:AUDIT,state:oneOf(live)}))return;
+  // An older node refuses work without an issue: it would only sit in the queue.
+  if(!db.find<{detail:string}>('node',{online:1},{cols:['detail']}).some(n=>projectWorkOf(n.detail)))return;
   const next=due(repo);
   if(!next)return;
-  const number=await issueOf(repo);
-  if(number===null)return;
-  const kind=KINDS[next.kind]!;
-  await o.items!.give(repo,number,AUDIT,undefined,{origin:'hub',handoff:open=>{
-   const t=open();
-   if(!t.created)return t;
-   const ref=db.get<{ref:string}>('task',{id:t.id},{cols:['ref']})!.ref;
+  const kind=KINDS[next.kind]!,at=await o.items!.wholeProject(repo,`Audit: ${kind.title}`);
+  // Turned off, paused or stopped while GitHub answered.
+  if(stopped||!settingsOf(db,repo).audit||isPaused(db,repo))return;
+  store.write(emit=>{
+   const t=coord.open({...at,role:AUDIT,origin:'hub'});
+   if(!t.created)return;
    coord.instruct(t.id,`Audit: ${kind.title}.\n\n${kind.text}\n\n${next.since?`This kind was last done at ${next.since}: go through what changed since (git log ${next.since}..HEAD; fetch the history if the checkout lacks it) and the code it touches.`:'It was never done here: go through the whole source. Split it into parts and say which you covered; the next one reads only what changes from here.'}`,{by});
    coord.explain(t.id,`agents are free and nothing waits for them: an audit, ${kind.title}${next.since?`, of what changed since ${next.since.slice(0,12)}`:', of the whole source'}`,by);
-   store.write(emit=>emit('audit.opened',`${repo}#${number}`,{repo,number,kind:next.kind,task:t.id,ref,...next.since?{since:next.since}:{}},false));
-   return t;
-  }});
+   emit('audit.opened',at.repo,{repo:at.repo,kind:next.kind,task:t.id,ref:at.ref,...next.since?{since:next.since}:{}},false);
+  });
  }
  /** Files what audits proved and nobody decided on yet. One that fails is tried again on the next look. */
  async function file(){
@@ -110,9 +112,10 @@ export function audits(store:Store,coord:Coordinator,found:Pick<Findings,'file'>
   if(running){again=true;return}
   running=once().catch(e=>log({level:'warn',job:'audit',error:String((e as Error)?.message??e).slice(0,200)})).finally(()=>{running=null;if(again){again=false;look()}});
  }
+ settle();
  const off=store.listen(e=>{
   // After the finding is kept (findings.ts hears the end first).
-  if(e.type==='hub.idle'||e.type==='project.setting'&&e.data?.key==='audit'||e.type==='item.opened'&&e.data?.action==='reopened'
+  if(e.type==='hub.idle'||e.type==='project.setting'&&e.data?.key==='audit'
    ||e.type==='task.done'&&db.exists('task',{id:Number(e.subject),role:AUDIT}))queueMicrotask(look);
  });
  return {look,due,idle:async()=>{while(running)await running},stop(){stopped=true;off()}};

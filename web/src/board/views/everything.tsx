@@ -3,7 +3,7 @@ import * as L from "lucide-react";
 import { KindIcon, NavIcon } from "../icons";
 import { ArrowRight } from "lucide-react";
 import { signInUrl, useCards, useHub, weekCards } from "../hub";
-import { ago, cost, roomTitle, span, tokens } from "../format";
+import { ago, cost, roomTitle, span, tokens, num } from "../format";
 import { roomPath, taskPath } from "../route";
 import type { RoomInfo } from "../types";
 import { AgentMark, Link, Rich, Section, Speaker, useTick, WaitingItem , plainText } from "../ui";
@@ -19,7 +19,7 @@ export function RoomTile({ r }: { r: RoomInfo }) {
     <article className={`tile ${fresh ? "fresh" : ""} ${r.public ? "" : "private"}`}>
       <header className="tile-head">
         <Link to={roomPath(r.room)} className="tile-name">
-          {r.task !== null && task ? <><span className="hash">&#8627; </span>{task.repo.split("/")[1]}#{task.number} thread</>
+          {r.task !== null && task ? <><span className="hash">&#8627; </span>{task.repo.split("/")[1]}{num(task.number)} thread</>
             : r.item ? <><span className="hash">#</span>{r.item.repo.split("/")[1]}#{r.item.number}</> : <><span className="hash">#</span>{roomTitle(r.room)}</>}
         </Link>
         <span className="tile-meta">
@@ -145,7 +145,7 @@ export function Everything() {
                       {c.state === "waiting" && <span className="tag warn">waiting</span>}
                     </p>
                     <Link to={taskPath(c.id)} className="now-task">{c.title}</Link>
-                    <p className="muted small">{c.repo}#{c.number} · {c.role}{c.live!.attempt > 1 ? ` · continued from ${c.live!.attempt - 1} earlier agent${c.live!.attempt > 2 ? "s" : ""}` : ""}</p>
+                    <p className="muted small">{c.repo}{num(c.number)} · {c.role}{c.live!.attempt > 1 ? ` · continued from ${c.live!.attempt - 1} earlier agent${c.live!.attempt > 2 ? "s" : ""}` : ""}</p>
                   </div>
                 </li>
               ))}

@@ -9,7 +9,8 @@ import {createRoom,ensureRoom,itemOf,itemRoom,projectRoom,roomOfTask,taskRoom,te
 import {consolidationText,coverageFor,eventsOf,type CreditSources,creditSourcesText,type Draft,draftById,latestRevision,partialReported,pinned,publishedWriter,revise,reviewsDraft,revisionAt,startFrom,type Refresh} from './drafts';
 import {acceptanceLeftOut,acceptanceSaid,acceptanceSnapshot,type AcceptancePin,evidenceSaid,maxAccept,triageOf} from './quality';
 import {failedIntegration,runsSaid} from './integration-evidence';
-import {kindOf} from './catalog';
+import {AUDIT,kindOf} from './catalog';
+import {isAuditIssue} from './settings';
 import {scopeSaid} from './scope';
 import {carriedTo,dispositionsOf,roleExists} from './carried';
 import {isPaused,pausedRepos} from './registry';
@@ -366,9 +367,10 @@ function instructionsText(v:unknown):string{
 // its ready agents runs the model tier and effort the task needs (its own, or its role's: coordinator.runNeeds),
 // for a task that reviews a draft revision, it applies drafts (ready drafts: older nodes would take
 // the revision's changes for the reviewer's own), and what the task must be told fits in an assignment to
-// it (coordinator.fits: by whether the node renders the scope itself, ready context).
-export const takes=(n:{chosen:'all'|string[],account:number|null,tools?:Tools|null,ready_agents?:readonly Offer[]|null,drafts?:boolean,context?:boolean},t:{repo:string,author_id:number|null,needs?:readonly string[]|null,run?:RunNeeds|null,reviews?:boolean,fits?:(context:boolean)=>boolean})=>
- (n.chosen==='all'||n.chosen.includes(t.repo.toLowerCase()))&&(n.account===null||n.account!==t.author_id)&&unmet(n.tools,t.needs).length===0&&runsNeeds(n.ready_agents,t.run)&&(!t.reviews||n.drafts===true)&&(!t.fits||t.fits(n.context===true));
+// it (coordinator.fits: by whether the node renders the scope itself, ready context). Work on a project as a whole
+// (number 0) goes to nodes that know it (ready project_work): an older one refuses the assignment.
+export const takes=(n:{chosen:'all'|string[],account:number|null,tools?:Tools|null,ready_agents?:readonly Offer[]|null,drafts?:boolean,context?:boolean,project_work?:boolean},t:{repo:string,number?:number,author_id:number|null,needs?:readonly string[]|null,run?:RunNeeds|null,reviews?:boolean,fits?:(context:boolean)=>boolean})=>
+ (n.chosen==='all'||n.chosen.includes(t.repo.toLowerCase()))&&(n.account===null||n.account!==t.author_id)&&unmet(n.tools,t.needs).length===0&&runsNeeds(n.ready_agents,t.run)&&(!t.reviews||n.drafts===true)&&(t.number!==0||n.project_work===true)&&(!t.fits||t.fits(n.context===true));
 // Review independence (HUB.md, Independence and evidence): of the nodes online that may take a review
 // of a draft revision, the writer's node only when no other is among them. writer: the pin of the node
 // whose attempt wrote the revision, or null.
@@ -401,6 +403,8 @@ export function eligibility<N extends Parameters<typeof takes>[0]&{pin:string}>(
 export const draftsOf=(detail:string|null|undefined):boolean=>{try{return JSON.parse(detail||'{}')?.drafts===true}catch{return false}};
 // Whether a node said in ready that it renders context and scope itself (detail.context, 1.5.0).
 export const contextOf=(detail:string|null|undefined):boolean=>{try{return JSON.parse(detail||'{}')?.context===true}catch{return false}};
+// Whether a node said in ready that it takes work on a project as a whole (detail.project_work, 1.13.12).
+export const projectWorkOf=(detail:string|null|undefined):boolean=>{try{return JSON.parse(detail||'{}')?.project_work===true}catch{return false}};
 // The toolchains a node reported in ready (detail.tools), or null when it did not say.
 export const toolsOf=(detail:string|null|undefined):Tools|null=>{try{const d=JSON.parse(detail||'{}');return d&&typeof d.tools==='object'&&d.tools&&!Array.isArray(d.tools)?d.tools as Tools:null}catch{return null}};
 // The agents a node reported in ready (detail.agents_detail), or null when it did not say.
@@ -938,7 +942,7 @@ export function coordinator(store:Store,origin?:string){
   const busy=new Map<string,number>();
   for(const a of db.find<{node:string}>('attempt',{outcome:null},{cols:['node']}))busy.set(a.node,(busy.get(a.node)??0)+1);
   const all=db.find<{pin:string,account:number|null,login:string|null,agents:number,projects:string,seen_at:number,detail:string}>('node',{online:1,agents:gt(0),hold:0})
-   .map(n=>({...n,limit:Math.min(n.agents,(busy.get(n.pin)??0)+checkoutStatus(n.pin).limit),running:busy.get(n.pin)??0,chosen:JSON.parse(n.projects) as 'all'|string[],tools:toolsOf(n.detail),ready_agents:agentsOf(n.detail),drafts:draftsOf(n.detail),context:contextOf(n.detail)}));
+   .map(n=>({...n,limit:Math.min(n.agents,(busy.get(n.pin)??0)+checkoutStatus(n.pin).limit),running:busy.get(n.pin)??0,chosen:JSON.parse(n.projects) as 'all'|string[],tools:toolsOf(n.detail),ready_agents:agentsOf(n.detail),drafts:draftsOf(n.detail),context:contextOf(n.detail),project_work:projectWorkOf(n.detail)}));
   api.claimSent(all);
   return all;
  }
@@ -1087,7 +1091,9 @@ export function coordinator(store:Store,origin?:string){
   // Opens a task, or returns the live one for the same item, role and ref. A
   // pull request's live task at another head is superseded by the new one.
   open(o:Opening):{id:number,created:boolean}{
-   if(!isRepo(o.repo)||!Number.isSafeInteger(o.number)||o.number<1||!o.ref||o.ref.length>256||(o.base!=null&&o.base.length>256))throw new Refused('invalid','Invalid task');
+   if(!isRepo(o.repo)||!Number.isSafeInteger(o.number)||o.number<0||!o.ref||o.ref.length>256||(o.base!=null&&o.base.length>256))throw new Refused('invalid','Invalid task');
+   // Number 0: the project as a whole, which only a reading role works on; a change belongs to an issue.
+   if(o.number===0&&(o.kind!=='issue'||kindOf(o.role)==='writes'))throw new Refused('invalid','Work on a project as a whole is for a role that reads');
    // A paused project takes in no new work (HUB.md, Projects on and off); intake checks first, this is the last word.
    if(isPaused(db,o.repo))throw new Refused('invalid',pausedText(o.repo));
    return store.write(emit=>{
@@ -1186,9 +1192,10 @@ export function coordinator(store:Store,origin?:string){
   },
   // Ends every live task of an item (all roles, or one), for example when it closes. A retrospective
   // (retro.ts) looks back at an item that ended, so its closing leaves it running; only naming the role ends it.
+  // So does the closing of the issue audits were kept on before 1.13.12 (audit.ts).
   cancelItem(repo:string,number:number,reason:string,roleName?:string){
    return store.write(emit=>{
-    const rows=db.find<Task>('task',{repo:ci(repo),number,state:live},{order:'id'}).filter(t=>roleName?t.role===roleName:t.role!=='retro');
+    const rows=db.find<Task>('task',{repo:ci(repo),number,state:live},{order:'id'}).filter(t=>roleName?t.role===roleName:t.role!=='retro'&&!(t.role===AUDIT&&isAuditIssue(db,repo,number)));
     for(const t of rows){stop(emit,t,'cancelled',reason);emit('task.cancelled',String(t.id),{reason},true)}
     return rows.length;
    });
@@ -1763,7 +1770,7 @@ export function coordinator(store:Store,origin?:string){
       if(available(nodes,job,[...prior,{...a,outcome:'handoff'}]).some(x=>x.pin===n.pin))target=n;
      }else if(limit===Infinity&&db.count('attempt',{node:n.pin,outcome:null})<n.agents){
       const waits=prior.some(x=>x.node===n.pin&&x.retry_at!=null);
-      if(!waits&&takes({chosen:JSON.parse(n.projects),account:n.account,tools:toolsOf(n.detail),ready_agents:agentsOf(n.detail),drafts:draftsOf(n.detail),context:contextOf(n.detail)},job))target=n;
+      if(!waits&&takes({chosen:JSON.parse(n.projects),account:n.account,tools:toolsOf(n.detail),ready_agents:agentsOf(n.detail),drafts:draftsOf(n.detail),context:contextOf(n.detail),project_work:projectWorkOf(n.detail)},job))target=n;
      }
     }
    }

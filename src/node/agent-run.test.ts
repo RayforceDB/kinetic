@@ -269,6 +269,10 @@ test('quota reset times and batching',()=>{
  u.see({type:'assistant',message:{id:'m1',usage:{input_tokens:1,output_tokens:2}}}); // same message, another content block
  expect(u.total()).toEqual({input_tokens:1,output_tokens:2});
  expect(buildPrompt({...assignment(),kind:'pr',number:9})).toContain('https://github.com/octo/demo/pull/9');
+ const whole=buildPrompt({...assignment(),number:0});
+ expect(whole).toContain('Task: the project octo/demo as a whole, not one issue');
+ expect(whole).not.toContain('/issues/0');
+ expect(whole).not.toContain('#0');
 });
 
 test('a review report too long for the hub is cut, keeping its last line: the VERDICT the hub reads',async()=>{

@@ -105,7 +105,7 @@ export function startNode(o:NodeOptions){
  // Reserve its slot once, even if a stop interrupts the ACK wait or scratch sealing.
  const lingering=()=>held().filter(r=>r.run.finishing()||r.run.progress().phase==='stopping').length;
  const running=(name:AgentName)=>held().filter(r=>r.agent===name).length;
- const label=(a:TaskAssign)=>`${a.repo}#${a.number} ${a.role.name}`;
+ const label=(a:TaskAssign)=>`${a.repo}${a.number?`#${a.number}`:''} ${a.role.name}`;
  // Stopping, the node is ready for nothing, and says so before it hands its work back.
  // An enabled agent that is not installed cannot take work either.
  // With it, what the hub's Nodes view shows the operators and this node's owner: its name and
@@ -124,7 +124,7 @@ export function startNode(o:NodeOptions){
    name:hostname().slice(0,64),version,limit:Math.min(ceiling(st.agents,readAgents(db).filter(x=>x.enabled)),32),paused:st.paused||stopped,
    ...w.reason?{reason:REASON[w.reason]}:stopped?{reason:'stopping'}:upd.reason()?{reason:upd.reason()!}:{},
    update:upd.ready(),
-   ...tools?{tools}:{},...machine?{machine}:{},drafts:true,context:true,...recover?{recover}:{},
+   ...tools?{tools}:{},...machine?{machine}:{},drafts:true,context:true,project_work:true,...recover?{recover}:{},
    agents_detail:readAgents(db).slice(0,8).map(x=>({name:x.name,state:!x.enabled?'disabled' as const:!bin(x.name)?'missing' as const:blocked(x,t)?'quota' as const:'ready' as const,
     ...blocked(x,t)?{until:x.quotaUntil??0}:{},running:running(x.name),
     // Its own limit of tasks at once, when below the node's: a hub sends a task only it can run only while it has room.

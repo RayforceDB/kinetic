@@ -3,7 +3,7 @@ import { NavIcon } from "../icons";
 import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Lock, Send } from "lucide-react";
 import { call, callWhenLive, followRoom, HubError, itemOfRoom, markRead, noThread, signInUrl, useAllRooms, useCards, useHub, usePick, type RoomThread } from "../hub";
-import { ago, plannedStatus, roomTitle, speakerOf } from "../format";
+import { ago, plannedStatus, roomTitle, speakerOf, num } from "../format";
 import { cameBack, roomPath, taskPath, useNamed } from "../route";
 import { restore, useNarrow, useStick } from "../scroll";
 import { SHOWN, windowStart } from "../window";
@@ -146,7 +146,7 @@ function useSuggestions(room: string, people: string[]): Suggestion[] {
     const me = s.session.user?.login.toLowerCase();
     return [
       { value: "lead", label: "@lead", hint: s.lead ? "the lead, the coordinating agent, listening now" : "the lead, the coordinating agent (not connected)" },
-      ...live.slice(0, 12).map((c) => ({ value: `agent:${c.id}`, label: `@agent:${c.id}`, hint: `working on ${c.repo.split("/")[1]}#${c.number}${c.live?.login ? ` for @${c.live.login}` : ""}` })),
+      ...live.slice(0, 12).map((c) => ({ value: `agent:${c.id}`, label: `@agent:${c.id}`, hint: `working on ${c.repo.split("/")[1]}${num(c.number)}${c.live?.login ? ` for @${c.live.login}` : ""}` })),
       { value: "operators", label: "@operators", hint: "every operator of this hub" },
       ...(projectOf ? [{ value: "maintainers", label: "@maintainers", hint: `the maintainers of ${projectOf}` }] : []),
       ...people.filter((p) => p.toLowerCase() !== me).slice(0, 12).map((p) => ({ value: p, label: `@${p}`, hint: "a person" })),
@@ -719,7 +719,7 @@ export function Room({ room }: { room: string }) {
             <p className="label accent">{taskId ? "Task thread" : item ? (kind === "pr" ? "Pull request room" : "Issue room") : leadOf !== null ? "Conversation with the lead" : room === "#lobby" ? "Lobby" : "Room"}{info && !info.public && <span className="tag"><Lock aria-hidden="true" /> private</span>}
               {info?.settled && <span className="tag">settled</span>}
               {(info?.unread ?? 0) > 0 && <a className="tag unread-tag" href="#new"><L.BellDot aria-hidden="true" /> {info!.unread} new</a>}</p>
-            <h1 className="repo-title">{item ? <>{task?.repo ?? item.repo}#{item.number}</> : task ? <>Thread of <Link to={taskPath(task.id)}>{task.repo}#{task.number}</Link></> : leadOf !== null ? (leadOf === me ? "The lead" : <>The lead and @{leadOf}</>) : roomTitle(room)}</h1>
+            <h1 className="repo-title">{item ? <>{task?.repo ?? item.repo}#{item.number}</> : task ? <>Thread of <Link to={taskPath(task.id)}>{task.repo}{num(task.number)}</Link></> : leadOf !== null ? (leadOf === me ? "The lead" : <>The lead and @{leadOf}</>) : roomTitle(room)}</h1>
             {(task || item?.title) && <p className="lede">{task?.title ?? item?.title}</p>}
             {leadOf !== null && <LeadHead />}
             {isPr && canDecide && repo && <HoldBar repo={repo} number={item!.number} held={held} onChanged={setHeld} />}

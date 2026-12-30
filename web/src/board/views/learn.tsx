@@ -1,7 +1,7 @@
 import * as L from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { callWhenLive, call, signInUrl, useHub } from "../hub";
-import { ago, cost } from "../format";
+import { ago, cost, num } from "../format";
 import { projectPath, taskPath } from "../route";
 import type { Finding, Recommendation } from "../types";
 import { Empty, Link, Section } from "../ui";
@@ -75,7 +75,7 @@ function FindingItem({ f, reload }: { f: Finding; reload: () => void }) {
         <Link to={projectPath(f.repo)}>{f.repo}</Link>
         {f.path && <> · <span className="mono">{f.path}{f.line ? `:${f.line}` : ""}</span></>}
         {` · reported ${f.reports} time${f.reports === 1 ? "" : "s"}, last ${ago(f.updated_at)}`}
-        {f.reported_by.length > 0 && <> · from {f.reported_by.slice(0, 4).map((r, i) => <span key={r.task}>{i ? ", " : ""}<Link to={taskPath(r.task)}>#{r.number} {r.role}</Link></span>)}</>}
+        {f.reported_by.length > 0 && <> · from {f.reported_by.slice(0, 4).map((r, i) => <span key={r.task}>{i ? ", " : ""}<Link to={taskPath(r.task)}>{num(r.number)} {r.role}</Link></span>)}</>}
       </p>
       {f.evidence && <pre className="evidence">{f.evidence}</pre>}
       {f.state === "filed" && f.issue_url && <p className="small">Filed as <a href={f.issue_url} rel="noopener noreferrer">{f.issue_url.replace(/^https:\/\/github.com\//, "")}</a>{f.why ? <span className="muted"> · {f.why}</span> : null}</p>}
@@ -143,7 +143,7 @@ function RecommendationItem({ r, reload }: { r: Recommendation; reload: () => vo
       </p>
       <p className="muted small">
         <Link to={projectPath(r.repo)}>{r.repo}</Link>
-        {r.said_on.length > 0 && <> · on {r.said_on.slice(0, 6).map((x, i) => <span key={x.task}>{i ? ", " : ""}<Link to={taskPath(x.task)}>#{x.number}</Link></span>)}</>}
+        {r.said_on.length > 0 && <> · on {r.said_on.slice(0, 6).map((x, i) => <span key={x.task}>{i ? ", " : ""}<Link to={taskPath(x.task)}>{num(x.number) || "the project"}</Link></span>)}</>}
         {` · retrospectives cost ${cost(spent)}`}{r.last_at ? `, last ${ago(r.last_at)}` : ""}
       </p>
       {r.note && <p className="small muted">{r.state === "adopted" ? "Adopted" : r.state === "dismissed" ? "Dismissed" : "Note"}: {r.note}</p>}

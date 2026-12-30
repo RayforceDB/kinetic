@@ -388,7 +388,7 @@ async function status(db:Rdb,origin:string){
  say(`Node: running · Kinetic ${snap.update?.current??pkg.version} · ${snap.connection.text} · ${snap.running.length} task${snap.running.length===1?'':'s'} running${snap.outbox?` · ${snap.outbox} to send`:''}`);
  const up=describeUpdate(snap.update);if(up)say(up);
  else if(snap.update&&!snap.update.updater&&snap.update.mode==='auto')say('Updates: no host updater is attached · kinetic up starts it');
- for(const r of snap.running)say(`  ${r.repo}#${r.number} ${r.role} · ${r.agent} · ${r.waiting?'waiting for approval':r.phase} · ${r.events} events · ${describeUsage(r.usage)}${r.continued?' · continued':''}`);
+ for(const r of snap.running)say(`  ${r.repo}${r.number?`#${r.number}`:''} ${r.role} · ${r.agent} · ${r.waiting?'waiting for approval':r.phase} · ${r.events} events · ${describeUsage(r.usage)}${r.continued?' · continued':''}`);
 }
 function stamp(){const d=new Date(),p=(n:number)=>String(n).padStart(2,"0");return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`}
 // kinetic run: the node with its activity on stdout. Not set up: it says so and waits to be

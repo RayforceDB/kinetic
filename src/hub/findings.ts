@@ -123,7 +123,7 @@ export function findings(store:Store,o:{items?:ProjectItems|null}={}){
     const body=[
      `**Severity:** ${r.severity}${r.path?` · **Where:** \`${r.path}${r.line?`:${r.line}`:''}\``:''}`,
      ...r.evidence?['','```',r.evidence.replace(/```/g,"'''"),'```']:[],
-     '',first?.role===AUDIT?`Kinetic's audit of the code found this (#${first.number}).`:`Kinetic's agents noticed this outside their task${r.reports>1?` ${r.reports} times`:''}${first?`, first while working on #${first.number} (${first.role})`:''}.`,
+     '',first?.role===AUDIT?`Kinetic's audit of the code found this.`:`Kinetic's agents noticed this outside their task${r.reports>1?` ${r.reports} times`:''}${first?`, first while working on #${first.number} (${first.role})`:''}.`,
      ...reason?['',`Filed because: ${reason}`]:[],
     ].join('\n');
     const made=await o.items.createIssue(r.repo,r.title,body);

@@ -1,4 +1,4 @@
-import {contextOf,draftsOf,eligibility,takes,toolsOf,type Coordinator,type Task} from './coordinator';
+import {contextOf,draftsOf,projectWorkOf,eligibility,takes,toolsOf,type Coordinator,type Task} from './coordinator';
 import {latestRevision,reviewsDraft} from './drafts';
 import type {Nudges} from './nudges';
 import {provides,runsNeeds,runsNeedsNow,unmet} from '../shared/bus';
@@ -129,7 +129,7 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
     const free=n.hold||bound?0:Math.min(limit,Math.max(0,n.agents-n.running));
     const ready_agents=(Array.isArray(detail.agents_detail)?detail.agents_detail:[]) as AgentDetail[];
     const version=typeof detail.version==='string'?detail.version:null,update=detail.update as {state?:unknown}|undefined;
-    return {...n,bound,checkout,chosen:JSON.parse(n.projects) as 'all'|string[],free,name:typeof detail.name==='string'?detail.name:null,tools:toolsOf(n.detail),drafts:draftsOf(n.detail),context:contextOf(n.detail),
+    return {...n,bound,checkout,chosen:JSON.parse(n.projects) as 'all'|string[],free,name:typeof detail.name==='string'?detail.name:null,tools:toolsOf(n.detail),drafts:draftsOf(n.detail),context:contextOf(n.detail),project_work:projectWorkOf(n.detail),
      version,outdated:newer(latest(),version),updating:update?.state==='draining'||update?.state==='updating',
      agents_detail:ready_agents,ready_agents,last:lastModelsOf(db,n.pin)};
    });
@@ -228,7 +228,7 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
    .sort((a,b)=>a.retry_at-b.retry_at||a.task-b.task);
   for(const t of open.filter(t=>hasRole(t)&&!takeableIds.has(t.id))){
    const mine=retries.filter(x=>x.task===t.id&&named.has(x.node));
-   if(mine.length)notes.push(`${t.role} of ${t.repo}#${t.number} (task ${t.id}) waits after a checkout failure: ${mine.map(x=>`${x.name??x.node} may retry it at ${new Date(x.retry_at).toISOString()}`).join(', ')}`);
+   if(mine.length)notes.push(`${t.role} of ${t.repo}${t.number?`#${t.number}`:''} (task ${t.id}) waits after a checkout failure: ${mine.map(x=>`${x.name??x.node} may retry it at ${new Date(x.retry_at).toISOString()}`).join(', ')}`);
   }
   const count=(list:Task[],key:(t:Task)=>string)=>{const o:Record<string,number>={};for(const t of list)o[key(t)]=(o[key(t)]??0)+1;return o};
 

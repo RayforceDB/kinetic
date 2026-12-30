@@ -4,7 +4,7 @@ import { KindIcon, NavIcon } from "../icons";
 import { useEffect, useRef, useState } from "react";
 import { ArrowDown, ExternalLink, Lock } from "lucide-react";
 import { callWhenLive, HubError, onEvent, signInUrl, useHub } from "../hub";
-import { ago, cost, span, tokens, modelShares } from "../format";
+import { ago, cost, span, tokens, modelShares, num } from "../format";
 import { roomPath, taskPath } from "../route";
 import type { Attempt, Message, Outcome, TaskDetail } from "../types";
 import { AgentMark, Avatar, Decide, Empty, itemUrl, Link, Rich, Section, Speaker, StateBadge, useTick, RoleTag } from "../ui";
@@ -108,11 +108,11 @@ export function TaskView({ id }: { id: number }) {
       <div className="task-main">
         <div className="page-head">
           <div>
-            <p className="label accent">Task {t.id} · {t.repo}#{t.number} · {t.role}</p>
+            <p className="label accent">Task {t.id} · {t.repo}{num(t.number)} · {t.role}</p>
             <h1 className="task-title">{t.title}</h1>
             <p className="head-links">
               <StateBadge state={card.state} />
-              <a href={itemUrl(t)} rel="noopener noreferrer">{t.kind === "pr" ? "Pull request" : "Issue"} on GitHub <ExternalLink aria-hidden="true" /></a>
+              {t.number > 0 && <a href={itemUrl(t)} rel="noopener noreferrer">{t.kind === "pr" ? "Pull request" : "Issue"} on GitHub <ExternalLink aria-hidden="true" /></a>}
               {t.pull_url && <a href={t.pull_url} rel="noopener noreferrer">Result: pull request <ExternalLink aria-hidden="true" /></a>}
               {t.comment_url && <a href={t.comment_url} rel="noopener noreferrer">Result: comment <ExternalLink aria-hidden="true" /></a>}
               <Link to={`/p/${t.repo}`}>Project</Link>

@@ -116,7 +116,7 @@ export const claim = (agents: readonly Offer[] | null | undefined, need: RunNeed
 // this node that task only, and only while task, role, base (the ref the review starts from), revision and digest
 // (SHA-256 hex of the revision's patch) all hold and its GitHub account is none of the draft's writers'.
 export type Recover = { task: string; role: string; base: string; revision: number; digest: string };
-export type Ready = { agents: number; projects: 'all' | string[]; name?: string; version?: string; limit?: number; paused?: boolean; reason?: string; agents_detail?: AgentDetail[]; tools?: Tools; update?: UpdateState; machine?: string; drafts?: boolean; context?: boolean; recover?: Recover };
+export type Ready = { agents: number; projects: 'all' | string[]; name?: string; version?: string; limit?: number; paused?: boolean; reason?: string; agents_detail?: AgentDetail[]; tools?: Tools; update?: UpdateState; machine?: string; drafts?: boolean; context?: boolean; project_work?: boolean; recover?: Recover };
 export const isRecover = (v: unknown): v is Recover => isObj(v) && Object.keys(v).length === 5 && typeof v.task === 'string' && /^[1-9][0-9]{0,14}$/.test(v.task)
   && isRoleName(v.role) && typeof v.base === 'string' && /^[0-9A-Za-z._\/-]{1,256}$/.test(v.base) && pos(v.revision) && typeof v.digest === 'string' && /^[0-9a-f]{64}$/.test(v.digest);
 export const isMachine = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v);
@@ -428,7 +428,7 @@ export const check = {
     && (p.reason === undefined || (typeof p.reason === 'string' && p.reason.length <= 120))
     && (p.agents_detail === undefined || (Array.isArray(p.agents_detail) && p.agents_detail.length <= 8 && p.agents_detail.every(isAgentDetail)))
     && (p.tools === undefined || isTools(p.tools)) && (p.update === undefined || isUpdate(p.update))
-    && (p.machine === undefined || isMachine(p.machine)) && (p.drafts === undefined || typeof p.drafts === 'boolean') && (p.context === undefined || typeof p.context === 'boolean')
+    && (p.machine === undefined || isMachine(p.machine)) && (p.drafts === undefined || typeof p.drafts === 'boolean') && (p.context === undefined || typeof p.context === 'boolean') && (p.project_work === undefined || typeof p.project_work === 'boolean')
     && (p.recover === undefined || isRecover(p.recover)) ? p as Ready : null,
   'nodes.list': (p: unknown): NodesList | null => p === undefined || p === null ? {} : isObj(p) && (p.replaced === undefined || typeof p.replaced === 'boolean') ? p as NodesList : null,
   'node.forget': (p: unknown): NodeRef | null => isObj(p) && typeof p.pin === 'string' && /^[0-9a-f]{64}$/.test(p.pin) ? p as NodeRef : null,
@@ -558,7 +558,7 @@ export const checkFromHub = {
   'task.assign': (p: unknown): TaskAssign | null => isObj(p) && task(p) && isObj(p.role) && isRoleName(p.role.name) && text(p.role.prompt, limits.prompt)
     && (p.role.model === undefined || isTier(p.role.model)) && (p.role.effort === undefined || isEffort(p.role.effort))
     && (p.role.kind === undefined || p.role.kind === 'reads' || p.role.kind === 'writes')
-    && isRepo(p.repo) && (p.kind === 'pr' || p.kind === 'issue') && pos(p.number) && str(p.ref, 256) && (p.base === undefined || str(p.base, 256))
+    && isRepo(p.repo) && (p.kind === 'pr' || p.kind === 'issue') && (pos(p.number) || p.number === 0 && p.kind === 'issue') && str(p.ref, 256) && (p.base === undefined || str(p.base, 256))
     && text(p.title, 1024) && (p.body === undefined || text(p.body, 64 * 1024)) && Array.isArray(p.journal) && p.journal.every(isObj)
     && text(p.patch, limits.patch)
     && (p.parent === undefined || str(p.parent, 128))

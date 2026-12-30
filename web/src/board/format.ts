@@ -67,6 +67,8 @@ export const roomTitle = (room: string) => {
   const project = /^#[^/]+\/([^/]+)$/.exec(room);
   return project ? project[1]! : room.slice(1);
 };
+/** A task's item as its number is written, or nothing for work on the project as a whole (number 0: an audit). */
+export const num = (n: number) => (n ? `#${n}` : "");
 /** A room's full name, for a tooltip: OWNER/REPO#N and the item's title when known. */
 export const roomFull = (room: string, item?: { repo: string; number: number; title?: string | null } | null) =>
   item ? `${item.repo}#${item.number}${item.title ? ` · ${item.title}` : ""}` : room.slice(1);

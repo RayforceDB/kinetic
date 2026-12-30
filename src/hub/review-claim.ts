@@ -1,4 +1,4 @@
-import {agentsOf,contextOf,draftsOf,Refused,takes,toolsOf,type Coordinator,type Task} from './coordinator';
+import {agentsOf,contextOf,draftsOf,projectWorkOf,Refused,takes,toolsOf,type Coordinator,type Task} from './coordinator';
 import {dispositionsOf,findingsOf,readsOf,roleExists,carriedTo,type Outcome} from './carried';
 import {reviewsDraft} from './drafts';
 import type {ProjectItems} from './project-items';
@@ -56,7 +56,7 @@ export function countedNodes(db:Store['db']):Node[]{
   // A node bound to one interrupted review (coordinator, recovery) takes nothing else, so no other review waits for it.
   .filter(n=>(n.agents>0||drainsForUpdate(n.detail))&&!db.exists('recovery_node',{pin:n.pin}))
   .map(n=>{let name:string|null=null;try{const d=JSON.parse(n.detail);if(typeof d?.name==='string')name=d.name}catch{}
-   return {pin:n.pin,name,login:n.login,account:n.account,slot:n.agents>0,chosen:JSON.parse(n.projects),tools:toolsOf(n.detail),ready_agents:agentsOf(n.detail),drafts:draftsOf(n.detail),context:contextOf(n.detail)}});
+   return {pin:n.pin,name,login:n.login,account:n.account,slot:n.agents>0,chosen:JSON.parse(n.projects),tools:toolsOf(n.detail),ready_agents:agentsOf(n.detail),drafts:draftsOf(n.detail),context:contextOf(n.detail),project_work:projectWorkOf(n.detail)}});
 }
 // A read of a pull request at its head, not the retro: what the lead may take over.
 export const reviewable=(t:Pick<Task,'kind'|'parent'|'role'>)=>t.kind==='pr'&&t.parent===null&&!isWriter(t.role)&&t.role!==RETRO;

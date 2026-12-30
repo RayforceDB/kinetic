@@ -795,7 +795,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   const fx=pass.fixers.get(i.number)??tasksAt(repo,i.number).filter(t=>t.kind==='issue'&&t.parent===null&&t.pull_url!==null).reverse()
    .map(t=>Number(/\/pull\/(\d+)$/.exec(t.pull_url!)?.[1]??0)).find(n=>pass.openPulls.has(n));
   if(fx)return [acc('fixed-by',`Kinetic's open pull request #${fx} fixes it: its steps are accounted there`,fx)];
-  if(isAuditIssue(db,repo,i.number))return [acc('audit','its audits are kept here: the hub opens them while agents are free')];
+  if(isAuditIssue(db,repo,i.number))return [acc('audit','its audits were kept here before 1.13.12: it asks for nothing and may be closed')];
   if(!tasks.length){
    const role=hasRole('triage',repo)?'triage':defaultRole.issue;
    if(!hasRole(role,repo))return [acc('no-role','no Kinetic task yet, and the project has neither a triage nor a fix role')];

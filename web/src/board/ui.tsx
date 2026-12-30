@@ -4,7 +4,7 @@ import { AtSign, BookmarkCheck, Check, Clock, Clock3, Coins, CornerDownRight, Ey
 import { BRANDS } from "../site/brands";
 import { KindIcon, StateIcon } from "./icons";
 import { call, dismiss, HubError, usePick } from "./hub";
-import { ago, avatar, cost, githubItem, roomTitle, speakerOf, tokens } from "./format";
+import { ago, avatar, cost, githubItem, roomTitle, speakerOf, tokens, num } from "./format";
 import { go, personPath, roomPath, taskPath } from "./route";
 import type { Card, From, Message, Waiting } from "./types";
 
@@ -374,7 +374,7 @@ export function TaskCard({ c, children, compact = false }: { c: Card; children?:
   return (
     <article className={`tcard col-${c.column}`}>
       <div className="tcard-top">
-        <span className="tcard-ref"><span className={`st-dot st-${c.state}`} title={stateName(c.state)} />{(() => { const I = c.kind === "pr" ? KindIcon.pr : KindIcon.issue; return <I aria-hidden="true" className={`kind-ic k-${c.kind}`} />; })()}{c.repo.split("/")[1]}#{c.number}</span>
+        <span className="tcard-ref"><span className={`st-dot st-${c.state}`} title={stateName(c.state)} />{(() => { const I = c.kind === "pr" ? KindIcon.pr : KindIcon.issue; return <I aria-hidden="true" className={`kind-ic k-${c.kind}`} />; })()}{c.repo.split("/")[1]}{num(c.number)}</span>
         <RoleTag role={c.role} />
         {c.handoffs > 0 && <span className="tag hand" title="Times an agent stopped and another continued">{c.handoffs} handoff{c.handoffs === 1 ? "" : "s"}</span>}
         {c.stale_at ? <span className="tag stale" title="The pull request moved to a newer head after this was done for it">stale</span> : null}
@@ -420,7 +420,7 @@ const TO: Record<NonNullable<Waiting["to"]>, string> = { you: "for you", operato
 export function WaitingItem({ w }: { w: Waiting }) {
   const task = usePick((s) => (w.task !== null ? s.work.get(w.task) : undefined));
   const [error, setError] = useState("");
-  const where = task ? `${task.repo}#${task.number} · ${task.title}` : w.repo && w.number ? `${w.repo}#${w.number}` : roomTitle(w.room);
+  const where = task ? `${task.repo}${num(task.number)} · ${task.title}` : w.repo && w.number ? `${w.repo}#${w.number}` : roomTitle(w.room);
   const label = w.kind === "approval" ? "Approval" : w.kind === "question" ? "Question" : "Mention";
   const I = w.kind === "approval" ? ShieldQuestion : w.kind === "question" ? HelpCircle : AtSign;
   const drop = (later = false) => dismiss(w.request, later).catch((e) => setError(e instanceof HubError ? e.message : "Could not reach the hub"));
