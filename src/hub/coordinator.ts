@@ -1107,7 +1107,8 @@ export function coordinator(store:Store,origin?:string){
     const draft=from&&!from.writer?draftById(db,from.draft):null;
     const selection=draft&&from?coverageFor(db,draft,from.rev):null;
     if(from)o={...o,ref:from.ref};
-    const old=db.get<Task>('task',{repo:ci(o.repo),number:o.number,role:o.role,state:live,parent:null});
+    // On a project as a whole (number 0) several of a role go side by side: each is another part of it (audit.ts).
+    const old=o.number===0?undefined:db.get<Task>('task',{repo:ci(o.repo),number:o.number,role:o.role,state:live,parent:null});
     // A writer at work on this revision is the one writer, also one that started on the newer base the draft moves to.
     // A scope given with it (item_give), also the one it has, is its own from then on, not one it carries (grantTo). One
     // that is superseded below was not given it: the new one is.
@@ -1214,7 +1215,7 @@ export function coordinator(store:Store,origin?:string){
     const t=task(id);
     if(!t)throw new Refused('not-found','No such task');
     if(['open','assigned','waiting'].includes(t.state))throw new Refused('invalid',`Task ${id} is already ${t.state}`);
-    if(t.parent===null&&db.exists('task',{repo:ci(t.repo),number:t.number,role:t.role,state:live,parent:null}))
+    if(t.parent===null&&t.number!==0&&db.exists('task',{repo:ci(t.repo),number:t.number,role:t.role,state:live,parent:null}))
      throw new Refused('invalid',`${t.repo}#${t.number} already has a live ${t.role} task`);
     if(t.parent===null)checkWriter(t);
     // The earlier result's verdict and changed are not the next one's (prs.ts); task.done sets them again.

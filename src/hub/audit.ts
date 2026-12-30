@@ -9,7 +9,7 @@ import type {Store} from './store';
 
 // Audits (HUB.md, Audits). A review sees one change; what was there before it, or came in piece by piece, nobody reads
 // again. Where a project has audit on, agents that would sit idle (hub.idle: free, and nothing in the queue or the backlog
-// they may take) go through its code for one kind of problem at a time: a task of the built-in role audit on the project
+// they may take) go through its code, each for one kind of problem, as many kinds at once as agents are free: a task of the built-in role audit on the project
 // as a whole (number 0: no issue, nothing on GitHub until something is proved). The whole source the first time, then what changed since that kind was last done,
 // and only once something was merged and it has rested. What an audit proves (a finding of medium or high severity with
 // its evidence) is filed as an issue, once, and goes the way of any other: a triage reproduces it before anyone fixes it.
@@ -31,7 +31,9 @@ export const restMs=3*24*3600_000;
 const by={token:'hub',scope:'hub'};
 type Opened={repo:string,kind:string,task:number,ref:string};
 
-export function audits(store:Store,coord:Coordinator,found:Pick<Findings,'file'>,o:{items?:ProjectItems|null,log?:(line:Record<string,unknown>)=>void}={}){
+export function audits(store:Store,coord:Coordinator,found:Pick<Findings,'file'>,o:{items?:ProjectItems|null,log?:(line:Record<string,unknown>)=>void,
+ // How many agents are free for a project now (capacity.ts).
+ free?:(repo:string)=>number}={}){
  const {db}=store,log=o.log??(()=>{});
  let stopped=false,running:Promise<void>|null=null,again=false;
  const live=['open','assigned','waiting'];
@@ -43,19 +45,19 @@ export function audits(store:Store,coord:Coordinator,found:Pick<Findings,'file'>
    .filter(a=>a.repo.toLowerCase()===repo.toLowerCase());
   const done=new Set(db.find<{id:number}>('task',{id:oneOf(all.map(a=>a.task)),state:'done'},{cols:['id']}).map(t=>t.id));
   for(const a of all)if(done.has(a.task))out.set(a.kind,{at:a.ts,ref:a.ref});
-  return {done:out,tried:new Map(all.map(a=>[a.kind,a.ts]))};
+  const at=new Set(db.find<{id:number}>('task',{id:oneOf(all.map(a=>a.task)),state:oneOf(live)},{cols:['id']}).map(t=>t.id));
+  return {done:out,going:new Set(all.filter(a=>at.has(a.task)).map(a=>a.kind)),tried:new Map(all.map(a=>[a.kind,a.ts]))};
  }
- /** The kind that is due, or null: one never done first, then the one that rested longest, if anything was merged since. */
- function due(repo:string):{kind:string,since:string|null}|null{
-  const {done,tried}=last(repo),now=store.now();
-  const rests=(k:string)=>now-(tried.get(k)??-Infinity)<restMs;
+ /** The kinds that are due and not under way: those never done first, then what rested longest, if anything was merged since. */
+ function due(repo:string):{kind:string,since:string|null}[]{
+  const {done,tried,going}=last(repo),now=store.now();
+  const rests=(k:string)=>going.has(k)||now-(tried.get(k)??-Infinity)<restMs;
   const kinds=Object.keys(KINDS).filter(k=>!rests(k)).sort((a,b)=>(done.get(a)?.at??0)-(done.get(b)?.at??0));
-  for(const kind of kinds){
+  return kinds.flatMap<{kind:string,since:string|null}>(kind=>{
    const was=done.get(kind);
-   if(!was)return {kind,since:null};
-   if(db.exists('item',{repo:ci(repo),kind:'pr',merged:1,updated_at:ge(was.at)}))return {kind,since:was.ref};
-  }
-  return null;
+   if(!was)return [{kind,since:null}];
+   return db.exists('item',{repo:ci(repo),kind:'pr',merged:1,updated_at:ge(was.at)})?[{kind,since:was.ref}]:[];
+  });
  }
  // Audits kept on an issue (before 1.13.12): one closed by now meant no more of them, which is the setting's to say.
  function settle(){
@@ -69,19 +71,20 @@ export function audits(store:Store,coord:Coordinator,found:Pick<Findings,'file'>
    }
   });
  }
+ /** Audits not given to an agent yet: the free agents they wait for are spoken for. */
+ const queued=()=>db.find('task',{role:AUDIT,state:'open'},{cols:['id']}).length;
  async function open(repo:string){
   if(!settingsOf(db,repo).audit||!coord.role(AUDIT,repo))return;
-  if(db.exists('task',{repo:ci(repo),role:AUDIT,state:oneOf(live)}))return;
   // An older node refuses work without an issue: it would only sit in the queue.
   if(!db.find<{detail:string}>('node',{online:1},{cols:['detail']}).some(n=>projectWorkOf(n.detail)))return;
-  const next=due(repo);
-  if(!next)return;
-  const kind=KINDS[next.kind]!,at=await o.items!.wholeProject(repo,`Audit: ${kind.title}`);
+  // As many as agents are free, so none waits in the queue before other work. One that was given is no longer free.
+  const now=due(repo).slice(0,Math.max(0,(o.free?.(repo)??1)-queued()));
+  if(!now.length)return;
+  const at=await o.items!.wholeProject(repo,'');
   // Turned off, paused or stopped while GitHub answered.
   if(stopped||!settingsOf(db,repo).audit||isPaused(db,repo))return;
-  store.write(emit=>{
-   const t=coord.open({...at,role:AUDIT,origin:'hub'});
-   if(!t.created)return;
+  for(const next of now)store.write(emit=>{
+   const kind=KINDS[next.kind]!,t=coord.open({...at,title:`Audit: ${kind.title}`,role:AUDIT,origin:'hub'});
    coord.instruct(t.id,`Audit: ${kind.title}.\n\n${kind.text}\n\n${next.since?`This kind was last done at ${next.since}: go through what changed since (git log ${next.since}..HEAD; fetch the history if the checkout lacks it) and the code it touches.`:'It was never done here: go through the whole source. Split it into parts and say which you covered; the next one reads only what changes from here.'}`,{by});
    coord.explain(t.id,`agents are free and nothing waits for them: an audit, ${kind.title}${next.since?`, of what changed since ${next.since.slice(0,12)}`:', of the whole source'}`,by);
    emit('audit.opened',at.repo,{repo:at.repo,kind:next.kind,task:t.id,ref:at.ref,...next.since?{since:next.since}:{}},false);

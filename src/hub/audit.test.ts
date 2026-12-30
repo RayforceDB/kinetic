@@ -60,11 +60,11 @@ test('a kind done rests, then looks only at what was merged since; with nothing 
   for(let i=0;i<Object.keys(KINDS).length;i++){const a=await c.next('task.assign');first||=a.ref;await w.done(c,a,'Nothing found.')}
   expect(w.audits().map(x=>x.kind)).toEqual(Object.keys(KINDS));
   await h.hub.audits.idle();
-  expect(h.hub.audits.due(repo)).toBeNull();
+  expect(h.hub.audits.due(repo)).toEqual([]);
   w.pass(restMs+1);
-  expect(h.hub.audits.due(repo)).toBeNull();
+  expect(h.hub.audits.due(repo)).toEqual([]);
   h.db.insert('item',{repo,number:50,kind:'pr',title:'Faster joins',state:'closed',merged:1,url:'u',updated_at:h.hub.store.now()});
-  expect(h.hub.audits.due(repo)).toEqual({kind:'limits',since:first});
+  expect(h.hub.audits.due(repo)[0]).toEqual({kind:'limits',since:first});
   await w.until(()=>h.db.get<{type:string}>('event',{type:'hub.idle'})!==null);
   h.hub.audits.look();
   const a=await c.next('task.assign');
@@ -85,6 +85,22 @@ test('off by default: nothing is opened or filed; only operators turn it on',asy
   await expect(h.tool(createToken(h.db,'lead',Date.now(),'lead'),'project_set',{repo,audit:'on'})).rejects.toThrow('Only operators');
  }finally{await h.stop()}
 });
+
+test('as many kinds at once as agents are free, each once and none in the queue; the next as an agent is free again',async()=>{
+ const w=await world(),{h}=w;
+ try{
+  const c=await w.node(3),kinds=Object.values(KINDS),got=[] as any[];
+  for(let i=0;i<3;i++)got.push(await c.next('task.assign'));
+  expect(got.map(a=>a.title)).toEqual(kinds.slice(0,3).map(k=>`Audit: ${k.title}`));
+  expect(new Set(got.map(a=>a.task)).size).toBe(3);
+  h.hub.audits.look();await h.hub.audits.idle();
+  expect(w.audits()).toHaveLength(3);
+  expect(h.db.exists('task',{state:'open'})).toBe(false);
+  await w.done(c,got[1],'Nothing found.');
+  expect((await c.next('task.assign')).title).toBe(`Audit: ${kinds[3]!.title}`);
+  expect(w.audits().map(a=>a.kind)).toEqual(Object.keys(KINDS));
+ }finally{await h.stop()}
+},30000);
 
 test('an older node, which would refuse work without an issue, is not given an audit, and none waits for it',async()=>{
  const w=await world(),{h}=w;
@@ -113,7 +129,7 @@ test('audits kept on an issue go on without it: what was done counts, its closin
  try{
   const a=w.again();
   expect(h.hub.settings.get(repo).audit).toBe(true);
-  expect(a.due(repo)).toEqual({kind:'portability',since:null});
+  expect(a.due(repo)[0]).toEqual({kind:'portability',since:null});
   expect(planner(h.hub.store,{rounds:6}).stops({repo,number:7,kind:'issue',role:'triage'}).map(s=>s.reason)).toEqual(['audit']);
   const live=h.db.insert('task',{repo,kind:'issue',number:7,ref:'a'.repeat(40),role:'audit',title:'t',state:'open',created_at:1}).id;
   h.hub.coord.cancelItem(repo,7,'closed');

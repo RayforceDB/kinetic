@@ -7261,8 +7261,8 @@ operators turn it on per project (`project_set {audit: on}`,
 `kinetic-hub project audit OWNER/NAME on`, or the project page's Pipeline).
 
 - **When.** Only agents that would sit idle: on `hub.idle` (free agents, and
-  nothing in the queue or the backlog they may take), one audit at a time per
-  project. Nothing runs by the clock.
+  nothing in the queue or the backlog they may take), as many kinds at once
+  as agents are free for the project. Nothing runs by the clock.
 - **What.** One kind of problem per task: `limits` (caps nobody asked for,
   results cut short or wrong without a word), `portability` (assumptions about
   the machine), `integrity` (special cases for a benchmark or known data),

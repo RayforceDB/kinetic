@@ -262,7 +262,7 @@ export function createHub(options:Options){
  // Findings agents report outside their task, and retrospectives of drafts that ended (findings.ts, retro.ts).
  const found=makeFindings(store,{items:app?items:null});
  // Audits of the code while agents are free, and the issues they find (audit.ts).
- const auditor=makeAudits(store,coord,found,{items:app?items:null,log});
+ const auditor=makeAudits(store,coord,found,{items:app?items:null,log,free:repo=>capacity.report().projects.find(p=>p.repo.toLowerCase()===repo.toLowerCase())?.free??0});
  // What the lead keeps for the sessions after it (memory.ts).
  const notes=makeMemory(store);
  const retros=makeRetro(store,coord,{enabled:options.retro===true,log});
