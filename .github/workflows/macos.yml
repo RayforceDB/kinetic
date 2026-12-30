@@ -40,4 +40,5 @@ jobs:
           bun install --frozen-lockfile --ignore-scripts
           code=0; bun test src/node src/shared > out.txt 2>&1 || code=$?
           grep -E "^\(fail\)|^error:|pass$|fail$|^Ran" out.txt | head -150
+          echo '--- in full'; grep -vE '^\((pass|skip)\)' out.txt | head -3000
           exit $code

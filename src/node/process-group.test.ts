@@ -271,3 +271,17 @@ PATH="$ORIGINAL_PATH" exec git "$@"
  expect(t.ends()).toEqual([]);expect(submitted.length).toBe(1);expect(submitted[0].patch).toContain(EDIT);
  expect(t.sealed()).toBe(ack?1:0);
 });
+
+test('by number, as on macOS: a helper is ended after its leader was reaped, one in its own group is not, and an empty group gets nothing',async()=>{
+ const proc=Bun.spawn(['sh','-c',`sleep ${LIFE} </dev/null >/dev/null 2>&1 & exit 0`],{detached:true,stdio:['ignore','ignore','ignore']});
+ const other=Bun.spawn(['sleep',String(LIFE)],{detached:true,stdio:['ignore','ignore','ignore']});
+ const g=processGroup(proc,'X=1',null,true);
+ try{
+  await proc.exited;
+  expect(g.gone()).toBe(false);
+  expect(await g.settle()).toBe(true);
+  expect(other.exitCode===null&&other.signalCode===null).toBe(true);
+  const kill=spyOn(process,'kill');
+  try{g.signal('SIGKILL');expect(kill).not.toHaveBeenCalled()}finally{kill.mockRestore()}
+ }finally{g.close();other.kill()}
+});

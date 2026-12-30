@@ -25,7 +25,9 @@ got=$(git -C "$src" rev-parse HEAD)
 [ "$got" = "$commit" ] || { echo "$tag is $got, not $commit as rayforce.json says" >&2; exit 1; }
 make -C "$src" --quiet -j"$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)" shared RAY_MARCH="$march" CC="${CC:-cc}" >/dev/null
 mkdir -p "$out"
-install -m 644 "$src/librayforce.so" "$out/librayforce.so.new"
+# macOS names it .dylib; here it has one name everywhere.
+built="$src/librayforce.so"; [ -f "$built" ] || built="$src/librayforce.dylib"
+install -m 644 "$built" "$out/librayforce.so.new"
 mv "$out/librayforce.so.new" "$out/librayforce.so"
 printf '%s\n' "$commit-$march" > "$out/COMMIT"
 echo "built $out/librayforce.so from $tag ($march)"

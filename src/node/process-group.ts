@@ -10,6 +10,9 @@ import {constants} from 'node:os';
 //  members  before (pidfds, but no group signal): once the leader was reaped, each process of the group and session
 //           whose environment has the attempt's own value (mark) is signalled through a pidfd of its own. One without
 //           it is not proven to be the attempt's, and is left alone.
+//  number   macOS, which has no pidfds: a number names no new process while a group has it, so the group is signalled
+//           by it until it is once seen gone. What is left, a number taken again in that instant, cannot be a
+//           stranger's: the node's sandbox lets it signal only what runs in it (packaging/node/kinetic).
 //  none     no pidfds (another system, an older kernel): nothing is sent once the leader was reaped.
 // Only ESRCH says that a group is gone. EPERM (a member of another user) does not, nor does a zombie nobody reaped.
 export const GROUP=4; // PIDFD_SIGNAL_PROCESS_GROUP
@@ -36,9 +39,9 @@ type Leader=Pick<Bun.Subprocess,'pid'|'exitCode'|'signalCode'>;
 export type ProcessGroup=ReturnType<typeof processGroup>;
 /** The group of a command just spawned with detached: call it in the same tick, before Bun can reap the command.
  * mark: NAME=value, in the environment of this attempt's processes and no other's. */
-export function processGroup(proc:Leader,mark:string,kernel:Kernel|null=linux()){
+export function processGroup(proc:Leader,mark:string,kernel:Kernel|null=linux(),byNumber=process.platform==='darwin'){
  const id=proc.pid,fd=kernel?kernel.open(id):-1;
- const how=!kernel||fd<0?'none':kernel.send(fd,0,GROUP)===0?'group':kernel.send(fd,0,0)===0?'members':'none';
+ const how=!kernel||fd<0?byNumber?'number':'none':kernel.send(fd,0,GROUP)===0?'group':kernel.send(fd,0,0)===0?'members':'none';
  let ended=false,closed=false,killer:ReturnType<typeof setTimeout>|undefined;
  // The leader was not reaped yet, so the number is its group's.
  const held=()=>proc.exitCode===null&&proc.signalCode===null&&(how!=='members'||kernel!.send(fd,0,0)===0);
@@ -68,7 +71,7 @@ export function processGroup(proc:Leader,mark:string,kernel:Kernel|null=linux())
  function signal(sig:'SIGTERM'|'SIGKILL'){
   if(closed||gone())return;
   if(how==='group')kernel!.send(fd,constants.signals[sig],GROUP);
-  else if(held())try{process.kill(-id,sig)}catch{}
+  else if(held()||how==='number')try{process.kill(-id,sig)}catch{}
   else if(how==='members')members(constants.signals[sig]);
  }
  return {
