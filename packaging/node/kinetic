@@ -658,7 +658,6 @@ dashboard() {
 # uses, so starting, updating and the dashboard are the same code for both.
 bun_version=1.4.4
 mac=$share/mac
-mac_tmp=/private/tmp/kinetic-mac-$(id -u)
 native_source() { printf '%s' "${KINETIC_SOURCE:-$share/node-$version}"; }
 native_job() { launchctl print "gui/$(id -u)/$node_label" 2>/dev/null; }
 native() {
@@ -774,6 +773,7 @@ native_sandbox() {
 EOF
 }
 native_exec() {
+    mac_tmp=/private/tmp/kinetic-mac-$(id -u)
     mkdir -p "$mac_tmp" && chmod 700 "$mac_tmp"
     set -- /usr/bin/env -i "HOME=$state/home" "USER=$(id -un)" "LOGNAME=$(id -un)" SHELL=/bin/bash LANG=en_US.UTF-8 \
         "PATH=$mac/bin:$native_path" "TMPDIR=$mac_tmp" "TERM=${TERM:-dumb}" "COLORTERM=${COLORTERM:-}" "TZ=$(timezone)" \

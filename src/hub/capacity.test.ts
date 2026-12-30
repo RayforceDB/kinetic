@@ -140,6 +140,29 @@ test('a second hub.idle waits for the quiet time; a restarted hub remembers the 
  }finally{await h.stop()}
 });
 
+test('a node on macOS itself takes the work about macOS and no other; without one that work goes on elsewhere',async()=>{
+ const h=await startHub();
+ try{
+  project(h,1,'octo/a');h.hub.coord.defineRole('fix','Fix it.');
+  const L=h.pairNode({login:'lin',id:601}),M=h.pairNode({login:'mac',id:602}),l=await h.connect(L);
+  const add=(number:number,title:string)=>h.hub.coord.open({repo:'octo/a',kind:'issue',number,ref:'a'.repeat(40),role:'fix',title,origin:'hub'} as any).id;
+  const needs=(id:number)=>h.db.get<any>('task',{id}).requires;
+  expect(needs(add(1,'macOS sanitizer: one row too many'))).toBeNull();
+  await l.request('ready',{agents:4,projects:'all',name:'linux',tools:{gcc:'14.2.0',make:'4.4.1'}});
+  expect((await l.next('task.assign')).number).toBe(1);
+  const m=await h.connect(M);
+  await m.request('ready',{agents:2,projects:'all',name:'mac',tools:{clang:'17.0.0',make:'3.81',macos:'26.1'}});
+  const mac=add(2,'Darwin: the build fails'),lin=add(3,'The parser is slow');
+  expect(needs(mac)).toBe('["macos"]');expect(needs(lin)).toBeNull();
+  expect((await m.next('task.assign')).task).toBe(String(mac));
+  expect((await l.next('task.assign')).task).toBe(String(lin));
+  // Given by the lead, whatever the title says.
+  h.hub.coord.pendRequires('octo/a',4,'fix',['macos','make']);
+  const given=add(4,'One row too many');
+  expect((await m.next('task.assign')).task).toBe(String(given));
+ }finally{await h.stop()}
+});
+
 test('a task that requires toolchains goes only to a node that has them, and capacity agrees',async()=>{
  const h=await startHub();
  try{

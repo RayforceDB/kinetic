@@ -1505,12 +1505,17 @@ it needs there: `requires`, a list of at most eight of
 | `make`, `cmake`, `ninja`, `meson` | that command |
 | `rust`, `go`, `node`, `npm`, `bun`, `java`, `zig`, `uv` | `cargo`, `go`, `node`, `npm`, `bun`, `javac`, `zig`, `uv` |
 | `gdb`, `valgrind`, `sqlite`, `mise` | `gdb`, `valgrind`, `sqlite3`, `mise` |
+| `macos` | a node on macOS itself (`kinetic mac`), with the version of macOS |
 | `pkg:NAME` | the Debian package NAME, which agents on that node added with `kinetic-install` |
 
 Nodes report what they found in `ready {tools: {COMMAND: VERSION}}` (Kinetic
 1.1 and later; at most 64, packages as `pkg:NAME`), at start and after every
 task, since an agent may have installed one. A node that reports no `tools`
-takes no task that requires anything. The board shows each node's toolchains
+takes no task that requires anything. A node on macOS itself takes only tasks
+that require `macos`: every other task is for Linux, and the same Mac runs those
+in a container. A task whose title names macOS (or Darwin, Apple silicon) and
+that was given no requirement gets `macos` while such a node is online; without
+one it goes on elsewhere, as before. The board shows each node's toolchains
 on its card and page; `capacity` and `nodes_list` give them to the lead.
 
 A task's `requires` comes from `item_give {requires}` (given to the task it

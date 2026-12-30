@@ -96,7 +96,7 @@ test('the agent is told what the node has and where what it adds must go',()=>{
 });
 
 test('a node on macOS itself says so, and its agents are told what the sandbox allows',async()=>{
- const st=mkdtempSync(join(tmpdir(),'kt-'));
+ const st=dir();
  expect((await detectTools(st,{env:{PATH:'/nonexistent'},platform:'linux'})).macos).toBeUndefined();
  expect(toolchainNote({make:'3.81',macos:'26.1'},true)).toContain('no sudo');
  expect(toolchainNote({make:'3.81'},false)).toContain('kinetic-install');
