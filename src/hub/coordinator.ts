@@ -24,6 +24,7 @@ import {joined,oversizeOf,pack,type Oversize,type Packed,type Section,type Subta
 import {approvedBefore,comparedFor,comparisonOf,comparisonPointer,comparisonText,noteComparison,type Comparison} from './revision-compare';
 import {migrationTexts} from './supersession';
 import {earlierRounds} from './earlier';
+import {settledText} from './decisions';
 import {partner,toAnswer} from './participants';
 import {graph} from './graph';
 
@@ -652,6 +653,9 @@ export function coordinator(store:Store,origin?:string){
   const all=limits.instructions-Buffer.byteLength(base)-(base?2:0),others=t.parent===null&&t.kind==='issue'&&t.role!=='triage'?symptomsText(db,t.repo,t.number):'';
   const symptoms=Buffer.byteLength(others)<=all?others:'',room=Math.max(0,all-(symptoms?Buffer.byteLength(symptoms)+2:0));
   let left=room;
+  // What people answered and what was decided in its room (decisions.ts): a task the hub opens by itself has nobody else to tell it.
+  const settled=t.parent===null&&t.kind==='issue'?settledText(db,t.repo,t.number,left-2):'';
+  if(settled)left-=Buffer.byteLength(settled)+2;
   // After a review that asked for changes, what it found and what was edited since instead (repeat-review.ts). A triage is
   // shown the project's other open issues, to find one with the same cause (same-cause.ts).
   const before=t.parent===null&&t.credit_selection==null&&kindOf(t.role)!=='writes'&&(t.kind==='pr'||reviewsDraft(t))?refusedBefore(db,t):null;
@@ -660,7 +664,7 @@ export function coordinator(store:Store,origin?:string){
   const repeat=before?repeatText(db,t,before,left):'';
   const since:{text:string,unsaid:Comparison|null}|null=repeat?{text:repeat,unsaid:null}:t.role==='triage'&&t.parent===null&&t.kind==='issue'?{text:openIssuesText(db,t.repo,t.number,left),unsaid:null}
    :assign.draft&&reviewsDraft(t)&&comparedFor(t)?sinceApproved(t.draft!,t.draft_rev!,left):null;
-  const more=joined([symptoms,ran,since?.text??''].filter(Boolean)),withSince=(s:string)=>more?joined([s,more].filter(Boolean)):s;
+  const more=joined([symptoms,settled,ran,since?.text??''].filter(Boolean)),withSince=(s:string)=>more?joined([s,more].filter(Boolean)):s;
   // The key is optional. Repack the criteria whole, keeping even the room already used by
   // reviews on older nodes and by the comparison. Never record refs for a key that didn't go out.
   const context_fit={selected:ctx.length,included,omitted:ctx.length-included,notice};

@@ -26,6 +26,25 @@ async function world(){
 }
 const plan=(accept:string,more='')=>`Found.\n${more}PATHS: src/a.ts\nACCEPT: ${accept}`;
 
+test('a writer the hub opens by itself is told what a person answered and what was decided in the room, not what was left open',async()=>{
+ const w=await world(),room=`#${repo}/6`,board=await w.h.board(w.h.signIn('boss',602));
+ try{
+  await w.triage(6,plan('group holds'));
+  const ask=(text:string)=>w.h.tool(w.lead,'room_post',{room,kind:'question',text,mentions:['boss']}).then((r:any)=>Number(r.seq));
+  const q=await ask('Refuse the shape, or raise the cap?');
+  await board.request('room.post',{room,kind:'answer',reply_to:q,text:'Refuse it with an error.'});
+  await ask('And the docs?');
+  await w.h.tool(w.lead,'room_post',{room,text:'DECISION: the error names the limit.'});
+  await give(w.h,repo,6,'fix');
+  const {instructions}=await w.c.next('task.assign');
+  expect(instructions).toContain("## Settled in this item's room");
+  expect(instructions).toContain('@boss answered: Refuse it with an error.');
+  expect(instructions).toContain('(asked: Refuse the shape, or raise the cap?)');
+  expect(instructions).toContain('the error names the limit.');
+  expect(instructions).not.toContain('And the docs?');
+ }finally{await w.h.stop()}
+});
+
 test('SAME CAUSE and IMPACT lines are read; lines that disagree say nothing',()=>{
  expect(sameCauseSaid('x\nSAME CAUSE: #12\nPATHS: a')).toBe(12);
  expect(sameCauseSaid('- `SAME CAUSE: #12`')).toBe(12);

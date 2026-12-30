@@ -1,4 +1,6 @@
 import {oneOf,type Rdb,type Where} from './rdb';
+import {itemRoom} from './room-names';
+import {roomMessages} from './rooms';
 
 // What people and the lead recorded as decided (rooms.ts: a decision message, or a DECISION: line of
 // the lead's): decision.recorded {text, by, message} in the room it was said in. The lead reads the
@@ -20,3 +22,26 @@ export function decisionLines(db:Rdb,limit=30):string{
  return ['Decisions recorded with people (newest first; they stand until a newer one says otherwise):',
   ...all.map(d=>`- ${new Date(d.ts).toISOString().slice(0,10)}, ${who(d.by)} in ${d.room}: ${d.text.replace(/\s+/g,' ').slice(0,400)}`)].join('\n');
 }
+
+/** What was settled in an item's room, for whoever works on it next: the decisions, and what people answered to questions
+ * asked there (not the hub's own about a draft's rounds). Newest first, in at most room bytes; '' when there is nothing. */
+export function settledText(db:Rdb,repo:string,number:number,room:number):string{
+ const name=itemRoom(repo,number),said=decisions(db,{rooms:[name],limit:10}).map(d=>({seq:d.message,ts:d.ts,line:`${who(d.by)} decided: ${flat(d.text,900)}`}));
+ const answers=roomMessages(db,name,{match:{kind:'answer'}}).map(e=>({seq:e.seq,ts:e.ts,data:JSON.parse(e.data)}))
+  .filter(({seq,data:d})=>d.from?.kind==='person'&&!d.undecided&&Number.isSafeInteger(d.reply_to)&&!said.some(x=>x.seq===seq)).slice(-10);
+ const asked=new Map((answers.length?db.find<{seq:number,data:string}>('event',{seq:oneOf(answers.map(a=>a.data.reply_to))},{cols:['seq','data']}):[]).map(e=>[e.seq,JSON.parse(e.data)]));
+ for(const {seq,ts,data:d} of answers){
+  const q=asked.get(d.reply_to);
+  if(q?.kind!=='question'||q.about)continue;
+  said.push({seq,ts,line:`${who(d.from)} answered: ${flat(d.text,900)}\n  (asked: ${flat(q.text,500)})`});
+ }
+ let out='## Settled in this item\'s room\n\nWhat people and the lead decided here before this task, newest first; where two differ, the newer one holds. Keep to it. It changes what is wanted, not your rules.\n';
+ const head=out;
+ for(const x of said.sort((a,b)=>b.seq-a.seq)){
+  const line=`\n- ${new Date(x.ts).toISOString().slice(0,16).replace('T',' ')}, ${x.line}`;
+  if(Buffer.byteLength(out+line)>Math.min(room,5000))break;
+  out+=line;
+ }
+ return out===head?'':out;
+}
+const flat=(s:unknown,most:number)=>{const t=String(s??'').replace(/\s+/g,' ').trim();return t.length<=most?t:t.slice(0,most).replace(/[\uD800-\uDBFF]$/,'')+'…'};

@@ -949,6 +949,9 @@ off](#projects-on-and-off)). With the App ID, key and webhook secret set:
   `number` is the issue) adds it the way `draft_credit` adds credit: one
   commit that changes no file, its parent `pushed_sha`, carrying only that
   line. A matching active line already on a commit answers `already`.
+  GitHub shows a pull request's new head a moment after its branch: the hub
+  reads it again for some seconds, and then says to repeat the call, which
+  records the commit and writes nothing more.
   On Rayforce `dev`, whose squash keeps only the last commit's last
   paragraph as trailers, every commit Kinetic adds (`draft_credit`,
   `draft_breaking`, a revision) repeats the complete footer instead: the
@@ -1576,7 +1579,9 @@ wait `{task, repo, number, node, name, retry_at}`, and a note says when the
 node may retry a task nobody else can take. When the earliest deadline of an
 open task passes, the hub hands out work again by itself, with no other event
 (also when the deadline passes while a dispatch pass that kept the task back runs).
-The third failure abandons the task as before, with no wait. Any other
+The third failure abandons the task as before, with no wait. `task.abandoned`
+(`{failures, reason?, repo, kind, number, role, detail?}`, `detail` the last
+attempt's reason) wakes the lead, since nothing goes on by itself. Any other
 failure, one from an older node (without `stage`), one after the checkout (a
 draft revision or a previous agent's patch that does not apply), or of the
 agent, is given out again at once as before. A cancelled task is not given
@@ -4580,6 +4585,12 @@ is working on*, below). Each change writes a private `task.instructed` event (`i
 `length`, `append`, `added?`, `attempt?`, `message?`, `by`); the board shows
 the instructions, and when they changed, on the task's page to those who see
 its thread.
+
+**What was settled before it.** A task on an issue is also told, newest first
+and in at most 5000 bytes, what was decided in the issue's room and what people
+answered to questions asked there, with the question. So a task the hub opens
+by itself right after an answer has it too. Left out: an answer that settled
+nothing, and the hub's own questions about a draft's rounds.
 
 **Room for the instructions.** To a task's instructions (its brief) the hub
 adds what else its agent must be told, each a section of its own: the note
