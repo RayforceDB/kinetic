@@ -405,7 +405,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
    const k=pk(t.repo,t.number),of=item.get(k);
    if(of)of.push(t);else item.set(k,[t]);
    if(t.pull_url)pull.add(t.pull_url.toLowerCase());
-   if(t.requires!==null)needs.set(`${t.repo.toLowerCase()} ${t.role}`,t.requires);   // the newest task's
+   if(t.requires!==null&&!t.requires.includes('"macos"'))needs.set(`${t.repo.toLowerCase()} ${t.role}`,t.requires);   // the newest task's
   }
   return {item,pull,needs};
  });

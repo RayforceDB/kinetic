@@ -126,11 +126,13 @@ export const TOOLS: readonly string[] = ['python3', 'pip', 'uv', 'pipx', 'gcc', 
   'cargo', 'rustc', 'go', 'node', 'npm', 'bun', 'zig', 'java', 'javac', 'sqlite3', 'mise'];
 // What a task may require (item_give, task_instruct, a role, task_spawn), and which reported tools
 // satisfy each: any one of them. cc: a C compiler; cxx: a C++ compiler. Past these, pkg:NAME is a
-// Debian package an agent added on the node with kinetic-install.
+// Debian package an agent added on the node with kinetic-install. macos is a node on macOS itself
+// (kinetic mac): it takes only the tasks that require it, every other task is for Linux.
 export const REQUIREMENTS: Readonly<Record<string, readonly string[]>> = Object.freeze({
   python: ['python3'], cc: ['gcc', 'clang'], cxx: ['g++', 'clang++'], make: ['make'], cmake: ['cmake'], rust: ['cargo'], go: ['go'],
   ninja: ['ninja'], meson: ['meson'], gdb: ['gdb'], valgrind: ['valgrind'],
   node: ['node'], npm: ['npm'], bun: ['bun'], java: ['javac'], zig: ['zig'], uv: ['uv'], sqlite: ['sqlite3'], mise: ['mise'],
+  macos: ['macos'],
 });
 const isPackage = (v: string) => /^pkg:[a-z0-9][a-z0-9+.-]{0,62}$/.test(v);
 const satisfiers = (r: string): readonly string[] => REQUIREMENTS[r] ?? (isPackage(r) ? [r] : []);
@@ -139,7 +141,11 @@ export const isRequirement = (v: unknown): v is string => typeof v === 'string' 
 export const isRequires = (v: unknown): v is string[] => Array.isArray(v) && v.length <= 8 && v.every(isRequirement) && new Set(v).size === v.length;
 // Which requirements a node's tools satisfy, and the requirements of a list they leave unmet.
 export const provides = (tools: Tools | null | undefined): string[] => Object.keys(REQUIREMENTS).filter(r => REQUIREMENTS[r]!.some(t => !!tools && Object.hasOwn(tools, t)));
-export const unmet = (tools: Tools | null | undefined, requires: readonly string[] | null | undefined): string[] => (requires ?? []).filter(r => !satisfiers(r).some(t => !!tools && Object.hasOwn(tools, t)));
+export const unmet = (tools: Tools | null | undefined, requires: readonly string[] | null | undefined): string[] => [
+  ...(requires ?? []).filter(r => !satisfiers(r).some(t => !!tools && Object.hasOwn(tools, t))), ...onMacos(tools) && !requires?.includes('macos') ? ['linux'] : []];
+export const onMacos = (tools: Tools | null | undefined): boolean => !!tools && Object.hasOwn(tools, 'macos');
+// Work whose title says it is about macOS.
+export const aboutMacos = (title: string): boolean => /\b(mac ?os|os ?x|darwin|apple silicon)\b/i.test(title);
 const isTools = (v: unknown): v is Tools => isObj(v) && Object.keys(v).length <= 64
   && Object.entries(v).every(([k, x]) => (/^[a-z][a-z0-9+._-]{0,31}$/.test(k) || isPackage(k)) && typeof x === 'string' && x.length <= 64);
 // The board's Nodes view: operators see every node, a signed-in person their own. Operators hold a

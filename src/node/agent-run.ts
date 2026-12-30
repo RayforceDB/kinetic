@@ -191,11 +191,12 @@ export function clip(s:string,max:number){
 }
 
 /** What the agent is told about the machine: what the node has, where what it adds must go to last, and that other tasks run beside it. */
-export function toolchainNote(tools?:Tools):string{
+export function toolchainNote(tools?:Tools,mac=process.platform==='darwin'):string{
  const have=tools&&Object.keys(tools).length?Object.entries(tools).map(([k,v])=>`${k} ${v}`).join(', '):null;
- return [[`- **Machine.** You may install anything, with passwordless sudo.${have?` Installed: ${have}.`:''}`,
+ return [[mac?`- **Machine.** This is macOS itself, for work that must be built and tested there, in a sandbox: you write in the checkout, $TMPDIR, $KINETIC_CACHE and $KINETIC_TOOLS, and there is no sudo and no Homebrew install. The compiler is Apple's clang (gcc is clang too).${have?` Installed: ${have}.`:''}`
+  :`- **Machine.** You may install anything, with passwordless sudo.${have?` Installed: ${have}.`:''}`,
   'Prefer the project\'s own environment (python3 -m venv or uv in the checkout, npm or bun install, cargo, go mod, mise for another runtime version).',
-  'For a Debian package run kinetic-install PACKAGE... (sudo apt-get install that is kept for later tasks); tool caches and user-space installs go to $KINETIC_CACHE and $KINETIC_TOOLS (its bin/ is on PATH; unpack toolchains under $KINETIC_TOOLS/opt) and stay there. Never install into /tmp.'].join(' '),
+  (mac?'T':'For a Debian package run kinetic-install PACKAGE... (sudo apt-get install that is kept for later tasks); t')+'ool caches and user-space installs go to $KINETIC_CACHE and $KINETIC_TOOLS (its bin/ is on PATH; unpack toolchains under $KINETIC_TOOLS/opt) and stay there. Never install into /tmp.'].join(' '),
   '- **Scratch.** Other tasks run on this machine beside you. Use mktemp -d under "$TMPDIR" (TMPDIR, TMP and TEMP point to your private attempt directory). Absolute /tmp paths are still shared, not redirected. Never use wildcards in shared paths or fixed names like /tmp/w. Limit generated data (check df -h before anything large) and delete only exact paths you created before finishing. Clone or git init other repositories there, never in the checkout: an untracked Git repository nested in it is not saved, and a result with one is refused.',
   '- **Processes.** Keep a handle for each child process you start. Before finishing, use those handles to stop only children you verify still belong to this attempt. Never stop processes by name or pattern. If ownership is uncertain, leave the process alone and report it.'].join('\n');
 }

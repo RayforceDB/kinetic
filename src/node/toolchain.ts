@@ -63,7 +63,7 @@ async function ask(bin:string,args:string[],env:Record<string,string>,ms:number)
  * agents' PATH: the image's and the cache's bin directories) that answer, and the Debian packages
  * kinetic-install added, as pkg:NAME.
  */
-export async function detectTools(state:string,o:{env?:Record<string,string|undefined>,ms?:number,packages?:(names:string[])=>Promise<Record<string,string>>}={}):Promise<Tools>{
+export async function detectTools(state:string,o:{env?:Record<string,string|undefined>,ms?:number,platform?:string,packages?:(names:string[])=>Promise<Record<string,string>>}={}):Promise<Tools>{
  const env={...Object.fromEntries(Object.entries(o.env??process.env).filter(([,v])=>v!==undefined)) as Record<string,string>};
  Object.assign(env,toolchainEnv(state,env.PATH??''));
  const found=await Promise.all(TOOLS.map(async name=>{
@@ -72,6 +72,7 @@ export async function detectTools(state:string,o:{env?:Record<string,string|unde
  }));
  const out:Tools={};
  for(const [k,v] of found)if(v)out[k]=v.slice(0,64);
+ if((o.platform??process.platform)==='darwin'){const v=await ask('/usr/bin/sw_vers',['-productVersion'],env,o.ms??10_000);if(v)out.macos=v}
  const extra=readPackages(state);
  if(extra.length){
   const versions=await (o.packages??installedVersions)(extra);

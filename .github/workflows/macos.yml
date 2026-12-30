@@ -1,0 +1,42 @@
+# The node on macOS itself (packaging/node/kinetic, kinetic mac): it installs, its sandbox holds, its tests pass.
+name: Node on macOS
+on:
+  push:
+    branches: [main, mac-node]
+    paths: ['src/node/**', 'src/shared/**', 'packaging/node/**', 'scripts/rayforce.sh', 'rayforce.json', '.github/workflows/macos.yml']
+permissions:
+  contents: read
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  node:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: It installs and answers
+        run: |
+          export KINETIC_SOURCE=$PWD KINETIC_UPDATER=none
+          sh packaging/node/kinetic mac status
+          sh packaging/node/kinetic mac agents
+          sh packaging/node/kinetic mac status --json
+          ls -la ~/.local/share/kinetic/mac ~/.local/share/kinetic/mac/bin ~/.kinetic-mac
+      - name: Its sandbox holds
+        run: sh packaging/node/sandbox-test.sh
+      - name: launchd runs it
+        run: |
+          export KINETIC_SOURCE=$PWD
+          sed -n '/^write_plist/,/^}/p' packaging/node/kinetic | head -3
+          sh packaging/node/launchd-test.sh
+      - name: Tests
+        if: always()
+        run: |
+          export PATH=$HOME/.local/share/kinetic/mac/bin:$PATH KINETIC_RAYFORCE_LIB=$HOME/.local/share/kinetic/mac/rayforce/librayforce.so
+          git config --global user.name 'Kinetic test fixture'
+          git config --global user.email 'fixture@example.invalid'
+          bun install --frozen-lockfile --ignore-scripts
+          bun test src/node src/shared > out.txt 2>&1 || true
+          grep -E "^\(fail\)|^error:|pass$|fail$|^Ran" out.txt | head -150

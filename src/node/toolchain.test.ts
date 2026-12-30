@@ -94,3 +94,10 @@ test('the agent is told what the node has and where what it adds must go',()=>{
  expect(buildPrompt(a,'hook',{make:'4.4.1'})).toContain('Installed: make 4.4.1.');
  expect(buildPrompt(a)).not.toContain('Installed:');
 });
+
+test('a node on macOS itself says so, and its agents are told what the sandbox allows',async()=>{
+ const st=mkdtempSync(join(tmpdir(),'kt-'));
+ expect((await detectTools(st,{env:{PATH:'/nonexistent'},platform:'linux'})).macos).toBeUndefined();
+ expect(toolchainNote({make:'3.81',macos:'26.1'},true)).toContain('no sudo');
+ expect(toolchainNote({make:'3.81'},false)).toContain('kinetic-install');
+});

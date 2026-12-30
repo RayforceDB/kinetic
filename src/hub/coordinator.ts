@@ -13,7 +13,7 @@ import {kindOf} from './catalog';
 import {scopeSaid} from './scope';
 import {carriedTo,dispositionsOf,roleExists} from './carried';
 import {isPaused,pausedRepos} from './registry';
-import {LEAD_WIRE,REQUIREMENTS as REQ} from '../shared/bus';
+import {aboutMacos,LEAD_WIRE,onMacos,REQUIREMENTS as REQ} from '../shared/bus';
 import {tokenSender} from './tokens';
 import type {Emit,HubEvent,Store} from './store';
 import {contextLimits,contextNames,fitContextDetails,isContext,renderContext,type ContextEntry} from '../shared/context';
@@ -1159,7 +1159,10 @@ export function coordinator(store:Store,origin?:string){
     }
     // Requirements the lead gave with the item (item_give), or those the superseded task had.
     const req=db.get<{requires:string}>('pending_requires',pend);
-    const requires=req?.requires??old?.requires??null;
+    // Work about macOS goes to a node on macOS while one is online; without one it goes on elsewhere.
+    const mac=!req&&!old?.requires&&aboutMacos(title)&&db.find<{detail:string}>('node',{online:1},{cols:['detail']}).some(n=>onMacos(toolsOf(n.detail)))
+     ?requiresJson([...(api.needs({requires:null,role:o.role,repo:o.repo})).filter(x=>x!=='macos'),'macos'].slice(-8)):null;
+    const requires=req?.requires??old?.requires??mac;
     if(req)db.delete('pending_requires',pend);
     if(requires){
      db.update('task',{id},{requires});
