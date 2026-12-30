@@ -40,6 +40,19 @@ test('CHECK lines: each outcome, marks around them, the last for a finding; anyt
   .toEqual([{id:4,says:'unclear',why:'no build'},{id:5,says:'same',of:4,why:'one cause'},{id:6,says:'known',of:31,why:'open there'},{id:7,says:'fixed',why:'gives 2 now'},{id:8,says:'minor',why:'nobody nests 60'}]);
 });
 
+test('a reason keeps its code as written, without the emphasis around the line, and says where it was cut',()=>{
+ const why=(line:string)=>checksSaid(line)[0]?.why;
+ expect(why('CHECK: 4 fixed — `ray_err_path` shortens it; `a*b` and x_y * z_w stay')).toBe('`ray_err_path` shortens it; `a*b` and x_y * z_w stay');
+ expect(why('**CHECK: 4 stands — `ray_max` gives 3**')).toBe('`ray_max` gives 3');
+ expect(why('**CHECK:** `4` **stands** — gives `ray_max`')).toBe('gives `ray_max`');
+ expect(why('- **CHECK: 4 _stands_:** 3, not 2')).toBe('3, not 2');
+ expect(why('`CHECK: 4 same-as 5 — my_name`')).toBe('my_name');
+ expect(checksSaid('CHECK: 4 standsx — no')).toEqual([]);
+ const long=why(`CHECK: 4 stands — ${'x'.repeat(900)}`)!;
+ expect(long.endsWith('…')).toBe(true);
+ expect(`Known as #999999999: ${long} (task 9999999)`.length).toBeLessThanOrEqual(500);
+});
+
 test('free agents check what others reported; what stands is filed once per cause, the rest is settled, and nothing is checked twice',async()=>{
  const w=await world([['medium','src/a.c:1','Sum doubles alone','sum gives 6, not 3'],['medium','src/a.c:2','Avg doubles alone','avg gives 6'],['high','src/a.c:3','Read past the end','ASan stops'],
   ['medium','src/a.c:4','Loses a row','4 of 5 rows'],['medium','src/a.c:5','Sixty nested lets crash','segfault at 60'],['medium','src/a.c:6','Slow start','2 s'],

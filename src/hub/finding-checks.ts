@@ -22,14 +22,20 @@ type Row={id:number,repo:string,path:string|null,line:number|null,severity:strin
 type Checking={repo:string,path:string,task:number,findings:number[]};
 
 export type Checked={id:number,says:'stands'|'minor'|'fixed'|'same'|'known'|'unclear',of?:number,why:string};
-const checkLine=marker('check'),said=/^#?(\d{1,9})\s+(?:(stands|minor|fixed|unclear)\b|same-as\s+#?(\d{1,9})|known\s+#(\d{1,9}))\s*(?:—|–|--|-|:)?\s*(.*)$/i;
+const checkLine=marker('check'),said=/^#?(\d{1,9})[*_`]*\s+[*_`]*(?:(stands|minor|fixed|unclear)(?![a-z])|same-as[*_`]*\s+[*_`]*#?(\d{1,9})|known[*_`]*\s+[*_`]*#(\d{1,9}))[*_`]*\s*(?:—|–|--|-|:)?\s*(.*)$/i;
+// The reason is kept as written, code and all (ray_err_path, a*b): it goes into the issue. Only emphasis around the whole line is dropped.
+const whyMax=440;
+const reasonOf=(s:string)=>{
+ const t=s.replace(/^\*+\s+/,'').replace(/\*+\s*$/,'').trim();
+ return clip((t.split('`').length%2?t:t.replace(/`$/,'')).trim(),whyMax);
+};
 /** The CHECK lines of a report, the last one for a finding counts. A line that says nothing known is left out. */
 export function checksSaid(output:string|null|undefined):Checked[]{
  const out=new Map<number,Checked>();
  for(const line of (output??'').split(/\r?\n/)){
-  const l=checkLine.exec(line),m=l&&said.exec(l[1]!.replace(/[*_`]/g,'').trim());
+  const l=checkLine.exec(line),m=l&&said.exec(l[1]!.trim());
   if(!m)continue;
-  const id=Number(m[1]),why=m[5]!.trim().slice(0,400);
+  const id=Number(m[1]),why=reasonOf(m[5]!);
   out.set(id,m[2]?{id,says:m[2].toLowerCase() as Checked['says'],why}:m[3]?{id,says:'same',of:Number(m[3]),why}:{id,says:'known',of:Number(m[4]),why});
  }
  return [...out.values()];
@@ -65,7 +71,8 @@ export function findingChecks(store:Store,coord:Coordinator,found:Pick<Findings,
  function brief(g:ReturnType<typeof due>[number]):string{
   const head=[`Check ${g.findings.length===1?'a finding':`${g.findings.length} findings`} ${g.path?`in ${g.path}`:'without a place'}. Agents reported them outside their own tasks, some a while ago. Nobody looked at them since. For each one, run its case on a build of this checkout, and say what it is with one line in your final message, exactly so:`,'',
    'CHECK: <id> stands — <what you ran, what it gave, what it should give>','CHECK: <id> fixed — <what shows it, the change if you find it>','CHECK: <id> same-as <other id> — <the one cause>','CHECK: <id> known #<issue> — <why it is that one>','CHECK: <id> minor — <why nobody meets it>','CHECK: <id> unclear — <what is missing>','',
-   'What stands becomes a GitHub issue at once and somebody fixes it, so:',
+   'What stands becomes a GitHub issue at once, with your reason in it, and somebody fixes it, so:',
+   '- Keep each reason under 400 characters, on its one line; code in backticks.',
    '- One cause, one issue. Several forms of one fault (the same thing with another aggregate, wrapper or sibling) are one: let the clearest stand and give the others as same-as it, also when it is one of the others listed below.',
    '- Look among the open and closed issues for each first (known).',
    '- minor: real, but only in a form nobody is likely to write or meet, with no crash, lost data or wrong answer to an ordinary query.',
