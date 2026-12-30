@@ -5,6 +5,24 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+## 1.13.12
+
+- **Audits no longer need an issue in the project (#467).** Free agents go
+  through a project's code without the tracking issue "Kinetic: audits of the
+  code": the hub keeps audits itself and writes to GitHub only what one proved.
+  The project's `audit` setting alone turns them on and off. After the update
+  an open tracking issue may be closed; a project that had closed it to stop
+  its audits has the setting turned off. Audits go only to nodes of this
+  version or newer.
+- **The lead reads every answer the hub gives it (#468).** An answer too large
+  for the lead's client came to it as an error or as its first lines. The hub
+  now sends the lead the part that fits (45,000 characters) and says in
+  `left_out` what is missing and how to get it: a room from where to read on, a
+  task without its oldest journal entries, an item with its newest comments.
+  Operators and agents get whole answers as before.
+  The tool that defines roles names the catalog as it is: it still listed
+  `docs` and `benchmark`, retired in 1.13.8.
+
 ## 1.13.11
 
 - **A Mac can take the tasks that need macOS (#465).** Kinetic's container is
