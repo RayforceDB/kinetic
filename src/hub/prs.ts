@@ -453,11 +453,11 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
   return result;
  }
 
- function status(repo:string,number:number,fresh=false):Promise<PrStatus>{
+ function status(repo:string,number:number,fresh=false,again=false):Promise<PrStatus>{
   const k=key(repo,number),c=cache.get(k);
   // Share an in-flight read, but never offer a settled live squash as a fresh queue check.
   if(c&&!fresh&&!c.live&&store.now()-c.at<ttlMs)return c.value;
-  const value=compute(repo,number).then(s=>{
+  const value:Promise<PrStatus>=compute(repo,number).then((s):PrStatus|Promise<PrStatus>=>{
    // Retargeting to dev need not change the head or deliver a webhook.
    const draft=s.state==='open'&&rayforceRepo(repo)?draftOfPull(db,repo,number):null;
    if(draft){
@@ -471,6 +471,11 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
      return !row?.head||row.head===s.head.sha||row.head_at!==null&&s.updated_at!==null&&row.head_at<s.updated_at;
     };
     squashCurrent.set(s,current);
+    // Overtaken while it was read: the newer read's answer, or one more read, rather than "unknown" about a pull request that is ready.
+    if(s.ready_to_merge&&!again&&!current()){
+     const newer=cache.get(k)?.value;
+     return newer&&newer!==value?newer:status(repo,number,true,true);
+    }
     return currentStatus(s);
    }
    return s;

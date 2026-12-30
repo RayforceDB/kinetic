@@ -125,7 +125,7 @@ test('checkout failures at 0, 30 and 60 s on the only node end the task at three
    if(n<maxFailures){clock.now+=checkoutRetryMs;fire()}
   }
   expect(h.hub.coord.task(id)).toMatchObject({state:'abandoned',failures:3,attempts:3});
-  expect(events(h,'task.abandoned')).toEqual([{failures:3}]);
+  expect(events(h,'task.abandoned')).toEqual([expect.objectContaining({failures:3,detail:expect.any(String)})]);
   // The last failure set no deadline, and nothing is armed or given out later.
   expect(h.db.find<{n:number,retry_at:number|null}>('attempt',{task:id},{order:'n',cols:['n','retry_at']})).toEqual([{n:1,retry_at:T0+checkoutRetryMs},{n:2,retry_at:T0+2*checkoutRetryMs},{n:3,retry_at:null}]);
   expect(armed()).toEqual([]);

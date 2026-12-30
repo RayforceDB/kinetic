@@ -13,6 +13,8 @@ export function worth(e:HubEvent):'now'|'soon'|'kept'|null{
   case 'room.message':return d.for==='brain'||d.for==='lead'?(d.from?.kind==='person'||d.kind==='question'?'now':'soon'):null;
   case 'hub.underused':case 'hub.actionable':case 'hub.reconcile':case 'project.ci_failed':case 'project.added':
   case 'draft.asked':case 'draft.publish_failed':return 'soon';
+  // Its attempts are spent, and what waited for its answer waits for good.
+  case 'task.abandoned':return 'soon';
   case 'hub.answered':case 'hub.action_end':case 'hub.action_ack':return 'kept';
   case 'item.opened':return bot(d.by??d.author)?null:'soon';
   case 'item.commented':return d.comment?.kinetic||bot(d.by)?null:'soon';

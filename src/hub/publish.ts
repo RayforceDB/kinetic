@@ -145,7 +145,7 @@ const sameSet=(a:number[],b:number[])=>[...new Set(a)].sort((x,y)=>x-y).join()==
 const headsOf=(c:Pick<Consolidation|CreditSources,'sources'>)=>new Map(c.sources.map(s=>[s.number,s.head]));
 
 export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line:Record<string,unknown>)=>void=()=>{},
- options:{delays?:number[],settleMs?:number,drafts?:Drafts}={}){
+ options:{delays?:number[],settleMs?:number,headMs?:number,drafts?:Drafts}={}){
  const drafts=options.drafts??null;
  const {db}=store,running=new Map<number,{p:Promise<Outcome>,mode:Mode,force:boolean,attempt:number|undefined,as?:Asker}>(),retries=new Map<number,ReturnType<typeof setTimeout>>();
  const delays=options.delays??retryDelays,settling=options.settleMs??settleMs,began=store.now();
@@ -1704,6 +1704,13 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   };
   return read;
  }
+ // GitHub moves a pull request's head a moment after its branch: with the branch at the commit just written and
+ // the pull request still at its parent, the same is asked again, a few times. Anything else is an answer.
+ async function readWritten(read:ReturnType<typeof metadataReader>,made:string,parent:string){
+  let now=await read();
+  for(let n=0;n<5&&now.live===made&&now.head===parent;n++){await Bun.sleep(options.headMs??1000);now=await read()}
+  return now;
+ }
  async function checkReviewedTree(inst:number,d:Draft,head:string,tree:string){
   const rev=latestRevision(db,d.id)!;
   if((await commitAt(inst,d.repo,head)).tree!==tree||rev.compacted||
@@ -1824,8 +1831,10 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    }
    if(correction){
     const result=await movePinned(inst,now.pr.head.repo.node_id,branch,d.pushed_sha,made,alone);
-    const after=await read();
+    const after=await readWritten(read,made,d.pushed_sha);
     if(after.live===made&&after.head===made)return landed(made,false);
+    if(after.live===made&&after.head===d.pushed_sha)
+     throw new Refused('stale',`Commit ${made.slice(0,12)} is on the branch of ${d.pull_url}, which GitHub does not show there yet: repeat the same call, which records it and writes nothing more`);
     if(after.live===d.pushed_sha&&after.head===d.pushed_sha&&!record(result.body)?.data?.updateRefs)
      throw new Refused('invalid','GitHub did not accept the conditional migration update');
    }else{
@@ -2005,7 +2014,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
     recordAttempt('draft.footer_updating_refused',made);
     throw new Refused('stale',`GitHub rate limited the branch update for ${made}. Retry with the same pins, ${retry}`);
    }
-   const after=await readHeads(made);
+   const after=await readWritten(()=>readHeads(made),made,pins.head);
    if(after.live===made&&after.head===made)return landed(made,false);
    if(after.live===made||after.head===made||[after.live,after.head].every(head=>!sha40(head)||head===pins.head))
     throw unconfirmed(made,'the branch and PR do not yet confirm it');

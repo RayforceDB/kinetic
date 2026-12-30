@@ -47,7 +47,7 @@ export async function startHub(opts:Partial<Omit<Options,'db'|'origin'|'verifier
  // hub.idle waits a minute here, so tests that count events do not see it; capacity tests set their own.
  // The role catalog only where a test asks for it (catalog: true): the others set up their own roles. The same for
  // the built-in pipeline (rules, autopublish, reviewDelivery: true): the others define the rules they test.
- const hub=createHub({db,origin,verifier:'0'.repeat(64),log:()=>{},webhookSecret:'test-webhook-secret',idle:{delayMs:60_000},catalog:false,rules:false,autopublish:false,reviewDelivery:false,pullRounds:{retryMs:5,recheckMs:60_000},
+ const hub=createHub({db,origin,verifier:'0'.repeat(64),log:()=>{},webhookSecret:'test-webhook-secret',idle:{delayMs:60_000},catalog:false,rules:false,autopublish:false,reviewDelivery:false,pullRounds:{retryMs:5,recheckMs:60_000},publish:{headMs:20},
   ...fake?{githubApp:githubApp({appId:1,privateKey:fake.key,fetch:fake.fetch})}:{},...rest});
  const server=Bun.serve({hostname:tls?'localhost':'127.0.0.1',port:tls?.port??0,development:false,...tls?{tls:{cert:tls.cert,key:tls.key}}:{},
   fetch:(req,self)=>hub(req,'127.0.0.1',self),websocket:hub.websocket});

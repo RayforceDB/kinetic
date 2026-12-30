@@ -17,6 +17,7 @@ test('what is the lead\'s: questions now, notices and people\'s news soon, the r
  expect(worth(ev(1,'item.commented',{by:'frank',comment:{kinetic:false}}))).toBe('soon');
  for(const d of [{by:'x[bot]',comment:{}},{by:'frank',comment:{kinetic:true}}])expect(worth(ev(1,'item.commented',d))).toBeNull();
  expect(worth(ev(1,'action.automerge',{error:'no'}))).toBe('soon');
+ expect(worth(ev(1,'task.abandoned',{failures:3,repo:'o/r',number:1,role:'verify'}))).toBe('soon');
  for(const t of ['action.automerge','hub.capacity','draft.revised','item.checks'])expect(worth(ev(1,t))).toBeNull();
 });
 

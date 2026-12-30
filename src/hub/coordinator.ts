@@ -515,6 +515,9 @@ export function coordinator(store:Store,origin?:string){
   return [...out.values()];
  };
 
+ // What an abandoned task was, for the lead, whom its end wakes (lead/src/digest.ts): nothing goes on by itself.
+ const of=(t:Task)=>({repo:t.repo,kind:t.kind,number:t.number,role:t.role});
+
  // incomplete: no attempt can finish the task from its saved work (#225), so it is not given out again by itself.
  // checkout: the node could not check the task out (TaskFail.stage, #380): below the cap, that node waits checkoutRetryMs
  // before it may be given the task again (retry_at, in the released event too), and nobody else does.
@@ -529,7 +532,7 @@ export function coordinator(store:Store,origin?:string){
   if(outcome==='cancelled')return;
   if(failures>=maxFailures||incomplete){
    db.update('task',{id:t.id},{state:'abandoned',failures,ended_at:store.now()});
-   emit('task.abandoned',String(t.id),{failures,...incomplete?{reason:'incomplete'}:{}},true);
+   emit('task.abandoned',String(t.id),{failures,...incomplete?{reason:'incomplete'}:{},...of(t),...reason?{detail:reason.slice(0,500)}:{}},true);
    if(incomplete)hubNote(emit,roomOfTask(db,t.id),`Task ${t.id} ends without a result: its saved work lacks ${omittedText(inherited(t,a.n))}, which an earlier workspace had. `+
     `Nothing of it was published. Its patch and journal are kept (task_patch_read, task_get); reopening it keeps the omission. To go on, give the item again: a new task starts from its base, or its draft's latest revision. Put what is worth keeping of the patch in its instructions.`,t.id);
   }else db.update('task',{id:t.id},{state:'open',failures});
@@ -752,7 +755,7 @@ export function coordinator(store:Store,origin?:string){
    db.update('attempt',{task:id,n:a.n},{outcome:'failed',reason,ended_at:store.now()});
    emit('task.released',String(id),{attempt:a.n,reason:'failed',detail:reason},true);
    db.update('task',{id},{state:'abandoned',failures:t.failures+1,ended_at:store.now()});
-   emit('task.abandoned',String(id),{failures:t.failures+1,reason:'too-large'},true);
+   emit('task.abandoned',String(id),{failures:t.failures+1,reason:'too-large',...of(t),detail:reason},true);
    hubNote(emit,roomOfTask(db,id),reason+'.',id);
   });
   return null;

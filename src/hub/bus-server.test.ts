@@ -199,7 +199,7 @@ test('failures count toward abandoning, yields do not, and an account that faile
   const as2=await a.next('task.assign');
   await a.request('task.fail',{task:as2.task,attempt:as2.attempt,reason:'crashed'});
   expect(h.hub.coord.task(id)!).toMatchObject({state:'abandoned',failures:3});
-  expect(events(h,'task.abandoned')).toEqual([{subject:String(id),failures:3}]);
+  expect(events(h,'task.abandoned')).toEqual([expect.objectContaining({subject:String(id),failures:3,role:expect.any(String),number:expect.any(Number)})]);
  }finally{await h.stop()}
 });
 

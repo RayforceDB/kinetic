@@ -341,10 +341,10 @@ test('live squash refuses incomplete evidence and a green read overtaken by a pu
   const old=pr.head;
   push('d'.repeat(40),'Prose only');
   expect((await get()).ready_to_merge).toBe(false);
-  // Even if GitHub answers the older read consistently, it has been overtaken.
+  // Even if GitHub answers the older read consistently, it has been overtaken: it says what the newer one found.
   pr.head=old;pr.commits=1;
   barrier.release();
-  expect(await older).toMatchObject({ready_to_merge:false,blockers:expect.arrayContaining([expect.objectContaining({kind:'squash-unknown'})])});
+  expect(await older).toMatchObject({ready_to_merge:false,head:{sha:'d'.repeat(40)},blockers:expect.arrayContaining([expect.objectContaining({kind:'squash-migration'})])});
   expect((await h.hub.prs.get(repo,pull.number)).head.sha).toBe(old);
   const moving=gh.hold(path),reading=get();
   await moving.reached;
@@ -356,6 +356,17 @@ test('live squash refuses incomplete evidence and a green read overtaken by a pu
   gh.reviews.set(`${repo}#${pull.number}`,[{id:1,user:{login:'carol'},state:'CHANGES_REQUESTED',body:'Wait',submitted_at:'2026-12-01T00:00:00Z'}]);
   h.hub.prs.hold(repo,pull.number,'wait',{by:'lead',by_kind:'lead'});
   expect(await kinds()).toEqual(expect.arrayContaining(['held','checks-failing','changes-requested','squash-migration']));
+ }finally{await stop()}
+});
+
+test('a read overtaken by another of the same head answers ready, not unknown',async()=>{
+ const {gh,get,path,stop}=await publishedWorld();
+ try{
+  const barrier=gh.hold(path),older=get();
+  await barrier.reached;
+  expect(await get()).toMatchObject({ready_to_merge:true,blockers:[]});
+  barrier.release();
+  expect(await older).toMatchObject({ready_to_merge:true,blockers:[]});
  }finally{await stop()}
 });
 

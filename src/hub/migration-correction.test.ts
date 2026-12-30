@@ -428,6 +428,28 @@ for(const edit of ['commit','title'])test(`a maintainer's ${edit} on an ordinary
  }finally{await h.stop()}
 });
 
+for(const late of [false,true])test(`the pull request shows a landed correction ${late?'only after the call: it says to repeat it, which writes nothing more':'a moment later: the call waits for it'}`,async()=>{
+ const w=await world(),{gh,h,lead}=w;
+ try{
+  const {key,item,fix}=await publishedThree(w);
+  const mutation=gh.hold(updateRefs),attempt=h.tool(lead,'draft_breaking',fix).catch((e:Error)=>e.message);
+  await mutation.reached;
+  const read=gh.hold('GET /repos/'+repo+'/git/ref/heads/');
+  mutation.release();await read.reached;
+  const sha=gh.refs.get(key)!;
+  item.pr.head=fix.head;read.release();
+  if(late){
+   expect(await attempt).toContain('repeat the same call');
+   nothingRecorded(h);
+  }else await Bun.sleep(30);
+  item.pr.head=sha;
+  const before=gh.writes.length;
+  expect(late?await h.tool(lead,'draft_breaking',fix):await attempt).toMatchObject({corrected:true,sha});
+  expect(gh.writes.slice(before)).toEqual([]);
+  expect(events(h,'draft.breaking_corrected')).toHaveLength(1);
+ }finally{await h.stop()}
+});
+
 test('a concurrent push after the final read wins the correction ref race',async()=>{
  const w=await world(),{gh,h,lead}=w;
  try{
