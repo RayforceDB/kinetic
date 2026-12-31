@@ -5,6 +5,13 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+## 1.13.25
+
+- **Internal tasks stay open across hub restarts (#493).** Checking GitHub
+  for closed items no longer cancels project-only work as `gone`. Reopen
+  internal tasks already cancelled this way with `task_reopen`. This does
+  not keep a running session connected through a restart.
+
 ## 1.13.24
 
 - **A node just started is clean (#487).** Before, asking the installed Java
