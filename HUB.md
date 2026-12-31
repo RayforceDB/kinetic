@@ -2699,6 +2699,16 @@ Resources: `kinetic://events?since=SEQ`, `kinetic://tasks`,
 `kinetic://tasks/{id}`, `kinetic://roles`, `kinetic://contributors`,
 `kinetic://projects`, `kinetic://rooms`.
 
+### Reading a whole report
+
+For a long final report, call `task_get {id, report_from:0}` instead of
+reading a preview. This returns only a page of the completed report. Join
+`text` without separators. Until `next` is null, call again with that byte
+offset as `report_from`, the first page's `attempt` as `report_attempt` and
+its `sha256` as `report_sha256`. A reopened task or changed report cannot
+silently replace the original. Check the joined UTF-8 against `bytes` and
+`sha256`. Agents still use `context_report` for selected work only.
+
 ### Reading a whole patch
 
 `task_get` and `kinetic://tasks/{id}` show a task's patch only up to 200,000

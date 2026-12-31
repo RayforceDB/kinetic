@@ -21,7 +21,7 @@ import type {HubEvent,Store} from './store';
 import {ci,lt,oneOf,type Where} from './rdb';
 import {createTokenLogged,mute,revokeTokenLogged,scopeOf,setTokenGithubLogged,tokenName,tokenScope,unmute,type TokenScope} from './tokens';
 import {ItemsError,TransientItemRead,kineticJobs,type ItemState,type ProjectItems} from './project-items';
-import {checkInstructions,contextArg,ContextError,reportPage,reportPageBytes,resolveContext} from './context';
+import {checkInstructions,contextArg,ContextError,reportDigest,reportSlice,reportPage,reportPageBytes,resolveContext} from './context';
 import type {ContextEntry} from '../shared/context';
 import type {Capacity} from './capacity';
 import type {Backlog} from './backlog';
@@ -256,6 +256,19 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
   try{return await resolveContext(db,options.items??null,contextArg(v))}
   catch(e){if(e instanceof ContextError)throw new ToolError(e.message);if(e instanceof ItemsError)throw new ToolError(`context: ${e.message}`);throw e}
  };
+ // Leave room even for JSON control-character escapes in a 20k client response.
+ function taskReport(n:number,a:Record<string,any>){
+  const t=coord.task(n);
+  if(!t)throw new ToolError('No such task');
+  if(t.state!=='done'||t.output==null)throw new ToolError('No completed report for this task');
+  const p={task:String(n),attempt:t.attempts,sha256:reportDigest(t.output)};
+  if(a.report_from!==0||a.report_attempt!==undefined||a.report_sha256!==undefined){
+   if(a.report_attempt!==p.attempt||a.report_sha256!==p.sha256)
+    throw new ToolError('Give report_attempt and report_sha256 from the first page; if the report changed, start again at report_from:0');
+  }
+  try{return reportSlice(t.output,p,a.report_from,3072)}
+  catch(e){if(e instanceof ContextError)throw new ToolError(e.message);throw e}
+ }
  function taskView(n:number,withJournal:boolean){
   const t=coord.task(n);
   if(!t)throw new ToolError('No such task');
@@ -326,8 +339,9 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     }
     return ts.map(t=>{const u=use.get(t.id);return {...t,tokens:u?u.tokens:null,cost_usd:u?Number(u.cost_usd.toFixed(6)):null}});
    }},
-  'task_get':{description:'One task with its attempts, subtasks, usage, latest patch and, unless journal is false, its whole journal and thread.',
-   inputSchema:obj({id:taskId,journal:B},['id']),run:a=>taskView(id(a.id),a.journal!==false)},
+  'task_get':{description:'One task with its attempts, subtasks, usage, latest patch and, unless journal is false, its whole journal and thread. For a long final report use report_from:0 for a report-only page. Join text exactly; until next is null give next as report_from (UTF-8 byte offset), attempt as report_attempt and sha256 as report_sha256.',
+   inputSchema:obj({id:taskId,journal:B,report_from:{...I,minimum:0},report_attempt:I,report_sha256:S},['id']),
+   run:a=>a.report_from!==undefined||a.report_attempt!==undefined||a.report_sha256!==undefined?taskReport(id(a.id),a):taskView(id(a.id),a.journal!==false)},
   'task_patch_read':{description:'The latest stored patch of a task, whole and exact, in pages: its UTF-8 bytes from offset (default 0), at most limit bytes (default 49152, at most 196608), base64 in data. Each page gives digest (sha256 of the whole patch), bytes (its whole length), next (the offset to read next, null on the last page) and eof. Pass the first page\'s digest with every later page: a patch that changed since is refused. ref, base and relative_to say what it applies to (relative_to draft_revision: ref with draft revision draft_rev applied). Read-only; task_get shows only a 200,000-character preview.',
    inputSchema:obj({id:taskId,digest:{type:'string',description:'sha256:<hex>, from the first page; required when offset > 0'},offset:{...I,minimum:0,description:'Byte offset: 0, then each page\'s next'},limit:{...I,minimum:1,maximum:patchPageMax,description:'Bytes per page at most'}},['id']),run:(a,c)=>patchRead(c.kind==='brain'&&c.scope==='lead'&&(a.limit===undefined||a.limit>leadPatchPage)?{...a,limit:leadPatchPage}:a)},
   'events_since':{description:'Events after a sequence number, oldest first: the hub\'s whole history.',
@@ -1426,7 +1440,8 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     try{
      let value=await tool.run(m.params?.arguments??{},c);
      // What the lead noted about the item it looks at or acts on, by title.
-     const at=c.kind==='brain'&&options.memory&&value&&typeof value==='object'?itemIn(m.params.name,m.params.arguments):null,notes=at?options.memory!.about(at.repo,at.number):[];
+     const page=m.params.name==='task_get'&&m.params.arguments?.report_from!==undefined;
+     const at=!page&&c.kind==='brain'&&options.memory&&value&&typeof value==='object'?itemIn(m.params.name,m.params.arguments):null,notes=at?options.memory!.about(at.repo,at.number):[];
      if(notes.length&&!Array.isArray(value))value={...value as object,your_notes:notes};
      // What the lead cannot read whole comes as the part that fits, and says so first (fit.ts). Never its playbook, which
      // it was given when it connected, nor a patch's page, which is exact and small enough.

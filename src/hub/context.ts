@@ -153,11 +153,15 @@ export function reportPage(db:Rdb,reader:number,ask:{task:number,attempt:number,
  const t=db.get<{state:string,attempts:number,output:string|null}>('task',{id:ask.task},{cols:['state','attempts','output']});
  if(!t||t.state!=='done'||t.attempts!==p.attempt||t.output==null||reportDigest(t.output)!==p.sha256)
   throw new ContextError(`The report of attempt ${p.attempt} of task ${ask.task} selected for you is no longer on this hub: that task ${!t?'is gone':t.state!=='done'?`is ${t.state} again`:t.attempts!==p.attempt?`has a report of attempt ${t.attempts} since`:'has another report since'}. The hub gives no other attempt's in its place: ask @lead for that report, or to select the current one.`);
- const all=Buffer.from(t.output),from=ask.from;
+ return reportSlice(t.output,p,ask.from,reportPageBytes);
+}
+
+export function reportSlice(output:string,p:Pointer,from:number,limit:number){
+ const all=Buffer.from(output);
  if(!Number.isSafeInteger(from)||from<0||from>all.length||(from<all.length&&(all[from]!&0xc0)===0x80))throw new ContextError('from is next of the page before, or 0');
- let to=Math.min(all.length,from+reportPageBytes);
+ let to=Math.min(all.length,from+limit);
  while(to<all.length&&(all[to]!&0xc0)===0x80)to--;
- return {task:String(ask.task),attempt:p.attempt,sha256:p.sha256,bytes:all.length,from,next:to<all.length?to:null,text:all.subarray(from,to).toString('utf8')};
+ return {task:p.task,attempt:p.attempt,sha256:p.sha256,bytes:all.length,from,next:to<all.length?to:null,text:all.subarray(from,to).toString('utf8')};
 }
 
 // Resolves what was asked into excerpts. Everything is on this hub (a task, a message of any room: the
