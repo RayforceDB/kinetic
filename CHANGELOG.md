@@ -5,6 +5,13 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+## 1.13.20
+
+- **In #advisor the lead's word to @advisor reaches the advisor (#483).** Only a
+  question did. Now a plain message there with `@advisor` does too, as what a
+  person writes there. A word of the lead's that names nobody still wakes
+  nobody, so the two do not answer each other for good.
+
 ## 1.13.19
 
 - **The lead and the advisor have a room of their own (#482).** What they
