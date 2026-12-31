@@ -5,7 +5,7 @@ import {checkedOf,checkedText,type Checked} from '../shared/checks';
 import {refusedBefore,repeatText} from './repeat-review';
 import {openIssuesText,symptomsText} from './same-cause';
 import {effortRank,isAgent,isEffort,isRepo,isRequires,isRoleName,isTier,limits,mainModel,PROTOCOL,runsNeeds,runsNeedsNow,claim,tierRank,unmet,type AgentDetail,type Effort,type Offer,type RunNeeds,type Tier,type Tools,type JournalEntry,type Kind,type TaskAssign,type TaskCheckpoint,type TaskDone,type TaskFail,type TaskJournal,type TaskYield,type TaskUsage,type TaskSpawn,type TaskHandoff,type Recover,check,spawnLimits} from '../shared/bus';
-import {createRoom,ensureRoom,itemOf,itemRoom,projectRoom,roomOfTask,taskRoom,textLimit} from './rooms';
+import {createRoom,ensureRoom,itemOf,itemRoom,leadNotesRoom,projectRoom,roomOfTask,taskRoom,textLimit} from './rooms';
 import {consolidationText,coverageFor,eventsOf,type CreditSources,creditSourcesText,type Draft,draftById,latestRevision,partialReported,pinned,publishedWriter,revise,reviewsDraft,revisionAt,startFrom,type Refresh} from './drafts';
 import {acceptanceLeftOut,acceptanceSaid,acceptanceSnapshot,type AcceptancePin,evidenceSaid,maxAccept,triageOf} from './quality';
 import {failedIntegration,runsSaid} from './integration-evidence';
@@ -1646,6 +1646,10 @@ export function coordinator(store:Store,origin?:string){
     // changed outlives the patch, which retention.ts compacts away (prs.ts reads it).
     db.update('task',{id:t.id},{state:'done',output:p.output,patch:p.patch,omitted:null,ended_at:store.now(),verdict,changed:p.patch.trim()?1:0});
     emit('task.done',String(t.id),{attempt:a.n,contributors:contributors(t.id).map(c=>c.login),...verdict?{verdict}:{},...unproven?{unproven:true}:{},...own?{writer:true}:{}},true);
+    // A task the lead opened itself (task_open) is on no item whose room would tell it: said where only the lead and the operators read.
+    const told=t.number===0&&t.parent===null&&t.origin==='lead'?leadNotesRoom(emit,store,t.repo):null;
+    if(told)emit('room.message',told,{from:{kind:LEAD_WIRE,name:'hub'},kind:'note',mentions:['lead'],for:LEAD_WIRE,
+     text:`@lead Task ${t.id} (${t.role}) you opened on ${t.repo} at ${t.ref.slice(0,12)} is done: ${t.title}\nIts report is output in task_get {id: "${t.id}"}.`},false);
     if(own)hubNote(emit,roomOfTask(db,t.id),'VERDICT: approve from a node bound to this interrupted review counts as comment: its account wrote the draft, or it or a writer has no GitHub account, so the review is not independent and the approval is not counted.',t.id);
     if(unproven)hubNote(emit,roomOfTask(db,t.id),'VERDICT: approve without a line saying what was run or checked (RAN: or CHECKED:) counts as comment: the approval is not counted.',t.id);
     if(said&&(said.runs.length||said.rejected)){

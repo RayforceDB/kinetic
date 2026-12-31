@@ -408,10 +408,18 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
    if(!how.noted)options.push?.(noted);
    return {repo:p.full_name,number,kind,role:name,task:opened.id,created:opened.created||had!==opened.id};
   },
-  // Where work on the project as a whole starts (number 0: no issue, nothing on GitHub; audit.ts), as an opening without its role.
-  async wholeProject(repo:string,title:string):Promise<Omit<Opening,'role'>>{
-   const p=project(repo),{branch,sha,known}=await tip(p);
-   if(!known)throw new ItemsError('unavailable',`Could not read ${branch} of ${p.full_name}`);
+  // Where work on the project as a whole starts (number 0: no issue, nothing on GitHub; audit.ts, task_open), as an opening
+  // without its role. at: the commit, branch or tag it reads, resolved now; else the default branch's head.
+  async wholeProject(repo:string,title:string,at?:string):Promise<Omit<Opening,'role'>>{
+   if(at!==undefined&&(!/^[A-Za-z0-9_][A-Za-z0-9._/-]{0,199}$/.test(at)||at.split('/').some(x=>!x||x==='.'||x==='..')))throw new ItemsError('invalid','ref is a commit, a branch or a tag');
+   const p=project(repo),{branch,sha:head,known}=await tip(p);
+   let sha=head;
+   if(at!==undefined){
+    const r=await call(p.installation_id,'GET',`/repos/${p.full_name}/commits/${at}`),found=(r.body as any)?.sha;
+    if(r.status===404||r.status===422)throw new ItemsError('invalid',`${p.full_name} has no commit ${at}`);
+    if(r.status!==200||typeof found!=='string'||!/^[0-9a-f]{40}$/.test(found))throw new ItemsError('unavailable',`Could not read ${at} of ${p.full_name}`);
+    sha=found;
+   }else if(!known)throw new ItemsError('unavailable',`Could not read ${branch} of ${p.full_name}`);
    return {repo:p.full_name,kind:'issue',number:0,ref:sha,base:branch,target:branch,title,body:null,authorId:null};
   },
   // Ends the item's live tasks (or only those of role), on the hub; GitHub is not touched. A writer on a

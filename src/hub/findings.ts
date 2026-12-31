@@ -41,10 +41,21 @@ export function findings(store:Store,o:{items?:ProjectItems|null}={}){
  const resolve=(r:Row)=>{let x=r;for(let i=0;i<8&&x.state==='merged'&&x.merged_into!==null;i++){const n=row(x.merged_into);if(!n)break;x=n}return x};
  const filing=new Set<number>();
 
+ // Of a task given on a project as a whole (task_open), or a subtask of one: its report is for who asked, and what it finds
+ // stays in it. On the list, a free agent would check it and the hub file it on GitHub.
+ function internal(id:number):boolean{
+  for(let at:number|null=id;at!==null;){
+   const t:{number:number,parent:number|null,origin:string|null}|null=db.get('task',{id:at},{cols:['number','parent','origin']});
+   if(!t||t.number!==0)return false;
+   if(t.parent===null)return t.origin==='lead'||t.origin==='operator';
+   at=t.parent;
+  }
+  return false;
+ }
  // A finished task's FINDING lines, recorded on its project's findings (in their own write, after task.done).
  function record(taskId:number):number[]{
   const t=db.get<{id:number,repo:string,output:string|null}>('task',{id:taskId},{cols:['id','repo','output']});
-  if(!t)return [];
+  if(!t||internal(t.id))return [];
   const said=findingsSaid(t.output);
   if(!said.length)return [];
   return store.write(emit=>{

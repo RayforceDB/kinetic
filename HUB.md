@@ -2593,6 +2593,7 @@ claude mcp add --transport http kinetic https://kinetic.example.org/mcp \
 | `project_items {repo, state?, kind?, live?}`, `item_get {repo, number}` | A project's issues and pull requests, and one item whole (see The lead) |
 | `item_give {repo, number, role, why?, priority?, requires?, instructions?, context?, scope?, note?, trivial?, approved?, refresh_revision?}`, `item_withdraw {repo, number, role?}`, `item_comment {repo, number, text}` | Give an item to agents on the hub (`why` required from the lead; see [Instructions and context](#instructions-and-context)), withdraw it (cancel its live tasks), comment on it through the App |
 | `item_create {repo, title, body}` | Open an issue in an active project through the App; refused when an open one has the same title. It starts no work: give it |
+| `task_open {repo, role, title, instructions, why?, ref?, context?, requires?, priority?}` | Open an internal task, without an issue and with nothing on GitHub ([Internal tasks](#internal-tasks)) |
 | `labels_cleanup {repo, apply?}` | Operator tokens: take Kinetic's labels from before 1.5 off a repository; a dry run unless `apply` ([Labels from before 1.5](#labels-from-before-15)) |
 | `draft_status {repo, number}`, `draft_publish {repo, number, why, supersedes?}`, `draft_round {repo, number, from, threads?, role?, why}` | An issue's draft, publishing it once it is ready (see Drafts; `supersedes` names Kinetic's own open pull requests a consolidation replaces: they stop counting as the issue's pull request and close after it opens, with a link, but one that moved since or cannot be checked stays open: the answer lists it in `not_closed {number, error, left?}`, next to `superseded`, and the lead is told), and a fix round from its pull request's reviews or failed checks (see [Reviews and checks](#reviews-and-checks-on-a-drafts-pull-request)) |
 | `item_merge {repo, number, method?, sha?, title?, message?, force?}`, `item_close {repo, number, comment?}`, `item_reopen {repo, number}`, `item_review {repo, number, event, body?}`, `item_labels {repo, number, add?, remove?}`, `item_update_branch {repo, number}` | Merge, close, reopen, review, label and update items through the App (see The lead) |
@@ -7306,6 +7307,33 @@ FINDING: medium src/io.ts:88 — read() ignores a short read
   Events: `finding.reported`, `finding.checking`, `finding.lowered`,
   `finding.filed`, `finding.dismissed`,
   `finding.reopened`, `finding.merged` (private).
+
+### Internal tasks
+
+Work does not have to start from GitHub. `task_open` (lead and operator
+tokens) opens a task on a project as a whole (`number: 0`), with its own id,
+title, instructions and room (`#task/ID`):
+
+- **Reads only.** Its role reads (`design`, `review`, `verify`, `audit` or one
+  of your own); a role that writes is refused, since a change belongs to an
+  issue, and so are `triage` and `retro`, which are about one item.
+- **On an exact commit.** `ref` is a commit, a branch or a tag, resolved when
+  the task opens; without it, the head of the default branch. Every attempt
+  checks out that commit.
+- **Apart from the others.** Several can go side by side in one role. An agent
+  reads the room, instructions and report of its own task only, so two groups
+  can work on one question without seeing each other. `context` shows it
+  another task's report when it should.
+- **Nothing on GitHub.** Neither the task nor its result is posted, and
+  `FINDING` lines in its report stay there: they do not join the project's
+  findings, which free agents check and the hub files. The title shows on the
+  hub to anyone who sees the project; instructions, room and report are private
+  as any task's.
+- **The result.** The report is `output` in `task_get`, and stays after a
+  restart. When a task of the lead's is done, the hub tells it in
+  `#lead/follow-ups/OWNER/REPO`, which only the lead and the operators read.
+- It is given work: it also goes to agents where the project works only on
+  what is given. Only nodes that say `project_work: true` take it.
 
 ### Audits
 

@@ -1020,6 +1020,31 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     audit('action.item_create',`${made.repo}#${made.number}`,{repo:made.repo,number:made.number,kind:'issue',title},c);
     return made;
    }},
+  'task_open':{description:'Open an internal task: work on a project as a whole that has no issue, for a role that reads (design, review, verify, audit or your own reading role). Nothing goes to GitHub, its result included. It has its own id, title, instructions and room: an agent on one internal task sees neither the conversation nor the instructions or report of another, so give independent looks at one question as separate tasks, and refer in one to another (context) only when it should read it. ref: the exact commit (or a branch or tag, resolved now) it reads; default the head of the default branch. The title is seen by anyone who sees the project on the hub; instructions, room and report are private. Each call opens another task. When it is done the hub tells you, and task_get gives its report (output) for good; steer it with task_instruct, task_prioritize and task_cancel. A change to the code needs an issue: item_give.',
+   inputSchema:obj({repo:S,role:S,title:{type:'string',maxLength:256},instructions:{type:'string',description:'The whole task: what to look at, what to answer, when it is done. '+instructionsHelp},
+    why:{type:'string',maxLength:whyLimit,description:'Why this work is given (required from the lead)'},ref:{type:'string',description:'Commit, branch or tag'},context:contextSchema,requires:requiresSchema,priority:I},['repo','role','title','instructions']),
+   run:async(a,c)=>{
+    const repo=repoArg(a.repo),role=String(a.role??''),title=typeof a.title==='string'?a.title.trim():'';
+    if(!title||title.length>256)throw new ToolError('title is 1 to 256 characters');
+    if(role===RETRO||role==='triage')throw new ToolError(`${role} is about one item: it is not a role for work on a project as a whole`);
+    if(a.ref!==undefined&&typeof a.ref!=='string')throw new ToolError('ref is a commit, a branch or a tag');
+    if(a.priority!==undefined&&(!Number.isSafeInteger(a.priority)||Math.abs(a.priority)>1_000_000))throw new ToolError('priority is a whole number');
+    const why=whyArg(a.why,c),text=instructionsArg(a.instructions),needs=a.requires===undefined?undefined:requiresArg(a.requires);
+    if(!coord.role(role,repo))throw new ToolError(`No role ${role}`);
+    const context=a.context===undefined?undefined:await contextOf(a.context);
+    const at=await github(()=>items().wholeProject(repo,title,a.ref));
+    // One write: a part that is refused leaves no task.
+    const t=store.write(()=>{
+     const t=coord.open({...at,role,origin:c.kind==='brain'&&c.scope==='lead'?'lead':'operator',...context?{context}:{}});
+     coord.instruct(t.id,text,{by:by(c)});
+     if(why!==undefined)coord.explain(t.id,why,by(c));
+     if(needs)coord.require(t.id,needs,by(c));
+     if(a.priority!==undefined)coord.prioritize(t.id,a.priority);
+     return t;
+    });
+    const notes=checkInstructions(text,context??[]);
+    return {task:String(t.id),repo:at.repo,role,ref:at.ref,room:roomOfTask(db,t.id),...notes.length?{notes}:{}};
+   }},
   'finding_file':{description:'File an open finding as a GitHub issue of its project, through the App (its title, severity, place and evidence; no work starts until it is given). From a lead token this is a proposal: it asks the operators (#operators, their "Needs you") and the issue is filed when one approves; why says why it deserves an issue. Nothing is ever filed by itself.',
    inputSchema:obj({id:I,why:{type:'string',maxLength:whyLimit}},['id']),
    run:async(a,c)=>{

@@ -411,7 +411,8 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
   },
   // A chain: a top-level task finished, so the rules on task.done:ROLE open their roles on the same item at the same head.
   async chain(t:Task){
-   if(t.credit_selection!=null||t.parent!==null||t.state!=='done'||t.stale_at!==null)return [];
+   // Number 0, a project as a whole, is no item a rule could open anything on.
+   if(!t.number||t.credit_selection!=null||t.parent!==null||t.state!=='done'||t.stale_at!==null)return [];
    const trigger=`task.done:${t.role}`;
    if(!api.wants(t.repo,[trigger]))return [];
    const i=chainItem(t);
