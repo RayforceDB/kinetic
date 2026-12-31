@@ -5,6 +5,17 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+## 1.13.14
+
+- **Nodes update as soon as a release can be installed (#472).** The hub asks
+  the image registry whether the node's image of a new release is published
+  and tells the nodes then, instead of three hours after the release, and it
+  looks for a new release every hour instead of every six.
+- **Reasons of checked findings keep their code (#473).** What an agent says
+  about a finding is filed as written: names such as `ray_err_path` and `a*b`
+  no longer lose their underscores and stars, and a reason that is too long
+  says that it was cut.
+
 ## 1.13.13
 
 - **Free agents audit side by side (#469).** A project's audits ran one at a
