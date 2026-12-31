@@ -1445,7 +1445,8 @@ reinstalling the App keeps it.
 
 **Only what is given.** To keep a project on without the hub giving work
 there by itself (for an experiment, say), set its work to *Only what is
-given*: the project page's Pipeline, `project_set {repo, work: "given"}` or
+given*: the top of the project's page (New
+tasks), `project_set {repo, work: "given"}` or
 `kinetic-hub project work OWNER/NAME given`. Then:
 
 - the hub opens no triage, fix, review, round, retrospective or audit there,

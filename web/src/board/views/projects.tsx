@@ -54,6 +54,35 @@ type PipelineSettings = {
   rules: { name: string; project: string | null; on: string[]; roles: string[]; builtin: boolean; off: boolean }[];
 };
 
+/** Who gives work here (HUB.md, Project settings, work): the hub by itself, or only the lead and people. Beside the project's name, so it is at hand. */
+function WorkSwitch({ repo }: { repo: string }) {
+  const { viewer } = useHub();
+  const [p, setP] = useState<PipelineSettings | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const allowed = viewer.operator || viewer.maintains.some((x) => x.toLowerCase() === repo.toLowerCase());
+  const load = () => callWhenLive<PipelineSettings>("project.settings", { repo }).then(setP, () => setP(null));
+  useEffect(() => { if (allowed) void load(); }, [repo, allowed]);
+  if (!allowed || !p) return null;
+  const given = p.settings.work === "given";
+  const change = async (work: string) => {
+    setBusy(true); setError("");
+    try { await call("project.configure", { repo, work }); await load(); } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
+  };
+  return (
+    <p className="lede">
+      <label>New tasks:{" "}
+        <select className="small" value={given ? "given" : "auto"} disabled={busy || !p.can_change} onChange={(e) => void change(e.target.value)}>
+          <option value="auto">Automatic</option>
+          <option value="given">Only what is given</option>
+        </select>
+      </label>{" "}
+      <span className="muted small">{given ? "The hub starts nothing by itself; the lead or a person gives each task." : "The hub gives triage, fixes, reviews and audits by itself."}</span>
+      {error && <span className="error inline small" role="alert">{error}</span>}
+    </p>
+  );
+}
+
 /** The built-in pipeline (HUB.md, The pipeline): what the hub does by itself in this project. Operators change it; maintainers see it. */
 export function PipelinePanel({ repo }: { repo: string }) {
   const s = useHub();
@@ -78,7 +107,6 @@ export function PipelinePanel({ repo }: { repo: string }) {
     <Section title="Pipeline" id="p-pipeline" icon={L.Workflow}>
       <p className="muted small">What the hub does by itself here, without the lead. {p.can_change ? "Operators change it." : "The hub's operators change it."}</p>
       <dl className="stats metrics">
-        <div><dt>Work</dt><dd>{pick("work", st.work ?? "auto", [["auto", "Automatic"], ["given", "Only what is given"]], "Work")}<span className="sub">only what is given: the hub opens no triage, fix, review, round or audit here by itself; the lead or a person gives each one, and what was begun is finished</span></dd></div>
         <div><dt>Importance</dt><dd>{pick("importance", st.importance, [["low", "Low"], ["normal", "Normal"], ["high", "High"]], "Importance")}<span className="sub">its share of the free agents: each step up is twice as many</span></dd></div>
         <div><dt>Audit</dt><dd>{pick("audit", st.audit ? "on" : "off", [["off", "Off"], ["on", "While agents are free"]], "Audit")}<span className="sub">the code read for one kind of problem at a time; what is proved is filed as an issue</span></dd></div>
         <div><dt>Publish ready drafts</dt><dd>{pick("autopublish", st.autopublish ? "on" : "off", [["on", "By the hub"], ["off", "The lead decides"]], "Auto-publish")}<span className="sub">once every required review approved the revision</span></dd></div>
@@ -312,9 +340,11 @@ export function Project({ repo }: { repo: string }) {
           <p className="label accent">Project</p>
           <h1 className="repo-title">{repo} {known && <ProjectSwitch repo={known} />}</h1>
           {known && s.paused.has(known.toLowerCase()) && <p className="lede">Paused: Kinetic takes in no new work here and its queued tasks wait; live tasks finish.</p>}
+          {known && <WorkSwitch repo={known} />}
           <p className="head-links">
             <a href={`https://github.com/${repo}`} rel="noopener noreferrer">On GitHub <ExternalLink aria-hidden="true" /></a>
             <Link to={roomPath(`#${repo}`)}>Project room</Link>
+            {known && (s.viewer.operator || s.viewer.maintains.some((x) => x.toLowerCase() === known.toLowerCase())) && <a href="#p-pipeline">Settings</a>}
           </p>
         </div>
         <dl className="stats">
