@@ -1,6 +1,6 @@
 import {expect,test} from 'bun:test';
 import {farewell,pending,turnText,worth,type HubEvent} from './digest';
-import {feed,playbook} from './hub';
+import {feed,hubVersion,playbook} from './hub';
 import {lead,type LeadOptions,type State} from './lead';
 import {claude,gate,prefix,subscriptionEnv,type Turn} from './model';
 import {startHub} from '../../src/hub/testing';
@@ -147,6 +147,73 @@ test('a session grown long has a last turn to keep what it learned; at a limit i
  w.l.event(ask(3));await until(()=>w.starts.length===2);
  expect(w.starts[1].resume).toBeUndefined();expect(w.turns[4]).toContain('remembers nothing');
  await w.l.stop();
+});
+
+test('a hub of another version gets a new session of the same conversation, before the next turn; the same version does not',async()=>{
+ let version:string|undefined='1';const told:any[]=[];
+ const w=loop(()=>({}),{version:async()=>version,started:s=>told.push(s)});
+ w.l.online();await until(()=>w.starts.length===1);
+ w.l.event(ask(1));await until(()=>w.disk.state.seq===1);
+ w.l.online();w.l.event(ask(2));await until(()=>w.disk.state.seq===2);
+ expect(w.starts).toHaveLength(1);
+ // Not told which version it is: asked again the next time.
+ version=undefined;w.l.online();w.l.event(ask(3));await until(()=>w.disk.state.seq===3);
+ expect(w.starts).toHaveLength(1);
+ version='2';w.l.event(ask(4));await until(()=>w.disk.state.seq===4);
+ expect(w.starts.map(s=>s.resume)).toEqual([undefined,'s1']);expect(w.turns).toHaveLength(4);
+ expect(told.at(-1)).toMatchObject({hub:'2'});
+ await w.l.stop();
+});
+
+test('a restart waits for the turn under way, or cuts it and tells its events again; idle, it is done at once',async()=>{
+ let go!:()=>void;const held=new Promise<void>(r=>{go=r});
+ const w=loop(async(_,n)=>{if(n===1)await held;if(n===3)await new Promise(()=>{});return {}});
+ const restart=(seq:number,now=false)=>w.l.event(ev(seq,'lead.restart',{now},'lead'));
+ w.l.event(ask(1));await until(()=>w.turns.length===1);
+ restart(2);w.l.event(ask(3));await Bun.sleep(20);
+ expect(w.starts).toHaveLength(1);
+ go();await until(()=>w.disk.state.seq===3);
+ expect(w.starts).toHaveLength(2);expect(w.turns).toHaveLength(2);
+ w.l.event(ask(4));await until(()=>w.turns.length===3);
+ restart(5,true);await until(()=>w.disk.state.seq===5);
+ expect(w.starts).toHaveLength(3);expect(w.turns[3]).toContain('cut short');expect(w.turns[3]).toContain('#4');
+ restart(6);await until(()=>w.starts.length===4);
+ expect(w.turns).toHaveLength(4);
+ await w.l.stop();
+});
+
+test('with a real hub: a restart reaches the lead once, and the hub shows when it started',async()=>{
+ const h=await startHub({operators:['boss']}),token=createToken(h.db,'claude',Date.now(),'lead'),advisor=createToken(h.db,'morsel',Date.now(),'advisor');
+ const boss=await h.board(h.signIn('boss',5)),view=()=>h.tool(advisor,'lead_status') as Promise<any>;
+ let starts=0,f!:ReturnType<typeof feed>,held:Promise<void>|null=null,go=()=>{};
+ const l=lead({load:()=>({}),save:()=>{},status:()=>{},batchMs:20,questionMs:1,system:()=>playbook(h.url,token),version:()=>hubVersion(h.url,token),
+  started:s=>{void f.request('lead.started',s).catch(()=>{})},
+  start:()=>{starts++;return {close(){},async turn(){await held;return {outcome:'done',session:'s',context:1,calls:[],text:''}}}}});
+ try{
+  expect(await view()).toMatchObject({online:false,started_at:null});
+  await expect(h.tool(advisor,'lead_restart',{why:'x'})).rejects.toThrow('not connected');
+  f=feed({url:h.url,token,since:l.since,event:l.event,caught:s=>{l.caught(s);l.online()},base:10});
+  await until(async()=>(await view()).started_at);
+  const first=await view();
+  expect(first).toMatchObject({lead:'claude',online:true,can_restart:true,restart:null});expect(first.hub).toMatch(/^\d+\./);
+  await expect(h.tool(advisor,'lead_restart')).rejects.toThrow('why is required');
+  await expect(h.tool(token,'lead_restart',{now:true,why:'x'})).rejects.toThrow('the turn you call this from');
+  // In a turn: asked twice, by the advisor and a person, it is done once.
+  held=new Promise(r=>{go=r});
+  await boss.request('room.post',{room:'#control',text:'Hello?'});await Bun.sleep(40);
+  expect(await h.tool(advisor,'lead_restart',{why:'Its tools are old.'})).toMatchObject({asked:true,restart:{now:false,by:'The advisor (morsel)'}});
+  expect(await boss.request('lead.restart',{})).toMatchObject({asked:false,restart:{by:'The advisor (morsel)'}});
+  expect(starts).toBe(1);
+  go();await until(async()=>!(await view()).restart);
+  expect(starts).toBe(2);expect((await view()).started_at).toBeGreaterThan(first.started_at);
+  const notes=(await h.tool(token,'room_read',{room:'#control'}) as any[]).filter(m=>m.kind==='note').map(m=>m.text);
+  expect(notes).toEqual(['The advisor (morsel) restarted the lead. Why: Its tools are old.']);
+  await expect((await h.board(h.signIn('reader',9))).request('lead.restart',{})).rejects.toThrow('Only signed-in hub operators');
+  f.stop();await l.stop();
+  // A lead of an older version hears nothing of it: refused, not promised.
+  const old=await h.connect(token);await old.request('subscribe',{topics:['rooms','capacity']});
+  await expect(h.tool(advisor,'lead_restart',{why:'x'})).rejects.toThrow('cannot be restarted from here');
+ }finally{f?.stop();await l.stop();await h.stop()}
 });
 
 test('with a real hub: a question to @lead is a turn, its answer reaches the room, and what is asked while away is told after',async()=>{

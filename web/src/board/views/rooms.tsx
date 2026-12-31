@@ -762,7 +762,7 @@ export function Room({ room }: { room: string }) {
               {(info?.unread ?? 0) > 0 && <a className="tag unread-tag" href="#new"><L.BellDot aria-hidden="true" /> {info!.unread} new</a>}</p>
             <h1 className="repo-title">{item ? <>{task?.repo ?? item.repo}#{item.number}</> : task ? <>Thread of <Link to={taskPath(task.id)}>{task.repo}{num(task.number)}</Link></> : leadOf !== null ? (leadOf === me ? "The lead" : <>The lead and @{leadOf}</>) : roomTitle(room)}</h1>
             {(task || item?.title) && <p className="lede">{task?.title ?? item?.title}</p>}
-            {(leadOf !== null || isControl) && <LeadHead />}
+            {(leadOf !== null || isControl) && <><LeadHead /><LeadSession /></>}
             {leadOf !== null && leadOf === me && s.viewer.operator && <p className="room-status"><L.MessagesSquare aria-hidden="true" /><span>You talk with the lead in the <Link to="/lead">Control room</Link> now. This is your earlier conversation.</span></p>}
             {isControl && (
               <p className="room-status"><L.MessagesSquare aria-hidden="true" /><span>
@@ -876,6 +876,40 @@ export function leadDown(st: LeadStatus | null): string | null {
   if (st?.state !== "unavailable") return null;
   const next = typeof st.retry_at === "number" && st.retry_at > Date.now() ? `, next try in ${Math.max(1, Math.round((st.retry_at - Date.now()) / 60_000))} min` : "";
   return `${st.reason ?? "its model does not answer"}${next}`;
+}
+
+type LeadView = { online: boolean; can_restart: boolean; started_at: number | null; hub: string | null; restart: { asked_at: number; now: boolean; by: string } | null };
+
+/** When the lead opened its session, and starting it again: for the operators (lead.view, lead.restart). */
+function LeadSession() {
+  const s = useHub();
+  const [v, setV] = useState<LeadView | null>(null), [error, setError] = useState(""), [busy, setBusy] = useState(false);
+  useTick(30_000);
+  const live = s.status === "live" && s.viewer.operator;
+  async function ask(method: "lead.view" | "lead.restart", params: { now?: boolean } = {}) {
+    if (method === "lead.restart") setBusy(true);
+    try { setV(await call<LeadView>(method, params)); setError(""); }
+    catch (e) { setError(e instanceof HubError ? e.message : "Could not reach the hub"); }
+    finally { setBusy(false); }
+  }
+  useEffect(() => { if (live) void ask("lead.view"); }, [live, s.lead]);
+  // A restart under way is followed until it is done.
+  useEffect(() => {
+    if (!live || !v?.restart) return;
+    const t = window.setInterval(() => void ask("lead.view"), 2000);
+    return () => window.clearInterval(t);
+  }, [live, !!v?.restart]);
+  if (!live || !v) return null;
+  return (
+    <p className="room-status lead-session" aria-live="polite">
+      {v.started_at && <span>Session opened {ago(v.started_at)}{v.hub ? <> with the tools of <code>{v.hub}</code></> : null}.</span>}
+      {v.restart
+        ? <span>{v.restart.now ? "Restarting now." : "It restarts when its turn ends."}</span>
+        : v.can_restart && <button type="button" className="link-btn" disabled={busy} onClick={() => void ask("lead.restart")} title="Opens its session again with the hub's tools of now. It keeps the conversation.">Restart the lead</button>}
+      {v.restart && !v.restart.now && <button type="button" className="link-btn" disabled={busy} onClick={() => void ask("lead.restart", { now: true })} title="Cuts the turn it is in; its events are told again">Do not wait for the turn</button>}
+      {error && <span className="error">{error}</span>}
+    </p>
+  );
 }
 
 /** Who the lead is and whether it listens now, at the top of a conversation with it; short: that alone. */

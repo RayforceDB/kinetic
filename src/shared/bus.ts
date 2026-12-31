@@ -233,6 +233,8 @@ export type Event = { seq: number; ts: number; type: string; subject: string; da
 // decision: a decision a person or the lead recorded (rooms.ts); it is kept, and the lead reads them in its playbook.
 export type MessageKind = 'message' | 'question' | 'answer' | 'note' | 'approval.request' | 'approval.reply' | 'decision';
 /** Which task cards a board view asks for (work.list): live ones, those ended in the last week, a project's, an item's, or by id. */
+/** The lead opened a session (lead.started): when, and the hub's version whose tools it got. */
+export type LeadStarted = { at: number; hub?: string };
 /** Whether the lead can think now, as its kit sees it (lead.status): unavailable when its model's provider fails
  * (a limit, a key, an outage), with why in a few words and when it is tried again. Never what the provider said:
  * it may name an account or part of a key; a field the kit adds beyond these is dropped (bus-server.ts). */
@@ -356,7 +358,7 @@ export type NodeToHub = {
   'hub.update.status': Record<string, never>; 'hub.update': Record<string, never>;
   'roles.list': Record<string, never>; 'role.history': RoleName; 'role.define': RoleDefine; 'role.remove': RoleName;
   'room.delivered': RoomDelivered; 'room.seen': RoomSeen; 'room.route': RoomRoute; 'room.ask': RoomAsk;
-  'needs.list': Record<string, never>; 'needs.dismiss': NeedsDismiss; 'decisions.list': { room?: string }; 'advisor.list': Record<string, never>; 'plans.list': { repo: string; number: number }; 'work.list': WorkQuery; 'work.counts': Record<string, never>; 'rooms.list': Record<string, never>; 'lead.status': LeadStatus; 'push.key': Record<string, never>; 'push.subscribe': { endpoint: string; keys: { p256dh: string; auth: string } }; 'push.unsubscribe': { endpoint: string };
+  'needs.list': Record<string, never>; 'needs.dismiss': NeedsDismiss; 'decisions.list': { room?: string }; 'advisor.list': Record<string, never>; 'plans.list': { repo: string; number: number }; 'work.list': WorkQuery; 'work.counts': Record<string, never>; 'rooms.list': Record<string, never>; 'lead.status': LeadStatus; 'lead.view': Record<string, never>; 'lead.started': LeadStarted; 'lead.restart': { now?: boolean }; 'push.key': Record<string, never>; 'push.subscribe': { endpoint: string; keys: { p256dh: string; auth: string } }; 'push.unsubscribe': { endpoint: string };
   'findings.list': FindingsQuery; 'finding.file': FindingAct; 'finding.dismiss': FindingAct; 'finding.reopen': FindingAct; 'finding.merge': FindingMerge;
   'recommendations.list': RecommendationsQuery; 'recommendation.decide': RecommendationDecide;
   'memory.list': MemoryQuery; 'memory.keep': MemoryKeep; 'memory.forget': MemoryForget;
@@ -503,6 +505,9 @@ export const check = {
     && (p.task === undefined || (typeof p.task === 'string' && /^\d{1,15}$/.test(p.task))) ? p as RoomAsk : null,
   'advisor.list': (p: unknown): Record<string, never> | null => p === undefined || p === null || (isObj(p) && !Object.keys(p).length) ? {} : null,
   'needs.list': (p: unknown): Record<string, never> | null => p === undefined || p === null || (isObj(p) && !Object.keys(p).length) ? {} : null,
+  'lead.view': noArgs,
+  'lead.started': (p: unknown): LeadStarted | null => isObj(p) && nat(p.at) && (p.hub === undefined || str(p.hub, 64)) ? p as LeadStarted : null,
+  'lead.restart': (p: unknown): { now?: boolean } | null => isObj(p) && Object.keys(p).every(k => k === 'now') && (p.now === undefined || typeof p.now === 'boolean') ? p as { now?: boolean } : null,
   'lead.status': (p: unknown): LeadStatus | null => isObj(p) && (p.state === 'ok' || p.state === 'unavailable')
     && (p.reason === undefined || (typeof p.reason === 'string' && p.reason.length <= 64))
     && (p.retry_at === undefined || p.retry_at === null || (typeof p.retry_at === 'number' && Number.isFinite(p.retry_at)))

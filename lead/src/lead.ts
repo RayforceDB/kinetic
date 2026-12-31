@@ -4,7 +4,11 @@ import type {Model,Start,Turn} from './model';
 // The loop: the hub's events, gathered into one turn at a time. What was dealt with is a sequence number on disk, written only
 // once its turn ended, so a stop at any moment loses no event: the next start is told them again.
 export type State={seq?:number,session?:string,context?:number,again?:boolean};
-export type LeadOptions={start:(s:Start)=>Model,system:()=>Promise<string>,load:()=>State,save:(s:State)=>void,
+export type LeadOptions={start:(s:Start)=>Model,system:()=>Promise<string>,
+ // The hub's version: another one than the session was opened with may have other tools and another playbook.
+ version?:()=>Promise<string|undefined>,
+ // A session was opened, and when: the hub shows it, and knows by it that a restart asked for is done.
+ started?:(s:{at:number,hub?:string})=>void,load:()=>State,save:(s:State)=>void,
  status:(s:{state:'ok'|'unavailable',reason?:string,retry_at?:number|null})=>void,
  log?:(line:Record<string,unknown>)=>void,
  batchMs?:number,      // how long events that nobody waits on are gathered (a minute)
@@ -18,18 +22,51 @@ export function lead(o:LeadOptions){
  const log=o.log??(()=>{}),now=o.now??Date.now,batchMs=o.batchMs??60_000,questionMs=o.questionMs??2000,maxEvents=o.maxEvents??200;
  let state=o.load(),queue:HubEvent[]=[],told=state.seq??0,due=Infinity,timer:ReturnType<typeof setTimeout>|undefined;
  let model:Model|null=null,running:Promise<void>|null=null,stopped=false,failures=0,blocked=0,down=false;
+ // opened: the hub's version the session was opened with. look: the hub was away since. reopen: a restart was asked for.
+ // ready: do so with no event to deal with too, so that it is done when it is said to be. since: what started told. cut: ends the turn under way.
+ let opened:string|undefined,look=false,reopen=false,ready=false,since:{at:number,hub?:string}|null=null,cut:(()=>void)|null=null;
  const save=(s:Partial<State>)=>{state={...state,...s};o.save(state)};
  function plan(){
   clearTimeout(timer);
-  if(stopped||running||due===Infinity)return;
+  if(stopped||running)return;
+  if(due===Infinity){
+   if(!(ready||reopen)||blocked>now())return;
+   ready=false;
+   // What fails here is tried again by the next turn.
+   running=session().then(()=>{},e=>{reopen=false;log({level:'warn',session:String((e as Error)?.message??e).slice(0,300)})}).finally(()=>{running=null;plan()});
+   return;
+  }
   timer=setTimeout(()=>{running=run().catch(e=>{log({level:'error',error:String((e as Error)?.message??e).slice(0,300)});retry(null)}).finally(()=>{running=null;plan()})},Math.max(0,Math.max(due,blocked)-now()));
  }
- const drop=()=>{model?.close();model=null};
+ const drop=()=>{model?.close();model=null;reopen=false};
+ // One turn, or null where a restart cut it: a session that hangs may never end it by itself.
+ async function turn(m:Model,text:string):Promise<Turn|null>{
+  const gone=new Promise<null>(r=>{cut=()=>r(null)});
+  try{return await Promise.race([m.turn(text),gone])}finally{cut=null}
+ }
  function retry(until:number|null){
   drop();
   const wait=Math.min(maxRetry,(o.retryMs??60_000)*2**Math.min(failures++,10));
   // A limit that says when it ends is tried just after; one said to be long over is not trusted.
   blocked=until&&until>now()?until+5000:now()+wait;due=Math.min(due,blocked);
+ }
+ /** A session open that has what the hub has now; false when stopped meanwhile. */
+ async function session():Promise<boolean>{
+  if(model&&look){
+   // Not told: the session goes on, and it is asked again before the next turn.
+   const v=await o.version?.().catch(()=>undefined);
+   if(stopped)return false;
+   if(v!==undefined){look=false;if(v!==opened){log({level:'info',reopened:`the hub went from ${opened??'an unknown version'} to ${v}`});drop()}}
+  }
+  if(reopen)drop();
+  if(model)return true;
+  look=false;
+  const [system,v]=await Promise.all([o.system(),o.version?.().catch(()=>undefined)]);
+  if(stopped)return false;
+  opened=v;reopen=false;
+  model=o.start({system,...state.session?{resume:state.session}:{}});
+  since={at:now(),...v!==undefined?{hub:v}:{}};o.started?.(since);
+  return true;
  }
  async function run(){
   const batch=queue.slice(0,maxEvents),last=batch.at(-1)?.seq??told,events=pending(batch);
@@ -41,15 +78,13 @@ export function lead(o:LeadOptions){
   };
   if(!events.length)return settle();
   const fresh=!state.session;
-  if(!model){
-   const system=await o.system();
-   if(stopped)return;
-   model=o.start({system,...state.session?{resume:state.session}:{}});
-  }
+  if(!await session())return;
   const again=!!state.again;
   save({again:true});
-  const t:Turn=await model.turn(turnText(events,{fresh,again}));
+  const t=await turn(model!,turnText(events,{fresh,again}));
   if(stopped)return;
+  // Its events are still in the queue: the new session is told them, and that they were begun.
+  if(!t){log({level:'warn',turn:'restarted',events:events.length});drop();due=now();return}
   log({level:t.outcome==='done'?'info':'warn',turn:t.outcome,events:events.length,through:last,calls:t.calls,context:t.context,...t.used?{used:t.used}:{},..."why" in t?{why:t.why}:{},text:t.text.slice(0,2000)});
   if(t.outcome==='done'||t.outcome==='cut'){
    failures=0;blocked=0;
@@ -58,8 +93,8 @@ export function lead(o:LeadOptions){
    settle();
    if(t.context<=(o.freshAt??150_000))return;
    // Grown long: a last turn to keep what only this session knows (memory.ts on the hub), then the next one starts afresh.
-   const bye=await model.turn(farewell);
-   if(stopped)return;
+   const bye=await turn(model!,farewell);
+   if(stopped||!bye)return;
    log({level:bye.outcome==='done'?'info':'warn',turn:'farewell',outcome:bye.outcome,calls:bye.calls,text:bye.text.slice(0,2000)});
    // At a limit the session waits for its last turn; anything else does not hold up the next one.
    if(bye.outcome==='limit'||bye.outcome==='signin')return;
@@ -72,10 +107,19 @@ export function lead(o:LeadOptions){
   down=true;
   o.status({state:'unavailable',reason:t.outcome==='limit'?'usage limit':t.outcome==='signin'?'not signed in':'the model does not answer',retry_at:blocked});
  }
+ // The session opens again with the next turn, in the same conversation; a wait after a failure ends too.
+ function restart(at:boolean){
+  log({level:'info',restart:at?'now':'after the turn'});
+  failures=0;blocked=0;
+  reopen=ready=true;if(at)cut?.();
+  if(queue.length)due=now();
+  plan();
+ }
  return {
   event(e:HubEvent){
    if(stopped||e.seq<=told)return;
    told=e.seq;
+   if(e.type==='lead.restart')restart((e.data as {now?:unknown}|null)?.now===true);
    const w=worth(e);
    if(w===null){if(!queue.length&&!running&&e.seq-(state.seq??0)>=1000)save({seq:e.seq});return}
    // An answer says nothing without the notice it answers, which came before it.
@@ -86,7 +130,7 @@ export function lead(o:LeadOptions){
   /** The hub told everything up to seq. */
   caught(seq:number){told=Math.max(told,seq);if(!queue.length&&!running)save({seq:told})},
   /** The hub is back, and knows nothing of what was said before. */
-  online(){if(down)o.status({state:'unavailable',retry_at:blocked})},
+  online(){look=ready=true;if(since)o.started?.(since);plan();if(down)o.status({state:'unavailable',retry_at:blocked})},
   since:()=>told||undefined,
   waiting:()=>queue.length,
   async stop(){stopped=true;clearTimeout(timer);drop();await running},

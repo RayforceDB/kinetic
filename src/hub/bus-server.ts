@@ -85,7 +85,7 @@ const nodeTopics=new Set([...anonymousTopics,'nodes','self']);
 // private, for tokens (operators and the lead) and operators signed in on the board.
 // What agents are free for (hub.idle, hub.busy, hub.low; and the public hub.capacity): topic capacity.
 // Pipeline rules, defined, removed and fired (rules.ts): topic rules.
-const leadTopics=['items','results','capacity','rules'];
+const leadTopics=['items','results','capacity','rules','lead'];
 const allTopics=new Set([...nodeTopics,...leadTopics,'all']);
 const topicOf:Record<string,string>={task:'tasks',node:'nodes',room:'rooms',role:'roles',project:'projects',item:'items',result:'results',pr:'items',draft:'items',hub:'capacity',backlog:'capacity',rule:'rules'};
 // Roles and their prompts are not secret: their events reach every client that subscribes to roles.
@@ -154,7 +154,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   if(p.kind==='person'){
    // A signed-in board: rooms it may read, and the journal and checkpoints of tasks it may see. Never node identities.
    if(e.type.startsWith('room.'))return rooms.canRead(person(p)!,e.subject);
-   if(e.type.startsWith('item.')||e.type.startsWith('result.')||e.type.startsWith('pr.')||e.type.startsWith('hub.')||e.type.startsWith('rule.'))return !!options.access?.operator(who(p));
+   if(e.type.startsWith('item.')||e.type.startsWith('result.')||e.type.startsWith('pr.')||e.type.startsWith('hub.')||e.type.startsWith('lead.')||e.type.startsWith('rule.'))return !!options.access?.operator(who(p));
    if(taskPrivate.has(e.type)){const id=Number(e.subject);return Number.isSafeInteger(id)&&!!options.access?.seesTask(who(p),id)}
    // A node's comings and goings: for the operators and the node's owner.
    if(e.type.startsWith('node.'))return !!options.access?.operator(who(p))||(p.account!=null&&views?.owner(e.subject)===p.account);
@@ -472,6 +472,26 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
    leadStatus={state:st.state,...st.reason?{reason:st.reason}:{},...typeof st.retry_at==='number'?{retry_at:st.retry_at}:{},since:st.since??Date.now()};
    for(const w of sockets)if(w.data.kind!=='node'&&w.data.kind!=='token'&&w.data.topics)send(w,notify('lead.status',leadStatus));
    return {ok:true};
+  }
+  if(method==='lead.started'){
+   const st=check['lead.started'](params);
+   if(!st)throw new Refused('invalid','lead.started is {at, hub?}');
+   if(p.kind!=='token'||tokenScope(db,p.name!)!=='lead')throw new Refused('denied','Only the lead tells when it started');
+   controlled().leadStarted(p.name!,st);
+   return {ok:true};
+  }
+  // When it last opened its session, and a restart under way.
+  if(method==='lead.view'){
+   if(p.kind!=='person'||!options.access?.operator(who(p)))throw new Refused('denied','Only signed-in hub operators see this');
+   if(!check['lead.view'](params))throw new Refused('invalid','lead.view takes no arguments');
+   return controlled().leadStatus(actorOf(p));
+  }
+  // Its session closed and opened again (controls.ts): the board's way to it, as lead_restart is the agents'.
+  if(method==='lead.restart'){
+   if(p.kind!=='person'||!options.access?.operator(who(p)))throw new Refused('denied','Only signed-in hub operators restart the lead here');
+   const r=check['lead.restart'](params);
+   if(!r)throw new Refused('invalid','lead.restart takes {now?}');
+   return controlled().leadRestart(actorOf(p),!!r.now);
   }
   // Task cards for one view of the board (board.ts, work): the snapshot carries none.
   // Every room the viewer may read (the Rooms view): the snapshot carries the live ones only.
@@ -1011,7 +1031,11 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
  timer.unref?.();
  wake();
 
- options.controls?.connect({online:pin=>nodes.has(pin),tell:(pin,method,params)=>{const ws=nodes.get(pin);return !!ws&&send(ws,notify(method as never,params as never))},pump});
+ options.controls?.connect({lead(){
+  const on=[...sockets].filter(ws=>ws.data.kind==='token'&&!!ws.data.topics&&tokenScope(db,ws.data.name!)==='lead');
+  const w=on.find(ws=>ws.data.topics!.has('lead'))??on[0];
+  return w?{name:w.data.name!,restarts:w.data.topics!.has('lead')}:null;
+ },online:pin=>nodes.has(pin),tell:(pin,method,params)=>{const ws=nodes.get(pin);return !!ws&&send(ws,notify(method as never,params as never))},pump});
 
  // An issue or pull request of a project changed: open boards reload that project's list.
  function itemsChanged(repo:string){

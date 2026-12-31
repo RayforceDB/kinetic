@@ -322,6 +322,19 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
    if(!check['hub.update'](a))throw new ToolError('hub_update takes no arguments');
    return options.controls?options.controls.hubUpdate(actor(c)):updates.request();
   }},
+  'lead_status':{description:'Whether the lead is connected, when it last opened its session (started_at) and with the tools of which hub version (hub), whether lead_restart reaches it (can_restart), and a restart asked for and not done yet (restart; null when none).',
+   inputSchema:obj({}),run:(a,c)=>{
+   if(Object.keys(a??{}).length)throw new ToolError('lead_status takes no arguments');
+   if(!options.controls)throw new ToolError('Not available');
+   return options.controls.leadStatus(actor(c));
+  }},
+  'lead_restart':{description:'Close the lead\'s session and open it again, with the tools and the playbook the hub has now. It keeps what it was told and goes on in the same conversation. It happens when the turn it is in ends; what is written to it after this call is read by the new session. now: true cuts that turn instead, for one that is stuck: its events are told again. The lead does this by itself when the hub was updated, so it is for when something else is wrong. Answers as lead_status does, with asked: false when a restart was under way already: asking again after a lost answer restarts nothing twice. It is done when restart is null and started_at is newer. why: what for.',
+   inputSchema:obj({now:{type:'boolean'},why:S}),run:async(a,c)=>{
+   const {why,...rest}=a??{},r=check['lead.restart'](rest);
+   if(!r)throw new ToolError('lead_restart takes {now?, why}');
+   if(!options.controls)throw new ToolError('Not available');
+   return await options.controls.leadRestart(actor(c),!!r.now,{why});
+  }},
   'tasks_list':{description:'List tasks, newest first. Filter by state (open, assigned, waiting, done, superseded, abandoned, cancelled) and repository.',
    inputSchema:obj({state:S,repo:S,limit:{...I,minimum:1,maximum:500},before:I}),
    run:a=>{

@@ -1083,6 +1083,7 @@ button.tag.on { border-color: var(--accent); color: var(--accent); }
 .bell-btn svg { width: 16px; height: 16px; }
 /* The lead connected but its model not answering (lead.status: a limit, a key, an outage). */
 .fate-state.is-down { color: var(--c-failed); border-color: color-mix(in srgb, var(--c-failed) 45%, transparent); }
+.lead-session { flex-wrap: wrap; margin-top: 4px; }
 .room-status.is-down { color: var(--c-failed); }
 .room-status.is-down .muted { display: block; margin-top: 2px; color: var(--mute); }
 .bell-wrap { position: relative; display: inline-block; }

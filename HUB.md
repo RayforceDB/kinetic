@@ -2576,6 +2576,7 @@ claude mcp add --transport http kinetic https://kinetic.example.org/mcp \
 | `tasks_list {state?, repo?, limit?, before?}`, `task_get {id, journal?}` | Tasks, with attempts, subtasks, usage, latest patch (a preview: the first 200,000 characters, then `… (truncated)`), journal and thread |
 | `task_patch_read {id, digest?, offset?, limit?}` | A task's latest stored patch whole and exact, in pages of bytes pinned to its digest; read-only (see [Reading a whole patch](#reading-a-whole-patch)) |
 | `events_since {since?, limit?, types?}` | The event log |
+| `lead_status`, `lead_restart {now?, why}` | When the lead opened its session and with which version's tools; open it again ([Restarting the lead](#restarting-the-lead)) |
 | `hub_update_status`, `hub_update` | The hub's version, the newest release and the updater's progress; install the newest release now ([Updates](#updates)) |
 | `contributors_list`, `usage_summary {by}`, `waiting_list` | Credits, usage by task, contributor, project or role, approvals waiting |
 | `role_define {name, prompt, project?, requires?, model?, effort?}`, `role_remove {name, project?}` | Create, change or remove a role, hub-wide or one project's |
@@ -2783,8 +2784,8 @@ for at most 10 minutes; a proxy in front of the hub must allow that.
 ## Who controls the hub
 
 The operators, the lead and the advisor control it with the same actions:
-projects and their settings, roles, rules, nodes, holds, a draft's records and
-the hub's own update. Nothing waits for a person's hands. Each action is in the
+projects and their settings, roles, rules, nodes, holds, a draft's records, a
+restart of the lead and the hub's own update. Nothing waits for a person's hands. Each action is in the
 hub's core once (`controls.ts`), with who may do it and what is recorded; the
 bus, on which the board is one client, and MCP only pass on what was asked. So
 the board can be replaced or moved without touching any of them.
@@ -2953,6 +2954,28 @@ volume. From a checkout: `cd lead && bun install --frozen-lockfile`, then
 One lead at a time: before `act`, revoke the token of the lead before it. An
 observing one also counts as a lead online on the hub, so observe on a test
 hub, not beside a lead at work.
+
+### Restarting the lead
+
+A session has the tools and the playbook the hub had when it was opened. When
+the hub comes back with another version, the lead opens its session again by
+itself, before its next turn, and goes on in the same conversation.
+
+For anything else, an operator, the advisor or the lead asks for it:
+`lead_restart {why}`, or "Restart the lead" at the top of the control room
+(`lead.restart {now?}` on the bus). It happens when the lead's turn ends; with
+`now: true` that turn is cut and its events are told again (the lead itself
+cannot ask for that). A message written after the call is read by the new
+session. A wait after a failure ends too.
+
+`lead_status` (`lead.view` on the bus) says when the session was last opened
+(`started_at`), with which hub version's tools (`hub`) and whether a restart is
+asked for and not done yet (`restart`). While one is, `lead_restart` starts no
+second one and answers `asked: false`, so it may be called again after a lost
+answer. The events are `lead.restart` and `lead.started`.
+
+The process itself is not replaced: a lead that is not connected, or one
+before this version (`can_restart: false`), is started on its own machine.
 
 ### What an answer to the lead holds
 

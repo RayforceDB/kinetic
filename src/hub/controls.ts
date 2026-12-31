@@ -1,4 +1,4 @@
-import {isRoleName,LEAD_WIRE,type DraftRetire,type DraftSuccessorAck,type Effort,type Tier} from '../shared/bus';
+import {isRoleName,LEAD_WIRE,type LeadStarted,type DraftRetire,type DraftSuccessorAck,type Effort,type Tier} from '../shared/bus';
 import type {Access} from './access';
 import {builtinRefusal} from './catalog';
 import {Refused,type Coordinator} from './coordinator';
@@ -27,7 +27,9 @@ import {unavailableUpdates,type UpdateControl} from './update-control';
 export type Actor={login:string}|{token:string,scope:TokenScope};
 export type Say={why?:unknown,word?:unknown};
 // How node actions reach the nodes connected now (bus-server.ts).
-export type NodeLink={online(pin:string):boolean,tell(pin:string,method:string,params:Record<string,unknown>):boolean,pump():void};
+// lead: the lead that listens now, and whether its program can start its session again (it subscribes to the topic lead).
+export type LeadLink={name:string,restarts:boolean};
+export type NodeLink={lead?():LeadLink|null,online(pin:string):boolean,tell(pin:string,method:string,params:Record<string,unknown>):boolean,pump():void};
 export type ProjectChange={active?:boolean,watch_ci?:boolean,autofill?:boolean}&Parameters<ProjectSettings['plan']>[1];
 export type RoleChange={name:string,prompt:string,project?:string|null,requires?:string[],model?:Tier|null,effort?:Effort|null,base?:number};
 type Decided={who:string,seq:number,ts:number};
@@ -107,6 +109,18 @@ export function controls(store:Store,coord:Coordinator,o:ControlOptions){
  };
  const onOff=(v:boolean)=>v?'on':'off';
  const newest=(xs:(Decided|null)[])=>xs.reduce<Decided|null>((m,x)=>x&&(!m||x.seq>m.seq)?x:m,null);
+
+ const newestOf=(type:string)=>{
+  const e=db.find<{seq:number,ts:number,data:string}>('event',{type,subject:'lead'},{order:[['seq','desc']],limit:1,cols:['seq','ts','data']})[0];
+  return e?{seq:e.seq,ts:e.ts,data:JSON.parse(e.data)}:null;
+ };
+ // started_at: when the lead last opened its session, with hub, the version whose tools it has. restart: asked for and not done yet.
+ function leadView(){
+  const l=link?.lead?.()??null,started=newestOf('lead.started'),asked=newestOf('lead.restart');
+  return {lead:l?.name??started?.data.lead as string??null,online:!!l,can_restart:!!l?.restarts,
+   started_at:started?.data.at as number??null,hub:started?.data.hub as string??null,
+   restart:asked&&(!started||started.seq<asked.seq)?{asked_at:asked.ts,now:asked.data.now===true,by:nameOf(asked.data.by)}:null};
+ }
 
  const api={
   /** The bus connects the nodes once it runs. */
@@ -262,6 +276,29 @@ export function controls(store:Store,coord:Coordinator,o:ControlOptions){
    if(!maintainer)allow(a);
    const f=need(o.findings);
    return await act(a,say,{what:`filed finding ${id} as an issue`},by=>f.file(id,by as never,typeof say.why==='string'&&say.why.trim()?say.why.trim().slice(0,whyLimit):null));
+  },
+
+  leadStatus(a:Actor){allow(a);return leadView()},
+  /** The lead's own word that it opened a session (the caller checked it is the lead); told again after each reconnect. */
+  leadStarted(name:string,s:LeadStarted){
+   const at=Math.min(s.at,store.now()),was=newestOf('lead.started');
+   if(was?.data.at!==at||was.data.lead!==name)store.write(emit=>emit('lead.started','lead',{lead:name,at,...s.hub?{hub:s.hub}:{}},false));
+  },
+  /** The lead's session closed and opened again, with the tools and playbook the hub has now; what it was in the middle of
+   *  is not lost. now: its turn is cut, not waited for. */
+  async leadRestart(a:Actor,now:boolean,say:Say={}){
+   allow(a);
+   if(now&&'token' in a&&a.scope==='lead')throw new Refused('invalid','now would cut the turn you call this from: leave it out, and you start again when this turn ends');
+   const lead=link?.lead?.()??null;
+   if(!lead)throw new Refused('invalid','The lead is not connected: its process has to be started on its own machine');
+   if(!lead.restarts)throw new Refused('invalid',`The lead (${lead.name}) cannot be restarted from here: its program is older than this or another one. It has to be updated or restarted on its own machine`);
+   // Asked twice, such as when the first answer was lost: the one under way is it.
+   const under=leadView();
+   if(under.restart&&(under.restart.now||!now))return {...under,asked:false};
+   return await act(a,say,{what:`restarted the lead${now?', cutting its turn':''}`},by=>{
+    store.write(emit=>emit('lead.restart','lead',{now,by},false));
+    return {...leadView(),asked:true};
+   });
   },
 
   /** Ask the host's updater for the newest release. */
