@@ -5,6 +5,16 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+## 1.13.17
+
+- **The switch for automatic work is at the top of the project page (#479).**
+  It was in the Pipeline section, a long scroll down on a busy project. Now
+  *New tasks* sits under the project's name, and *Settings* beside it leads
+  to the rest.
+- **Nodes says which model the last task ran on (#480).** "default → MODEL"
+  read as what the default is now, which was wrong right after an update.
+  It now reads "default · last task: MODEL".
+
 ## 1.13.16
 
 - **Hub update shows a new release at once (#476).** The hub asked GitHub
