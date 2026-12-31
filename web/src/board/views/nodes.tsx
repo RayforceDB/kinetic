@@ -206,7 +206,7 @@ function CleanNodes() {
   };
   const dirty = r?.nodes.some((n) => n.state === "leftovers");
   return (
-    <>
+    <div className="clean-nodes">
       <p className="quiet">Temporary files earlier tasks left behind. Only nodes that run nothing are cleaned; results, drafts and logins stay.</p>
       {r && (r.nodes.length ? (
         <ul className="nlines">
@@ -226,7 +226,7 @@ function CleanNodes() {
         <button type="button" className="btn" disabled={!!busy} onClick={() => void ask(false)}><L.Search aria-hidden="true" /> {busy === "look" ? "Looking…" : r ? "Look again" : "Look for leftovers"}</button>
         {dirty && <button type="button" className="btn primary" disabled={!!busy} onClick={() => void ask(true)}><L.Eraser aria-hidden="true" /> {busy === "clean" ? "Cleaning…" : "Clean the nodes"}</button>}
       </p>
-    </>
+    </div>
   );
 }
 

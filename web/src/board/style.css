@@ -1173,3 +1173,5 @@ button.tag.on { border-color: var(--accent); color: var(--accent); }
   .nline-work { gap: 8px 16px; }
   a, button, summary, select { touch-action: manipulation; }
 }
+.clean-nodes { display: grid; gap: 12px; }
+.clean-nodes > * { margin: 0; }
