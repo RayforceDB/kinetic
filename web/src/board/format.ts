@@ -57,8 +57,11 @@ export function speakerOf(from: { kind: string; login?: string; task?: number; n
 export const avatar = (login: string) => `https://avatars.githubusercontent.com/${encodeURIComponent(login)}?s=64`;
 export const githubItem = (repo: string, kind: "pr" | "issue", n: number) => `https://github.com/${repo}/${kind === "pr" ? "pull" : "issues"}/${n}`;
 /** A room as people read its name: the lobby, a task's thread, an issue's or pull request's room (owner/repo#N), a project. */
+/** Where the lead and whoever fills the role of advisor talk; the operators read and write there too. */
+export const ADVISOR_ROOM = "#advisor";
 export const roomTitle = (room: string) => {
   if (room === "#lobby") return "Lobby";
+  if (room === ADVISOR_ROOM) return "Lead & advisor";
   if (/^#task\/\d+$/.test(room)) return `Task ${room.slice(6)} thread`;
   // An item's room is named by its repository and number, a project's room by its repository: the owner
   // is the same for nearly every room and would push the number out of a narrow list.

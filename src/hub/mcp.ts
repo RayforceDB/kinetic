@@ -14,7 +14,7 @@ import {correctableScopes,correctScope,draftWaive} from './fixed-elsewhere';
 import {settleScope} from './scope-conflict';
 import {mediaType,readText} from './http';
 import type {Given} from './carried';
-import {taskOf} from './room-names';
+import {ADVISOR_ROOM,taskOf} from './room-names';
 import {createRoom,itemOf,itemRoom,RoomError,roomOfTask,toMessage,type Message,type Noted,type Rooms,type Speaker} from './rooms';
 import type {HubEvent,Store} from './store';
 import {ci,lt,oneOf,type Where} from './rdb';
@@ -1337,7 +1337,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     const m=rooms.ask(speaker(c),q.room,r.who,r.text,{...r.options?{options:r.options}:{},passes:q.seq});
     return {question:m.seq,room:m.room};
    }},
-  'advice_wanted':{description:'The questions to you (@advisor) that nobody answered, oldest first, each with its room and number. With wait_seconds, waits for one when there is none. Answer each with room_post {room, kind: "answer", reply_to, text}; one that is a person\'s to decide, put to them with ask_person {question, text}. for: whom the lead (or the hub) meant to ask.',
+  'advice_wanted':{description:'The questions to you (@advisor) that nobody answered, and what people wrote to you in #advisor, oldest first, each with its room and number. With wait_seconds, waits for one when there is none. Answer each with room_post {room, kind: "answer", reply_to, text}; one that is a person\'s to decide, put to them with ask_person {question, text}. for: whom the lead (or the hub) meant to ask.',
    inputSchema:obj({wait_seconds:waitS}),
    run:async(a,c)=>{
     const open=()=>rooms.asksAdvisor().filter(m=>rooms.canRead(speaker(c),m.room));
@@ -1346,12 +1346,12 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     if(!got.length&&ms>0){
      await new Promise<void>(resolve=>{
       const end=()=>{clearTimeout(timer);off();resolve()},timer=setTimeout(()=>end(),ms);
-      const off=store.listen(e=>{if(e.type==='room.message'&&e.data?.kind==='question'&&Array.isArray(e.data.mentions)&&e.data.mentions.some(isAdvisorAddress))end()});
+      const off=store.listen(e=>{if(e.type==='room.message'&&(e.data?.kind==='question'&&Array.isArray(e.data.mentions)&&e.data.mentions.some(isAdvisorAddress)||e.subject===ADVISOR_ROOM&&e.data?.from?.kind==='person'))end()});
       if(open().length)end();
      });
      got=open();
     }
-    return {questions:got.map(m=>({question:m.seq,room:m.room,at:m.ts,...forWhom(m)?{for:forWhom(m)}:{},text:m.text,...m.options?{options:m.options}:{},...m.task!==undefined?{task:String(m.task)}:{}}))};
+    return {questions:got.map(m=>({question:m.seq,room:m.room,at:m.ts,...forWhom(m)?{for:forWhom(m)}:{},text:(m.from as {kind?:string}).kind==='person'?`@${(m.from as {login?:string}).login}, a person, wrote to you and the lead:\n\n${m.text}`:m.text,...m.options?{options:m.options}:{},...m.task!==undefined?{task:String(m.task)}:{}}))};
    }},
  };
 

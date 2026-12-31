@@ -14,12 +14,15 @@ export const projectRoom=(repo:string)=>`#${repo}`;
 // and the operators. Its slashes make it neither a person's conversation nor an item's room, and #lead/ is reserved,
 // so no one else makes it.
 export const followUpsRoom=(repo:string)=>`#lead/follow-ups/${repo.toLowerCase()}`;
+// Where the lead and whoever fills the role of advisor talk about what belongs to no one item (HUB.md, The advisor):
+// private to the two roles and the operators; there once the hub has an advisor token.
+export const ADVISOR_ROOM='#advisor';
 export const taskOf=(room:string)=>{const m=/^#task\/(\d+)$/.exec(room);return m?Number(m[1]):null};
 export const itemRoom=(repo:string,number:number)=>`#${repo.toLowerCase()}/${number}`;
 const itemPattern=/^#([a-z0-9-]{1,39}\/[a-z0-9._-]{1,100})\/(\d{1,15})$/;
 export const itemOf=(room:string)=>{const m=itemPattern.exec(room);return m?{repo:m[1]!,number:Number(m[2])}:null};
 // What a person may not name a room they create: a task's or an item's.
-export const reservedRoom=(room:string)=>/^#(task|lead)\//.test(room)||/^#[^/]+\/[^/]+\/\d+$/.test(room);
+export const reservedRoom=(room:string)=>room.toLowerCase()===ADVISOR_ROOM||/^#(task|lead)\//.test(room)||/^#[^/]+\/[^/]+\/\d+$/.test(room);
 
 export type TaskRef={id:number,repo:string,number:number,parent:number|null};
 // The room a task talks in: its own thread when it is a subtask, already has one or has no item (number 0, the project

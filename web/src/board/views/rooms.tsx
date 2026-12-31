@@ -3,7 +3,7 @@ import { NavIcon } from "../icons";
 import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Lock, Send } from "lucide-react";
 import { call, callWhenLive, followRoom, HubError, itemOfRoom, markRead, noThread, signInUrl, useAllRooms, useCards, useHub, usePick, type RoomThread } from "../hub";
-import { ago, plannedStatus, roomTitle, speakerOf, num } from "../format";
+import { ADVISOR_ROOM, ago, plannedStatus, roomTitle, speakerOf, num } from "../format";
 import { cameBack, roomPath, taskPath, useNamed } from "../route";
 import { restore, useNarrow, useStick } from "../scroll";
 import { SHOWN, windowStart } from "../window";
@@ -279,7 +279,7 @@ export function Composer({ room, replyTo, onPosted, onCancel, people = [], task 
           aria-expanded={options.length > 0}
           aria-controls={`mentions-${room}`}
           aria-autocomplete="list"
-          placeholder={room.startsWith("#lead/") ? "Write to the lead" : narrow ? "Write to the room, @ to mention" : "Write to the room. Type @ to mention the lead, a working agent or a person."}
+          placeholder={room.startsWith("#lead/") ? "Write to the lead" : room === ADVISOR_ROOM ? "Write to the lead and the advisor" : narrow ? "Write to the room, @ to mention" : "Write to the room. Type @ to mention the lead, a working agent or a person."}
           onChange={(e) => { setText(e.target.value); setCaret(e.target.selectionStart); setPick(0); }}
           onSelect={(e) => setCaret((e.target as HTMLTextAreaElement).selectionStart)}
           onPaste={(e) => { const fs = [...e.clipboardData.files]; if (fs.some((f) => f.type.startsWith("image/"))) { e.preventDefault(); void attach(fs); } }}
@@ -311,7 +311,7 @@ export function Composer({ room, replyTo, onPosted, onCancel, people = [], task 
         )}
       </div>
       {/* In one's own conversation with the lead it is the lead that answers: said only when it is not so. */}
-      {!(room.startsWith("#lead/") && route?.lead_online) && <RouteHint route={route} room={room} />}
+      {room !== ADVISOR_ROOM && !(room.startsWith("#lead/") && route?.lead_online) && <RouteHint route={route} room={room} />}
       {text.includes("](") && <Pictures text={text} />}
       <div className="compose-bar">
         <input ref={file} type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden onChange={(e) => { void attach([...(e.target.files ?? [])]); e.target.value = ""; }} />
@@ -602,6 +602,28 @@ function TopicHead({ t, open, onToggle, onOpen, waits = 0 }: { t: Topic; open: b
   );
 }
 
+type Advice = { advisors: { name: string; github: string | null }[]; messages: Message[] };
+
+/** What the lead and the advisor said to each other in the rooms of issues and pull requests, by room, newest last. */
+function Elsewhere({ messages }: { messages: Message[] }) {
+  const rooms = usePick((s) => s.rooms);
+  const parts: Message[][] = [];
+  for (const m of messages) { const p = parts.at(-1); if (p && p[0]!.room === m.room) p.push(m); else parts.push([m]); }
+  return (
+    <>
+      {parts.map((p) => {
+        const room = p[0]!.room, r = rooms.get(room), last = p.at(-1)!;
+        return (
+          <section key={p[0]!.seq} className="topic" aria-label={roomTitle(room)}>
+            <p className="topic-from"><Link to={`${roomPath(room)}#m${last.seq}`}>{r ? roomName(r) : roomTitle(room)}</Link></p>
+            <Thread room={room} messages={p} canDecide={false} />
+          </section>
+        );
+      })}
+    </>
+  );
+}
+
 export function Room({ room }: { room: string }) {
   useTick();
   const s = useHub();
@@ -614,6 +636,17 @@ export function Room({ room }: { room: string }) {
   const taskId = /^#task\/(\d+)$/.exec(room)?.[1];
   // A person's own conversation with the lead (#lead/LOGIN).
   const leadOf = /^#lead\/([a-z0-9-]{1,39})$/.exec(room)?.[1] ?? null;
+  // The room of the lead and the advisor: with it, what they said to each other in other rooms.
+  const isAdvice = room.toLowerCase() === ADVISOR_ROOM;
+  const [advice, setAdvice] = useState<Advice | null>(null);
+  const [elsewhere, setElsewhere] = useState<boolean | null>(null);
+  useEffect(() => {
+    if (!isAdvice || !visible) return;
+    const load = () => { callWhenLive<Advice>("advisor.list", {}).then(setAdvice, () => {}); };
+    load();
+    const timer = setInterval(load, 30_000);
+    return () => clearInterval(timer);
+  }, [isAdvice, visible, info?.last]);
   const me = s.session.user?.login.toLowerCase();
   const item = info?.item && info.task === null ? info.item : itemOfRoom(room);
   // An item's room: the tasks on the item that talk here, newest first.
@@ -682,6 +715,8 @@ export function Room({ room }: { room: string }) {
   const below = stick.away && low ? (messages ?? []).filter((m) => m.seq > low).length : 0;
   const fold = (t: Topic) => setFolds((f) => new Map(f).set(t.key, !isOpen(t)));
   const postTask = typeof topic === "number" ? topic : undefined;
+  // Until somebody spoke here, what they said elsewhere is what there is to read.
+  const inOthers = isAdvice && !!advice?.messages.length && (elsewhere ?? messages?.length === 0);
   const isPr = !!item && !taskId && kind === "pr";
   const lastHub = messages?.filter((m) => m.from.kind === "brain").at(-1)?.seq ?? 0;
   const [held, setHeld] = useHold(repo ?? null, item?.number ?? null, isPr && canDecide, lastHub);
@@ -707,6 +742,7 @@ export function Room({ room }: { room: string }) {
         </Section>}
         {info && <p className="muted small">{info.messages} messages{info.last_ts ? `, last ${ago(info.last_ts)}` : ""}.</p>}
         {leadOf !== null ? <p className="muted small">Everything you write here goes to the lead, which answers here: what stands now, new work you want, a project's direction. Choose Decision for what is settled: the lead follows it until a newer one says otherwise. Only you, the lead and the hub's operators read this conversation.</p>
+        : isAdvice ? <p className="muted small">What is about one issue they discuss in its room; what is wider, here. Only the lead, the advisor and the hub's operators read this.</p>
         : <p className="muted small">A working agent gets what mentions it, answers it, or is said in its own room, at its next step. What reaches no working agent goes to the lead{s.lead ? "" : " (not connected now)"}. Mention <code>@operators</code> or <code>@maintainers</code> to put it on their "Needs you". Everything said here is kept for whoever continues the work.</p>}
         {room !== "#lobby" && <p className="small"><Link to={roomPath("#lobby")}>Lobby</Link></p>}
     </>
@@ -716,12 +752,18 @@ export function Room({ room }: { room: string }) {
       <div className="room-main">
         <div className="page-head">
           <div>
-            <p className="label accent">{taskId ? "Task thread" : item ? (kind === "pr" ? "Pull request room" : "Issue room") : leadOf !== null ? "Conversation with the lead" : room === "#lobby" ? "Lobby" : "Room"}{info && !info.public && <span className="tag"><Lock aria-hidden="true" /> private</span>}
+            <p className="label accent">{taskId ? "Task thread" : item ? (kind === "pr" ? "Pull request room" : "Issue room") : leadOf !== null ? "Conversation with the lead" : room === "#lobby" ? "Lobby" : isAdvice ? "The lead and its advisor" : "Room"}{info && !info.public && <span className="tag"><Lock aria-hidden="true" /> private</span>}
               {info?.settled && <span className="tag">settled</span>}
               {(info?.unread ?? 0) > 0 && <a className="tag unread-tag" href="#new"><L.BellDot aria-hidden="true" /> {info!.unread} new</a>}</p>
             <h1 className="repo-title">{item ? <>{task?.repo ?? item.repo}#{item.number}</> : task ? <>Thread of <Link to={taskPath(task.id)}>{task.repo}{num(task.number)}</Link></> : leadOf !== null ? (leadOf === me ? "The lead" : <>The lead and @{leadOf}</>) : roomTitle(room)}</h1>
             {(task || item?.title) && <p className="lede">{task?.title ?? item?.title}</p>}
             {leadOf !== null && <LeadHead />}
+            {isAdvice && (
+              <p className="room-status"><L.MessagesSquare aria-hidden="true" /><span>
+                {advice?.advisors.length ? <>Advisor: {advice.advisors.map((a, i) => <Fragment key={a.name}>{i > 0 && ", "}{a.name}{a.github ? <> (<a href={`https://github.com/${a.github}`} rel="noopener noreferrer">@{a.github}</a>)</> : null}</Fragment>)}. </> : advice ? "Nobody fills the role of advisor now. " : ""}
+                The lead asks the advisor before it asks a person. What you write here goes to both; name <code>@lead</code> or <code>@advisor</code> to write to one.
+              </span></p>
+            )}
             {isPr && canDecide && repo && <HoldBar repo={repo} number={item!.number} held={held} onChanged={setHeld} />}
             {!!item && !taskId && kind === "issue" && !!s.session.user && s.viewer.operator && repo && <DraftNotes repo={repo} number={item.number} reload={lastHub} />}
             {!!item && !taskId && kind === "issue" && !!s.session.user && s.viewer.operator && repo && <DraftSuccessor repo={repo} number={item.number} reload={lastHub} />}
@@ -776,7 +818,13 @@ export function Room({ room }: { room: string }) {
                 </ul>
               </section>
             )}
-            {byTopic ? (
+            {isAdvice && !!advice?.messages.length && (
+              <nav className="topic-strip" aria-label="Where they talk">
+                <button type="button" className={`chip ${!inOthers ? "on" : ""}`} aria-pressed={!inOthers} onClick={() => setElsewhere(false)}>In this room<span className="chip-n">{messages.length}</span></button>
+                <button type="button" className={`chip ${inOthers ? "on" : ""}`} aria-pressed={inOthers} onClick={() => setElsewhere(true)}>In rooms of issues<span className="chip-n">{advice.messages.length}</span></button>
+              </nav>
+            )}
+            {inOthers ? <Elsewhere messages={advice!.messages} /> : byTopic ? (
               <>
                 <nav className="topic-strip" aria-label="Topics">
                   <button type="button" className={`chip ${topic === "all" ? "on" : ""}`} aria-pressed={topic === "all"} onClick={() => setTopic("all")}>All</button>
@@ -806,7 +854,7 @@ export function Room({ room }: { room: string }) {
                   ? <>Posting in the topic of task {topic}{isLive(s.work.get(topic)) ? ": its agent gets it at its next step." : "."}</>
                   : <>Posting in General. Pick a topic above to write to one task's agent.</>}</p>
               )}
-              <Composer key={`${answering?.seq ?? 0} ${topic}`} room={room} replyTo={answering} people={logins} task={postTask} onPosted={() => { setAnswering(null); stick.to("end"); }} onCancel={() => setAnswering(null)} />
+              <Composer key={`${answering?.seq ?? 0} ${topic}`} room={room} replyTo={answering} people={logins} task={postTask} onPosted={() => { setAnswering(null); setElsewhere(false); stick.to("end"); }} onCancel={() => setAnswering(null)} />
             </div>
           </>
         )}

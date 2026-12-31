@@ -163,3 +163,59 @@ test('an item\'s room reads as talk: an agent\'s report is its own word, the hub
   expect((await h.tool(lead,'room_read',{room}) as any[]).at(-1)).toMatchObject({from:{kind:'agent',task:3},text:'Old report.'});
  }finally{await h.stop()}
 });
+
+test('the room of the lead and the advisor comes with the first advisor token, whoever fills the role',async()=>{
+ const own='#advisor',h=await startHub({operators:['boss']});
+ try{
+  // Made with the first advisor token, whoever fills the role; no one makes it by hand.
+  const op=createToken(h.db,'ops',Date.now(),'operator');
+  expect(h.db.exists('room',{name:own})).toBe(false);
+  await expect(h.tool(op,'room_create',{room:own,public:true})).rejects.toThrow('Room names look like');
+  await h.tool(op,'token_create',{name:'someone-else',scope:'advisor'});
+  expect(h.db.get('room',{name:own},{cols:['public']})).toEqual({public:0});
+ }finally{await h.stop()}
+});
+
+test('what is said where the lead and the advisor talk reaches whom it is for; what they said in other rooms is listed beside it',async()=>{
+ const w=await world(),own='#advisor';
+ await w.h.stop();
+ const h=await startHub({db:w.h.db,operators:['boss']}),{lead,advisor}=w;
+ try{
+  await h.hub.start();
+  // Before: a conversation in an issue's room.
+  h.db.insert('room',{name:room,public:0,task:null,created_at:Date.now()},{or:'ignore'});
+  await h.tool(lead,'room_post',{room,text:'@advisor The audit can start.'});
+  await h.tool(advisor,'room_post',{room,text:'Finish the urgent ones first.'});
+  await h.tool(lead,'room_post',{room,text:'Not about the two of them.'});
+  // In their room the lead's question comes to the advisor, and the advisor's word to the lead.
+  await h.tool(lead,'ask',{who:'advisor',room:own,text:'Which goes first?'});
+  const wanted=async()=>(await h.tool(advisor,'advice_wanted')).questions as any[];
+  const [q]=await wanted();
+  expect(q).toMatchObject({room:own,text:'Which goes first?'});
+  await h.tool(advisor,'room_post',{room:own,kind:'answer',reply_to:q.question,text:'The audit.'});
+  const said=()=>h.db.find<{seq:number,data:string}>('event',{type:'room.message',subject:own},{order:'seq',cols:['seq','data']}).map(e=>({seq:e.seq,...JSON.parse(e.data)}));
+  expect(said().at(-1)).toMatchObject({from:{kind:'advisor'},for:'brain'});
+  const board=await h.board(h.signIn('boss',5)),stranger=await h.board(h.signIn('reader',9));
+  const say=async(text:string)=>{await board.request('room.post',{room:own,text});return said().at(-1)!};
+  // A person speaks to both, and to one by its address.
+  const waits=h.tool(advisor,'advice_wanted',{wait_seconds:5}) as Promise<any>;
+  const both=await say('Start tomorrow.');
+  expect(both.for).toBe('brain');
+  expect((await waits).questions).toEqual([expect.objectContaining({question:both.seq,room:own,text:expect.stringContaining('@boss, a person, wrote to you and the lead:\n\nStart tomorrow.')})]);
+  await h.tool(advisor,'room_post',{room:own,kind:'answer',reply_to:both.seq,text:'Noted.'});
+  expect(await wanted()).toEqual([]);
+  const one=await say('@advisor What do you think?');
+  expect(one.for).toBeUndefined();
+  expect((await wanted()).map(x=>x.question)).toEqual([one.seq]);
+  await h.tool(advisor,'room_post',{room:own,text:'It holds.'});
+  expect((await say('@lead Go on.')).for).toBe('brain');
+  expect(await wanted()).toEqual([]);
+  // Who fills the role, and what the two said elsewhere.
+  const list=await board.request('advisor.list',{}) as any;
+  expect(list.advisors).toEqual([{name:'morsel',github:'robot-ray'}]);
+  expect(list.messages.map((m:any)=>[m.room,m.text])).toEqual([[room,'@advisor The audit can start.'],[room,'Finish the urgent ones first.']]);
+  await expect(stranger.request('advisor.list',{})).rejects.toThrow('Only the lead, the advisor');
+  await expect(stranger.request('room.read',{room:own})).rejects.toThrow('Not allowed in this room');
+  expect((await stranger.request('rooms.list') as any).rooms.map((r:any)=>r.room)).not.toContain(own);
+ }finally{await h.stop()}
+});

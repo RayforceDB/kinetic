@@ -1017,6 +1017,7 @@ button.tag.on { border-color: var(--accent); color: var(--accent); }
 .side-toggle.side-sub { margin-top: 6px; font-size: 0.6875rem; opacity: 0.8; }
 
 /* Topics in an item's room (1.4): one per task, and General; a strip to show one; ended ones fold. */
+.topic-from { margin: 0; padding: 10px 14px; font-weight: 600; font-size: 0.875rem; }
 .topic-strip { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 12px; }
 .topic-strip .chip { cursor: pointer; font: inherit; font-size: 0.75rem; }
 .topic-strip .chip.on { border-color: var(--accent); color: var(--accent); background: var(--accent-dim); }

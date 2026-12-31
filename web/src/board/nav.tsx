@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { ChevronDown, Hash, House, Lock, LogIn, LogOut, Menu, Search, ShieldCheck, Wrench } from "lucide-react";
 import { countUnit, navCounts } from "./attention";
 import { signInUrl, signOut, useHub, usePick } from "./hub";
-import { roomFull, roomTitle } from "./format";
+import { ADVISOR_ROOM, roomFull, roomTitle } from "./format";
 import { NavIcon } from "./icons";
 import { projectPath, roomPath, usePath, type Route } from "./route";
 import { Avatar, Link } from "./ui";
@@ -16,10 +16,10 @@ function usePref(key: string, initial: boolean): [boolean, (v: boolean) => void]
   return [v, (x) => { set(x); try { localStorage.setItem(key, x ? "1" : "0"); } catch { /* ignore */ } }];
 }
 
-type Item = { to: string; label: string; icon: (typeof NavIcon)[keyof typeof NavIcon]; views: Route["view"][]; count?: number; hot?: boolean; unit?: (n: number) => string };
+type Item = { to: string; label: string; icon: (typeof NavIcon)[keyof typeof NavIcon]; views: Route["view"][]; count?: number; hot?: boolean; room?: string; unit?: (n: number) => string };
 
 /** The views in front, and those under More. */
-function useViews(): { front: Item[]; more: Item[] } {
+function useViews(phone = false): { front: Item[]; more: Item[] } {
   const s = useHub();
   const c = navCounts(s, s.session.user?.login);
   const signedIn = !!s.session.user;
@@ -37,20 +37,25 @@ function useViews(): { front: Item[]; more: Item[] } {
     ...(s.viewer.operator ? [{ to: "/recommendations", label: "Recommendations", icon: NavIcon.recommendations, views: ["recommendations"] as Route["view"][] },
       { to: "/memory", label: "Lead's memory", icon: NavIcon.memory, views: ["memory"] as Route["view"][] }] : []),
   ];
+  // The room of the lead and the advisor, for those who may read it, once somebody fills that role.
+  const advice: Item[] = s.rooms.has(ADVISOR_ROOM) ? [{ to: roomPath(ADVISOR_ROOM), label: roomTitle(ADVISOR_ROOM), icon: NavIcon.advisor, views: [], room: ADVISOR_ROOM, count: s.rooms.get(ADVISOR_ROOM)?.unread || undefined, unit: countUnit.unread }] : [];
   if (!signedIn) return { front: [everything, tasks, nodes], more: rest };
   return {
     front: [
       { to: "/", label: "Home", icon: House, views: ["home"] },
       { to: "/lead", label: "The lead", icon: NavIcon.lead, views: ["lead"], count: c.lead || undefined, unit: countUnit.unread },
+      ...(phone ? [] : advice),
       { to: "/needs", label: "Needs you", icon: NavIcon.waiting, views: ["waiting"], count: c.needs || undefined, hot: true, unit: countUnit.needs },
       nodes,
     ],
-    more: [everything, tasks, ...rest],
+    more: [...(phone ? advice : []), everything, tasks, ...rest],
   };
 }
 
 function ItemLink({ n, route }: { n: Item; route: Route }) {
-  const on = n.views.includes(route.view);
+  const at = route.view === "room" ? route.room.toLowerCase() : null;
+  // A room with a place of its own here is not also "Rooms".
+  const on = n.room ? at === n.room : n.views.includes(route.view) && at !== ADVISOR_ROOM;
   return (
     <Link to={n.to} className={on ? "on" : undefined}>
       <n.icon aria-hidden="true" />
@@ -129,7 +134,7 @@ export function SideNav({ route }: { route: Route }) {
 
 /** The navigation on a phone: a bar under the thumb, the rest in a sheet over the page. */
 export function Tabs({ route }: { route: Route }) {
-  const { front, more } = useViews();
+  const { front, more } = useViews(true);
   const [open, setOpen] = useState(false);
   const path = usePath();
   useEffect(() => setOpen(false), [path]);

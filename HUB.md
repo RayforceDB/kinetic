@@ -2535,6 +2535,7 @@ methods it uses, open to any client and filtered for the caller:
 | `messages.by {login, limit?}` | A person's and their agents' recent messages, in rooms the caller may read |
 | `room.post {room, text, kind?, reply_to?, decision?}` | Post as the signed-in person; `approval.reply` with a decision for maintainers and operators |
 | `plans.list {repo, number}` | An item's planned steps not given yet, or refused, with what each waits for, to those who may read its room |
+| `advisor.list` | Operators: who fills the role of advisor, and what it and the lead said to each other outside `#advisor`, newest last (at most 50) |
 | `decisions.list {room?}` | What was recorded as decided in the rooms this viewer may read, newest first (at most 100) |
 | `room.ask {room, who, text, options?, task?}` | Ask a person (`who`: a login, `operators` or `maintainers`): a `question` on their "Needs you". `task`, for the lead only: the live task that waits on the answer |
 | `needs.list {}` | "Needs you": approvals the caller decides, questions put to them, mentions (`kind`, `request` (the message's seq), `room`, `task`, `repo`, `number`, `from`, `text`, `options`, `to`: `you`, `operators` or `maintainers`, `passes`: on a question the lead passed on, the seq of the original, `lead_until`: on one that was the lead's first, when that ended, `back` and `back_since`: on a question put aside for later that is back, when it was put aside and since when it is back), and `viewer`, as in the snapshot, after GitHub's answer |
@@ -2767,6 +2768,18 @@ the advisor puts a question to a person. So:
 Three stay between the lead and a person: their own conversation
 (`#lead/LOGIN`), a proposal only an operator approves, and what only people
 may decide about a draft or a fixing pull request, which the hub asks them.
+
+**Their room.** The lead and the advisor are roles, whoever fills them, and
+the two have a room of their own, `#advisor` (the board's "Lead & advisor"),
+made with the first advisor token. A question about one issue or pull request
+goes in its room; what is wider (a plan, an audit, priorities) goes here. The
+operators read it and write in it, nobody else does. What a person writes there
+goes to both roles, or to the one they name (`@lead`, `@advisor`); the advisor
+gets it with `advice_wanted`, as it gets the lead's questions, until one of
+them replied or the advisor spoke after it. The board shows who fills the role,
+and under "In rooms of issues" the last 50 messages between the two in other
+rooms, each with a link (`advisor.list` on the bus). A lead's message there
+that asks nothing wakes the advisor no more than elsewhere: it asks with `ask`.
 
 An advisor token
 (`kinetic-hub token create NAME --advisor`) fills the role; its address is

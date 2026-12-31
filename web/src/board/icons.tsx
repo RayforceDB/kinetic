@@ -13,6 +13,7 @@ export const NavIcon = {
   tasks: Columns3,
   waiting: Inbox,
   lead: BrainCircuit,
+  advisor: MessagesSquare,
   projects: FolderGit2,
   rooms: MessagesSquare,
   roles: ScrollText,
