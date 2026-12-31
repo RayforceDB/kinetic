@@ -138,8 +138,17 @@ jobs:
         run: |
           notes=$(awk -v v="${GITHUB_REF_NAME#v}" '/^## /{p=($2==v)} p' CHANGELOG.md | tail -n +2)
           [ -n "$notes" ] || { echo "CHANGELOG.md has no section for ${GITHUB_REF_NAME#v}"; exit 1; }
-          gh release create "$GITHUB_REF_NAME" packaging/dist/kinetic packaging/dist/kinetic-* packaging/dist/librayforce-* packaging/dist/install.sh packaging/dist/SHA256SUMS \
-            --title "Kinetic ${GITHUB_REF_NAME#v}" --notes "$notes" --verify-tag
+          # GitHub's API fails now and then. gh publishes last, with every file up: a release that is out is
+          # done and never touched, and a draft a failed try left is removed before the next.
+          for try in 1 2 3; do
+            gh release create "$GITHUB_REF_NAME" packaging/dist/kinetic packaging/dist/kinetic-* packaging/dist/librayforce-* packaging/dist/install.sh packaging/dist/SHA256SUMS \
+              --title "Kinetic ${GITHUB_REF_NAME#v}" --notes "$notes" --verify-tag && exit 0
+            echo "Try $try failed"; sleep $((try * 10))
+            draft=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft 2>/dev/null) || draft=none
+            [ "$draft" != false ] || exit 0
+            [ "$draft" != true ] || gh release delete "$GITHUB_REF_NAME" --yes || true
+          done
+          exit 1
   # The hub, node and lead images, for linux/amd64 and linux/arm64, on GitHub Container Registry. They run
   # once the release is out, so a failure here never holds back the binaries; until an image is
   # there, the node's wrapper builds it from the release's kinetic-node.tar.gz.
@@ -244,8 +253,9 @@ jobs:
         run: sh packaging/lead/smoke.sh kinetic-lead:smoke
       - name: Build and push
         id: push
+        continue-on-error: true  # the registry sometimes does not know a layer it just took: once more below
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
+        with: &push
           context: .
           file: ${{ matrix.dockerfile }}
           platforms: linux/amd64,linux/arm64
@@ -278,15 +288,20 @@ jobs:
             index:org.opencontainers.image.description=${{ matrix.description }}
             index:org.opencontainers.image.source=https://github.com/RayforceDB/kinetic
             index:org.opencontainers.image.licenses=MIT
+      - name: Build and push, second try
+        if: steps.push.outcome == 'failure'
+        id: again
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with: *push
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ${{ env.IMAGE }}
-          subject-digest: ${{ steps.push.outputs.digest }}
+          subject-digest: ${{ steps.again.outputs.digest || steps.push.outputs.digest }}
           push-to-registry: true
       - name: The published amd64 image runs
         env:
           NAME: ${{ matrix.image }}
-          DIGEST: ${{ steps.push.outputs.digest }}
+          DIGEST: ${{ steps.again.outputs.digest || steps.push.outputs.digest }}
         run: |
           docker rmi "$NAME:smoke"
           docker pull --platform linux/amd64 "$IMAGE@$DIGEST"
