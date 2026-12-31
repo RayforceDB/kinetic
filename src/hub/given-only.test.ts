@@ -67,10 +67,10 @@ test('what the hub had queued waits until it is given or the project is automati
  }finally{await h.stop()}
 },30000);
 
-test('a revision made meanwhile gets its review once the project is automatic again; only operators change it',async()=>{
+test('a revision made meanwhile gets its review once the project is automatic again',async()=>{
  const w=await world(),{h,c}=w;
  try{
-  await expect(h.tool(w.lead,'project_set',{repo,work:'given'})).rejects.toThrow('Only operators');
+  await expect(h.tool(w.lead,'project_set',{repo,work:'given'})).rejects.toThrow('why is required');
   await expect(w.work('off')).rejects.toThrow('auto or given');
   await w.work('given');
   await c.request('ready',{agents:3,projects:'all',drafts:true});

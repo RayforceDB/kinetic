@@ -1669,13 +1669,13 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
     if(busy)throw new Refused('invalid',`${busy}. Nothing was recorded`);
     const base={repo:s.repo,number:s.number,draft:s.draft,revision:s.revision,task:s.task,pull_url:s.pull_url,branch:s.branch,parent:s.parent,child:s.child,tree:s.tree};
     if(acknowledged(now,s.revision,s.task,s.child))return {...base,already:true};
+    const who=String(by.login??(by.scope==='operator'?undefined:by.token)??'an operator'),via=typeof by.login==='string'?'board':'mcp';
     emit('draft.successor_acknowledged',`${d.repo}#${d.number}`,{...base,fingerprint:s.fingerprint,why,by},false);
-    emit('action.draft_successor',`${d.repo}#${d.number}`,{...base,why,acknowledged:true,via:'board',by},false);
+    emit('action.draft_successor',`${d.repo}#${d.number}`,{...base,why,acknowledged:true,via,by},false);
     const room=itemRoom(d.repo,d.number);
     createRoom(emit,store,room,false);
-    const who=String(by.login??'an operator');
     emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',mentions:['lead'],for:LEAD_WIRE,text:
-     `@lead ${who} acknowledged on the board commit ${s.child.slice(0,12)} on ${s.branch} of ${s.pull_url}: one commit on ${s.parent.slice(0,12)} Kinetic last wrote, `+
+     `@lead ${who} acknowledged${via==='board'?' on the board':''} commit ${s.child.slice(0,12)} on ${s.branch} of ${s.pull_url}: one commit on ${s.parent.slice(0,12)} Kinetic last wrote, `+
      `with the same tree (${s.tree.slice(0,12)}), whose metadata stays inside the draft. Revision ${s.revision} may now go on top of it as a fast forward, the commit kept in the branch's history. `+
      `Nothing was written to GitHub and nothing is published, and the hub does not publish on top of it by itself (autopublish leaves it to you): publish it with your own draft_publish, which checks the branch, the commit and every gate again; reviews and checks count at the revision's own head. Why: ${why}`},false);
     return {...base,acknowledged:true};

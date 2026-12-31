@@ -22,7 +22,7 @@ test('MCP needs a bearer token; operators get the steering tools, agents only th
   const init=await h.mcp(op,'initialize',{protocolVersion:'2025-06-18',capabilities:{},clientInfo:{name:'test',version:'1'}});
   expect(init.result).toMatchObject({protocolVersion:'2025-06-18',serverInfo:{name:'kinetic-hub'},capabilities:{tools:{},resources:{}}});
   const names=(await h.mcp(op,'tools/list')).result.tools.map((t:any)=>t.name).sort();
-  expect(names).toEqual(['ask','backlog','backlog_decide','capacity','contributors_list','decisions','draft_breaking','draft_consolidate','draft_credit','draft_credit_sources','draft_footer','draft_hold','draft_publish','draft_release','draft_round','draft_scope','draft_status','draft_waive','events_since','finding_dismiss','finding_file','finding_merge','findings_list','forget','graph','guide','hub_update','hub_update_status','item_close','item_comment','item_create','item_get','item_give','item_labels','item_merge','item_plan','item_reopen','item_review','item_update_branch','item_withdraw','labels_cleanup','lead_actions','link','metrics','mute','node_cleanup','node_get','node_hold','node_resources','nodes_clean','nodes_list','plan_cancel','plans','pr_hold','pr_release','pr_status','project_items','project_set','projects_list','prs_status','recall','recommendation_decide','recommendations','remember','review_claim','review_complete','role_define','role_remove','room_create','room_post','room_read','rooms_list','rule_define','rule_list','rule_remove','rule_switch','task_cancel','task_get','task_instruct','task_open','task_patch_read','task_prioritize','task_reopen','task_republish','task_scope_correct','tasks_list','token_create','token_github','token_revoke','unlink','unmute','usage_summary','waiting_list']);
+  expect(names).toEqual(['ask','backlog','backlog_decide','capacity','contributors_list','decisions','draft_breaking','draft_consolidate','draft_credit','draft_credit_sources','draft_footer','draft_hold','draft_migration','draft_publish','draft_release','draft_round','draft_scope','draft_status','draft_successor','draft_waive','events_since','finding_dismiss','finding_file','finding_merge','findings_list','forget','graph','guide','hub_update','hub_update_status','item_close','item_comment','item_create','item_get','item_give','item_labels','item_merge','item_plan','item_reopen','item_review','item_update_branch','item_withdraw','labels_cleanup','lead_actions','link','metrics','mute','node_cleanup','node_forget','node_get','node_hold','node_release','node_resources','node_update','nodes_clean','nodes_list','plan_cancel','plans','pr_hold','pr_release','pr_status','project_items','project_set','projects_list','prs_status','recall','recommendation_decide','recommendations','remember','review_claim','review_complete','role_define','role_remove','room_create','room_post','room_read','rooms_list','rule_define','rule_list','rule_remove','rule_switch','task_cancel','task_get','task_instruct','task_open','task_patch_read','task_prioritize','task_reopen','task_republish','task_scope_correct','tasks_list','token_create','token_github','token_revoke','unlink','unmute','usage_summary','waiting_list']);
   for(const n of names)expect(n).toMatch(/^[a-zA-Z0-9_-]{1,64}$/);
   open(h);
   const {assign}=await working(h,'alice',7);
@@ -119,7 +119,7 @@ test('approvals: the task waits, the operator decides, the agent gets the decisi
   expect(h.hub.coord.task(id)!.state).toBe('waiting');
   const [w]=await h.tool(op,'waiting_list');
   expect(w).toMatchObject({task:id,repo:'octo/project',text:'May I delete the legacy parser?'});
-  await expect(h.tool(assign.mcp.token,'room_post',{room:`#task/${id}`,text:'ok',kind:'approval.reply',reply_to:w.request,decision:'approve'})).rejects.toThrow('Only maintainers of the project, operators and the lead');
+  await expect(h.tool(assign.mcp.token,'room_post',{room:`#task/${id}`,text:'ok',kind:'approval.reply',reply_to:w.request,decision:'approve'})).rejects.toThrow('Only maintainers of the project, operators, the lead and the advisor');
   await h.tool(op,'room_post',{room:`#task/${id}`,text:'Yes, it is unused.',kind:'approval.reply',reply_to:w.request,decision:'approve'});
   expect(await asking).toMatchObject({request:w.request,decision:'approve',text:'Yes, it is unused.'});
   expect(h.hub.coord.task(id)!.state).toBe('assigned');
@@ -231,26 +231,20 @@ test('handoff to a named agent, and to the queue, carries journal, patch and thr
  }finally{await h.stop()}
 });
 
-test('a brain-scoped token has every operator tool; events say which token acted',async()=>{
+test('a brain-scoped token has every operator tool but those for tokens; events say which token acted',async()=>{
  const h=await startHub();
  try{
   const brain=createToken(h.db,'morsel',Date.now(),'brain'),op=h.token('op');
   const names=async(t:string)=>(await h.mcp(t,'tools/list')).result.tools.map((t:{name:string})=>t.name).sort();
-  expect(await names(brain)).toEqual(await names(op));
-  for(const n of ['token_create','token_revoke','mute','unmute','project_items','item_get','item_give','item_withdraw','item_comment','item_merge','item_close','item_reopen','item_review','item_labels','item_update_branch'])expect(await names(brain)).toContain(n);
-  for(const args of [{name:'implicit'},{name:'explicit',scope:'operator'}])await expect(h.tool(brain,'token_create',args)).rejects.toThrow('Operator scope required');
-  expect(await h.tool(brain,'token_create',{name:'helper',scope:'lead'})).toMatchObject({name:'helper',scope:'lead',token:expect.stringMatching(/^kht_/)});
-  expect(await h.tool(brain,'token_create',{name:'older',scope:'brain'})).toMatchObject({name:'older',scope:'lead'});
+  const access=['token_create','token_github','token_revoke'];
+  expect(await names(op)).toEqual(expect.arrayContaining(access));
+  expect(await names(brain)).toEqual((await names(op)).filter((n:string)=>!access.includes(n)));
+  for(const n of ['mute','unmute','project_items','item_get','item_give','item_withdraw','item_comment','item_merge','item_close','item_reopen','item_review','item_labels','item_update_branch'])expect(await names(brain)).toContain(n);
+  await expect(h.tool(brain,'token_create',{name:'helper',scope:'lead'})).rejects.toThrow('Unknown tool');
   expect(await h.tool(brain,'mute',{who:'spammer'})).toEqual({muted:'spammer'});
   expect(await h.tool(brain,'unmute',{who:'spammer'})).toEqual({unmuted:'spammer'});
-  expect(await h.tool(brain,'token_revoke',{name:'helper'})).toEqual({revoked:'helper'});
-  // A lead's role is a proposal to the operators (catalog.test.ts); an operator's is defined at once.
-  expect(await h.tool(brain,'role_define',{name:'triage',prompt:'Sort it.'})).toMatchObject({proposed:true,room:'#operators'});
   const by={token:'morsel',scope:'lead'};
-  expect(events(h,'token.created').filter(e=>e.subject==='helper')).toEqual([{subject:'helper',scope:'lead',by}]);
-  expect(events(h,'token.revoked').at(-1)).toEqual({subject:'helper',by});
   expect(events(h,'mute.added').at(-1)).toEqual({subject:'spammer',by});
-  expect(events(h,'role.defined').filter(e=>e.subject==='triage')).toEqual([]);
   // An operator token is labelled as one.
   await h.tool(op,'role_define',{name:'triage',prompt:'Sort it well.'});
   expect(events(h,'role.defined').at(-1)).toMatchObject({version:1,by:{token:'op',scope:'operator'}});
@@ -281,38 +275,24 @@ test('node_hold leaves running work alone and resumes queued work immediately',a
  }finally{await h.stop()}
 });
 
-test('a brain cannot claim another hold or undo a board reassertion via MCP or bus',async()=>{
+test('leads resume each other\'s holds; one an operator made theirs is resumed on an operator\'s word only, over MCP and the bus',async()=>{
  const h=await startHub({operators:['boss']});
  try{
   const n=h.pairNode({login:'alice',id:7}),c=await h.connect(n);
   await c.request('ready',{agents:1,projects:'all'});
-  const boss=await h.board(h.signIn('boss',8)),op=h.token('admin');
+  const boss=await h.board(h.signIn('boss',8));
   const a=createToken(h.db,'a',Date.now(),'brain'),b=createToken(h.db,'b',Date.now(),'brain');
   const bus=await h.connect(a),pause={pin:n.pin,hold:true},resume={pin:n.pin,hold:false};
   await bus.request('node.hold',pause);
+  await h.tool(b,'node_hold',resume);
   await h.tool(b,'node_hold',pause);
-  await expect(h.tool(b,'node_hold',resume)).rejects.toThrow('own hold');
   await boss.request('node.hold',pause);
   await h.tool(a,'node_hold',pause);
-  await expect(h.tool(a,'node_hold',resume)).rejects.toThrow('own hold');
-  await expect(bus.request('node.hold',resume)).rejects.toThrow('own hold');
-  expect((await h.tool(op,'node_get',{pin:n.pin})).node.hold).toBe(true);
-  await h.tool(op,'node_hold',resume);
-  expect(events(h,'node.held').map(e=>e.by)).toEqual([{token:'a',scope:'lead'},{login:'boss'},{token:'admin',scope:'operator'}]);
-  await h.tool(op,'node_hold',pause);
-  await bus.request('node.hold',pause);
-  await expect(h.tool(a,'node_hold',resume)).rejects.toThrow('own hold');
- }finally{await h.stop()}
-});
-
-test('a replacement token with the same name does not inherit a hold',async()=>{
- const h=await startHub();
- try{
-  const n=h.pairNode({login:'alice',id:7}),c=await h.connect(n);
-  await c.request('ready',{agents:1,projects:'all'});
-  const brain=()=>createToken(h.db,'pilot',Date.now(),'brain');
-  await h.tool(brain(),'node_hold',{pin:n.pin,hold:true});
-  await h.tool(h.token('admin'),'token_revoke',{name:'pilot'});
-  await expect(h.tool(brain(),'node_hold',{pin:n.pin,hold:false})).rejects.toThrow('own hold');
+  await expect(h.tool(a,'node_hold',resume)).rejects.toThrow('@boss decided this');
+  await expect(bus.request('node.hold',resume)).rejects.toThrow('@boss decided this');
+  const word=(await boss.request('room.post',{room:'#control',text:'The node may work again.'})).seq;
+  await h.tool(a,'node_hold',{...resume,why:'The refactoring is over.',word});
+  expect(events(h,'node.held').map(e=>[e.hold,e.by.login??e.by.token])).toEqual([[true,'a'],[false,'b'],[true,'b'],[true,'boss'],[false,'a']]);
+  expect(events(h,'node.held').at(-1)!.by).toMatchObject({word:{message:word,login:'boss'}});
  }finally{await h.stop()}
 });

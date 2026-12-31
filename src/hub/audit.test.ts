@@ -75,14 +75,14 @@ test('a kind done rests, then looks only at what was merged since; with nothing 
  }finally{await h.stop()}
 },30000);
 
-test('off by default: nothing is opened or filed; only operators turn it on',async()=>{
+test('off by default: nothing is opened or filed; nobody turns it on without a reason',async()=>{
  const w=await world({on:false}),{h}=w;
  try{
   await w.node();
   await w.until(()=>h.db.exists('event',{type:'hub.idle'}));
   h.hub.audits.look();await h.hub.audits.idle();
   expect(w.titles()).toEqual([]);
-  await expect(h.tool(createToken(h.db,'lead',Date.now(),'lead'),'project_set',{repo,audit:'on'})).rejects.toThrow('Only operators');
+  await expect(h.tool(createToken(h.db,'lead',Date.now(),'lead'),'project_set',{repo,audit:'on'})).rejects.toThrow('why is required');
  }finally{await h.stop()}
 });
 

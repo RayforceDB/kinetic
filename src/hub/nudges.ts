@@ -4,6 +4,7 @@ import {correctScope,draftWaive,fixingPulls,scopeCorrectable,waivable,type Fixin
 import {knownClosed} from './item-events';
 import {plainQuestion,type PlainChoice} from './plain';
 import {ci,ge} from './rdb';
+import {holdByAgents} from './prs';
 import {createRoom,itemRoom,leadFirst} from './rooms';
 import type {Store} from './store';
 
@@ -37,7 +38,7 @@ import type {Store} from './store';
 
 export type NudgeAbout='lead-decides'|'hold'|'fixed-elsewhere'|'ready-to-merge';
 export const RELEASE='Release it',KEEP='Keep it held',PUBLISH='Publish the new fix',PART='It did only part of it',LEAVE='Leave it';
-type Who={by:string,by_kind:'lead'|'operator'|'maintainer'};
+type Who={by:string,by_kind:'lead'|'advisor'|'operator'|'maintainer'};
 type Account={repo:string,number:number,kind:string,title?:string,reason:string,detail:string};
 type Person={kind:'person',login:string,account:number|null};
 const n=(x:number,one:string)=>`${x} ${one}${x===1?'':'s'}`;
@@ -163,9 +164,9 @@ export function nudges(store:Store,o:{
    const options=[{label:RELEASE,detail:draft?'what it waited for is settled: the change goes on.':'what it waited for is settled: it may be merged.'},
     {label:KEEP,detail:`it still waits: asked about again in ${Math.round(holdMs/3600_000)} hours.`}];
    ask(repo,h.number,'hold',String(h.at),plainQuestion({to:to(repo),
-    happened:`${h.by} (${h.by_kind==='lead'?'the lead':h.by_kind}) stopped ${live?'this draft from going on':draft?'a change for this issue from going out':'this pull request from being merged'} ${age} ago, until this is settled: ${h.why}`,
+    happened:`${h.by} (${h.by_kind==='lead'?'the lead':h.by_kind==='advisor'?'the advisor':h.by_kind}) stopped ${live?'this draft from going on':draft?'a change for this issue from going out':'this pull request from being merged'} ${age} ago, until this is settled: ${h.why}`,
     need:`say whether it still waits for that. ${draft?'':'Agents keep working on it meanwhile; only the merge waits.'}`.trim(),options,
-    ...h.by_kind==='lead'?{lead:'release it yourself (pr_release or draft_release) once it is settled, or say what it still waits for.'}:{}}),options);
+    ...holdByAgents(h.by_kind)?{lead:'release it yourself (pr_release or draft_release) once it is settled, or say what it still waits for.'}:{}}),options);
   }
  }
 
@@ -211,7 +212,7 @@ export function nudges(store:Store,o:{
    const p:Person={kind:'person',login:from.login,account:typeof from.account==='number'?from.account:null};
    if(o.access?.maintains(p,n.repo))who={by:from.login,by_kind:o.access.isMaintainer(p,n.repo)?'maintainer':'operator'};
   }
-  if(!who||(onlyLead&&h.by_kind!=='lead'))return;
+  if(!who||(onlyLead&&!holdByAgents(h.by_kind)))return;
   const by=who;
   // After this write: a release is a write of its own.
   queueMicrotask(()=>{

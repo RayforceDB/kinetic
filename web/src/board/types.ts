@@ -41,7 +41,7 @@ export type Activity = {
   seq: number; ts: number; type: string; number: number; kind: "pr" | "issue"; title: string; action: string | null; by: string | null; url: string | null;
   label?: string; merged?: boolean; review?: string; check?: string; conclusion?: string; checks?: string; task?: number; item?: number; text?: string;
   /** action.* events: by is the token that acted, scope says whether it is the lead's or an operator's ("brain": the lead's, before 1.2.0). */
-  scope?: "lead" | "brain" | "operator"; method?: string; event?: string; role?: string; added?: string[]; removed?: string[]; forced?: boolean;
+  scope?: "lead" | "brain" | "advisor" | "operator"; method?: string; event?: string; role?: string; added?: string[]; removed?: string[]; forced?: boolean;
   /** action.item_give from 1.5.0: the task it opened on the hub (nothing went to GitHub but a public note's comment: github); action.item_withdraw: the tasks it cancelled; via board: a person on the board. */
   given?: string; cancelled?: string[]; github?: boolean; via?: string;
   /** action.autofill: the backlog step the hub opened by itself (triage, fix). */
@@ -233,7 +233,7 @@ export type PrStatus = {
   head_at?: number | null;
   blockers: { kind: string; detail: string; tasks?: string[] }[]; ready_to_merge: boolean; computed_at: number;
 };
-export type PrHold = { by: string | null; by_kind: "lead" | "operator" | "maintainer" | null; why: string | null; at: number };
+export type PrHold = { by: string | null; by_kind: "lead" | "advisor" | "operator" | "maintainer" | null; why: string | null; at: number };
 export type Spread = { count: number; median_ms: number | null; p90_ms: number | null };
 export type MergedPr = { repo: string; number: number; url: string; task: string; role: string; item: number; base: string | null; merged_at: number; lead_ms: number | null };
 type MetricsBody = {

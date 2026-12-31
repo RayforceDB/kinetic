@@ -10,7 +10,7 @@ import {ci,oneOf,raw,type Where} from './rdb';
 // them per project, one per (path, normalized title): the same problem reported again counts another
 // report on the finding, with the highest severity said. A person merges two that are the same. What an
 // audit proved (audit.ts) and what a check found to stand (finding-checks.ts) is filed by itself where the project has audit
-// on. Else a maintainer of the project or an operator files one as a GitHub issue (finding_file, the board), or the lead proposes it and an operator approves (proposals.ts);
+// on. Else a maintainer of the project, an operator, the lead or the advisor files one as a GitHub issue (controls.ts);
 // or they dismiss it, saying why. A filed finding keeps its issue's URL. A filed issue is an ordinary
 // plain issue: like any other, it becomes work only when someone gives it to agents.
 //

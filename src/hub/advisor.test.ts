@@ -33,12 +33,17 @@ test('the lead asks the advisor, waits and gets the answer; the question holds n
  }finally{await h.stop()}
 });
 
-test('it has no tool that acts, records no decision, answers no question of others, and the bus refuses its token',async()=>{
+test('it acts as the lead does, but its word in a room decides nothing: it records no decision, answers no question of others, and the bus refuses its token',async()=>{
  const {h,lead,advisor}=await world();
  try{
-  const names=(await h.mcp(advisor,'tools/list')).result.tools.map((t:any)=>t.name).sort();
-  expect(names).toEqual(['advice_wanted','ask_person','draft_status','findings_list','graph','item_get','metrics','nodes_clean','pr_status','prs_status','recall','room_post','room_read','rooms_list','task_get','tasks_list']);
-  expect((await h.mcp(advisor,'tools/call',{name:'item_give',arguments:{repo,number:6,role:'fix'}})).error.message).toContain('Unknown tool');
+  const names=async(t:string)=>(await h.mcp(t,'tools/list')).result.tools.map((x:any)=>x.name) as string[];
+  const mine=await names(advisor),leads=await names(lead);
+  // What the lead has and it has not: people's own conversations with the lead, the lead's linked account, access.
+  expect(leads.filter(n=>!mine.includes(n)).sort()).toEqual(['ask','events_since','lead_actions','review_claim','review_complete']);
+  expect(mine.filter(n=>!leads.includes(n)).sort()).toEqual(['advice_wanted','ask_person']);
+  expect(mine.filter(n=>n.startsWith('token_'))).toEqual([]);
+  await h.tool(advisor,'item_give',{repo,number:6,role:'triage',why:'The lead is away.'});
+  expect(h.db.find<{data:string}>('event',{type:'action.item_give'},{cols:['data']}).map(e=>JSON.parse(e.data).by)).toEqual([expect.objectContaining({token:'morsel',scope:'advisor'})]);
   await h.tool(lead,'ask',{who:'advisor',room,text:'Anything?'});
   const board=await h.board(h.signIn('boss',5));
   const q={question:(await board.request('room.post',{room,kind:'question',text:'@maintainers Break the format?'})).seq};

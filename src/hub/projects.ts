@@ -6,8 +6,8 @@ import {oneOf} from './rdb';
 
 // Projects on and off (HUB.md, Projects on and off): the GitHub App may reach many repositories while
 // the operators want Kinetic to work on a few. Every registered project is active or paused; only
-// operators switch it (the board's Projects view, MCP project_set, kinetic-hub project on|off), and
-// the lead's project_set is a proposal they decide (proposals.ts). Paused: webhooks are recorded but
+// those who run the hub switch it (controls.ts: the board's Projects view, MCP project_set, kinetic-hub
+// project on|off). Paused: webhooks are recorded but
 // open nothing, item_give and the board's give are refused, queued tasks are not handed out and nodes
 // are not offered it; live tasks finish. Turning it on checks its live tasks against GitHub, as at
 // start-up (github-events.ts, reconcileProject), and the queue moves again.

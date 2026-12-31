@@ -11,7 +11,7 @@ test('the lead hears its playbook on connecting and from guide: catalog, instruc
   const lead=createToken(h.db,'morsel',Date.now(),'lead');
   const init=await h.mcp(lead,'initialize',{protocolVersion:'2025-06-18'});
   const said:string=init.result.instructions;
-  for(const words of ['@lead','triage first','trivial: true','one result per role per revision','RAN/CHECKED','overlaps','draft_publish','why','never more work on items already in flight','idle agents are fine','ask','never replace it','proposal the operators decide','project_set','pr_hold','Never post a GitHub comment asking to hold','findings-unresolved',
+  for(const words of ['@lead','triage first','trivial: true','one result per role per revision','RAN/CHECKED','overlaps','draft_publish','why','never more work on items already in flight','idle agents are fine','ask','never replace it','You control the hub as its operators do','What a person decided you change only on their word','project_set','pr_hold','Never post a GitHub comment asking to hold','findings-unresolved',
    // At a drain (#141): what the default lead reads and acks.
    'An empty backlog is not an empty lead queue','hub.idle carries lead_actions {open, new}','hub.reconcile','#lead/follow-ups/owner/repo','lead_actions {ack: id}','Never give work just because agents are free'])
    expect(said.toLowerCase()).toContain(words.toLowerCase());
@@ -22,8 +22,7 @@ test('the lead hears its playbook on connecting and from guide: catalog, instruc
   const tools=(await h.mcp(lead,'tools/list')).result.tools;
   const desc=(n:string)=>tools.find((t:any)=>t.name===n).description;
   expect(desc('item_give')).toContain('never with more work on items in flight');
-  expect(desc('role_define')).toContain('From a lead token this is a proposal');
-  expect(desc('project_set')).toContain('From a lead token this is a proposal');
+  for(const n of ['role_define','project_set','rule_switch'])expect(desc(n)).toContain('what a person decided they change only on a person\'s word');
   expect(desc('task_instruct')).toContain('never a new role');
   expect(desc('draft_publish')).toContain('RAN/CHECKED');
   expect(desc('pr_hold')).toContain('never with a GitHub comment');

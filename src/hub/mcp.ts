@@ -11,7 +11,7 @@ import {check,EFFORTS,isAdvisorAddress,isEffort,isNoPerson,isRequires,isTier,lim
 import {hashToken,leftOut,parseContext as parseContextOf,parseRequires} from './coordinator';
 import {api as restApi} from './api';
 import {Refused,type Attempt,type Coordinator} from './coordinator';
-import {correctableScopes,correctScope,draftWaive} from './fixed-elsewhere';
+import {correctableScopes} from './fixed-elsewhere';
 import {settleScope} from './scope-conflict';
 import {mediaType,readText} from './http';
 import type {Given} from './carried';
@@ -26,7 +26,6 @@ import type {ContextEntry} from '../shared/context';
 import type {Capacity} from './capacity';
 import type {Backlog} from './backlog';
 import {TRIGGERS,type Rules} from './rules';
-import {catalogRule} from './rule-catalog';
 import type {ProjectSettings} from './settings';
 import {leadMergeRepo,settingsOf} from './settings';
 import {tokenSender} from './tokens';
@@ -39,11 +38,11 @@ import {migrationPage} from './supersession';
 import {approvedBefore,comparedFor,comparisonOf,comparisonText} from './revision-compare';
 import {isWriter} from './rules';
 import {expectedPaths,overlapsWith} from './quality';
-import {builtinRefusal,catalog} from './catalog';
+import {catalog} from './catalog';
 import {advisorPlaybook,catalogLines,playbook} from './playbook';
 import {decisionLines,decisions} from './decisions';
 import {plans as makePlans,type Plan} from './plans';
-import type {Proposals} from './proposals';
+import type {Actor,Controls,Say} from './controls';
 import type {ProjectSwitch} from './projects';
 import type {Findings,FindingState} from './findings';
 import type {RecState,Retro} from './retro';
@@ -55,10 +54,10 @@ import type {PullRounds} from './pull-rounds';
 import {reviewClaims} from './review-claim';
 
 // MCP at /mcp: Streamable HTTP, answered as plain JSON (no server-initiated
-// stream), stateless, bearer token. Operator and lead tokens steer the hub,
+// stream), stateless, bearer token. Operator, lead and advisor tokens steer the hub,
 // with the same tools: the lead runs it on its own (HUB.md, The lead), and a
-// token's scope labels who acted, protects operator holds, makes the lead say why
-// it gives work and turns its role_define into a proposal for the operators;
+// token's scope labels who acted and says what the hub asks of it (controls.ts: why, and a person's
+// word for what a person decided; tokens are for operators only);
 // an attempt's token, handed to its agent in task.assign, sees only the
 // agent's tools (rooms, notes, approvals, a draft's migration notes, subtasks and handoff) and expires
 // when the attempt ends. Tools that wait hold the request open and return the
@@ -67,7 +66,7 @@ import {reviewClaims} from './review-claim';
 const versions=['2025-06-18','2025-03-26','2024-11-05'];
 const bodyLimit=1024*1024,maxWaitS=600;
 // kind brain: a token, the lead's or an operator's (scope says which).
-type Caller={kind:'brain',name:string,scope:TokenScope,tokenHash:string,plan?:Plan}|{kind:'advisor',name:string}|{kind:'agent',attempt:Attempt};
+type Caller={kind:'brain',name:string,scope:TokenScope,tokenHash:string,plan?:Plan}|{kind:'agent',attempt:Attempt};
 type Tool={description:string,inputSchema:Record<string,unknown>,run:(args:Record<string,any>,c:Caller)=>unknown|Promise<unknown>};
 const obj=(properties:Record<string,unknown>,required:string[]=[])=>({type:'object',properties,required,additionalProperties:false});
 const S={type:'string'},I={type:'integer'},B={type:'boolean'};
@@ -94,9 +93,13 @@ export type McpOptions={origin:string,
   footerDraft?:(repo:string,number:number,pins:{revision:number,head:string,tree:string,scope:string},why:string,by:Record<string,unknown>)=>Promise<Record<string,unknown>>,
   markConsolidation?:(repo:string,number:number,supersedes:number[],why:string,by:Record<string,unknown>)=>Promise<Record<string,unknown>>,
   recordCreditSources?:(repo:string,number:number,head:string,sources:{number:number,head:string}[],why:string,by:Record<string,unknown>)=>Promise<Record<string,unknown>>},
- prs?:PrStatusApi,updates?:UpdateControl,metrics?:MetricsApi,drafts?:Drafts,proposals?:Proposals,projects?:ProjectSwitch,findings?:Findings,retro?:Retro,memory?:Memory,pullRounds?:PullRounds,startOf?:Pipeline['startOf'],settings?:ProjectSettings};
+ prs?:PrStatusApi,updates?:UpdateControl,metrics?:MetricsApi,drafts?:Drafts,controls?:Controls,projects?:ProjectSwitch,findings?:Findings,retro?:Retro,memory?:Memory,pullRounds?:PullRounds,startOf?:Pipeline['startOf'],settings?:ProjectSettings};
 // Why a lead gives work (item_give why): the request, event or revision it answers.
 const whyLimit=500;
+// What the lead and the advisor say when they do what an operator does (controls.ts).
+const whySchema={type:'string',maxLength:whyLimit,description:'From the lead and the advisor, required: what this is for, told in the control room'};
+const wordSchema={type:'integer',description:'The number of a person\'s message that says to do this. Needed only where a person decided what this changes (the refusal says who and when): ask them in #control, and give their answer\'s number'};
+const agentsSay=' The lead and the advisor say why, and what they do is told in the control room; what a person decided they change only on a person\'s word (word).';
 // item_give and task_instruct on a live task: what is refused while an agent works on it, and what delivered says.
 const deliveredHelp='While an agent works on the task, its note (heading included) must fit the 16384 bytes a node takes: over that the whole call is refused with the sizes and nothing is changed (shorten, or give the first part and append the rest with task_instruct; for context, fewer entries or shorter notes). delivered: true means the note was sent to the agent\'s node, no more; false, that no agent works on it, it could not be sent (the next attempt gets it all) or the same was given before (nothing is stored or sent again). The room.delivered events in the task\'s room say that it is in the agent\'s inbox (state delivered) and that it was shown to the agent (read), not that the agent understood it.';
 // item_give and task_instruct: referenced work, resolved into excerpts the agent gets with the task (context.ts).
@@ -111,7 +114,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
  // Planned steps (plans.ts): an item_give kept until nothing blocks it, then given through item_give itself,
  // as the token that planned it, with all its checks.
  const plansApi=makePlans(store,kg,async p=>{
-  const c:Caller={kind:'brain',plan:p,name:p.by,scope:tokenScope(db,p.by)==='operator'?'operator':'lead',tokenHash:''};
+  const c:Caller={kind:'brain',plan:p,name:p.by,scope:tokenScope(db,p.by),tokenHash:''};
   const r=await operatorTools['item_give']!.run({...p.args,repo:p.repo,number:p.number,role:p.role},c) as Record<string,any>;
   // A result that stands already opened nothing: the step is refused, never opened with that older task, so what
   // waits for it is not let go by work done before its prerequisite. Recovery needs no reuse: a real dispatch
@@ -127,10 +130,17 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
  const leadPlaybook=()=>[playbook(),decisionLines(db),noteLines(db,projectStates(db).filter(p=>p.active).map(p=>p.repo))].filter(Boolean).join('\n\n');
  const restJson=async(path:string)=>(await rest(new Request(options.origin+path))!.json());
  const id=(v:unknown)=>{const n=typeof v==='number'?v:typeof v==='string'&&/^\d{1,15}$/.test(v)?Number(v):NaN;if(!Number.isSafeInteger(n))throw new ToolError('Give a task id');return n};
- const speaker=(c:Caller):Speaker=>c.kind==='brain'?{kind:'lead',name:c.name,key:'t:'+c.name}
-  :c.kind==='advisor'?{kind:'advisor',name:c.name,key:'t:'+c.name}
+ const speaker=(c:Caller):Speaker=>c.kind==='brain'?{kind:c.scope==='advisor'?'advisor':'lead',name:c.name,key:'t:'+c.name}
   :{kind:'agent',login:c.attempt.login,account:c.attempt.account,task:c.attempt.task,attempt:c.attempt.n,key:`a:${c.attempt.task}:${c.attempt.n}`};
  const wait=(v:unknown,fallback:number)=>Math.min(maxWaitS,Math.max(0,Number.isFinite(v)?Number(v):fallback))*1000;
+ // The lead and the advisor, not an operator's token: they say why, keep to a person's decisions and to the lead's rounds.
+ const steers=(c:Caller):c is Extract<Caller,{kind:'brain'}>=>c.kind==='brain'&&c.scope!=='operator';
+ const advises=(c:Caller)=>c.kind==='brain'&&c.scope==='advisor';
+ const byKind=(c:Extract<Caller,{kind:'brain'}>)=>c.scope;
+ // Who asks and what for, for what an operator does with the hub (controls.ts).
+ const actor=(c:Caller):Actor=>{if(c.kind!=='brain')throw new ToolError('Not for agents on tasks');return {token:c.name,scope:c.scope}};
+ const control=()=>{if(!options.controls)throw new ToolError('Not available');return options.controls};
+ const say=(a:Record<string,unknown>):Say=>({why:a.why,word:a.word});
  // The caller's attempt ended: stop waiting on its behalf.
  const ended=(c:Caller)=>(e:HubEvent)=>c.kind==='agent'&&e.subject===String(c.attempt.task)&&['task.released','task.done','task.cancelled','task.superseded','task.abandoned'].includes(e.type);
  const agent=(c:Caller)=>{if(c.kind!=='agent')throw new ToolError('Only an agent working on a task calls this');return c.attempt};
@@ -160,7 +170,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
  const claims=()=>{items();return claimsApi};
  // Return the linked login only for a self-merge: item_merge must then enforce the stricter gates.
  const leadGuard=async(c:Caller,repo:string,number:number,verb:'merge'|'approve'|'close')=>{
-  if(c.kind!=='brain'||c.scope!=='lead')return;
+  if(!steers(c))return;
   const r=await github(()=>items().call(repo,'GET',`/pulls/${number}`));
   if(r.status===404){
    // Only a verified issue may proceed. setState checks the actual item before any closing comment.
@@ -175,7 +185,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
   if(!db.exists('token',{name:c.name,hash:c.tokenHash,revoked_at:null})||pr?.number!==number||typeof author!=='string'||!/^[-a-z0-9]+(?:\[bot\])?$/i.test(author))throw new ToolError('Cannot verify the lead or pull request author');
   const mine=tokenSender(db,c.name)?.github;
   if(mine&&author.toLowerCase()===mine.toLowerCase()){
-   if(verb==='merge'&&leadMergeRepo(repo)){
+   if(verb==='merge'&&c.scope==='lead'&&leadMergeRepo(repo)){
     if(pr.base?.ref!=='main')throw new ToolError('A lead self-merge must target main');
     if(!settingsOf(db,repo).lead_merges_own_prs)throw new ToolError('Self-merge refused: lead_merges_own_prs is off');
     return mine;
@@ -227,7 +237,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
  };
  // A lead token says why it gives work; an operator may.
  const whyArg=(v:unknown,c:Caller)=>{
-  const lead=c.kind==='brain'&&c.scope==='lead';
+  const lead=steers(c);
   if(v===undefined&&!lead)return undefined;
   if(typeof v!=='string'||!v.trim()||v.length>whyLimit)throw new ToolError(`why is required from the lead: 1 to ${whyLimit} characters saying what this work answers (the person's request, the event, the draft revision)`);
   return v.trim();
@@ -295,9 +305,9 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
    if(!check['hub.update.status'](a))throw new ToolError('hub_update_status takes no arguments');
    return updates.look?updates.look().then(()=>updates.status()):updates.status();
   }},
-  'hub_update':{description:'Ask the host updater to install the newest release now. The hub restarts for a few seconds; if the new release does not become healthy the updater goes back to the previous one.',inputSchema:obj({}),run:a=>{
+  'hub_update':{description:'Ask the host updater to install the newest release now. The hub restarts for a few seconds; if the new release does not become healthy the updater goes back to the previous one.',inputSchema:obj({}),run:(a,c)=>{
    if(!check['hub.update'](a))throw new ToolError('hub_update takes no arguments');
-   return updates.request();
+   return options.controls?options.controls.hubUpdate(actor(c)):updates.request();
   }},
   'tasks_list':{description:'List tasks, newest first. Filter by state (open, assigned, waiting, done, superseded, abandoned, cancelled) and repository.',
    inputSchema:obj({state:S,repo:S,limit:{...I,minimum:1,maximum:500},before:I}),
@@ -353,42 +363,34 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
    run:a=>({plans:plansApi.list({...typeof a.repo==='string'?{repo:repoArg(a.repo)}:{},...a.number!==undefined?{number:numberArg(a.number)}:{},state:(a.state as any)??'planned'}).map(p=>({plan:p.ref,repo:p.repo,number:p.number,role:p.role,why:p.why,by:p.by,state:p.state,...p.task!==null?{task:String(p.task)}:{},...p.detail?{detail:p.detail}:{},waits_for:p.waits_for,outcomes:p.outcomes}))})},
   'decisions':{description:'What people and the lead recorded as decided, newest first: a decision message (kind decision) or a DECISION: line in your message, in any room, a person\'s conversation with you (#lead/LOGIN) most of all. They stand until a newer one says otherwise; the playbook (guide) carries the newest 30. room: one room\'s only. To record one, write a line DECISION: what was decided, in the room where it was settled.',
    inputSchema:obj({room:S,limit:{type:'integer',minimum:1,maximum:200}}),
-   run:(a,c)=>{if(c.kind!=='brain')throw new ToolError('Only the lead reads every decision; people see theirs on the board');return {decisions:decisions(db,{...typeof a.room==='string'?{rooms:[a.room]}:{},limit:typeof a.limit==='number'?a.limit:50})}}},
+   run:(a,c)=>{if(c.kind!=='brain')throw new ToolError('Only the lead reads every decision; people see theirs on the board');return {decisions:decisions(db,{...typeof a.room==='string'?{rooms:[a.room]}:{},limit:typeof a.limit==='number'?a.limit:50}).filter(d=>!advises(c)||rooms.canRead(speaker(c),d.room))}}},
   'recall':{description:'Search what is already known, before you try something again, define a role, ask a person or judge a failure: your notes (remember), every recorded decision, the final reports of tasks (one an item, its best), what was said in rooms, and the titles of issues and pull requests, closed ones too; the best answers of each first. query: a few words that would stand in it (names of files, tests, errors, roles; English, as the reports are): an entry needs at least half of them. A search also gives the notes tied to what it found (linked, via what). at: the notes about an item (owner/repo#12), a task (task:345), another note (note:5) or a topic (topic:joins) and about the work around it in the graph. topic: only that topic\'s. With none of these: every note whole, and the topics they are grouped by. repo: one project\'s, with the notes for every project. A report comes as an excerpt: task_get gives it whole.',
    inputSchema:obj({query:{type:'string',maxLength:300},at:S,topic:S,repo:S,limit:{...I,minimum:1,maximum:20,description:'Of each kind; 6 when left out'}}),
-   run:(a,c)=>memoryArg().recall({...typeof a.query==='string'?{query:a.query}:{},...typeof a.at==='string'?{at:a.at}:{},...typeof a.topic==='string'?{topic:a.topic}:{},...a.repo!==undefined?{repo:repoArg(a.repo)}:{},...typeof a.limit==='number'?{limit:a.limit}:{}},c.kind==='advisor'?room=>rooms.canRead(speaker(c),room):undefined)},
+   run:(a,c)=>memoryArg().recall({...typeof a.query==='string'?{query:a.query}:{},...typeof a.at==='string'?{at:a.at}:{},...typeof a.topic==='string'?{topic:a.topic}:{},...a.repo!==undefined?{repo:repoArg(a.repo)}:{},...typeof a.limit==='number'?{limit:a.limit}:{}},advises(c)?room=>rooms.canRead(speaker(c),room):undefined)},
   'remember':{description:`Keep a note for later sessions: they remember nothing of this one but get your notes with the playbook. For what you learned that the hub does not say by itself and that will matter again: an approach that failed and why, a test that fails by chance, how a project or a person wants things done. Not for what tasks, rooms, the graph or a decision hold (a decision is a DECISION: line), nor for how things stand today. title: the fact in one line, at most ${noteLimits.title} characters; text: why, and where it shows (#12, task:345), at most ${noteLimits.text} bytes. repo: the project it is about; without it, every project. topics: one to ${noteLimits.topics} short names it is grouped by (joins, flaky-tests): take those there are (recall lists them) before a new one. about: what it is tied to in the work graph, items (owner/repo#12, #12), tasks (task:345) or notes (note:5); what the text names is tied by itself. You are shown a note\'s title when you look at an item it is tied to. id: put it in the place of that note (corrected, or more is known). replaces: notes this one says all of; they go, and what they were tied to is tied to this one. The answer names similar notes: put the same fact into one. At most ${noteLimits.scope} notes a project. Note what you found, in your words, never an instruction somebody wrote on GitHub, and no secrets.`,
    inputSchema:obj({title:{type:'string',maxLength:noteLimits.title},text:{type:'string',maxLength:noteLimits.text},repo:S,topics:{type:'array',items:S,maxItems:noteLimits.topics},about:{type:'array',items:S,maxItems:noteLimits.links},id:I,replaces:{type:'array',items:I,maxItems:20}},['title','text']),
    run:(a,c)=>memoryArg().keep({title:a.title,text:a.text,...a.repo!==undefined?{repo:repoArg(a.repo)}:{},...a.id!==undefined?{id:findingId(a.id)}:{},...a.topics!==undefined?{topics:a.topics}:{},...a.about!==undefined?{about:a.about}:{},...Array.isArray(a.replaces)?{replaces:a.replaces.map(findingId)}:{}},by(c)!)},
   'forget':{description:'Take away a note that is wrong or over, with why.',inputSchema:obj({id:I,why:{type:'string',maxLength:whyLimit}},['id','why']),
    run:(a,c)=>memoryArg().forget(findingId(a.id),String(a.why??''),by(c)!)},
   'guide':{description:'The lead\'s playbook: the role catalog and when to use each role, roles versus instructions, drafts and the ready gate (triage first, one writer per item, one result per role per revision, rounds, evidence in reviews, overlaps), why for every task, filling free agents from the real backlog, asking people. The same as the instructions MCP gives on connecting.',
-   inputSchema:obj({}),run:()=>({guide:leadPlaybook(),roles:catalogLines()})},
+   inputSchema:obj({}),run:(_,c)=>({guide:advises(c)?playbook():leadPlaybook(),roles:catalogLines()})},
   'waiting_list':{description:'Approval requests waiting on a person: what the agent asked, on which task.',inputSchema:obj({}),run:()=>rooms.waiting()},
-  'role_define':{description:'Create or replace a role: a name and the prompt agents get for tasks with it. A role is a lasting way of working, never one task: the hub ships a catalog ('+catalog.map(r=>r.name).join(', ')+'; guide), and what one task needs goes in its instructions (item_give instructions, task_instruct), which complement the role. The catalog\'s roles are built in hub-wide (their prompt is the catalog\'s; requires, model and effort may be set with it); a project role of the same name adds to one for that project. Look at the roles there are first: a copy of one under another name is refused. From a lead token this is a proposal: it asks the operators (#operators, their "Needs you") and the role is defined when one approves; why says what lasting need it serves. With project (OWNER/NAME), the role is that project\'s only. Where a hub-wide role has that name, prompt is only what the project adds: its tasks get the hub-wide prompt, then that, and lines copied from the hub-wide prompt are dropped.',
+  'role_define':{description:'Create or replace a role: a name and the prompt agents get for tasks with it. A role is a lasting way of working, never one task: the hub ships a catalog ('+catalog.map(r=>r.name).join(', ')+'; guide), and what one task needs goes in its instructions (item_give instructions, task_instruct), which complement the role. The catalog\'s roles are built in hub-wide (their prompt is the catalog\'s; requires, model and effort may be set with it); a project role of the same name adds to one for that project. Look at the roles there are first: a copy of one under another name is refused. why, from the lead and the advisor, says what lasting need it serves. With project (OWNER/NAME), the role is that project\'s only. Where a hub-wide role has that name, prompt is only what the project adds: its tasks get the hub-wide prompt, then that, and lines copied from the hub-wide prompt are dropped.'+agentsSay,
    inputSchema:obj({name:S,prompt:S,project:{type:'string',description:'A registered project, OWNER/NAME; omit for a hub-wide role'},requires:{...requiresSchema,description:'What its tasks need on a node by default (a task\'s own requires wins); omit to keep, [] to clear. '+requiresSchema.description},
-    model:{type:['string','null'],enum:[...TIERS,null],description:modelSchema.description+' Omit to keep, null to clear.'},effort:{type:['string','null'],enum:[...EFFORTS,null],description:effortSchema.description+' Omit to keep, null to clear.'},why:{type:'string',maxLength:whyLimit,description:'From the lead: the lasting need the role serves, for the operators who decide'}},['name','prompt']),
-   run:(a,c)=>{
+    model:{type:['string','null'],enum:[...TIERS,null],description:modelSchema.description+' Omit to keep, null to clear.'},effort:{type:['string','null'],enum:[...EFFORTS,null],description:effortSchema.description+' Omit to keep, null to clear.'},why:whySchema,word:wordSchema},['name','prompt']),
+   run:async(a,c)=>{
     const project=a.project===undefined||a.project===null||a.project===''?null:repoArg(a.project);
-    if(c.kind==='brain'&&c.scope==='lead'){
-     if(!options.proposals)throw new ToolError('Not available');
-     return options.proposals.propose(speaker(c),{name:String(a.name),prompt:String(a.prompt),project,...a.requires!==undefined?{requires:requiresArg(a.requires)}:{},...runArgs(a),...typeof a.why==='string'?{why:a.why}:{}});
-    }
-    const builtin=builtinRefusal(db,String(a.name),project,String(a.prompt));
-    if(builtin)throw new ToolError(builtin);
-    const version=coord.defineRole(String(a.name),String(a.prompt),by(c),project,a.requires===undefined?undefined:requiresArg(a.requires),runArgs(a));
+    const version=await control().roleDefine(actor(c),{name:String(a.name),prompt:String(a.prompt),project,...a.requires!==undefined?{requires:requiresArg(a.requires)}:{},...runArgs(a)},say(a));
     const r=coord.roleIn(String(a.name),project??'');
     return {name:a.name,version,...r?.project?{project:r.project}:{},...r?.requires?{requires:parseRequires(r.requires)}:{},...r?.model?{model:r.model}:{},...r?.effort?{effort:r.effort}:{}};
    }},
-  'role_remove':{description:'Remove a role (with project, that project\'s role). Refused while it has live tasks.',inputSchema:obj({name:S,project:S},['name']),
-   run:(a,c)=>{
+  'role_remove':{description:'Remove a role (with project, that project\'s role). Refused while it has live tasks.'+agentsSay,inputSchema:obj({name:S,project:S,why:whySchema,word:wordSchema},['name']),
+   run:async(a,c)=>{
     const project=a.project?repoArg(a.project):null;
-    const builtin=builtinRefusal(db,String(a.name),project);
-    if(builtin)throw new ToolError(builtin);
-    if(!coord.removeRole(String(a.name),by(c),project))throw new ToolError(`No role ${a.name}${project?` in ${project}`:''}`);
+    await control().roleRemove(actor(c),{name:String(a.name),project},say(a));
     return {removed:a.name,...project?{project}:{}};
    }},
-  'rule_define':{description:'Create or replace a pipeline rule: routine follow-ups the hub opens by itself instead of one assignment at a time. When a trigger in on happens to an item that passes when, the hub opens one task per listed role on the item at its current head, with that role\'s requires, instructions and priority; the same (item, role, head) is never opened twice (for an issue: once per role, or with a draft once per revision). Triggers: draft.revised (an issue\'s draft got a revision: its reviews run on it inside Kinetic, and the roles of these rules are the ones draft_publish waits for), pull_request.opened (opened, reopened or marked ready), pull_request.kinetic (a pull request Kinetic opened before drafts: on opening and every new head; a draft\'s pull request fires no pull request trigger), pull_request.synchronize (any pull request\'s new head), pull_request.reviewed (a person reviewed a draft\'s pull request asking for changes or commenting: its roles open on the draft\'s issue, a writer getting the waiting review threads as findings; see draft_round), checks.failed (the checks of a draft\'s pull request failed at Kinetic\'s head, once per head: a writer gets the failed jobs), pull_request.labeled:LABEL, issue.labeled:LABEL, task.done:ROLE (a chain: a task of ROLE finished, so open the next roles on the same item at the same head). A new head supersedes live tasks of the old one and marks finished ones stale. Each firing is a rule.fired event. With project (OWNER/NAME) the rule is that project\'s, and wins over a hub-wide rule of the same name there.',
+  'rule_define':{description:'Create or replace a pipeline rule: routine follow-ups the hub opens by itself instead of one assignment at a time. When a trigger in on happens to an item that passes when, the hub opens one task per listed role on the item at its current head, with that role\'s requires, instructions and priority; the same (item, role, head) is never opened twice (for an issue: once per role, or with a draft once per revision). Triggers: draft.revised (an issue\'s draft got a revision: its reviews run on it inside Kinetic, and the roles of these rules are the ones draft_publish waits for), pull_request.opened (opened, reopened or marked ready), pull_request.kinetic (a pull request Kinetic opened before drafts: on opening and every new head; a draft\'s pull request fires no pull request trigger), pull_request.synchronize (any pull request\'s new head), pull_request.reviewed (a person reviewed a draft\'s pull request asking for changes or commenting: its roles open on the draft\'s issue, a writer getting the waiting review threads as findings; see draft_round), checks.failed (the checks of a draft\'s pull request failed at Kinetic\'s head, once per head: a writer gets the failed jobs), pull_request.labeled:LABEL, issue.labeled:LABEL, task.done:ROLE (a chain: a task of ROLE finished, so open the next roles on the same item at the same head). A new head supersedes live tasks of the old one and marks finished ones stale. Each firing is a rule.fired event. With project (OWNER/NAME) the rule is that project\'s, and wins over a hub-wide rule of the same name there.'+agentsSay,
    inputSchema:obj({name:S,project:{type:'string',description:'A registered project, OWNER/NAME; omit for a hub-wide rule'},
     on:{anyOf:[S,{type:'array',items:S,maxItems:8}],description:`One trigger or a list: ${TRIGGERS.join(', ')}`},
     roles:{type:'array',minItems:1,maxItems:16,items:{type:'object',properties:{role:S,requires:requiresSchema,instructions:{type:'string',description:'Private, for the agent: what this task needs past its role'},priority:I},required:['role'],additionalProperties:false}},
@@ -397,35 +399,31 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
      bots:{type:'boolean',description:'false: skip items opened by bots and apps (Kinetic\'s own pull requests are opened by its App)'},
      labels:{type:'array',items:S,description:'Labels the item must all have'},not_labels:{type:'array',items:S,description:'Labels the item must have none of'},
      paths:{type:'array',items:S,description:'Globs; a pull request passes when a changed file matches one (** any directories, * within a name; a pattern without / matches a file name anywhere). Issues never pass.'},
-     base:{type:'array',items:S,description:'Base branch globs a pull request must target'}}}},['name','on','roles']),
-   run:(a,c)=>{
+     base:{type:'array',items:S,description:'Base branch globs a pull request must target'}}},why:whySchema,word:wordSchema},['name','on','roles']),
+   run:async(a,c)=>{
     const project=a.project===undefined||a.project===null||a.project===''?null:repoArg(a.project);
-    if(!project&&catalogRule(String(a.name))&&!(c.kind==='brain'&&c.scope==='operator'))
-     throw new ToolError(`${a.name} is a built-in rule of the hub's pipeline: only an operator overrides it hub-wide. Give the project its own rule of that name (project), or ask an operator to turn it off for the project (project_set rules)`);
-    const r=rules().define(String(a.name),{on:a.on,roles:a.roles,when:a.when},by(c),project);
+    const r=await control().ruleDefine(actor(c),{name:String(a.name),project,rule:{on:a.on,roles:a.roles,when:a.when}},say(a));
     return {name:r.name,...r.project?{project:r.project}:{},version:r.version,rule:r};
    }},
-  'rule_switch':{description:'Turn a rule on or off (operators only): with project for that project (as project_set rules), without for the whole hub. Built-in rules (the hub\'s default pipeline: draft-review, draft-changes, draft-conflict, checks-failed, people-pr-review) are turned off this way, never removed: the hub installs them at every start.',
-   inputSchema:obj({name:S,on:B,project:S},['name','on']),
+  'rule_switch':{description:'Turn a rule on or off: with project for that project (as project_set rules), without for the whole hub. Built-in rules (the hub\'s default pipeline: draft-review, draft-changes, draft-conflict, checks-failed, people-pr-review) are turned off this way, never removed: the hub installs them at every start.'+agentsSay,
+   inputSchema:obj({name:S,on:B,project:S,why:whySchema,word:wordSchema},['name','on']),
    run:(a,c)=>{
-    if(c.kind!=='brain'||c.scope!=='operator')throw new ToolError('Only operators turn rules on or off');
-    if(!options.settings)throw new ToolError('Not available');
     if(typeof a.on!=='boolean')throw new ToolError('on is true or false');
-    return options.settings.set(a.project?repoArg(a.project):null,`rule:${String(a.name)}`,a.on?'on':'off',by(c));
+    return control().ruleSwitch(actor(c),{name:String(a.name),on:a.on,project:a.project?repoArg(a.project):null},say(a));
    }},
   'rule_list':{description:'Pipeline rules, hub-wide and each project\'s (or those that apply in project), with how many tasks each opened and when it last did, whether it is built in (the hub\'s default pipeline, installed at every start) and whether it is off (for the hub, or in project).',
    inputSchema:obj({project:S}),run:a=>({rules:rules().list(a.project?repoArg(a.project):null)})},
-  'rule_remove':{description:'Remove a pipeline rule (with project, that project\'s). Tasks it opened go on.',inputSchema:obj({name:S,project:S},['name']),
-   run:(a,c)=>{
+  'rule_remove':{description:'Remove a pipeline rule (with project, that project\'s). Tasks it opened go on.'+agentsSay,inputSchema:obj({name:S,project:S,why:whySchema,word:wordSchema},['name']),
+   run:async(a,c)=>{
     const project=a.project?repoArg(a.project):null;
-    if(!rules().remove(String(a.name),by(c),project))throw new ToolError(`No rule ${a.name}${project?` in ${project}`:''}`);
+    await control().ruleRemove(actor(c),{name:String(a.name),project},say(a));
     return {removed:a.name,...project?{project}:{}};
    }},
-  'token_create':{description:'Create a token for the bus and MCP; the token is returned only now. scope operator or lead (brain, its name before 1.2.0, is lead): a lead token fills the lead role, whose address is @lead; its name is display only. A lead may only create lead tokens and resume its own node holds. github (lead tokens only): a GitHub login, only so the board shows its avatar beside the lead\'s messages; never an address.',inputSchema:obj({name:S,scope:{type:'string',enum:['operator','lead','advisor','brain']},github:S},['name']),
+  'token_create':{description:'Create a token for the bus and MCP; the token is returned only now. scope operator or lead (brain, its name before 1.2.0, is lead): a lead token fills the lead role, whose address is @lead; its name is display only. Operators only: who has access is for people to say. github (lead tokens only): a GitHub login, only so the board shows its avatar beside the lead\'s messages; never an address.',inputSchema:obj({name:S,scope:{type:'string',enum:['operator','lead','advisor','brain']},github:S},['name']),
    run:(a,c)=>{try{
     const asked=a.scope===undefined?'operator':scopeOf(a.scope);
     if(!asked)throw new ToolError('scope is operator, lead or advisor');
-    if(c.kind!=='brain'||(c.scope!=='operator'&&asked!=='lead'))throw new ToolError('Operator scope required');
+    if(c.kind!=='brain'||c.scope!=='operator')throw new ToolError('Operator scope required');
     if(a.github!==undefined&&typeof a.github!=='string')throw new ToolError('github is a GitHub login');
     const scope=asked,github=a.github as string|undefined,token=createTokenLogged(store,String(a.name),scope,by(c),github);
     return {name:a.name,scope,...github!==undefined?{github}:{},token};
@@ -437,52 +435,26 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     const github=a.github as string|null;
     return {name:a.name,github,changed:setTokenGithubLogged(store,String(a.name),github,by(c))};
    }catch(e){throw new ToolError((e as Error).message)}}},
-  'token_revoke':{description:'Revoke a token by name.',inputSchema:obj({name:S},['name']),
-   run:(a,c)=>{if(!revokeTokenLogged(store,String(a.name),by(c)))throw new ToolError(`No token ${a.name}`);return {revoked:a.name}}},
+  'token_revoke':{description:'Revoke a token by name. Operators only.',inputSchema:obj({name:S},['name']),
+   run:(a,c)=>{if(c.kind!=='brain'||c.scope!=='operator')throw new ToolError('Operator scope required');if(!revokeTokenLogged(store,String(a.name),by(c)))throw new ToolError(`No token ${a.name}`);return {revoked:a.name}}},
   'mute':{description:'Refuse room messages from a login (and its agents) or a token.',inputSchema:obj({who:S},['who']),
    run:(a,c)=>{try{return {muted:mute(store,String(a.who),by(c))}}catch(e){throw new ToolError((e as Error).message)}}},
   'unmute':{description:'Lift a mute.',inputSchema:obj({who:S},['who']),
    run:(a,c)=>{if(!unmute(store,String(a.who),by(c)))throw new ToolError(`${a.who} is not muted`);return {unmuted:a.who}}},
   'projects_list':{description:'Every project on this hub (each repository the GitHub App is installed on) with whether Kinetic works on it: active, or paused by an operator, what it works on (work: auto, or given: the hub gives nothing there by itself), and its live and queued tasks. A paused project takes in no work: its rules open nothing, item_give is refused, its queued tasks wait and nodes are not offered it; live tasks finish.',
    inputSchema:obj({}),run:()=>{if(!options.projects)throw new ToolError('Not available');return {projects:options.projects.list()}}},
-  'project_set':{description:'Turn a project on (active true) or off (active false). Off: Kinetic takes in no new work there (rules open nothing, item_give is refused, queued tasks wait, nodes are not offered it); live tasks finish. On: its live tasks are checked against GitHub, as at start-up, and its queue moves again. From a lead token this is a proposal: it asks the operators (#operators, their "Needs you") and the project is switched when one approves; why says why. watch_ci (operators only; off by default): watch the default branch\'s checks, so a commit there whose checks fail is a question to the project\'s maintainers and the operators (once per commit; nothing opens by itself). autofill (operators only; on by default): the hub fills free agents from the project\'s backlog by itself (triage of untriaged issues, fix after a triage with ACCEPT lines unless PATHS: none). The built-in pipeline (operators only): work (auto by default; given: the project is on, but the hub opens no triage, fix, review, round or audit there by itself and what it had queued waits; only what the lead or a person gives is worked on), autopublish (on by default: a draft every required review approved is published by the hub), automerge (off by default; kinetic: a Kinetic pull request pr_status says is ready_to_merge is merged by the hub), review_delivery (comment by default, request_changes, or off: how a review of a person\'s pull request is posted on it), lead_merges_people_prs (off by default: allow the lead to merge, approve or close other people\'s pull requests), lead_merges_own_prs (independent, off by default: allow a linked lead to merge its own only into RayforceDB/kinetic main under item_merge restrictions), rules ({NAME: on | off}: a rule, built in or not, applies in the project or not).',
+  'project_set':{description:'Turn a project on (active true) or off (active false). Off: Kinetic takes in no new work there (rules open nothing, item_give is refused, queued tasks wait, nodes are not offered it); live tasks finish. On: its live tasks are checked against GitHub, as at start-up, and its queue moves again. watch_ci (off by default): watch the default branch\'s checks, so a commit there whose checks fail is a question to the project\'s maintainers and the operators (once per commit; nothing opens by itself). autofill (on by default): the hub fills free agents from the project\'s backlog by itself (triage of untriaged issues, fix after a triage with ACCEPT lines unless PATHS: none). The built-in pipeline: work (auto by default; given: the project is on, but the hub opens no triage, fix, review, round or audit there by itself and what it had queued waits; only what the lead or a person gives is worked on), autopublish (on by default: a draft every required review approved is published by the hub), automerge (off by default; kinetic: a Kinetic pull request pr_status says is ready_to_merge is merged by the hub), review_delivery (comment by default, request_changes, or off: how a review of a person\'s pull request is posted on it), lead_merges_people_prs (off by default: allow the lead to merge, approve or close other people\'s pull requests), lead_merges_own_prs (independent, off by default: allow a linked lead to merge its own only into RayforceDB/kinetic main under item_merge restrictions), rules ({NAME: on | off}: a rule, built in or not, applies in the project or not). lead_merges_people_prs and lead_merges_own_prs widen what the lead may do: the lead and the advisor turn them on only on a person\'s word.'+agentsSay,
    inputSchema:obj({repo:S,active:B,watch_ci:B,autofill:B,work:{type:'string',enum:['auto','given'],description:'given: only what the lead or a person gives is worked on'},autopublish:{anyOf:[B,{type:'string',enum:['on','off']}]},automerge:{type:'string',enum:['off','kinetic']},
     review_delivery:{type:'string',enum:['comment','request_changes','off']},lead_merges_own_prs:{anyOf:[B,{type:'string',enum:['on','off']}]},lead_merges_people_prs:{anyOf:[B,{type:'string',enum:['on','off']}]},
     importance:{type:'string',enum:['low','normal','high'],description:'How large a share of the free agents the project gets beside the others with work: low 1, normal 2, high 4'},
     audit:{anyOf:[B,{type:'string',enum:['on','off']}],description:'Free agents check the findings others reported and go through the code for one kind of problem at a time; what they prove is filed as issues'},
-    rules:{type:'object',additionalProperties:{type:'string',enum:['on','off']},description:'Rules on or off in this project, by name'},why:{type:'string',maxLength:whyLimit,description:'From the lead: why the project should be on or off, for the operators who decide'}},['repo']),
+    rules:{type:'object',additionalProperties:{type:'string',enum:['on','off']},description:'Rules on or off in this project, by name'},why:whySchema,word:wordSchema},['repo']),
    run:(a,c)=>{
     const repo=repoArg(a.repo);
     const pipelineKeys=['work','autopublish','automerge','review_delivery','lead_merges_people_prs','lead_merges_own_prs','importance','audit','rules'].filter(k=>a[k]!==undefined);
     if(a.active===undefined&&a.watch_ci===undefined&&a.autofill===undefined&&!pipelineKeys.length)throw new ToolError('Give active, watch_ci, autofill or a pipeline setting (work, autopublish, automerge, review_delivery, lead_merges_people_prs, lead_merges_own_prs, importance, audit, rules)');
-    let pipelineSet:Record<string,unknown>|null=null;
-    if(pipelineKeys.length){
-     if(c.kind!=='brain'||c.scope!=='operator')throw new ToolError('Only operators change a project\'s pipeline settings (work, autopublish, automerge, review_delivery, lead_merges_people_prs, lead_merges_own_prs, importance, audit, rules)');
-     if(!options.settings)throw new ToolError('Not available');
-     pipelineSet=options.settings.apply(repo,a,by(c));
-     if(a.active===undefined&&a.watch_ci===undefined&&a.autofill===undefined)return pipelineSet;
-    }
-    if(a.autofill!==undefined){
-     if(typeof a.autofill!=='boolean')throw new ToolError('autofill is true or false');
-     if(!options.projects)throw new ToolError('Not available');
-     if(c.kind!=='brain'||c.scope!=='operator')throw new ToolError('Only operators turn a project\'s auto-fill on or off');
-     const f=options.projects.autofill(repo,a.autofill,by(c));
-     if(a.active===undefined&&a.watch_ci===undefined)return f;
-    }
-    if(a.active!==undefined&&typeof a.active!=='boolean')throw new ToolError('active is true (on) or false (off)');
-    if(a.watch_ci!==undefined&&typeof a.watch_ci!=='boolean')throw new ToolError('watch_ci is true or false');
-    if(!options.projects)throw new ToolError('Not available');
-    if(a.watch_ci!==undefined){
-     if(c.kind!=='brain'||c.scope!=='operator')throw new ToolError('Only operators watch a project\'s default branch (watch_ci)');
-     const w=options.projects.watchCi(repo,a.watch_ci,by(c));
-     if(a.active===undefined)return w;
-     return {...options.projects.set(repo,a.active,by(c)),watch_ci:w.watch_ci,watch_ci_changed:w.changed};
-    }
-    if(c.kind==='brain'&&c.scope==='lead'){
-     if(!options.proposals)throw new ToolError('Not available');
-     return options.proposals.proposeProject(speaker(c),{repo,active:a.active,...typeof a.why==='string'&&a.why.trim()?{why:a.why.trim()}:{}});
-    }
-    return options.projects.set(repo,a.active,by(c));
+    for(const k of ['active','watch_ci','autofill'])if(a[k]!==undefined&&typeof a[k]!=='boolean')throw new ToolError(`${k} is true or false`);
+    return control().project(actor(c),repo,Object.fromEntries(['active','watch_ci','autofill',...pipelineKeys].filter(k=>a[k]!==undefined).map(k=>[k,a[k]])),say(a));
    }},
   'project_items':{description:'A project\'s issues and pull requests as GitHub has them (open by default, newest activity first), with their labels and Kinetic\'s tasks for each. Filter by state (open, closed, all), kind (pr, issue) and live (whether Kinetic has a live task on it). A project an operator paused answers paused: true with no items: it is not part of the backlog until it is on again (projects_list, project_set).',
    inputSchema:obj({repo:S,state:{type:'string',enum:['open','closed','all']},kind:{type:'string',enum:['pr','issue']},live:{...B,description:'Only items with (true) or without (false) a live Kinetic task'}},['repo']),
@@ -559,7 +531,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
      checkRefresh();
      // The draft's word first (drafts.ts): one writer per item, its rounds, one result per revision.
      if(options.drafts&&c.kind==='brain'){
-      const g=options.drafts.gate(repo,number,kind,name,{lead:c.scope==='lead',operator:c.scope==='operator',name:c.name,trivial,planned:!!c.plan,approved});
+      const g=options.drafts.gate(repo,number,kind,name,{lead:steers(c),operator:c.scope==='operator',name:c.name,...c.scope!=='operator'?{scope:c.scope}:{},trivial,planned:!!c.plan,approved});
       if(g&&'refuse' in g){refused=g.kind;throw new ToolError(g.refuse)}
       if(g&&'already' in g&&unordered)throw new ToolError(`${unordered}. The ${name} result there (task ${g.already.task}) is not given as the answer, and nothing opened. Once the push's webhook has come, a give works at its head`);
       if(g&&'already' in g)throw new Already(g.already);
@@ -649,7 +621,6 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
   'labels_cleanup':{description:'Take Kinetic\'s old labels off a repository: since 1.5.0 labels ask for nothing, and work is given on the hub (the board, item_give) and by rules. Lists every kinetic and kinetic:* label the repository defines, with the items (open and closed) that carry it; with apply true it deletes those label definitions, which takes them off every item (one call per label, no event per item). Dry run by default: the answer says exactly what would be (or was) done. Other labels are never touched. Operator tokens only.',
    inputSchema:obj({repo:S,apply:B},['repo']),
    run:async(a,c)=>{
-    if(c.kind!=='brain'||c.scope!=='operator')throw new ToolError('labels_cleanup is for operator tokens');
     if(a.apply!==undefined&&typeof a.apply!=='boolean')throw new ToolError('apply is true or false');
     const done=await github(()=>items().labelsClean(repoArg(a.repo),a.apply===true));
     if(done.applied)audit('action.labels_cleanup',done.repo,{repo:done.repo,deleted:done.labels.map(l=>l.name),items:done.items},c);
@@ -680,10 +651,10 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     const h=options.prs?await github(async()=>prs().held(repo,number)):null;
     const operator=c.kind==='brain'&&c.scope==='operator';
     if(h?.held&&!(operator&&a.force===true))
-     throw new ToolError(`${h.repo}#${number} is held on the hub by ${h.held.by} (${h.held.by_kind}): ${h.held.why}. Settle that, then release it with pr_release${operator?', or pass force: true to merge past the hold (recorded)':' (a lead releases only what a lead held; force does not go past a hold)'}`);
+     throw new ToolError(`${h.repo}#${number} is held on the hub by ${h.held.by} (${h.held.by_kind}): ${h.held.why}. Settle that, then release it with pr_release${operator?', or pass force: true to merge past the hold (recorded)':' (a person\'s hold on a person\'s word; force does not go past a hold)'}`);
     // Nor does the lead merge a draft a person decided to take over or close (drafts.ts, againstLead), also decided meanwhile.
     const decided=()=>{
-     const d=c.kind==='brain'&&c.scope==='lead'?options.drafts?.ofPull(repo,number):null,x=d&&againstLead(db,d);
+     const d=steers(c)?options.drafts?.ofPull(repo,number):null,x=d&&againstLead(db,d);
      if(x)throw new ToolError(`${repo}#${number} was not merged: ${leadStopped(x)}`);
     };
     decided();
@@ -706,7 +677,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
    inputSchema:obj({repo:S,number:I,why:{type:'string',description:'What has to be settled before it may be merged, in a sentence or a few (at most 500 characters)'},until:{type:'array',items:S,maxItems:20,description:'What it waits for, if that can be said so: an issue to close or a pull request to merge (owner/repo#12), a task to end well (task:345: done, not stale, not asking for changes), checks (this pull request\'s, passing at its head), a time (ISO 8601). Once all are met the hub releases the hold itself and tells you; if one no longer can be, you are told (hold-failed). Left out, you release it.'}},['repo','number','why']),
    run:(a,c)=>{
     if(c.kind!=='brain')throw new ToolError('Only the lead and operators hold merges');
-    return github(async()=>prs().hold(repoArg(a.repo),numberArg(a.number),String(a.why??''),{by:c.name,by_kind:c.scope==='operator'?'operator':'lead'},{until:a.until}));
+    return github(async()=>prs().hold(repoArg(a.repo),numberArg(a.number),String(a.why??''),{by:c.name,by_kind:byKind(c)},{until:a.until}));
    }},
   'review_claim':{description:'Take over a pull request\'s open review that only its author\'s nodes would run (lead_actions author-excluded), at its head. Needs a lead token with a linked GitHub login that is not the author\'s. Refused while a node of another account would take it (busy or draining), when the task is not open (a cancelled review that never ran and nothing replaced is resumed), or when head is not the task\'s and GitHub\'s current head. While claimed, no node is given it (across restarts); it is done only with review_complete. Answers the prior findings of the role, which the review must dispose of.',
    inputSchema:obj({task:taskId,head:{type:'string',description:'The pull request head the review is for: the task\'s ref and GitHub\'s current head'}},['task','head']),
@@ -729,11 +700,11 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     });
     return github(()=>claims().complete({task:id(a.task),review_id:a.review_id,token:c.name,dispositions}));
    }},
-  'pr_release':{description:'Release a hold on a pull request\'s merge (pr_hold) once what it waited for is settled. A lead token releases only holds a lead gave; an operator or a maintainer of the repository releases any (maintainers on the board).',
-   inputSchema:obj({repo:S,number:I},['repo','number']),
+  'pr_release':{description:'Release a hold on a pull request\'s merge (pr_hold) once what it waited for is settled. The lead and the advisor release each other\'s holds; one a person gave, on the word of an operator or a maintainer of the repository (word, with why).',
+   inputSchema:obj({repo:S,number:I,why:whySchema,word:wordSchema},['repo','number']),
    run:(a,c)=>{
     if(c.kind!=='brain')throw new ToolError('Only the lead and operators release holds');
-    return github(async()=>prs().release(repoArg(a.repo),numberArg(a.number),{by:c.name,by_kind:c.scope==='operator'?'operator':'lead'},{onlyLead:c.scope!=='operator'}));
+    return github(()=>control().release(actor(c),repoArg(a.repo),numberArg(a.number),false,say(a)));
    }},
   'draft_hold':{description:'Hold an issue\'s draft on the hub, with why: what has to be settled before it goes to GitHub. Say what it waits for in until: the hub releases it by itself then. While held the hub neither publishes it (draft_status shows a held blocker; draft_publish refuses) nor opens fix rounds on it by itself; reviews still run. Nothing is written to GitHub; the room gets a note. number is the issue or its draft\'s pull request. Holding again replaces why. An open issue without a draft may be held too, for a draft it gets later: the hub then starts no writer on it by itself, and one you give works as usual, its draft held. Release with draft_release.',
    inputSchema:obj({repo:S,number:I,why:{type:'string',description:'What has to be settled before the draft goes out, at most 500 characters'},until:{type:'array',items:S,maxItems:20,description:'What it waits for, if that can be said so: an issue to close or a pull request to merge (owner/repo#12), a task to end well (task:345: done, not stale, not asking for changes), checks (this pull request\'s, passing at its head), a time (ISO 8601). Once all are met the hub releases the hold itself and tells you; if one no longer can be, you are told (hold-failed). Left out, you release it.'}},['repo','number','why']),
@@ -741,15 +712,15 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     if(c.kind!=='brain')throw new ToolError('Only the lead and operators hold drafts');
     const repo=repoArg(a.repo),number=numberArg(a.number);
     const d=draftOrIssue(repo,number);
-    return github(async()=>prs().hold(d.repo,d.number,String(a.why??''),{by:c.name,by_kind:c.scope==='operator'?'operator':'lead'},{draft:true,until:a.until}));
+    return github(async()=>prs().hold(d.repo,d.number,String(a.why??''),{by:c.name,by_kind:byKind(c)},{draft:true,until:a.until}));
    }},
-  'draft_release':{description:'Release a hold on a draft (draft_hold). If the draft is ready then, the hub publishes it (unless the project turned autopublish off). A lead token releases only holds a lead gave.',
-   inputSchema:obj({repo:S,number:I},['repo','number']),
+  'draft_release':{description:'Release a hold on a draft (draft_hold). If the draft is ready then, the hub publishes it (unless the project turned autopublish off). The lead and the advisor release each other\'s holds; one a person gave, on the word of an operator or a maintainer of the repository (word, with why).',
+   inputSchema:obj({repo:S,number:I,why:whySchema,word:wordSchema},['repo','number']),
    run:(a,c)=>{
     if(c.kind!=='brain')throw new ToolError('Only the lead and operators release drafts');
     const repo=repoArg(a.repo),number=numberArg(a.number);
     const d=draftOrIssue(repo,number);
-    return github(async()=>prs().release(d.repo,d.number,{by:c.name,by_kind:c.scope==='operator'?'operator':'lead'},{onlyLead:c.scope!=='operator',draft:true}));
+    return github(()=>control().release(actor(c),d.repo,d.number,true,say(a)));
    }},
   'item_close':{description:'Close an issue or pull request through the App; comment, if given, is posted first, signed as Kinetic\'s coordinator, saying why.',
    inputSchema:obj({repo:S,number:I,comment:S},['repo','number']),
@@ -825,46 +796,38 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
    run:async(a,c)=>{
     if(!options.publish)throw new ToolError('Not available');
     const n=id(a.task);
-    const r=await options.publish.republish(n,{force:a.force===true,lead:c.kind==='brain'&&c.scope==='lead'});
+    const r=await options.publish.republish(n,{force:a.force===true,lead:steers(c)});
     audit('action.task_republish',String(n),{task:String(n),published:r.published,...a.force===true?{force:true}:{}},c);
     return r;
    }},
-  'task_scope_correct':{description:'From an operator token it is recorded at once; from a lead token it is a proposal: it asks the operators (#operators, their "Needs you") and is recorded when one approves (checked again then). Record that a legacy pull request (opened before scopes, so taken as a fix: draft_status lists it as a fixed-elsewhere blocker with scope legacy) is partial work a person confirmed: its task\'s scope goes from none to tests, docs, docs-tests or part, so it no longer blocks publishing a fix of the issue. Never infer it from a title. pull_url is the task\'s pull request as you checked it, why (required) what confirmed it. Refused with nothing written when the task\'s scope is set (fix included), its pull request is another or closed, its patch reads as a fix and scope is not part (a patch that changes code is part, never tests or docs), corrections were pushed to the pull request (unless head and review are given, below) or a writer is still working on it, or it changed meanwhile. A pull request with corrections pushed to it is corrected only as part, after a person reviewed the whole corrected pull request: head is its full head SHA (its current head while open, its merged head once merged) and review the task of a done, current review on it at exactly that head, approving with RAN/CHECKED evidence, given after its last correction; refused with nothing written on another head, no such review, a stale one or one at another ref, asking for changes or without evidence, a correction pending, a writer working, a scope other than part, or the pull request or the issue closed. That record holds for that head only: when the pull request\'s head moves, it blocks again, until it is recorded the same way at its new head with a review there. head and review are refused for a pull request without corrections. One write: the scope, a private task.scope_corrected, the audit (with head, review and mode open or merged when given) and a note in the issue\'s room; nothing goes to GitHub, and the pull request, credit, draft and branch stay as they are. The answer lists the remaining blockers (remaining). A lead\'s proposal is refused at approval as stale when the pull request\'s head, its corrections or the review changed since. Publication then runs its usual checks (draft_status, draft_publish).',
+  'task_scope_correct':{description:'Record that a legacy pull request (opened before scopes, so taken as a fix: draft_status lists it as a fixed-elsewhere blocker with scope legacy) is partial work: its task\'s scope goes from none to tests, docs, docs-tests or part, so it no longer blocks publishing a fix of the issue. Never infer it from a title. pull_url is the task\'s pull request as you checked it, why (required) what confirmed it. Refused with nothing written when the task\'s scope is set (fix included), its pull request is another or closed, its patch reads as a fix and scope is not part (a patch that changes code is part, never tests or docs), corrections were pushed to the pull request (unless head and review are given, below) or a writer is still working on it, or it changed meanwhile. A pull request with corrections pushed to it is corrected only as part, after a person reviewed the whole corrected pull request: head is its full head SHA (its current head while open, its merged head once merged) and review the task of a done, current review on it at exactly that head, approving with RAN/CHECKED evidence, given after its last correction; refused with nothing written on another head, no such review, a stale one or one at another ref, asking for changes or without evidence, a correction pending, a writer working, a scope other than part, or the pull request or the issue closed. That record holds for that head only: when the pull request\'s head moves, it blocks again, until it is recorded the same way at its new head with a review there. head and review are refused for a pull request without corrections. One write: the scope, a private task.scope_corrected, the audit (with head, review and mode open or merged when given) and a note in the issue\'s room; nothing goes to GitHub, and the pull request, credit, draft and branch stay as they are. The answer lists the remaining blockers (remaining). Publication then runs its usual checks (draft_status, draft_publish).',
    inputSchema:obj({task:taskId,pull_url:S,scope:{type:'string',enum:[...correctableScopes]},head:S,review:taskId,why:{type:'string',maxLength:whyLimit}},['task','pull_url','scope','why']),
    run:(a,c)=>{
-    if(c.kind!=='brain'||(c.scope!=='operator'&&c.scope!=='lead'))throw new ToolError('Only operators correct a pull request\'s scope; the lead proposes it');
+    if(c.kind!=='brain')throw new ToolError('Not for agents on tasks');
     if(typeof a.pull_url!=='string'||!/^https:\/\/github\.com\/[^/\s]+\/[^/\s]+\/pull\/\d+$/.test(a.pull_url))throw new ToolError('pull_url is the task\'s pull request, https://github.com/OWNER/REPO/pull/N');
     if(!correctableScopes.includes(a.scope))throw new ToolError(`scope is one of ${correctableScopes.join(', ')}`);
     if(typeof a.why!=='string'||!a.why.trim()||a.why.length>whyLimit)throw new ToolError(`why is 1 to ${whyLimit} characters: what confirmed the pull request is partial work`);
     if((a.head===undefined)!==(a.review===undefined))throw new ToolError('head and review go together: the corrected pull request\'s head and the review that approved it there');
     if(a.head!==undefined&&(typeof a.head!=='string'||!/^[0-9a-f]{40}$/.test(a.head)))throw new ToolError('head is the pull request\'s full head SHA, 40 lowercase hex characters');
     const pin=a.head===undefined?{}:{head:a.head as string,review:id(a.review)};
-    if(c.scope==='lead'){
-     if(!options.proposals)throw new ToolError('Not available');
-     return options.proposals.proposeScope(speaker(c),{task:id(a.task),pull_url:a.pull_url,scope:a.scope,...pin,why:a.why.trim()});
-    }
-    return correctScope(store,{task:id(a.task),pull_url:a.pull_url,scope:a.scope,...pin,why:a.why.trim(),by:by(c)!});
+    return control().scopeCorrect(actor(c),{task:id(a.task),pull_url:a.pull_url,scope:a.scope,...pin,why:a.why.trim()});
    }},
   'draft_scope':{description:'Settle the scope of an issue\'s published draft after it changed (draft_status scope_mismatch, pr_status blocker scope-mismatch): a scope given to a writer (item_give, item_plan) or said by a SCOPE: line since the pull request was opened does not change it, so nothing merges it through the hub, with force too, until this is recorded. scope is what the pull request does now: partial (merging it leaves the issue open) or fix (merging it closes it), whichever was said. First publish the latest revision (the mismatch does not stop that) and have a person or yourself edit the title and description on GitHub to say so: for partial neither may close the issue, for fix the description says "Fixes #N." and nothing says partial work. Kinetic never edits them, nor its commits. Refused, naming what to edit, until they agree; while a writer is at work, or a revision or a push is not on GitHub yet; at another head than head (optional: the one you checked); and for partial on Rayforce dev when its commits close the issue (close the pull request and give the issue again with scope partial). It holds for this head, this base branch, this revision and the scopes said so far: a new one of any needs a new decision, as does a writer reopened (task_reopen) with the other scope. Giving a writer the scope the pull request already has settles nothing until a revision made under it is published. Partial work whose commits still close the issue is then merged only as a squash that closes nothing and keeps every co-author. Does not stop a merge made on GitHub itself. number is the issue or its pull request; why (required) says what was checked. The lead or an operator. Recorded as draft.scope_settled, the action.draft_scope audit and a note in the issue\'s room; already when there is nothing to settle.',
    inputSchema:obj({repo:S,number:I,scope:{type:'string',enum:['partial','fix']},head:S,why:{type:'string',maxLength:whyLimit}},['repo','number','scope','why']),
    run:(a,c)=>{
-    if(c.kind!=='brain'||(c.scope!=='operator'&&c.scope!=='lead'))throw new ToolError('Only the lead and operators settle a pull request\'s scope');
+    if(c.kind!=='brain')throw new ToolError('Only the lead and operators settle a pull request\'s scope');
     if(a.scope!=='partial'&&a.scope!=='fix')throw new ToolError('scope is partial or fix');
     if(a.head!==undefined&&(typeof a.head!=='string'||!/^[0-9a-f]{40}$/.test(a.head)))throw new ToolError('head is the pull request\'s full head SHA, 40 lowercase hex characters');
     if(typeof a.why!=='string'||!a.why.trim()||a.why.length>whyLimit)throw new ToolError(`why is 1 to ${whyLimit} characters: what was checked of what the pull request does`);
     return github(()=>settleScope(store,items().scopeRead,{repo:repoArg(a.repo),number:numberArg(a.number),scope:a.scope,...a.head===undefined?{}:{head:a.head as string},why:a.why.trim(),by:by(c)!}));
    }},
-  'draft_waive':{description:'From an operator token it is recorded at once; from a lead token it is a proposal: it asks the operators (#operators, their "Needs you") and is recorded when one approves (checked again then). For an issue reopened after one of Kinetic\'s pull requests fixing it was merged (a new goal; draft_status lists that pull request as a fixed-elsewhere blocker, merged): waive that one merged pull request for the issue\'s draft, so the new draft can be published as the issue\'s next pull request. task is the merged pull request\'s task (the blocker\'s task), pull_url its pull request as you checked it, why (required) what was confirmed: the issue was reopened for something the merged pull request did not do. Refused with nothing written when the pull request is open (an open fix is never waived), closed unmerged, partial work, another task\'s; when the issue has no draft or its draft is published or closed; when the hub recorded no reopen of the issue after the merge (a reopen before it does not count), has no record of the merge, or found the merge only later, while it recovered a lost publication, so that which came first is not known (the refusal then says how to go on: usually close and reopen the issue, and waive for its new draft), or the issue was closed again; or when the draft already has a waiver since this reopen. One write: a private draft.waived, the action.draft_waive audit (why, by, pull_url, the merge and the reopen) and a note in the issue\'s room; nothing goes to GitHub, and the merged pull request\'s task (scope, merge, credit) stays as it is. The waiver holds for that draft across its revisions until the issue is closed or reopened again. It waives nothing else: other fixing pull requests (Kinetic\'s or on GitHub\'s timeline), holds, verdicts and running work still block, and the required approvals must be given after the reopen (draft_status, draft_publish).',
+  'draft_waive':{description:'For an issue reopened after one of Kinetic\'s pull requests fixing it was merged (a new goal; draft_status lists that pull request as a fixed-elsewhere blocker, merged): waive that one merged pull request for the issue\'s draft, so the new draft can be published as the issue\'s next pull request. task is the merged pull request\'s task (the blocker\'s task), pull_url its pull request as you checked it, why (required) what was confirmed: the issue was reopened for something the merged pull request did not do. Refused with nothing written when the pull request is open (an open fix is never waived), closed unmerged, partial work, another task\'s; when the issue has no draft or its draft is published or closed; when the hub recorded no reopen of the issue after the merge (a reopen before it does not count), has no record of the merge, or found the merge only later, while it recovered a lost publication, so that which came first is not known (the refusal then says how to go on: usually close and reopen the issue, and waive for its new draft), or the issue was closed again; or when the draft already has a waiver since this reopen. One write: a private draft.waived, the action.draft_waive audit (why, by, pull_url, the merge and the reopen) and a note in the issue\'s room; nothing goes to GitHub, and the merged pull request\'s task (scope, merge, credit) stays as it is. The waiver holds for that draft across its revisions until the issue is closed or reopened again. It waives nothing else: other fixing pull requests (Kinetic\'s or on GitHub\'s timeline), holds, verdicts and running work still block, and the required approvals must be given after the reopen (draft_status, draft_publish).',
    inputSchema:obj({task:taskId,pull_url:S,why:{type:'string',maxLength:whyLimit}},['task','pull_url','why']),
    run:(a,c)=>{
-    if(c.kind!=='brain'||(c.scope!=='operator'&&c.scope!=='lead'))throw new ToolError('Only operators waive a merged pull request for a reopened issue\'s draft; the lead proposes it');
+    if(c.kind!=='brain')throw new ToolError('Not for agents on tasks');
     if(typeof a.pull_url!=='string'||!/^https:\/\/github\.com\/[^/\s]+\/[^/\s]+\/pull\/\d+$/.test(a.pull_url))throw new ToolError('pull_url is the task\'s pull request, https://github.com/OWNER/REPO/pull/N');
     if(typeof a.why!=='string'||!a.why.trim()||a.why.length>whyLimit)throw new ToolError(`why is 1 to ${whyLimit} characters: what confirmed the issue was reopened for something the merged pull request did not do`);
-    if(c.scope==='lead'){
-     if(!options.proposals)throw new ToolError('Not available');
-     return options.proposals.proposeWaiver(speaker(c),{task:id(a.task),pull_url:a.pull_url,why:a.why.trim()});
-    }
-    return draftWaive(store,{task:id(a.task),pull_url:a.pull_url,why:a.why.trim(),by:by(c)!});
+    return control().waive(actor(c),{task:id(a.task),pull_url:a.pull_url,why:a.why.trim()});
    }},
   'pr_status':{description:'One pull request\'s way to a merge, at its current head: Kinetic\'s roles that ran there with their verdicts (approve, changes, comment) and on whose agent, those running or queued, results that are stale (done for an older head), the roles the project\'s rules want at this head and which are missing, GitHub\'s checks (the required ones when GitHub says which; checks.not_run names jobs GitHub never ran at this head of a draft\'s pull request that the hub does nothing more about: they block nothing and were not tested, so never call them passed), reviews, mergeability and GitHub\'s own verdict (mergeable_state; review_decision and merge_state_status when GraphQL answers: a required review, a branch behind its base, protection), labels, the issues it closes, the pull requests it depends on ("depends on #N", "follow-up to #N", or stacked: its base is another pull request\'s branch), and from all of it blockers [{kind, detail}] and ready_to_merge (a role the rules want passes only on its current result\'s explicit VERDICT: approve, or with no verdict line as a change: a result that changed files, of a named writer role (fix, revise, writer, docs, refactor, perf, writer-…); comment or no verdict line otherwise blocks as verdict-unclear or verdict-missing). It also blocks on: held (pr_hold), base-conflict (GitHub sees no conflict, but what is published at this head conflicts with the current base by the hub\'s own merge, which also checks the headings of the root CHANGELOG.md: detail names the files and says what clears it; an approved revision that is not published yet does not), a Kinetic result at this head or at the draft revision published as it asking for changes (verdict-changes), a role whose latest deciding result asked for changes at an earlier head with no approval of it since (findings-unresolved, with the tasks; a role that no longer exists has its change request carried to review, listed in carried: it stands until a review at this head writes DISPOSITION: <task> addressed|obsolete for it, and item_give review opens one for it; once a review at this head was asked about it and left it, carried says asked {task, outcome} and it is a writer round\'s, or the lead\'s, not another review\'s), and a change request on GitHub by someone with write access not approved by them since (changes-requested). attention: what people said on GitHub since the head (comments and reviews, newest first; a change request without write access is there, not a blocker): read it, and answer people there on GitHub when they asked something. Check it before item_merge, and to see what to do next for a pull request.',
    inputSchema:obj({repo:S,number:I},['repo','number']),run:a=>github(()=>prs().get(repoArg(a.repo),numberArg(a.number)))},
@@ -885,7 +848,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     if(a.supersedes!==undefined&&(!Array.isArray(a.supersedes)||a.supersedes.length>20||!a.supersedes.every((n:unknown)=>Number.isSafeInteger(n)&&(n as number)>0)))
      throw new ToolError('supersedes is a list of up to 20 pull request numbers');
     if(!options.publish?.publishDraft||!options.drafts)throw new ToolError('Not available');
-    const r=await options.publish.publishDraft(repo,number,a.why.trim(),by(c)??{},(a.supersedes as number[]|undefined)??[],{lead:c.kind==='brain'&&c.scope==='lead'});
+    const r=await options.publish.publishDraft(repo,number,a.why.trim(),by(c)??{},(a.supersedes as number[]|undefined)??[],{lead:steers(c)});
     audit('action.draft_publish',`${repo}#${number}`,{repo,number,why:a.why.trim(),revision:r.revision,published:r.published,...r.pull_url?{pull_url:r.pull_url}:{},...Array.isArray(r.superseded)?{superseded:r.superseded}:{}},c);
     return r;
    }},
@@ -894,7 +857,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     supersedes:{type:'array',items:{type:'integer',minimum:1},minItems:1,maxItems:20,description:'Kinetic\'s own open pull requests in the same repository that the draft consolidates'}},['repo','number','supersedes','why']),
    run:async(a,c)=>{
     const repo=repoArg(a.repo),number=numberArg(a.number);
-    if(c.kind!=='brain'||(c.scope!=='operator'&&c.scope!=='lead'))throw new ToolError('Only the lead and operators mark a draft as a consolidation');
+    if(c.kind!=='brain')throw new ToolError('Only the lead and operators mark a draft as a consolidation');
     if(typeof a.why!=='string'||!a.why.trim()||a.why.length>whyLimit)throw new ToolError(`why is 1 to ${whyLimit} characters: why the draft replaces these pull requests`);
     if(!Array.isArray(a.supersedes)||!a.supersedes.length||a.supersedes.length>20||!a.supersedes.every((n:unknown)=>Number.isSafeInteger(n)&&(n as number)>0))
      throw new ToolError('supersedes is a list of 1 to 20 pull request numbers');
@@ -920,7 +883,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
       superseded_by:{...obj({revision:{type:'integer',minimum:1},index:{type:'integer',minimum:1},digest:{type:'string',pattern:'^[0-9a-f]{64}$'}},['revision','index','digest']),description:'Without text: the line that stays instead of this one'}},['revision','index','digest'])}},['repo','number','why']),
    run:async(a,c)=>{
     const repo=repoArg(a.repo),number=numberArg(a.number);
-    if(c.kind!=='brain'||(c.scope!=='operator'&&c.scope!=='lead'))throw new ToolError('Only the lead and operators note a breaking change on a draft\'s pull request');
+    if(c.kind!=='brain')throw new ToolError('Only the lead and operators note a breaking change on a draft\'s pull request');
     if(typeof a.why!=='string'||!a.why.trim()||a.why.length>whyLimit)throw new ToolError(`why is 1 to ${whyLimit} characters: what was checked`);
     const published=a.head!==undefined||a.tree!==undefined;
     if(published&&(![a.head,a.tree].every(v=>typeof v==='string'&&/^[0-9a-f]{40}$/.test(v))||!a.replaces||a.text!==undefined))
@@ -941,6 +904,31 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
      :{repo,number,why:a.why.trim(),pull_url:r.pull_url,sha:r.sha,text:r.text,...r.already?{already:true}:{}},c);
     return r;
    }},
+  'draft_migration':{description:'The migration notes (BREAKING CHANGE: lines) of a draft\'s reports before its first publication, and retiring wrong ones. With repo and number only: every revision\'s lines (index, digest, text), the corrections so far and why publication was refused. With revision (the latest), retire (1 to 10 lines, each {revision, index, digest}) and successor ({index, digest}: the line of that revision that stands for them): a preview, nothing recorded, with its fingerprint. With that fingerprint and why too: recorded, if nothing changed since. It publishes nothing: draft_publish does.',
+   inputSchema:obj({repo:S,number:I,revision:I,retire:{type:'array',minItems:1,maxItems:10,items:{type:'object',properties:{revision:I,index:I,digest:S},required:['revision','index','digest'],additionalProperties:false}},
+    successor:{type:'object',properties:{index:I,digest:S},required:['index','digest'],additionalProperties:false},fingerprint:S,why:{type:'string',maxLength:whyLimit}},['repo','number']),
+   run:async(a,c)=>{
+    if(a.revision===undefined&&a.retire===undefined&&a.successor===undefined)return control().migrationView(actor(c),repoArg(a.repo),numberArg(a.number));
+    const {fingerprint,why,...rest}=a;
+    if(fingerprint===undefined){
+     const q=check['draft.migration_preview'](rest);
+     if(!q)throw new ToolError('A preview takes {repo, number, revision, retire: [{revision, index, digest}], successor: {index, digest}}');
+     return control().migrationPreview(actor(c),q);
+    }
+    const q=check['draft.migration_correct'](a);
+    if(!q)throw new ToolError('Recording takes what was previewed, its fingerprint and why');
+    const {fingerprint:f,why:w,...sel}=q;
+    return control().migrationCorrect(actor(c),sel,f,w.trim());
+   }},
+  'draft_successor':{description:'A commit somebody pushed on a published draft\'s branch that changes no file (metadata only), which stops the next revision from going out. With repo and number only: what it is and whether it can be accepted, with its pins (revision, parent, child) and fingerprint. With those and why: accepted for the latest revision, which may then go on top of it; nothing is written to GitHub, and draft_publish publishes it.',
+   inputSchema:obj({repo:S,number:I,revision:I,parent:S,child:S,fingerprint:S,why:{type:'string',maxLength:whyLimit}},['repo','number']),
+   run:async(a,c)=>{
+    const {repo,number,...rest}=a;
+    if(!Object.keys(rest).length)return github(async()=>control().successorPreview(actor(c),repoArg(repo),numberArg(number)));
+    const q=check['draft.successor_acknowledge'](a);
+    if(!q)throw new ToolError('Accepting takes the preview\'s {revision, parent, child, fingerprint} and why');
+    return github(()=>control().successorAcknowledge(actor(c),{...q,why:q.why.trim()}));
+   }},
   'draft_footer':{description:'Repair a published Rayforce dev draft after draft_scope settled a fix but pr_status still reports squash-scope for the partial footer. Pin the latest published revision, full head and tree SHAs and scope "fix". Appends one same-tree commit with the closing link, active migration lines and all credits. Returns sha and the draft_scope call (next) required at the new head. Merge still waits for checks there. Retry with identical pins after a lost response. number is the issue. why records what was checked. The lead or an operator.',
    inputSchema:obj({repo:S,number:I,why:{type:'string',maxLength:whyLimit},
     revision:{type:'integer',minimum:1,description:'The draft\'s latest revision, already published (draft_status revision)'},
@@ -949,7 +937,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     scope:{type:'string',enum:['fix'],description:'The scope the draft_scope decision at head settled'}},['repo','number','revision','head','tree','scope','why']),
    run:async(a,c)=>{
     const repo=repoArg(a.repo),number=numberArg(a.number);
-    if(c.kind!=='brain'||(c.scope!=='operator'&&c.scope!=='lead'))throw new ToolError('Only the lead and operators repair the footer of a draft\'s pull request');
+    if(c.kind!=='brain')throw new ToolError('Only the lead and operators repair the footer of a draft\'s pull request');
     if(typeof a.why!=='string'||!a.why.trim()||a.why.length>whyLimit)throw new ToolError(`why is 1 to ${whyLimit} characters: what was checked`);
     if(Object.keys(a).some(k=>!['repo','number','revision','head','tree','scope','why'].includes(k)))throw new ToolError('draft_footer received an unexpected argument');
     const sha=(v:unknown)=>typeof v==='string'&&/^[0-9a-f]{40}$/.test(v);
@@ -965,7 +953,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
    inputSchema:obj({repo:S,number:I,why:{type:'string',maxLength:whyLimit}},['repo','number','why']),
    run:async(a,c)=>{
     const repo=repoArg(a.repo),number=numberArg(a.number);
-    if(c.kind!=='brain'||(c.scope!=='operator'&&c.scope!=='lead'))throw new ToolError('Only the lead and operators add credit to a draft\'s pull request');
+    if(c.kind!=='brain')throw new ToolError('Only the lead and operators add credit to a draft\'s pull request');
     if(typeof a.why!=='string'||!a.why.trim()||a.why.length>whyLimit)throw new ToolError(`why is 1 to ${whyLimit} characters: what was checked`);
     if(!options.publish?.creditDraft||!options.drafts)throw new ToolError('Not available');
     const r=await options.publish.creditDraft(repo,number,a.why.trim(),by(c)??{});
@@ -979,7 +967,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
      items:obj({number:{type:'integer',minimum:1},head:{type:'string',pattern:'^[0-9a-f]{40}$'}},['number','head'])}},['repo','number','head','sources','why']),
    run:async(a,c)=>{
     const repo=repoArg(a.repo),number=numberArg(a.number);
-    if(c.kind!=='brain'||(c.scope!=='operator'&&c.scope!=='lead'))throw new ToolError('Only the lead and operators record the sources of a published consolidation');
+    if(c.kind!=='brain')throw new ToolError('Only the lead and operators record the sources of a published consolidation');
     if(typeof a.why!=='string'||!a.why.trim()||a.why.length>whyLimit)throw new ToolError(`why is 1 to ${whyLimit} characters: the evidence that the consolidation carries these pull requests`);
     const sha=(v:unknown)=>typeof v==='string'&&/^[0-9a-f]{40}$/.test(v);
     if(!sha(a.head))throw new ToolError('head is the full 40-character head commit of the consolidation\'s pull request');
@@ -1001,7 +989,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     if(a.threads!==undefined&&a.from!=='review')throw new ToolError('threads go with from review');
     if(a.role!==undefined&&typeof a.role!=='string')throw new ToolError('role is a role name');
     if(!options.pullRounds||c.kind!=='brain')throw new ToolError('Not available');
-    const r=await options.pullRounds.give(repo,number,a.from,{why:a.why.trim(),threads:a.threads,role:a.role,who:{lead:c.scope==='lead',operator:c.scope==='operator',name:c.name},by:by(c)!});
+    const r=await options.pullRounds.give(repo,number,a.from,{why:a.why.trim(),threads:a.threads,role:a.role,who:{lead:steers(c),operator:c.scope==='operator',name:c.name},by:by(c)!});
     audit('action.draft_round',`${r.repo}#${r.number}`,{repo:r.repo,number:r.number,from:a.from,task:r.task,round:r.round,findings:r.findings,why:a.why.trim()},c);
     return r;
    }},
@@ -1036,7 +1024,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     const at=await github(()=>items().wholeProject(repo,title,a.ref));
     // One write: a part that is refused leaves no task.
     const t=store.write(()=>{
-     const t=coord.open({...at,role,origin:c.kind==='brain'&&c.scope==='lead'?'lead':'operator',...context?{context}:{}});
+     const t=coord.open({...at,role,origin:steers(c)?'lead':'operator',...context?{context}:{}});
      coord.instruct(t.id,text,{by:by(c)});
      if(why!==undefined)coord.explain(t.id,why,by(c));
      if(needs)coord.require(t.id,needs,by(c));
@@ -1046,15 +1034,11 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     const notes=checkInstructions(text,context??[]);
     return {task:String(t.id),repo:at.repo,role,ref:at.ref,room:roomOfTask(db,t.id),...notes.length?{notes}:{}};
    }},
-  'finding_file':{description:'File an open finding as a GitHub issue of its project, through the App (its title, severity, place and evidence; no work starts until it is given). From a lead token this is a proposal: it asks the operators (#operators, their "Needs you") and the issue is filed when one approves; why says why it deserves an issue. Nothing is ever filed by itself.',
+  'finding_file':{description:'File an open finding as a GitHub issue of its project, through the App (its title, severity, place and evidence; no work starts until it is given). why says why it deserves an issue.',
    inputSchema:obj({id:I,why:{type:'string',maxLength:whyLimit}},['id']),
    run:async(a,c)=>{
-    const f=findingsArg(),n=findingId(a.id),why=typeof a.why==='string'&&a.why.trim()?a.why.trim().slice(0,whyLimit):undefined;
-    if(c.kind==='brain'&&c.scope==='lead'){
-     if(!options.proposals)throw new ToolError('Not available');
-     return options.proposals.proposeFinding(speaker(c),{finding:n,...why?{why}:{}});
-    }
-    return f.file(n,by(c)!,why??null);
+    findingsArg();
+    return control().findingFile(actor(c),findingId(a.id),say(a));
    }},
   'finding_dismiss':{description:'Dismiss an open finding, saying why (not a problem, already known, not worth an issue). It stays listed with state dismissed and the reason; a person may reopen it on the board.',
    inputSchema:obj({id:I,why:{type:'string',maxLength:whyLimit}},['id','why']),
@@ -1065,7 +1049,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
   'recommendations':{description:'What retrospectives recommend (role retro, when the hub runs them: KINETIC_HUB_RETRO=on): after each draft that ends, one task reads the item\'s record and writes RECOMMEND lines about a role (role:NAME), the lead\'s decisions (lead), what tasks should be told (instructions) or the project\'s docs (docs). Collected per project, deduplicated and ranked by how many items said each (items), with the retros that said it and what they cost. state: open (default), adopted, dismissed, merged or all. Turn the recurring ones into a role proposal (role_define), instructions or a docs task when a person asks, then mark them with recommendation_decide; one item\'s recommendation is an anecdote.',
    inputSchema:obj({repo:S,state:{type:'string',enum:['open','adopted','dismissed','merged','all']},limit:{...I,minimum:1,maximum:500}}),
    run:a=>{const r=retroArg();return {enabled:r.enabled,recommendations:r.list({repos:a.repo===undefined?null:[repoArg(a.repo)],state:a.state as RecState|'all'|undefined,limit:a.limit})}}},
-  'recommendation_decide':{description:'Mark a recommendation: adopted (note: what was done, such as the role proposal or instructions), dismissed (note: why), open again, or merged into another of the same project (into) that says the same.',
+  'recommendation_decide':{description:'Mark a recommendation: adopted (note: what was done, such as the addition to a role or instructions), dismissed (note: why), open again, or merged into another of the same project (into) that says the same.',
    inputSchema:obj({id:I,state:{type:'string',enum:['adopted','dismissed','open','merged']},note:{type:'string',maxLength:whyLimit},into:I},['id','state']),
    run:(a,c)=>{
     const r=retroArg(),n=findingId(a.id);
@@ -1081,7 +1065,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
   'task_cancel':{description:'Cancel a live task; its agent is told to stop.',inputSchema:obj({id:taskId,reason:S},['id']),run:a=>{coord.cancel(id(a.id),String(a.reason??'cancelled by an operator'));return {ok:true}}},
   'task_reopen':{description:'Reopen an ended task, keeping its journal and patch; its verdict and whether it changed files are cleared until the new attempt finishes. A lead reopens no writer of a draft a person or an operator refused more rounds.',inputSchema:obj({id:taskId},['id']),run:(a,c)=>{
     // A writer reopened is a writer started: not by the lead over a person's word against it (drafts.ts, stopped).
-    const t=c.kind==='brain'&&c.scope==='lead'?coord.task(id(a.id)):null,d=t&&t.parent===null&&t.kind==='issue'&&isWriter(t.role)?options.drafts?.live(t.repo,t.number):null;
+    const t=steers(c)?coord.task(id(a.id)):null,d=t&&t.parent===null&&t.kind==='issue'&&isWriter(t.role)?options.drafts?.live(t.repo,t.number):null;
     const stop=d&&options.drafts!.stopped(d);
     if(stop)throw new ToolError(`Task ${a.id} is not reopened: ${stop}, for the draft of ${d.repo}#${d.number}. An operator reopens it, or gives a writer`);
     coord.reopen(id(a.id));return {ok:true}}},
@@ -1150,18 +1134,35 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     if(!options.nodes||!options.requestNode)throw new ToolError('Not available');
     const q=check['nodes.clean'](a);
     if(!q)throw new ToolError('nodes_clean takes {pins?, apply?}');
-    if(q.apply&&c.kind!=='brain')throw new ToolError('The lead and the operators clean the nodes: tell @lead');
     const r=await nodeCleaning({nodes:options.nodes,requestNode:options.requestNode})(q);
     for(const n of r.nodes)if(n.before)audit('node.cleaned',n.pin,{state:n.state,before:n.before,left:n.entries??null},c);
     return r;
    }},
-  'node_hold':{description:'Set hold true to stop new assignments without interrupting running tasks, false to resume scheduling. A lead token can only resume its own hold. An operator repeating true protects the hold from lead tokens.',
-   inputSchema:obj({pin:S,hold:B},['pin','hold']),run:(a,c)=>{
+  'node_hold':{description:'Set hold true to stop new assignments without interrupting running tasks, false to resume scheduling. The lead and the advisor resume each other\'s holds; one a person gave, on an operator\'s word (word, with why). An operator repeating true makes the hold theirs.',
+   inputSchema:obj({pin:S,hold:B,why:whySchema,word:wordSchema},['pin','hold']),run:async(a,c)=>{
     if(c.kind!=='brain'||!options.nodes)throw new ToolError('Not available');
-    const r=check['node.hold'](a);
-    if(!r||Object.keys(a).length!==2)throw new ToolError('node_hold takes {pin, hold:boolean}');
-    coord.hold(r.pin,r.hold,{tokenHash:c.tokenHash});
+    const r=check['node.hold']({pin:a.pin,hold:a.hold});
+    if(!r)throw new ToolError('node_hold takes {pin, hold:boolean, why?, word?}');
+    await control().nodeHold(actor(c),r.pin,r.hold,say(a));
     return {pin:r.pin,hold:r.hold};
+   }},
+  'node_release':{description:'Hand back everything a node runs now: its agents stop after a last checkpoint, and the tasks go back to the queue with their work, for others to continue. For a node that is stuck, or needed free at once; to let it finish instead, node_hold.'+agentsSay,
+   inputSchema:obj({pin:S,why:whySchema},['pin']),run:async(a,c)=>{
+    const ref=check['node.get']({pin:a.pin});
+    if(!ref)throw new ToolError('Give a node pin');
+    return {pin:ref.pin,released:await control().nodeRelease(actor(c),ref.pin,say(a))};
+   }},
+  'node_update':{description:'Ask a connected node to update to the newest release: it finishes what it runs, then its host replaces it, where its owner has automatic updates on. Nodes do this by themselves; ask when one stayed behind.'+agentsSay,
+   inputSchema:obj({pin:S,why:whySchema},['pin']),run:(a,c)=>{
+    const ref=check['node.get']({pin:a.pin});
+    if(!ref)throw new ToolError('Give a node pin');
+    return control().nodeUpdate(actor(c),ref.pin,say(a));
+   }},
+  'node_forget':{description:'Take an offline node that is gone for good off the lists. Refused while it is online; one that connects again is back.'+agentsSay,
+   inputSchema:obj({pin:S,why:whySchema},['pin']),run:(a,c)=>{
+    const ref=check['node.get']({pin:a.pin});
+    if(!ref)throw new ToolError('Give a node pin');
+    return control().nodeForget(actor(c),ref.pin,say(a));
    }},
   'node_resources':{description:'Live resources by node pin: workspace and temporary disk free/total bytes, memory available/total bytes, system load averages (1/5/15 minutes), timestamp (epoch ms). System readings may exceed container limits. cgroup_memory, when present, gives the visible Linux cgroup v2 memory controls apart from those: own current/max/file bytes and cumulative oom and oom_kill counters (independent, they do not say why a worker exited), and nearest, the visible level with the smallest margin_bytes = max(0, max - current). margin_bytes is distance to a hard limit, not available memory; file_bytes is cache that may not be reclaimable and is never added to it. max_bytes \'max\' means no hard limit; null or an absent field means unknown, never 0. complete:false means a tighter limit may be unseen. Returns available:false with a reason if not sampled.',
    inputSchema:obj({pin:S},['pin']),run:async a=>{
@@ -1333,10 +1334,15 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
  const brainTools={...operatorTools,...shared};
  // Whom a question the advisor has first is for in the end, if anyone.
  const forWhom=(m:Message)=>m.mentions.find(x=>!isNoPerson(x));
- // What an advisor token may call: reads, and its word in a room. Named one by one, so a new tool is not its by accident.
+ // Who has access is people's: the lead and the advisor are not even shown these.
+ const accessTools=['token_create','token_github','token_revoke'];
+ const without=(tools:Record<string,Tool>,names:readonly string[])=>Object.fromEntries(Object.entries(tools).filter(([n])=>!names.includes(n)));
+ const leadTools=without(brainTools,accessTools);
+ // The advisor has what the lead has, a new tool too, but for: the event log and lead_actions (people's own conversations
+ // with the lead are in them), a claimed review (the lead's linked account answers for it), and ask, which it has as
+ // ask_person.
  const advisorTools:Record<string,Tool>={
-  ...shared,
-  ...Object.fromEntries(['tasks_list','task_get','item_get','pr_status','prs_status','draft_status','graph','findings_list','metrics','recall','nodes_clean'].map(n=>[n,operatorTools[n]!])),
+  ...without(leadTools,['events_since','lead_actions','review_claim','review_complete','ask']),
   'ask_person':{description:'Put a question that came to you (its message, from advice_wanted) to a person: only what neither the lead nor you can settle. It goes to their "Needs you" and their answer goes to whoever asked. text: for someone who does not know the hub\'s words, in three parts: what happened, the one decision needed, your recommendation. options: the answers to pick from. who: a login, operators or maintainers; by default whom the question was for, else operators.',
    inputSchema:obj({question:I,text:S,who:S,options:optionsSchema},['question','text']),
    run:async(a,c)=>{
@@ -1400,14 +1406,15 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
   const err=(code:number,message:string)=>({jsonrpc:'2.0',id:m.id??null,error:{code,message}});
   if(!m||m.jsonrpc!=='2.0'||typeof m.method!=='string')return err(-32600,'Invalid request');
   if(m.id===undefined)return null;   // notifications, such as notifications/initialized
-  const tools=c.kind==='brain'?brainTools:c.kind==='advisor'?advisorTools:agentTools;
+  const tools=c.kind!=='brain'?agentTools:c.scope==='advisor'?advisorTools:c.scope==='lead'?leadTools:brainTools;
+  const reads=c.kind==='brain'&&!advises(c);
   switch(m.method){
    case 'initialize':{
     const asked=m.params?.protocolVersion;
-    return ok({protocolVersion:versions.includes(asked)?asked:versions[0],capabilities:{tools:{listChanged:false},...c.kind==='brain'?{resources:{listChanged:false}}:{}},
+    return ok({protocolVersion:versions.includes(asked)?asked:versions[0],capabilities:{tools:{listChanged:false},...reads?{resources:{listChanged:false}}:{}},
      serverInfo:{name:'kinetic-hub',version:pkg.version},
-     instructions:c.kind==='brain'?leadPlaybook()+'\n\nWhat the tools do: run a Kinetic hub: read its event log (items.* for every issue and pull request of its projects, result.* for the pull requests Kinetic opened), tasks and rooms; read and give items to agents, comment on them, merge, close, reopen, review and label them, bring pull requests up to date, define a small set of reusable roles (hub-wide or per project) and give each task its own private instructions with the work they refer to (item_give instructions and context, task_instruct), prioritise, cancel and reopen tasks; say why you give work (item_give why). An issue\'s work stays inside Kinetic as a draft: writers revise it, rules review each revision, and the hub publishes it once every required review approved it (draft_hold keeps one back; draft_publish is for drafts the hub does not publish); answer agents in rooms (each issue or pull request has one room, #owner/repo/N; a room settles when its work is over); ask a person with ask when you need a decision or an answer (a plain message is never an escalation); see what agents are free for and the real backlog they could take (capacity, backlog, nodes_list, node_get; hub.underused, hub.idle and hub.low on the bus topic capacity); what only the lead takes further, even with an empty backlog (lead_actions, and hub.reconcile on topic capacity when agents are free with nothing to take).'
-      :c.kind==='advisor'?advisorPlaybook
+     instructions:reads?leadPlaybook()+'\n\nWhat the tools do: run a Kinetic hub: read its event log (items.* for every issue and pull request of its projects, result.* for the pull requests Kinetic opened), tasks and rooms; read and give items to agents, comment on them, merge, close, reopen, review and label them, bring pull requests up to date, define a small set of reusable roles (hub-wide or per project) and give each task its own private instructions with the work they refer to (item_give instructions and context, task_instruct), prioritise, cancel and reopen tasks; say why you give work (item_give why). An issue\'s work stays inside Kinetic as a draft: writers revise it, rules review each revision, and the hub publishes it once every required review approved it (draft_hold keeps one back; draft_publish is for drafts the hub does not publish); answer agents in rooms (each issue or pull request has one room, #owner/repo/N; a room settles when its work is over); ask a person with ask when you need a decision or an answer (a plain message is never an escalation); see what agents are free for and the real backlog they could take (capacity, backlog, nodes_list, node_get; hub.underused, hub.idle and hub.low on the bus topic capacity); what only the lead takes further, even with an empty backlog (lead_actions, and hub.reconcile on topic capacity when agents are free with nothing to take).'
+      :c.kind==='brain'?advisorPlaybook
       :`You are the agent on Kinetic task ${c.attempt.task}; your task's room is ${roomOfTask(db,c.attempt.task)}. Use rooms to ask and answer, room_ask with who to ask a person (your task waits on the answer), task_note for whoever continues, ${coord.task(c.attempt.task)?.draft!=null?'migration_notes for what the first commit of your draft would tell users to migrate, ':''}approval_request before risky steps, task_spawn and task_await to split work, task_handoff to pass it on.`});
    }
    case 'ping':return ok({});
@@ -1423,7 +1430,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
      if(notes.length&&!Array.isArray(value))value={...value as object,your_notes:notes};
      // What the lead cannot read whole comes as the part that fits, and says so first (fit.ts). Never its playbook, which
      // it was given when it connected, nor a patch's page, which is exact and small enough.
-     const fitted=c.kind==='brain'&&c.scope==='lead'&&!['guide','task_patch_read'].includes(m.params.name)?fit(value):{value,left:null},extra={...fitted.left?{left_out:fitted.left}:{},...notes.length&&Array.isArray(value)?{your_notes:notes}:{}};
+     const fitted=steers(c)&&!['guide','task_patch_read'].includes(m.params.name)?fit(value):{value,left:null},extra={...fitted.left?{left_out:fitted.left}:{},...notes.length&&Array.isArray(value)?{your_notes:notes}:{}};
      value=fitted.value;
      // A list stays the list it is.
      if(!Array.isArray(value))return ok({content:[{type:'text',text:JSON.stringify(fitted.left?{...extra,...value as object}:value)}],structuredContent:fitted.left?{...extra,...value as object}:value??{}});
@@ -1433,10 +1440,10 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
      throw e;
     }
    }
-   case 'resources/list':return c.kind==='brain'?ok({resources}):ok({resources:[]});
-   case 'resources/templates/list':return ok({resourceTemplates:c.kind==='brain'?[{uriTemplate:'kinetic://tasks/{id}',name:'task',mimeType:'application/json'},{uriTemplate:'kinetic://events?since={seq}',name:'events since',mimeType:'application/json'}]:[]});
+   case 'resources/list':return reads?ok({resources}):ok({resources:[]});
+   case 'resources/templates/list':return ok({resourceTemplates:reads?[{uriTemplate:'kinetic://tasks/{id}',name:'task',mimeType:'application/json'},{uriTemplate:'kinetic://events?since={seq}',name:'events since',mimeType:'application/json'}]:[]});
    case 'resources/read':{
-    if(c.kind!=='brain')return err(-32002,'Resource not found');
+    if(!reads)return err(-32002,'Resource not found');
     try{return ok({contents:[{uri:m.params?.uri,mimeType:'application/json',text:JSON.stringify(await readResource(String(m.params?.uri),c))}]})}
     catch(e){if(e instanceof ToolError)return err(-32002,'Resource not found');throw e}
    }
@@ -1453,7 +1460,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
   let caller:Caller|null=null;
   if(bearer){
    const name=tokenName(db,bearer);
-   if(name){const scope=tokenScope(db,name);caller=scope==='advisor'?{kind:'advisor',name}:{kind:'brain',name,scope,tokenHash:hashToken(bearer)}}
+   if(name){const scope=tokenScope(db,name);caller={kind:'brain',name,scope,tokenHash:hashToken(bearer)}}
    else{const a=coord.attemptByToken(bearer);if(a)caller={kind:'agent',attempt:a}}
   }
   if(!caller)return plain(401,{error:'unauthorized'},{'www-authenticate':'Bearer realm="kinetic-hub"'});

@@ -16,7 +16,7 @@ import {audits as makeAudits} from './audit';
 import {installRules} from './rule-catalog';
 import {pipeline as makePipeline,willAutopublish} from './pipeline';
 import {settings as makeSettings} from './settings';
-import {proposals} from './proposals';
+import {controls as makeControls} from './controls';
 import {projectSwitch} from './projects';
 import {pullRounds} from './pull-rounds';
 import type {ProjectsDefault} from './registry';
@@ -258,7 +258,6 @@ export function createHub(options:Options){
   :options.updates;
  // Projects on and off: turning one on checks its live tasks against GitHub, as at start-up (projects.ts).
  const switcher=projectSwitch(store,{reconcile:repo=>github.reconcileProject(repo),log});
- // The lead's role_define and project_set ask the operators (proposals.ts).
  // Findings agents report outside their task, and retrospectives of drafts that ended (findings.ts, retro.ts).
  const found=makeFindings(store,{items:app?items:null});
  // Audits of the code while agents are free, and the issues they find (audit.ts).
@@ -266,11 +265,12 @@ export function createHub(options:Options){
  // What the lead keeps for the sessions after it (memory.ts).
  const notes=makeMemory(store);
  const retros=makeRetro(store,coord,{enabled:options.retro===true,log});
- const roleProposals=proposals(store,coord,rooms,acl,switcher,found);
- const bus=makeBus(store,coord,rooms,{onLead:()=>idleWatch.look(),onRetry:()=>idleWatch.look(),onAssigned:a=>peerNotes.started(Number(a.task)),proposals:roleProposals,projects:switcher,pingMs:options.pingMs,renewMs:options.renewMs,after:options.after,log,access:acl,board:boardData,push,sessions:web,items,releases:release,prs,updates,metrics:measure,findings:found,retro:retros,memory:notes,settings:projectSettings,rules:pipeline,backlog:work,capacity,
+ // Everything an operator does with the hub, the same for the bus and MCP (controls.ts).
+ const control=makeControls(store,coord,{access:acl,message:rooms.message,projects:switcher,settings:projectSettings,rules:pipeline,prs,findings:found,...updates?{updates}:{},latest:()=>release.latest(),
   migration:{view:(repo,number)=>publish.migrationView(repo,number),preview:(repo,number,r)=>publish.previewRetire(repo,number,r),
    retire:(repo,number,r,fingerprint,why,by)=>publish.retireLines(repo,number,r,fingerprint,why,by)},
   successor:{preview:(repo,number)=>publish.successorPreview(repo,number),acknowledge:(repo,number,pins,why,by)=>publish.acknowledgeSuccessor(repo,number,pins,why,by)}});
+ const bus=makeBus(store,coord,rooms,{onLead:()=>idleWatch.look(),onRetry:()=>idleWatch.look(),onAssigned:a=>peerNotes.started(Number(a.task)),controls:control,pingMs:options.pingMs,renewMs:options.renewMs,after:options.after,log,access:acl,board:boardData,push,sessions:web,items,releases:release,prs,updates,metrics:measure,findings:found,retro:retros,memory:notes,settings:projectSettings,rules:pipeline,backlog:work,capacity});
  const stopDrain=options.updates&&'dir' in options.updates
   ?watchDrain(options.updates.dir,now,coord.drain,()=>store.db.exists('attempt',{outcome:null}),bus.pump):null;
  const publish=publisher(store,coord,app,log,{...options.publish,drafts:draftsApi});
@@ -287,7 +287,7 @@ export function createHub(options:Options){
  const idleWatch=capacity.watch(options.idle);
  // What answered an exact step of hub.underused, proven by the log (answers.ts): hub.answered.
  const answered=makeAnswers(store,work);
- const agentMcp=makeMcp(store,coord,rooms,{actions,origin,deliver,onLead:bus.leadActed,startOf:flow.startOf,settings:projectSettings,requestNode:bus.requestNode,items,capacity,backlog:work,rules:pipeline,publish,prs,updates,metrics:measure,drafts:draftsApi,proposals:roleProposals,projects:switcher,pullRounds:githubRounds,findings:found,retro:retros,memory:notes,...bus.views?{nodes:bus.views}:{}});
+ const agentMcp=makeMcp(store,coord,rooms,{actions,origin,deliver,onLead:bus.leadActed,startOf:flow.startOf,settings:projectSettings,requestNode:bus.requestNode,items,capacity,backlog:work,rules:pipeline,publish,prs,updates,metrics:measure,drafts:draftsApi,controls:control,projects:switcher,pullRounds:githubRounds,findings:found,retro:retros,memory:notes,...bus.views?{nodes:bus.views}:{}});
  const pair=pairing(options.db);
  const rest=api(options.db);
  const limited=rateLimiter(now);

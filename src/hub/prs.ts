@@ -43,7 +43,9 @@ import {notRunAt,type Ci} from './pull-rounds';
 export type Blocker={kind:'closed'|'draft'|'held'|'conflicts'|'base-conflict'|'checks-failing'|'checks-pending'|'changes-requested'|'review-required'|'behind-base'|'blocked-by-protection'|'mergeability-unknown'
  |'verdict-changes'|'findings-unresolved'|'verdict-unclear'|'verdict-missing'|'running'|'missing-role'|'dependency'|'scope-mismatch'
  |'squash-unknown'|'squash-subject'|'squash-scope'|'squash-migration'|'squash-credit'|'queued',detail:string,tasks?:string[]};
-export type Hold={by:string,by_kind:'lead'|'operator'|'maintainer',why:string,at:number};
+export type Hold={by:string,by_kind:'lead'|'advisor'|'operator'|'maintainer',why:string,at:number};
+/** The lead's or the advisor's own hold, which either releases; any other is a person's. */
+export const holdByAgents=(kind:string)=>kind==='lead'||kind==='advisor';
 // What people said on GitHub since the head (comments, reviews): no blocker by itself, but the lead reads it.
 export type Attention={kind:'comment'|'review',author:string,state?:string,at:number|null,url:string|null,text:string,note?:string};
 export type RoleResult={writer_credit_at?:string,role:string,task:string,state:string,verdict:string|null,by:string|null,ref:string,current:boolean,stale:boolean,url:string|null};
@@ -720,18 +722,18 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
   soon(repo,number);
   return {repo,number,held:h,...until.length?{until}:{}};
  }
- // Releases a hold. onlyLead: the caller is a lead token, which releases only what a lead held.
- function release(repo0:string,number:number,who:{by:string,by_kind:Hold['by_kind']},o:{onlyLead?:boolean,merged?:boolean,draft?:boolean,met?:string}={}){
+ // Releases a hold. onlyLead: only one the lead or the advisor gave (nudges.ts; controls.ts has who else may, and on whose word).
+ function release(repo0:string,number:number,who:{by:string,by_kind:Hold['by_kind']},o:{onlyLead?:boolean,merged?:boolean,draft?:boolean,met?:string,word?:{message:number,login:string}}={}){
   const repo=need().project(repo0).full_name,h=heldRow(repo,number);
   if(!h)throw new ItemsError('invalid',`${repo}#${number} is not held`);
-  if(o.onlyLead&&h.by_kind!=='lead')throw new ItemsError('denied',`${repo}#${number} is held by ${h.by} (${h.by_kind}): only an operator or a maintainer of ${repo} releases it`);
+  if(o.onlyLead&&!holdByAgents(h.by_kind))throw new ItemsError('denied',`${repo}#${number} is held by ${h.by} (${h.by_kind}): only an operator or a maintainer of ${repo} releases it`);
   store.write((emit:Emit)=>{
    db.delete('pr_hold',{repo:repo.toLowerCase(),number});
    setUntil(store,{repo,number,why:h.why,by:h.by,at:h.at},[]);
    const room=itemRoom(repo,number);
    createRoom(emit,store,room,false);
    emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',text:o.merged?`Merged past the hold of ${h.by} (${h.by_kind}: ${h.why}) by ${who.by} (${who.by_kind}); the hold is gone.`:o.met?`Hold released: all it waited for is done (${o.met}). It was: ${h.why}`:`Hold released by ${who.by} (${who.by_kind}). It was: ${h.why}`,mentions:[]},false);
-   emit(o.draft?'draft.released':'pr.released',`${repo}#${number}`,{repo,number,by:who.by,by_kind:who.by_kind,held:h,...o.merged?{merged:true}:{},...o.met?{met:o.met}:{}},false);
+   emit(o.draft?'draft.released':'pr.released',`${repo}#${number}`,{repo,number,by:who.by,by_kind:who.by_kind,held:h,...o.merged?{merged:true}:{},...o.met?{met:o.met}:{},...o.word?{word:o.word}:{}},false);
   });
   soon(repo,number);
   return {repo,number,released:h};

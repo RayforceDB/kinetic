@@ -40,13 +40,13 @@ test('cleaning is started once and then only looked at, also when its answer is 
  expect(f.sent.busy).toEqual([false]);
 });
 
-test('the lead and the operators clean, the advisor looks, nobody else does either',async()=>{
+test('the lead, the advisor and the operators clean, nobody else does',async()=>{
  const h=await startHub({operators:['boss']});
  try{
   const token=(s:any)=>createToken(h.db,s,Date.now(),s),lead=token('lead'),advisor=token('advisor');
   expect(await h.tool(lead,'nodes_clean',{apply:true})).toEqual({ready:false,nodes:[]});
   expect(await h.tool(advisor,'nodes_clean')).toEqual({ready:false,nodes:[]});
-  await expect(h.tool(advisor,'nodes_clean',{apply:true})).rejects.toThrow('tell @lead');
+  expect(await h.tool(advisor,'nodes_clean',{apply:true})).toEqual({ready:false,nodes:[]});
   await expect(h.tool(lead,'nodes_clean',{path:'/'})).rejects.toThrow('takes {pins?, apply?}');
   expect(await (await h.board(h.signIn('boss',5))).request('nodes.clean',{})).toEqual({ready:false,nodes:[]});
   await expect((await h.board(h.signIn('reader',9))).request('nodes.clean',{})).rejects.toThrow('Only the hub');

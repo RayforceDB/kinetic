@@ -40,7 +40,7 @@ export type Speaker=
  |{kind:'person',login:string,account:number|null,key:string}
  // scope: who a token speaks as when no token of that name records it (the CLI: operator).
  |{kind:'lead',name:string,key:string,scope?:TokenScope}
- // An advisor token (tokens.ts): it reads and says what it thinks, and nothing it says decides anything.
+ // An advisor token (tokens.ts): what it says is an opinion, but for its approval replies; what it does, it does with the tools.
  |{kind:'advisor',name:string,key:string};
 export type Reader={kind:'anonymous'}|Speaker;
 // task: the task a message in an item's room belongs to (the board threads them). options: what a
@@ -57,8 +57,7 @@ export type Message={seq:number,ts:number,room:string,from:Record<string,unknown
 export type Recipient={task:number,attempt:number,node:string};
 // A change to a live task (coordinator.ts, instruct and setContext): its note and the attempt it is for, when one runs.
 export type Noted={to?:Recipient,message?:HubEvent};
-// proposal: what a question proposes, for the hub to apply once answered (proposals.ts); the hub's own, never a client's.
-export type Post={kind?:MessageKind,mentions?:string[],reply_to?:number,decision?:'approve'|'deny',task?:number,options?:(string|Choice)[],choice?:string,proposal?:Record<string,unknown>,passes?:number,only?:boolean};
+export type Post={kind?:MessageKind,mentions?:string[],reply_to?:number,decision?:'approve'|'deny',task?:number,options?:(string|Choice)[],choice?:string,passes?:number,only?:boolean};
 export class RoomError extends Error{constructor(readonly code:'not-found'|'denied'|'muted'|'busy'|'invalid',message:string){super(message)}}
 
 export const textLimit=16*1024;
@@ -503,7 +502,7 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
   name=resolve(name);
   if(alias!==null&&taskOf(name)===null&&opts.task===undefined)opts={...opts,task:alias};
   ownLeadRoom(who,name);
-  if(who.kind==='advisor'&&kind!=='message'&&kind!=='note'&&kind!=='answer'&&!(kind==='question'&&opts.passes!==undefined))throw new RoomError('denied','The advisor answers and says what it thinks: it asks, decides and approves nothing');
+  if(who.kind==='advisor'&&kind!=='message'&&kind!=='note'&&kind!=='answer'&&kind!=='approval.reply'&&!(kind==='question'&&opts.passes!==undefined))throw new RoomError('denied','The advisor answers, says what it thinks and decides approvals; a question to a person goes through ask_person');
   if(kind==='decision'&&who.kind!=='person'&&who.kind!=='lead')throw new RoomError('denied','Decisions are recorded by people and the lead');
   if(!canRead(who,name))throw new RoomError(room(name)?'denied':'not-found',room(name)?'Not allowed in this room':'No such room');
   if(muted(who))throw new RoomError('muted','Muted by the hub owner');
@@ -557,7 +556,7 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
    throw new RoomError('denied',`${name} has settled: the work there is over. Post in your own task's room (${roomOfTask(db,who.task)}), or in the project's room.`);
   if(kind==='approval.reply'){
    const task=replied?taskOfMessage(replied):taskOf(name);
-   if(who.kind!=='lead'&&!(who.kind==='person'&&task!==null&&access?.approves(who,task)))throw new RoomError('denied','Only maintainers of the project, operators and the lead decide approvals');
+   if(who.kind!=='lead'&&who.kind!=='advisor'&&!(who.kind==='person'&&task!==null&&access?.approves(who,task)))throw new RoomError('denied','Only maintainers of the project, operators, the lead and the advisor decide approvals');
    if(replied!.kind!=='approval.request')throw new RoomError('invalid','reply_to is not an approval request');
    if(opts.decision!=='approve'&&opts.decision!=='deny')throw new RoomError('invalid','An approval reply has decision approve or deny');
    if(roomMessages(db,name,{match:{kind:'approval.reply',reply_to:replied!.seq}}).length)
@@ -580,7 +579,7 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
   const speaker=from(who);
   const route=recipients({room:name,from:speaker,kind,mentions,...opts.reply_to!==undefined?{reply_to:opts.reply_to}:{},...tag!==undefined?{task:tag}:{}},who,replied);
   const data={from:speaker,kind,text,mentions,...opts.reply_to!==undefined?{reply_to:opts.reply_to}:{},...opts.decision?{decision:opts.decision}:{},...route.lead?{for:LEAD_WIRE}:{},
-   ...tag!==undefined?{task:tag}:{},...choice!==undefined?{choice}:{},...opts.proposal&&kind==='question'?{proposal:opts.proposal}:{}};
+   ...tag!==undefined?{task:tag}:{},...choice!==undefined?{choice}:{}};
   // Whoever reads a room may reply in it. What the hub asks about a draft, and what the lead put to a person, is decided
   // by a token of the lead or an operator, a maintainer of the project or an operator, or the person asked by name.
   if(replied?.kind==='question'&&(replied.about||replied.passes!==undefined)&&who.kind!=='lead'){
@@ -610,10 +609,10 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
   const options=opts.options?toChoices(opts.options):derivedOptions(kind,text,mentions,speaker);
   if(options)Object.assign(data,{options},opts.options?{}:{derived:true});
   // An agent's question to people, by name too, is the lead's first (but a word back to a person it talks with); the lead's to people is the advisor's first, who answers it
-  // or puts it to them (passes). Not in a person's own conversation with the lead or the control room, where the advisor reads it anyway, nor a proposal, which only they decide.
+  // or puts it to them (passes). Not in a person's own conversation with the lead or the control room, where the advisor reads it anyway.
   const people=mentions.filter(x=>!isNoPerson(x)).map(x=>x.toLowerCase());
   if(who.kind==='agent'&&(kind==='question'||options)&&people.length&&(replied?.from as {kind?:string}|undefined)?.kind!=='person')Object.assign(data,leadFirst(o.leadFirst?.()??0,t));
-  const advises=who.kind==='lead'&&kind==='question'&&people.length&&!opts.proposal&&leadRoomOf(name)===null&&name!==CONTROL_ROOM&&sender(who).scope==='lead'?o.advisorWait?.()??0:0;
+  const advises=who.kind==='lead'&&kind==='question'&&people.length&&leadRoomOf(name)===null&&name!==CONTROL_ROOM&&sender(who).scope==='lead'?o.advisorWait?.()??0:0;
   if(advises>0)Object.assign(data,{lead_until:t+advises,first:'advisor',mentions:[...mentions.slice(0,15).filter(x=>!isAdvisorAddress(x)),'advisor']});
   if(opts.passes!==undefined){
    const q=message(opts.passes);
@@ -811,11 +810,11 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
 
  // A question put to a person (room.ask, the ask and room_ask tools): who is a login, operators or
  // maintainers; options, what to pick from. The asker waits on it as on an approval where a task does.
- function ask(who:Speaker,name:string,to:string,text:string,o:{options?:(string|Choice)[],task?:number,proposal?:Record<string,unknown>,passes?:number}={}):Message{
+ function ask(who:Speaker,name:string,to:string,text:string,o:{options?:(string|Choice)[],task?:number,passes?:number}={}):Message{
   const address=to.replace(/^@/,'');
   if(!isAddress(address))throw new RoomError('invalid','Ask a person: who is a login, operators or maintainers');
   if(o.task!==undefined&&resolve(name)!==roomOfTask(db,o.task))throw new RoomError('invalid',`Task ${o.task} talks in ${roomOfTask(db,o.task)}: ask there`);
-  return post(who,name,text,{kind:'question',mentions:[address],only:true,...o.options?{options:o.options}:{},...o.task!==undefined?{task:o.task}:{},...o.proposal?{proposal:o.proposal}:{},...o.passes!==undefined?{passes:o.passes}:{}});
+  return post(who,name,text,{kind:'question',mentions:[address],only:true,...o.options?{options:o.options}:{},...o.task!==undefined?{task:o.task}:{},...o.passes!==undefined?{passes:o.passes}:{}});
  }
 
  // Whether a person (a login, operators or maintainers) decides what the hub asks about a draft in this room; asks GitHub.

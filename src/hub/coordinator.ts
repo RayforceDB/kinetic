@@ -352,7 +352,8 @@ function noteFrom(db:Rdb,by?:By):Record<string,unknown>{
  if(by.scope==='hub')return {kind:LEAD_WIRE,name:'hub'};
  if(by.token.startsWith('rule '))return {kind:LEAD_WIRE,name:'hub',rule:by.token.slice(5)};
  const t=tokenSender(db,by.token);
- const scope=t?.scope??(by.scope==='brain'||by.scope==='lead'?'lead':'operator');
+ const scope=t?.scope??(by.scope==='brain'||by.scope==='lead'?'lead':by.scope==='advisor'?'advisor':'operator');
+ if(scope==='advisor')return {kind:'advisor',name:by.token};
  return {kind:LEAD_WIRE,name:by.token,scope,...t?.github?{github:t.github}:{}};
 }
 // Instructions as the hub keeps them: trimmed, at most limits.instructions bytes; blank is none.
@@ -1430,36 +1431,25 @@ export function coordinator(store:Store,origin?:string){
   },
   // Hold stops new assignments, never running work. Token names can be reused after revocation:
   // bind ownership to the credential, but only put its name and scope in the audit.
-  hold(pin:string,on:boolean,actor:{login:string}|{token:string}|{tokenHash:string}){
+  // hold_brain is set when the lead or the advisor holds it: empty, a person does (controls.ts, nodeHold).
+  hold(pin:string,on:boolean,by:Record<string,unknown>){
    return store.write(emit=>{
-    let brain:string|null=null;
-    let by:{login:string}|{token:string,scope?:string};
-    if('tokenHash' in actor){
-     const row=db.get<{name:string,scope:string}>('token',{hash:actor.tokenHash,revoked_at:null},{cols:['name','scope']});
-     if(!row)throw new Refused('denied','Unknown token');
-     const token={token:row.name,scope:row.scope};
-     // Stored as brain, the lead's name before 1.2.0 (tokens.ts).
-     by={token:token.token,scope:token.scope==='brain'?'lead':token.scope};
-     if(token.scope==='brain')brain=actor.tokenHash;
-    }else by=actor;
+    const agent='scope' in by&&by.scope!=='operator';
     const n=db.get<{hold:number,hold_brain:string|null}>('node',{pin},{cols:['hold','hold_brain']});
     if(!n)throw new Refused('not-found','No such node');
-    if(n.hold){
-     // A repeated lead hold cannot claim a hold. An operator reasserting it protects it.
-     if(on&&(brain!==null||n.hold_brain===null))return false;
-     if(!on&&brain!==null&&brain!==n.hold_brain)throw new Refused('denied','A brain can only resume its own hold');
-    }else if(!on)return false;
-    db.update('node',{pin},{hold:on?1:0,hold_brain:on?brain:null});
+    // Held already: an operator's word over an agent's hold makes it the operator's; else nothing changes.
+    if(n.hold?on&&(agent||n.hold_brain===null):!on)return false;
+    db.update('node',{pin},{hold:on?1:0,hold_brain:on&&agent?String(by.scope):null});
     emit('node.held',pin,{hold:on,by});
     return true;
    });
   },
-  // An operator hands back what a node runs: its attempts go back to the queue, their work with them
+  // Hands back what a node runs: its attempts go back to the queue, their work with them
   // (the node sends a last checkpoint when told). Returns the attempts released.
   release(pin:string,by:Record<string,unknown>){
    return store.write(emit=>{
     const running=db.find<Attempt>('attempt',{node:pin,outcome:null});
-    for(const a of running)end(emit,task(a.task)!,a,'yield','released by an operator');
+    for(const a of running)end(emit,task(a.task)!,a,'yield',`released by ${by.scope==='lead'||by.scope==='advisor'?`the ${by.scope}`:'an operator'}`);
     if(running.length)emit('node.released',pin,{attempts:running.map(a=>({task:a.task,attempt:a.n})),by});
     return running.map(a=>({task:a.task,attempt:a.n}));
    });

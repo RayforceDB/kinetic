@@ -133,7 +133,7 @@ export function ActivityList({ activity, empty = "Nothing yet: events arrive as 
           <li key={a.seq} className={`act ${a.type.startsWith("result.") ? "act-result" : a.type.startsWith("action.") ? "act-action" : ""}`}>
             <I aria-hidden="true" className="act-icon" />
             <span className="act-body">
-              <span className="mono">#{a.number}</span> {a.by ? a.type.startsWith("action.") ? <strong title={a.scope === "lead" || a.scope === "brain" ? "The lead's token" : "An operator's token"}>{a.by}{a.scope === "lead" || a.scope === "brain" ? " (lead)" : ""}</strong> : <strong>@{a.by}</strong> : null} {text}
+              <span className="mono">#{a.number}</span> {a.by ? a.type.startsWith("action.") ? <strong title={a.scope === "lead" || a.scope === "brain" ? "The lead's token" : a.scope === "advisor" ? "The advisor's token" : "An operator's token"}>{a.by}{a.scope === "lead" || a.scope === "brain" ? " (lead)" : a.scope === "advisor" ? " (advisor)" : ""}</strong> : <strong>@{a.by}</strong> : null} {text}
               {a.task ? <> · <Link to={taskPath(a.task)} label={`Task ${a.task}`}>task {a.task}</Link></> : null}
               {a.title && !a.type.startsWith("result.") ? <span className="muted"> · {a.title}</span> : null}
               {a.text ? <span className="act-text">{a.text}</span> : null}

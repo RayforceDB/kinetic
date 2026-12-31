@@ -195,7 +195,7 @@ test('a hold on the hub: pr_status shows it, item_merge refuses it, an operator 
   // An operator holds it again (the reason changes); the lead may not release an operator's hold.
   await h.tool(op,'pr_hold',{repo,number:27,why:'Wait for the release branch.'});
   expect(events(h,'pr.held').at(-1)).toMatchObject({by:'ops',by_kind:'operator',was:{by:'morsel',by_kind:'lead'}});
-  await expect(h.tool(lead,'pr_release',{repo,number:27})).rejects.toThrow('only an operator or a maintainer');
+  await expect(h.tool(lead,'pr_release',{repo,number:27})).rejects.toThrow('ops decided this');
   // The board: a maintainer sees who and why, someone else only that it is held, and may not hold.
   gh.permissions.set(`${repo} mia`,'write');
   const maint=await h.board(h.signIn('mia',31)),other=await h.board(h.signIn('olaf',32)),anon=await h.connect(null);

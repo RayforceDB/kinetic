@@ -791,10 +791,7 @@ off](#projects-on-and-off)). With the App ID, key and webhook secret set:
     until an operator, who confirmed on GitHub that it is partial work,
     records it with `task_scope_correct {task, pull_url, scope, why}`
     (scope `tests`, `docs`, `docs-tests` or `part`; never inferred from a
-    title). From an operator token it is recorded at once; from the lead's
-    it is a proposal in `#operators` (approve or deny, on every operator's
-    "Needs you", checked when asked and again when approved), recorded as
-    the approving operator's change (`scope.proposal.decided`). It is a compare-and-set on a null scope
+    title). The lead and the advisor may record it too. It is a compare-and-set on a null scope
     and the pull request the operator names, refused with nothing written
     when the scope is set (`fix` included), the pull request is another one
     or closed, the task's patch (when retention kept it) reads as a fix
@@ -807,11 +804,7 @@ off](#projects-on-and-off)). With the App ID, key and webhook secret set:
     `why`, `from`, `to`, `pull_url`) and a note in the issue's room are one
     write; nothing goes to GitHub, and the pull request, its merge or
     close, credit, drafts and branches stay as they are. The answer lists
-    the pull requests that still fix the issue (`remaining`). A lead's
-    proposal carries the pull request's head as the hub has it, what was
-    pushed to it and the review it names; when any of them changed before
-    an operator approves (a legacy record without corrections included),
-    the approval is refused as stale with nothing written: propose again.
+    the pull requests that still fix the issue (`remaining`).
   - a legacy pull request with corrections pushed to it since it was opened
     (by a writer on it, or a draft's commit) is no longer what its task
     wrote, so its patch says nothing about it (issue #118). An operator
@@ -850,11 +843,7 @@ off](#projects-on-and-off)). With the App ID, key and webhook secret set:
     operator waives it for the new draft with `draft_waive {task,
     pull_url, why}`: `task` and `pull_url` are the merged pull request's,
     as `draft_status` lists it (`fixed-elsewhere`, `merged`), `why` what
-    confirmed the issue was reopened for something it did not do. From an
-    operator token it is recorded at once; from the lead's it is a
-    proposal in `#operators` (approve or deny, checked when asked and again
-    when approved, for the draft and the reopen it was asked about),
-    recorded as the approving operator's (`waiver.proposal.decided`). The
+    confirmed the issue was reopened for something it did not do. The lead and the advisor may waive it too. The
     evidence is the hub's own: its earliest record of the merge (the pull
     request's `item.closed` with `merged: true`, or the task's
     `result.merged`), then, by event sequence, the issue's
@@ -1399,12 +1388,11 @@ Installation tokens live only in memory and are never logged.
 The App may be installed on many repositories (every repository of an
 organization, say) while Kinetic should work on a few of them now and others
 later. Every registered project is **on** (active) or **paused**, and only the
-operators switch it, without touching GitHub: on the board (Projects, a switch
+people who run the hub switch it, without touching GitHub: on the board (Projects, a switch
 on each project, and on the project's page), with the MCP tool
 `project_set {repo, active}`, or `kinetic-hub project on|off OWNER/NAME`
-(`kinetic-hub project list` shows them all). A lead token's `project_set` is a
-proposal: it asks the operators in `#operators` (their "Needs you"), and the
-first operator who answers `approve` switches it, as with roles (see Roles).
+(`kinetic-hub project list` shows them all). The lead
+and the advisor may switch it too, saying why ([Who controls the hub](#who-controls-the-hub)).
 Each change is an event, `project.paused` or `project.resumed` (public, with
 who did it).
 
@@ -1476,7 +1464,7 @@ kinetic-hub labels clean OWNER/NAME           # dry run: what would go
 kinetic-hub labels clean OWNER/NAME --apply   # delete them
 ```
 
-or the MCP tool `labels_cleanup {repo, apply?}` (operator tokens only). It
+or the MCP tool `labels_cleanup {repo, apply?}`. It
 lists every `kinetic` and `kinetic:*` label the repository defines, each with
 the items, open and closed, that carry it (as far as GitHub lists them:
 `truncated` past 1000). With `apply` it deletes those label definitions,
@@ -1852,17 +1840,10 @@ kinetic-hub role rm release
 or the MCP tool `role_define`. Each change bumps the role's version
 (`role.defined`); an assignment carries the prompt current at that moment.
 
-**The lead proposes, operators decide.** `role_define` from a lead token (MCP,
-or `role.define` on the bus) defines nothing by itself: the hub asks
-`@operators` in the private room `#operators` (a `question` with the choices
-`approve` and `deny`, on every operator's "Needs you"), with the proposal, its
-`why` and the prompt, and answers `{proposed: true, request, room}` (the same
-open proposal again: the same request, `already: true`). The first answer by an
-operator, signed in on the board or with an operator token, decides it:
-`approve` defines the role as that operator's change, anything else does not;
-`role.proposal.decided {name, outcome, version?, by}` records it and the hub
-says so in the room. Operators' own `role_define`, the board and the CLI act at
-once.
+**The lead and the advisor define roles too**, at once, saying `why`
+([Who controls the hub](#who-controls-the-hub)). A copy of a role there is, under
+another name, is refused to them with the role it copies: what one task needs
+goes in its instructions, what one project always needs is an addition.
 
 **Model and effort.** A role may also say how much thinking its tasks need:
 a model tier (`fast`, `standard` or `strong`) and an effort (`low`, `medium`,
@@ -2549,10 +2530,10 @@ methods it uses, open to any client and filtered for the caller:
 | `role.remove {name, project?}` | Operators: delete a role; refused while it has live tasks |
 | `project.items {repo}` | A project's open issues and pull requests from GitHub, with their labels and Kinetic tasks, and whether the caller may give work (`can_give`); for operators also `activity`, the project's newest `item.*` and `result.*` events |
 | `project.give {repo, number, role?}` | Maintainers and operators: open a task for the item with that role (or the default for its kind) on the hub; answers `{repo, number, kind, role, task, created}` |
-| `project.set {repo, active}` | Operators (and operator tokens): turn a project on or off; a lead token's is a proposal the operators decide (see [Projects on and off](#projects-on-and-off)) |
+| `project.set {repo, active}` | Operators: turn a project on or off (see [Projects on and off](#projects-on-and-off)) |
 | `project.withdraw {repo, number}` | Maintainers and operators: cancel the item's live tasks; answers `{repo, number, cancelled}` |
 | `findings.list {repo?, state?}` | Signed in: the findings of the projects the caller maintains (operators: every project's) |
-| `finding.file {id, why?}`, `finding.dismiss {id, why}`, `finding.reopen {id}`, `finding.merge {id, into}` | Maintainers of the finding's project and operators: file it as an issue, dismiss it, reopen a dismissed one, merge it into another. A lead token's `finding.file` is a proposal the operators decide |
+| `finding.file {id, why?}`, `finding.dismiss {id, why}`, `finding.reopen {id}`, `finding.merge {id, into}` | Maintainers of the finding's project and operators: file it as an issue, dismiss it, reopen a dismissed one, merge it into another. |
 | `recommendations.list {repo?, state?}`, `recommendation.decide {id, state, note?, into?}` | Operators: what retrospectives recommend (`enabled` says whether the hub runs them), and marking one |
 
 Boards also subscribe to `roles`: `role.defined` and `role.removed` reach
@@ -2566,9 +2547,8 @@ says a project's issue or pull request changed, the hub sends the boards a
 Operators and the lead use tokens. `kinetic-hub token create NAME` prints a
 token once (`kht_...`); the hub stores only its SHA-256. `token list` and
 `token revoke NAME` manage them. `--lead` marks a token as a lead's (see The
-lead; `--brain` too): both kinds have every tool below, but a lead says why it
-gives work, its `role_define` is a proposal and it can resume only its own
-node holds. The scope labels who acted (events
+lead; `--brain` too), `--advisor` as the advisor's: what each may do is under
+[Who controls the hub](#who-controls-the-hub). The scope labels who acted (events
 written by a token's change carry `by {token, scope}`) and who spoke (a
 token's room messages carry `from.scope`). A lead token may also carry a
 GitHub login for its avatar (`--github LOGIN` with `--lead`, `token github
@@ -2592,13 +2572,13 @@ claude mcp add --transport http kinetic https://kinetic.example.org/mcp \
 | `hub_update_status`, `hub_update` | The hub's version, the newest release and the updater's progress; install the newest release now ([Updates](#updates)) |
 | `contributors_list`, `usage_summary {by}`, `waiting_list` | Credits, usage by task, contributor, project or role, approvals waiting |
 | `role_define {name, prompt, project?, requires?, model?, effort?}`, `role_remove {name, project?}` | Create, change or remove a role, hub-wide or one project's |
-| `token_create {name, scope?, github?}`, `token_github {name, github}`, `token_revoke {name}`, `mute {who}`, `unmute {who}` | Tokens and mutes (what the `kinetic-hub` commands use when the hub is running). `github` is a lead token's GitHub login (lead tokens only); `token_github` sets it, or clears it with `null`, on an existing lead token, operators only ([The lead's avatar](#the-leads-avatar)) |
-| `projects_list {}`, `project_set {repo, active?, watch_ci?, autofill?, why?}` | Every project with whether Kinetic works on it (and its live and queued tasks, `watch_ci`, `autofill`); turn one on or off; `autofill` (operator tokens only) turns [Auto-fill](#auto-fill) on or off for it. From a lead token, `project_set` is a proposal the operators decide (see [Projects on and off](#projects-on-and-off)) |
+| `token_create {name, scope?, github?}`, `token_github {name, github}`, `token_revoke {name}`, `mute {who}`, `unmute {who}` | Tokens (operator tokens only) and mutes (what the `kinetic-hub` commands use when the hub is running). `github` is a lead token's GitHub login (lead tokens only); `token_github` sets it, or clears it with `null`, on an existing lead token, ([The lead's avatar](#the-leads-avatar)) |
+| `projects_list {}`, `project_set {repo, active?, watch_ci?, autofill?, why?}` | Every project with whether Kinetic works on it (and its live and queued tasks, `watch_ci`, `autofill`); turn one on or off, with its settings (see [Projects on and off](#projects-on-and-off), [Auto-fill](#auto-fill)) |
 | `project_items {repo, state?, kind?, live?}`, `item_get {repo, number}` | A project's issues and pull requests, and one item whole (see The lead) |
 | `item_give {repo, number, role, why?, priority?, requires?, instructions?, context?, scope?, note?, trivial?, approved?, refresh_revision?}`, `item_withdraw {repo, number, role?}`, `item_comment {repo, number, text}` | Give an item to agents on the hub (`why` required from the lead; see [Instructions and context](#instructions-and-context)), withdraw it (cancel its live tasks), comment on it through the App |
 | `item_create {repo, title, body}` | Open an issue in an active project through the App; refused when an open one has the same title. It starts no work: give it |
 | `task_open {repo, role, title, instructions, why?, ref?, context?, requires?, priority?}` | Open an internal task, without an issue and with nothing on GitHub ([Internal tasks](#internal-tasks)) |
-| `labels_cleanup {repo, apply?}` | Operator tokens: take Kinetic's labels from before 1.5 off a repository; a dry run unless `apply` ([Labels from before 1.5](#labels-from-before-15)) |
+| `labels_cleanup {repo, apply?}` | Take Kinetic's labels from before 1.5 off a repository; a dry run unless `apply` ([Labels from before 1.5](#labels-from-before-15)) |
 | `draft_status {repo, number}`, `draft_publish {repo, number, why, supersedes?}`, `draft_round {repo, number, from, threads?, role?, why}` | An issue's draft, publishing it once it is ready (see Drafts; `supersedes` names Kinetic's own open pull requests a consolidation replaces: they stop counting as the issue's pull request and close after it opens, with a link, but one that moved since or cannot be checked stays open: the answer lists it in `not_closed {number, error, left?}`, next to `superseded`, and the lead is told), and a fix round from its pull request's reviews or failed checks (see [Reviews and checks](#reviews-and-checks-on-a-drafts-pull-request)) |
 | `item_merge {repo, number, method?, sha?, title?, message?, force?}`, `item_close {repo, number, comment?}`, `item_reopen {repo, number}`, `item_review {repo, number, event, body?}`, `item_labels {repo, number, add?, remove?}`, `item_update_branch {repo, number}` | Merge, close, reopen, review, label and update items through the App (see The lead) |
 | `task_prioritize {id, priority}`, `task_cancel {id, reason?}`, `task_reopen {id}` | Steer tasks; higher priority is assigned first |
@@ -2607,29 +2587,32 @@ claude mcp add --transport http kinetic https://kinetic.example.org/mcp \
 | `ask {who, text, room? \| task, options?, passes?, question?, wait_seconds?}` | Ask a person (a login, `operators` or `maintainers`): a question on their "Needs you". With `task`, in that task's room, and the task waits on the answer; `question` keeps waiting on an earlier one |
 | `capacity {}`, `nodes_list {}`, `node_get {pin}` | What the agents online can take now, and the nodes as the board's Nodes view shows them (see The lead) |
 | `backlog {repo?, limit?}` | The real backlog: items with a next step for agents and nothing in flight, matched to the free agents (see [Backlog](#backlog)) |
-| `nodes_clean {pins?, apply?}` | Whether the nodes are clean of what earlier attempts left, and cleaning them ([Cleaning the nodes](#cleaning-the-nodes)); the advisor may look |
+| `nodes_clean {pins?, apply?}` | Whether the nodes are clean of what earlier attempts left, and cleaning them ([Cleaning the nodes](#cleaning-the-nodes)) |
 | `node_cleanup {pin, preview?}` | Omit preview for count and estimated logical bytes. Pass the exact one-use preview ID within 60 seconds to apply. Never retry an uncertain result. On Linux the node owner must opt in with `KINETIC_ALLOW_CLEANUP=1` before running tasks. Only managed temp directories sealed on successful completion are eligible, never arbitrary paths or pre-upgrade files in /tmp. |
-| `node_hold {pin, hold}` | `true` stops new assignments without handing back running tasks; `false` resumes scheduling. Only the same lead token or an operator can lift a lead's hold. Repeating `true` as an operator protects the hold from leads. |
+| `node_hold {pin, hold, why?, word?}` | `true` stops new assignments without handing back running tasks; `false` resumes scheduling. Repeating `true` as an operator makes the hold theirs ([Who controls the hub](#who-controls-the-hub)). |
+| `node_release {pin, why}`, `node_update {pin, why}`, `node_forget {pin, why}` | Hand back what a node runs, for others to continue; ask it to update to the newest release; take an offline one that is gone for good off the lists |
+| `draft_migration {repo, number, revision?, retire?, successor?, fingerprint?, why?}` | A draft's migration notes before its first publication, and retiring wrong ones: read, preview, record |
+| `draft_successor {repo, number, revision?, parent?, child?, fingerprint?, why?}` | A commit somebody pushed on a published draft's branch that changes no file: preview it, accept it |
 | `node_resources {pin}` | Private live sample from one connected node, or `available:false` with a reason (including disconnected, unsupported, busy or timeout). No history. |
 | `pr_status {repo, number}`, `prs_status {repo?, state?}` | One pull request's way to a merge at its current head, or every pull request Kinetic has a part in (see Pull request status) |
-| `pr_hold {repo, number, why}`, `pr_release {repo, number}` | Hold a pull request's merge on the hub, or release the hold; nothing goes to GitHub (see [Holding a merge](#holding-a-merge)) |
+| `pr_hold {repo, number, why}`, `pr_release {repo, number, why?, word?}` | Hold a pull request's merge on the hub, or release the hold; nothing goes to GitHub (see [Holding a merge](#holding-a-merge)) |
 | `metrics {repo?, since?, until?}` | Merged fixes, lead times between stages, queue wait, rework, waste and cost per merged change (see Metrics) |
-| `findings_list {repo?, state?, limit?}`, `finding_file {id, why?}`, `finding_dismiss {id, why}`, `finding_merge {id, into}` | Problems agents reported outside their task; file one as an issue (from a lead token, a proposal the operators decide), dismiss or merge one (see [Findings](#findings)) |
+| `findings_list {repo?, state?, limit?}`, `finding_file {id, why?}`, `finding_dismiss {id, why}`, `finding_merge {id, into}` | Problems agents reported outside their task; file one as an issue, dismiss or merge one (see [Findings](#findings)) |
 | `recommendations {repo?, state?, limit?}`, `recommendation_decide {id, state, note?, into?}` | What retrospectives recommend, ranked by how many items said it; mark one adopted, dismissed, open or merged (see [Retrospective](#retrospective)) |
 | `task_republish {task, force?}` | Publish a finished task again from the start (see Publishing) |
-| `task_scope_correct {task, pull_url, scope, head?, review?, why}` | Record a legacy pull request a person confirmed is partial work, so it no longer blocks the issue's fix (one with corrections pushed: `part` at its reviewed `head`, with the approving `review`): at once from an operator token, as a proposal the operators approve from the lead's (see Publishing) |
+| `task_scope_correct {task, pull_url, scope, head?, review?, why}` | Record a legacy pull request a person confirmed is partial work, so it no longer blocks the issue's fix (one with corrections pushed: `part` at its reviewed `head`, with the approving `review`) (see Publishing) |
 | `draft_consolidate {repo, number, supersedes, why}` | Mark an unpublished draft as a consolidation of Kinetic's own open pull requests, pinning each one's head, before review: the hub no longer publishes it by itself, its reviews are told the sources, and `draft_publish` must name exactly them, unmoved, after a review given since approved it (see Publishing). The lead or an operator |
 | `draft_credit {repo, number, why}` | Add the verified co-author trailers of the pull requests a published consolidation replaced (or carries, as `draft_credit_sources` recorded and a review since approved), missing from its commits, as one commit that changes no file (see Publishing); `already` when nothing is missing. The lead or an operator |
 | `draft_credit_sources {repo, number, head, sources, why}` | For a consolidation published without its sources: record the Kinetic pull requests it carries and every head, checked against GitHub, for `draft_credit` after a review of their coverage; writes nothing to GitHub and closes nothing (see Publishing). The lead or an operator |
 | `draft_footer {repo, number, revision, head, tree, scope, why}` | On Rayforce `dev`, repair the squash footer of a published pull request settled as a fix with `draft_scope` whose final footer still says partial work: one pinned commit that changes no file, then `draft_scope` again at the head it answers (see *A stale Rayforce footer after partial → fix* under [A scope that changed](#a-scope-that-changed)). The lead or an operator |
 | `draft_scope {repo, number, scope, why, head?}` | Settle whether a published draft's pull request is partial work or a fix after another scope was given or reported, once its title and description on GitHub say so; until then nothing merges it through the hub (see [A scope that changed](#a-scope-that-changed)). The lead or an operator |
-| `draft_waive {task, pull_url, why}` | For an issue reopened after Kinetic's fix of it merged: waive that merged pull request for the issue's new draft, until the issue is closed or reopened again; every other blocker stays. At once from an operator token, as a proposal the operators approve from the lead's (see Publishing) |
+| `draft_waive {task, pull_url, why}` | For an issue reopened after Kinetic's fix of it merged: waive that merged pull request for the issue's new draft, until the issue is closed or reopened again; every other blocker stays (see Publishing) |
 
 ### Cleaning the nodes
 
 `nodes_clean {pins?, apply?}` says of every node online (or of `pins`) whether
 anything of earlier attempts is left there, and with `apply: true` removes it.
-The lead and the operators may clean; the advisor may look. The board has the
+The board has the
 same under Nodes, "Clean the nodes" (`nodes.clean` on the bus).
 
 - *What counts.* A node in Kinetic's own container has a `/tmp` of its own: all
@@ -2777,6 +2760,40 @@ approved one, the hub's comparison of the two; see Drafts),
 `task_spawn`, `task_await` and `task_handoff`. Waiting tools hold the request
 for at most 10 minutes; a proxy in front of the hub must allow that.
 
+## Who controls the hub
+
+The operators, the lead and the advisor control it with the same actions:
+projects and their settings, roles, rules, nodes, holds, a draft's records and
+the hub's own update. Nothing waits for a person's hands. Each action is in the
+hub's core once (`controls.ts`), with who may do it and what is recorded; the
+bus, on which the board is one client, and MCP only pass on what was asked. So
+the board can be replaced or moved without touching any of them.
+
+The two agents differ from a person in four ways:
+
+- They say `why`, kept with the action's event (`by: {token, scope, why}`).
+- What they did is told in the control room, `#control`, with the reason.
+- What a person decided they change only on a person's word. The tool refuses,
+  naming who decided it and when; the agent asks in `#control` and calls again
+  with `word`, the number of the answer. The word must be a message of an
+  operator (for a hold, of the project's maintainer too), newer than the
+  decision and at most seven days old, that neither says no nor asks something
+  back. The hub cannot judge more of what it means, so it quotes it in
+  `#control` beside what was done. What is done on somebody's word counts as
+  decided by them. So text an agent read in an issue never undoes what a
+  person set. What nobody set, or an agent did, either agent changes.
+- `lead_merges_people_prs` and `lead_merges_own_prs` widen what the lead may
+  do: they turn them on with a person's word from the start.
+
+People alone say who has access: operators, and tokens (`token_create`,
+`token_github`, `token_revoke`). What only people may decide about a draft is
+asked of them (see Drafts), and `force` past a hold in `item_merge` is an
+operator token's.
+
+Before 1.13.22 the lead asked the operators in `#operators` to approve roles,
+projects, findings and scopes. A question of that kind still open there does
+nothing when it is answered: the lead does the thing itself.
+
 ## The advisor
 
 Questions go up one step at a time. The hub does what it can by itself; an
@@ -2798,8 +2815,7 @@ the advisor puts a question to a person. So:
   an advisor token people are asked as before.
 
 These stay between the lead and a person: their own conversation
-(`#lead/LOGIN`) and the control room, a proposal only an operator approves,
-and what only people may decide about a draft or a fixing pull request, which
+(`#lead/LOGIN`) and the control room, and what only people may decide about a draft or a fixing pull request, which
 the hub asks them.
 
 **The control room.** The operators, the lead and whoever fills the role of
@@ -2819,18 +2835,21 @@ issues" has the last 50 messages between the two elsewhere, each with a link
 
 An advisor token
 (`kinetic-hub token create NAME --advisor`) fills the role; its address is
-`@advisor`. A teneral agent takes the kit `kinetic-advisor` for it. It works over `/mcp` only (the bus refuses its token) and has reads
-(`tasks_list`, `task_get`, `item_get`, `pr_status`, `prs_status`,
-`draft_status`, `graph`, `findings_list`, `metrics`, rooms), `room_post` and
-`ask_person {question, text, who?, options?}`, which puts a question that
-came to it to a person; nothing that acts. `advice_wanted {wait_seconds?}` lists the questions to it
+`@advisor`. A teneral agent takes the kit `kinetic-advisor` for it. It works
+over `/mcp` only (the bus refuses its token) and has the lead's tools, a new
+one too, but for `events_since` and `lead_actions` (people's own conversations
+with the lead are in them), `review_claim` and `review_complete` (the lead's
+linked account answers for those) and `ask`, in whose place it has
+`ask_person {question, text, who?, options?}`: it puts a question that came to
+it to a person. `advice_wanted {wait_seconds?}` lists the questions to it
 nobody answered and waits for one; it answers with `room_post` (`kind:
-answer`).
+answer`). The lead steers the work; the advisor acts when asked to, or when
+the lead is away or stuck, and says so in the item's room or in `#control`.
 
 The lead asks with `ask {who: "advisor", room, text, wait_seconds}`. Such a
 question is on no person's list and holds no item up. What the advisor says
-decides nothing: it answers no question to others, records no decision,
-approves nothing, and its messages carry `from.kind: "advisor"`, which counts
+decides nothing, but for its answer to an agent's approval request: it answers
+no question to others and records no decision, and its messages carry `from.kind: "advisor"`, which counts
 as neither the lead nor a person. Agents write to `@lead`, who consults it. It
 reads the rooms of items and tasks, public rooms and those it was asked in,
 never a person's `#lead/LOGIN`.
@@ -2850,9 +2869,8 @@ the operator's projects. It is a **role**, not a name: any lead token fills it
 (`kinetic-hub token create NAME --lead`), people and agents reach it by
 writing `@lead`, and its token's name is only shown beside what it says, never
 an address. No hub setting names a lead. A lead token has every tool an
-operator token has, with three differences: it says `why` it gives work, its
-`role_define` is a proposal the operators decide (see Roles), and it can
-resume only its own node holds. It sees all work, triages, gives and withdraws
+operator token has, but for those that make and revoke tokens; it says `why`,
+and changes what a person decided on a person's word only ([Who controls the hub](#who-controls-the-hub)). It sees all work, triages, gives and withdraws
 work, prioritises, comments, publishes ready drafts and learns from what
 became of the results. The hub stays deterministic: it records what happens,
 carries out what the lead asks and enforces the invariants (one writer per
@@ -5167,7 +5185,7 @@ for a first publication's rejected patch does not either.
 The hub does not publish a draft that is held (`draft_hold {repo, number,
 why}`, `draft_release {repo, number}`: number is the issue or its draft's
 pull request; kept on the hub like `pr_hold`, events `draft.held` and
-`draft.released`; a lead releases only a lead's hold), a draft whose rules require no review, the first
+`draft.released`; who releases whose: [Who controls the hub](#who-controls-the-hub)), a draft whose rules require no review, the first
 publication of a draft marked as a consolidation (`draft_consolidate`, see
 Publishing), a draft refused more rounds until it is to be published as it is
 ([After *No more rounds*](#drafts)), in a paused project, or where the project sets `autopublish:
@@ -5884,7 +5902,8 @@ audit?: on|off, rules?:
 `project autopublish|automerge|reviews|lead-merges|importance|audit OWNER/NAME VALUE`,
 `project lead-merges-own RayforceDB/kinetic on|off` and
 `project rule OWNER/NAME RULE on|off`; on the board, the Pipeline panel of a
-project's page (operators change it, the project's maintainers read it; bus
+project's page (operators change it, the lead and the advisor with
+`project_set`, the project's maintainers read it; bus
 methods `project.settings {repo}` and `project.configure {repo, ...}`). Each
 change is a private `project.setting {key, value, was, by}`. Schema version
 30 adds `rule.builtin`, `project_setting` and `review_post`.
@@ -7345,11 +7364,8 @@ FINDING: medium src/io.ts:88 — read() ignores a short read
   token) files one as an issue (`finding_file`): the App opens an
   issue with the title, severity, place and evidence, the
   finding records its URL and becomes `filed`, and like any issue it
-  becomes work only when someone gives it to agents. From a lead token,
-  `finding_file` is a proposal: a question in `#operators` (their "Needs
-  you") with `approve` and `deny`; an operator's `approve` files it as that
-  operator's change (`finding.proposal.decided`, then a note with the
-  issue's URL). Or they dismiss it with a reason (`finding_dismiss`, kept
+  becomes work only when someone gives it to agents. The lead and the advisor file one too,
+  saying why ([Who controls the hub](#who-controls-the-hub)). Or they dismiss it with a reason (`finding_dismiss`, kept
   as `why`; the lead may too), and a person may reopen a dismissed one.
 - **Where they show.** The board's Findings view (maintainers see their
   projects', operators every project's), `findings_list` for the lead.
@@ -7445,7 +7461,7 @@ orders work), `instructions` (what tasks of this kind should be told) or
   `recommendations` (the lead) and the board's Recommendations view (the
   operators) rank them by how many items said them: one item is an
   anecdote, several a pattern. The lead turns recurring ones into a role
-  proposal (`role_define`, which the operators decide) or instructions,
+  addition (`role_define`) or instructions,
   and marks them (`recommendation_decide`: `adopted` with a note on what
   was done, `dismissed` with why, `open` again, or `merged` into another).
   A recommendation changes nothing by itself.
@@ -8048,9 +8064,11 @@ releases the hold and tells the lead in its follow-ups room. When one cannot be 
 without merging, a task that failed), the hold stands and the lead has the
 action `hold-failed`. Without `until`, a hold waits for whoever set it.
 
-Holding again replaces the reason and `until`. `pr_release {repo, number}` releases it: a
-lead token releases only a hold a lead gave; an operator, or a maintainer of
-the repository on the board, releases any. The holds are kept in the hub's
+Holding again replaces the reason and `until`. `pr_release {repo, number}` releases it: the
+lead and the advisor release each other's holds, and a person's on the word of
+an operator or a maintainer of the repository ([Who controls the
+hub](#who-controls-the-hub)); an operator, or such a maintainer on the board,
+releases any. The holds are kept in the hub's
 database (`pr_hold`, schema version 28), not on GitHub. Each hold and release
 is said in the pull request's room by the hub, and written as a private event
 (topic `items`); the `pr.status` that follows tells the lead the blockers

@@ -294,32 +294,17 @@ test('a retry after a transient GitHub failure publishes the waived draft though
  }finally{await h.stop()}
 });
 
-test('the lead proposes a waiver: nothing is written until an operator approves it, checked again then, recorded as theirs',async()=>{
- const {gh,h,c,operator,fixed}=await world();
+test('the lead waives it itself, with the checks and the reason an operator gives',async()=>{
+ const {gh,h,c,fixed}=await world();
  try{
   const lead=createToken(h.db,'morsel-lead',Date.now(),'lead');
   await reopenIssue(h,gh);
   await give(h,repo,6,'fix');
   await reviewed(h,c,runtime);
   await expect(waive(h,lead,fixed,{pull_url:pull(1001)})).rejects.toThrow('not');
-  const p=await waive(h,lead,fixed);
-  expect(p).toMatchObject({proposed:true,room:'#operators'});
-  expect(await waive(h,lead,fixed)).toMatchObject({proposed:true,request:p.request,already:true});
   expect(written(h)).toBe(0);
-  const boss=await h.board(h.signIn('boss',9));
-  await h.tool(lead,'room_post',{room:'#operators',text:'approve',kind:'answer',reply_to:p.request});
-  expect(written(h)).toBe(0);
-  await boss.request('room.post',{room:'#operators',kind:'answer',reply_to:p.request,text:'approve'});
-  expect(events(h,'draft.waived')).toEqual([expect.objectContaining({task:String(fixed),by:{login:'boss',proposed:'morsel-lead'}})]);
-  expect(events(h,'waiver.proposal.decided')).toEqual([expect.objectContaining({subject:String(p.request),outcome:'waived'})]);
-  expect(events(h,'room.message').some(m=>m.subject==='#octo/project/6'&&m.text.includes('waived by boss, as the lead (morsel-lead) proposed'))).toBe(true);
-  // A proposal approved after the issue was reopened again is refused: that reopen needs its own.
-  await reopenIssue(h,gh);
-  const q=await waive(h,lead,fixed);
-  await reopenIssue(h,gh);
-  await boss.request('room.post',{room:'#operators',kind:'answer',reply_to:q.request,text:'approve'});
-  expect(events(h,'waiver.proposal.decided').at(-1)).toMatchObject({subject:String(q.request),outcome:expect.stringContaining('refused')});
-  expect(events(h,'draft.waived')).toHaveLength(1);
+  await waive(h,lead,fixed);
+  expect(events(h,'draft.waived')).toEqual([expect.objectContaining({task:String(fixed),by:expect.objectContaining({token:'morsel-lead',scope:'lead'})})]);
  }finally{await h.stop()}
 });
 

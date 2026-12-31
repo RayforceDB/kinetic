@@ -1790,7 +1790,7 @@ test('draft_round: the lead gives a review round on named threads or a checks ro
  }finally{await h.stop()}
 });
 
-test('the default branch\'s checks: watched per project by operators only; a red commit is one question to the maintainers and operators',async()=>{
+test('the default branch\'s checks: watched per project; a red commit is one question to the maintainers and operators',async()=>{
  const {gh,h,lead}=await world();
  try{
   const operator=h.token();
@@ -1799,7 +1799,6 @@ test('the default branch\'s checks: watched per project by operators only; a red
    check_suite:{head_sha:main,head_branch:'main',conclusion:'failure',app:{slug:'github-actions'},pull_requests:[]}});
   await red();await settle(h);
   expect(events(h,'item.branch_checks')).toEqual([]);
-  await expect(h.tool(lead,'project_set',{repo,watch_ci:true})).rejects.toThrow('Only operators');
   expect(await h.tool(operator,'project_set',{repo,watch_ci:true})).toEqual({repo,watch_ci:true,changed:true});
   expect((await h.tool(lead,'projects_list')).projects).toEqual([expect.objectContaining({repo,active:true,watch_ci:true})]);
   await red();await settle(h);

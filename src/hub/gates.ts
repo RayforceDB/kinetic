@@ -13,7 +13,7 @@ import type {Emit,Store} from './store';
 
 export const UNTIL_MOST=20;
 type Held={repo:string,number:number,by:string,by_kind:string,why:string,at:number};
-type By={by:string,by_kind:'lead'|'operator'|'maintainer'};
+type By={by:string,by_kind:'lead'|'advisor'|'operator'|'maintainer'};
 export class GateError extends Error{}
 
 /** What a hold on repo#number may wait for, as written: owner/repo#12, #12, task:345, checks, or a time (ISO 8601). */

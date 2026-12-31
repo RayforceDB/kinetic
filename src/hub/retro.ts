@@ -16,7 +16,7 @@ import type {By} from './findings';
 // role, verdict and cost, and the item's room. Its result is a verdict and RECOMMEND lines (quality.ts,
 // recommendationsSaid), which the hub collects per project, one per (about, normalized text), and ranks
 // by how many items said it. The lead reads them (recommendations) and turns recurring ones into role
-// proposals or instructions; operators see them on the board. Nothing is changed by a recommendation
+// additions or instructions; operators see them on the board. Nothing is changed by a recommendation
 // itself. The retro task is the item's: closing the item does not cancel it (coordinator.cancelItem),
 // and its cost shows on the item as every task's does (metrics: outcomes.retro).
 //
@@ -154,7 +154,7 @@ export function retro(store:Store,coord:Coordinator,o:{enabled?:boolean,log?:(li
    return ranked.map(({key:_k,decided_by,...r})=>({...r,decided_by:decided_by?JSON.parse(decided_by):null,
      said_on:(reports.get(r.id)??[]).slice(0,10).map(x=>({task:x.task,number:x.number,retro_cost:costs(r.repo,x.number)}))}));
   },
-  // Adopted (turned into a role proposal, instructions or docs), dismissed, or open again; note says how or why.
+  // Adopted (turned into an addition to a role, instructions or docs), dismissed, or open again; note says how or why.
   decide(id:number,state:'adopted'|'dismissed'|'open',note:unknown,by:By){
    const r=need(id);
    if(r.state==='merged')throw new Refused('invalid',`Recommendation ${id} is merged into ${r.merged_into}`);

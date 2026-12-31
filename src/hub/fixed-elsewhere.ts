@@ -90,16 +90,7 @@ function correctionsOf(db:Rdb,pull_url:string){
  const last=Math.max(0,...rows.map(r=>r.corrected_at??0),...commits.map(e=>e.ts));
  return {rows,drafts,commits:commits.map(e=>e.seq),pushed,pending,any:rows.length>0||commits.length>0||drafts.some(d=>d.pending_sha!==null),last};
 }
-/** What a lead's proposal is checked against again at approval (proposals.ts): the pull request's head as the hub
- * has it, what was pushed to it, and the review named; any change since makes the approval stale. */
-export function scopeState(db:Rdb,a:{pull_url:string,review?:number}):string{
- const pull=pullOf(a.pull_url);
- const item=pull&&db.get<{head:string|null,state:string,merged:number}>('item',{repo:ci(pull.repo),number:pull.number},{cols:['head','state','merged']});
- const c=correctionsOf(db,a.pull_url);
- const review=a.review===undefined?null:db.get('task',{id:a.review},{cols:['id','state','stale_at','verdict','ref','ended_at']})??'missing';
- return JSON.stringify({head:item?.head??null,state:item?.state??null,merged:item?.merged??null,corrections:c.rows,drafts:c.drafts,commits:c.commits,review});
-}
-/** The task whose scope may be corrected, or Refused with why: what correctScope checks, also before a lead's proposal (proposals.ts). */
+/** The task whose scope may be corrected, or Refused with why: what correctScope checks. */
 export function scopeCorrectable(db:Rdb,a:Ask):Task{return scopeCorrection(db,a).t}
 export function scopeCorrection(db:Rdb,a:Ask):{t:Task,pin:ScopePin|null}{
   const t=db.get<Task>('task',{id:a.task});
@@ -155,11 +146,9 @@ export function scopeCorrection(db:Rdb,a:Ask):{t:Task,pin:ScopePin|null}{
   if(r.created_at<c.last)throw new Refused('stale',`The ${at} was given before the last correction of ${t.pull_url}; nothing written`);
   return {t,pin:{head:a.head!,review:r.id,mode}};
 }
-export function correctScope(store:Store,a:Ask&{why:string,by:Record<string,unknown>,expect?:string}){
+export function correctScope(store:Store,a:Ask&{why:string,by:Record<string,unknown>}){
  const {db}=store;
  return store.write(emit=>{
-  // A lead's proposal approved: the pull request, its corrections and its review as they were when it was proposed.
-  if(a.expect!==undefined&&scopeState(db,a)!==a.expect)throw new Refused('stale',`${a.pull_url}'s head, its corrections or its review changed since it was proposed; nothing written`);
   const {t,pin}=scopeCorrection(db,a);
   const set=db.update('task',{id:t.id,scope:t.scope??null,pull_url:t.pull_url,closed_at:null},{scope:a.scope});
   if(set!==1)throw new Refused('stale',`Task ${t.id} changed meanwhile; nothing written`);
@@ -169,7 +158,7 @@ export function correctScope(store:Store,a:Ask&{why:string,by:Record<string,unkn
   const room=itemRoom(t.repo,t.number);
   createRoom(emit,store,room,false);
   emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',mentions:[],task:t.id,
-   text:`Task ${t.id}'s pull request ${t.pull_url} is recorded as partial work (${a.scope}), not a fix of ${t.repo}#${t.number}, corrected by ${String(a.by.login??a.by.token??'an operator')}${a.by.proposed?`, as the lead (${String(a.by.proposed)}) proposed`:''}. `+
+   text:`Task ${t.id}'s pull request ${t.pull_url} is recorded as partial work (${a.scope}), not a fix of ${t.repo}#${t.number}, corrected by ${String(a.by.login??a.by.token??'an operator')}. `+
     (pin?`It has corrections pushed to it: this holds for its ${pin.mode} head ${pin.head}, as review task ${pin.review} approved it; if its head moves, it blocks again. `:'')+
     `Nothing changed on GitHub; it no longer blocks publishing a fix of the issue.\n\nWhy: ${a.why}`},false);
   return {task:String(t.id),pull_url:t.pull_url,from:t.scope??null,to:a.scope,...pin?{head:pin.head,review:String(pin.review),mode:pin.mode}:{},remaining:fixingPulls(db,t.repo,t.number,[]).map(p=>({...p,task:String(p.task)}))};
@@ -179,7 +168,7 @@ export function correctScope(store:Store,a:Ask&{why:string,by:Record<string,unkn
 // Reopened after a fix (issue #108, HUB.md, Fixed elsewhere): a Kinetic pull request that fixed the issue was
 // merged, then the issue was reopened with a new goal, and a new draft does what is asked now. The merged pull
 // request stays a fix (its task's scope, merged_at, pull_url and credit are not touched); an operator (or a lead
-// proposal an operator approves) waives it for that one draft, after this reopen: draft_waive {task, pull_url, why}.
+// controls.ts) waives it for that one draft, after this reopen: draft_waive {task, pull_url, why}.
 // The evidence is the hub's own: its earliest record of the merge (mergesOf) and the issue's item.opened (action reopened)
 // after it, by sequence, with no item.closed since. When that record is only the merge found by the recovery of a lost
 // publication (found, #283) and the reopen came before it, which came first is not known: refused, and another reopen counts.
@@ -232,7 +221,7 @@ export function reopenWaiver(db:Rdb,d:{id:number,repo:string,number:number,state
  if(!t||!same(t.pull_url,w.pull_url)||!t.merged_at||t.closed_at!==null||!mergesOf(db,t).some(e=>e.seq===w.merged?.seq))return null;
  return w;
 }
-/** What draftWaive checks, also before a lead's proposal (proposals.ts): the draft, the task, the evidence; or Refused with why. */
+/** What draftWaive checks: the draft, the task, the evidence; or Refused with why. */
 export function waivable(db:Rdb,a:{task:number,pull_url:string}){
  const t=db.get<Task>('task',{id:a.task});
  if(!t)throw new Refused('not-found',`No task ${a.task}`);
@@ -274,7 +263,7 @@ export function draftWaive(store:Store,a:{task:number,pull_url:string,why:string
   createRoom(emit,store,room,false);
   emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',mentions:[],task:t.id,
    text:`${t.pull_url} (task ${t.id}, merged) no longer blocks publishing the draft of ${d.repo}#${d.number}: the issue was reopened after it merged${reopened.by?` (by ${reopened.by})`:''}, `+
-    `waived by ${String(a.by.login??a.by.token??'an operator')}${a.by.proposed?`, as the lead (${String(a.by.proposed)}) proposed`:''}. `+
+    `waived by ${String(a.by.login??a.by.token??'an operator')}. `+
     `It stays a fix on record and nothing changed on GitHub. The draft still needs every other check, and approvals given after the reopen; another close or reopen ends the waiver.\n\nWhy: ${a.why}`},false);
   return {...data,remaining:fixingPulls(db,d.repo,d.number,[]).filter(p=>!same(p.pull_url,t.pull_url)).map(p=>({...p,task:String(p.task)}))};
  });

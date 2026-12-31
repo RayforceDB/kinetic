@@ -134,7 +134,7 @@ test('a paused project takes in nothing; its live tasks finish; queued ones wait
  }finally{await h.stop()}
 });
 
-test('only operators switch projects; the lead proposes and an operator decides',async()=>{
+test('operators and the lead switch projects, nobody else',async()=>{
  const gh=world();
  const h=await startHub({fake:gh,operators:['boss']});
  try{
@@ -146,35 +146,13 @@ test('only operators switch projects; the lead proposes and an operator decides'
   await expect((await h.board()).request('project.set',{repo:'octo/on',active:false})).rejects.toMatchObject({message:expect.stringContaining('Sign in')});
   const op=createToken(h.db,'anna');
   await expect(h.tool(op,'project_set',{repo:'octo/nope',active:false})).rejects.toThrow('not a project');
-  // The lead's project_set asks the operators; nothing changes until one approves.
+  // The lead does it at once, saying why; what already is needs no reason.
   const lead=createToken(h.db,'morsel',Date.now(),'lead');
-  const p=await h.tool(lead,'project_set',{repo:'octo/off',active:false,why:'Nobody maintains it this month.'});
-  expect(p).toMatchObject({proposed:true,room:'#operators'});
-  expect(isPaused(h.db,'octo/off')).toBe(false);
-  expect(await h.tool(lead,'project_set',{repo:'octo/off',active:false,why:'Nobody maintains it this month.'})).toEqual({...p,already:true});
-  // Proposing what already is: nothing to ask.
+  await expect(h.tool(lead,'project_set',{repo:'octo/off',active:false})).rejects.toThrow('why is required');
   expect(await h.tool(lead,'project_set',{repo:'octo/on',active:true})).toEqual({repo:'octo/on',active:true,changed:false});
+  expect(await h.tool(lead,'project_set',{repo:'octo/off',active:false,why:'Nobody maintains it this month.'})).toEqual({repo:'octo/off',active:false,changed:true});
+  expect(events(h,'project.paused')).toEqual([{subject:'octo/off',by:{token:'morsel',scope:'lead',why:'Nobody maintains it this month.'}}]);
   const boss=await h.board(h.signIn('boss',70));
-  const needs=(await boss.request('needs.list')).needs;
-  expect(needs).toEqual([expect.objectContaining({kind:'question',room:'#operators',request:p.request,options:[{label:'approve'},{label:'deny'}],to:'operators'})]);
-  expect(needs[0].text).toContain('octo/off');
-  expect(needs[0].text).toContain('Nobody maintains it this month.');
-  // The lead's own answer decides nothing; an operator's approve switches it.
-  await h.tool(lead,'room_post',{room:'#operators',text:'approve',kind:'answer',reply_to:p.request});
-  await Bun.sleep(20);
-  expect(isPaused(h.db,'octo/off')).toBe(false);
-  await boss.request('room.post',{room:'#operators',kind:'answer',reply_to:p.request,text:'approve'});
-  expect(await until(()=>isPaused(h.db,'octo/off'))).toBe(true);
-  expect(events(h,'project.paused')).toEqual([{subject:'octo/off',by:{login:'boss'}}]);
-  expect(events(h,'project.proposal.decided')).toEqual([expect.objectContaining({subject:String(p.request),repo:'octo/off',active:false,outcome:'off'})]);
-  // A lead token on the bus proposes as well; a denial leaves it as it is.
-  const bus=await h.connect(lead);
-  const q=await bus.request('project.set',{repo:'octo/off',active:true});
-  expect(q).toMatchObject({proposed:true});
-  await h.tool(op,'room_post',{room:'#operators',text:'deny',kind:'answer',reply_to:q.request});
-  await Bun.sleep(20);
-  expect(isPaused(h.db,'octo/off')).toBe(true);
-  expect(events(h,'project.proposal.decided').at(-1)).toMatchObject({subject:String(q.request),outcome:'denied'});
   // projects_list, for the lead and operators; the board's snapshot and the public API say paused too.
   expect((await h.tool(lead,'projects_list')).projects).toEqual([{repo:'octo/off',active:false,watch_ci:false,autofill:true,work:'auto',open:2,live:2},{repo:'octo/on',active:true,watch_ci:false,autofill:true,work:'auto',open:2,live:2}]);
   expect((await boss.request('snapshot')).board.projects).toEqual([{repo:'octo/off',paused:true},{repo:'octo/on',paused:false}]);

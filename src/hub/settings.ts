@@ -7,7 +7,7 @@ import {isImportance,type Importance} from './share';
 
 // A project's pipeline settings (HUB.md, The pipeline): what the hub does by itself in it, apart from
 // the lead. Kept in project_setting (schema version 30), one row per changed value; a project without
-// a row has the default. Only operators change them (project_set, kinetic-hub project, the board).
+// a row has the default. The operators, the lead and the advisor change them (controls.ts).
 //
 // work                    auto | given  given: the hub gives nobody anything by itself here, only what the lead or a person gives; default auto
 // autopublish             on | off      a ready draft is published by the hub (draft.ready); default on
@@ -25,6 +25,8 @@ export type Settings={work:'auto'|'given',autopublish:boolean,automerge:'off'|'k
 export const defaults:Settings={work:'auto',autopublish:true,automerge:'off',review_delivery:'comment',lead_merges_people_prs:false,lead_merges_own_prs:false,importance:'normal',audit:false,rules_off:[]};
 const allowed:Record<string,readonly string[]>={work:['auto','given'],autopublish:['on','off'],automerge:['off','kinetic'],review_delivery:['comment','request_changes','off'],lead_merges_people_prs:['on','off'],lead_merges_own_prs:['on','off'],importance:['low','normal','high'],audit:['on','off']};
 export const settingKeys=Object.keys(allowed);
+// Settings that widen what the lead itself may do: turned on only by a person, or on their word (controls.ts).
+export const leadPowers:readonly string[]=['lead_merges_people_prs','lead_merges_own_prs'];
 
 const rows=(db:Rdb,repo:string)=>db.find<{key:string,value:string}>('project_setting',{repo:repo.toLowerCase()},{cols:['key','value']});
 
@@ -64,6 +66,8 @@ export const auditIssue=(db:Rdb,repo:string)=>Number(db.get<{value:string}>('pro
 export const isAuditIssue=(db:Rdb,repo:string,number:number)=>auditIssue(db,repo)===number;
 export const rulesOffHubWide=(db:Rdb)=>db.find<{key:string}>('project_setting',{repo:'',key:like('rule:%'),value:'off'},{order:'key',cols:['key']}).map(r=>r.key.slice(5));
 
+type Wanted={work?:unknown,autopublish?:unknown,automerge?:unknown,review_delivery?:unknown,lead_merges_people_prs?:unknown,lead_merges_own_prs?:unknown,importance?:unknown,audit?:unknown,rules?:unknown};
+
 export function settings(store:Store){
  const {db}=store;
  const projectName=(repo:string)=>db.get<{full_name:string}>('projects',{full_name:ci(repo),active:1})?.full_name??null;
@@ -88,7 +92,7 @@ export function settings(store:Store){
    db.upsert('project_setting',{repo:name.toLowerCase(),key,value,updated_at:store.now()},['value','updated_at']);
    emit('project.setting',name||'hub',{key,value,was:before,...by?{by}:{}},false);
    if(key==='work'){
-    const room=`#${name}`,person=typeof by?.login==='string'?`@${by.login}`:'an operator';
+    const room=`#${name}`,person=typeof by?.login==='string'?`@${by.login}`:by?.scope==='lead'||by?.scope==='advisor'?`the ${by.scope}`:'an operator';
     createRoom(emit,store,room,false);
     emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',mentions:['lead'],for:LEAD_WIRE,about:'work',text:value==='given'
      ?`@lead ${person} set ${name} to work only on what is given: the hub opens no triage, fix, review, round or audit here by itself, and what it had queued waits. Give each step you want yourself, the reviews of a draft included, and only toward what people asked for; free agents are no reason to give anything.`
@@ -97,12 +101,14 @@ export function settings(store:Store){
    return {repo:name||null,key,value,changed:true};
   });
  }
- return {
+ const api={
   get:(repo:string)=>settingsOf(db,repo),
   set,
-  // project_set's settings at once: each one given, in order; the answer lists what changed.
-  apply(repo:string,a:{work?:unknown,autopublish?:unknown,automerge?:unknown,review_delivery?:unknown,lead_merges_people_prs?:unknown,lead_merges_own_prs?:unknown,importance?:unknown,audit?:unknown,rules?:unknown},by?:Record<string,unknown>){
-   const out:Record<string,unknown>={};
+  // What a setting (or rule:NAME; repo null: the hub) is now, as set takes it.
+  value:(repo:string|null,key:string)=>db.get<{value:string}>('project_setting',{repo:(repo??'').toLowerCase(),key})?.value
+   ??(key.startsWith('rule:')?'on':String(fmt(key,(defaults as any)[key]))),
+  // project_set's settings as [key, value], in order, every one checked.
+  plan(repo:string,a:Wanted):[string,string][]{
    const onOff=(k:string,v:unknown)=>{
     if(typeof v==='boolean')return v?'on':'off';
     if(v==='on'||v==='off')return v;
@@ -127,13 +133,18 @@ export function settings(store:Store){
     if(entries.length>32)throw new Refused('invalid','rules names at most 32 rules');
     for(const [k,v] of entries)todo.push([`rule:${k}`,onOff(`rules.${k}`,v)]);
    }
-   // Every value is checked before any is written.
    for(const [k,v] of todo)check(k,v);
+   return todo;
+  },
+  // The same set at once; the answer lists what changed. Every value is checked before any is written.
+  apply(repo:string,a:Wanted,by?:Record<string,unknown>){
+   const out:Record<string,unknown>={},todo=api.plan(repo,a);
    let name=projectName(repo)??repo;
    for(const [k,v] of todo){const r=set(repo,k,v,by);out[k]={value:v,changed:r.changed};name=r.repo??name}
    return {repo:name,set:out,settings:settingsOf(db,repo)};
   },
  };
+ return api;
 }
 const fmt=(key:string,v:unknown)=>typeof v==='boolean'?(v?'on':'off'):String(v);
 function check(key:string,value:string){

@@ -565,12 +565,11 @@ test('context and scope reach the agent: as fields for a node that renders them,
  }finally{await h.stop()}
 });
 
-test('labels_cleanup: operators only, a dry run by default, deletes only kinetic labels',async()=>{
+test('labels_cleanup: a dry run by default, deletes only kinetic labels',async()=>{
  const {gh,h}=await world();
  try{
-  const lead=createToken(h.db,'morsel',Date.now(),'brain'),op=h.token('op');
+  const op=h.token('op');
   gh.items.get(repo)![1]!.labels.push('kinetic','kinetic:review');
-  await expect(h.tool(lead,'labels_cleanup',{repo})).rejects.toThrow('operator tokens');
   const before=gh.calls.filter(c=>!c.startsWith('GET')).length;
   const dry=await h.tool(op,'labels_cleanup',{repo});
   expect(dry).toMatchObject({repo,applied:false,items:2});

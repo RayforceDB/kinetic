@@ -1,7 +1,5 @@
 import {unavailableUpdates,type UpdateControl} from './update-control';
-import {builtinRefusal} from './catalog';
-import type {Proposals} from './proposals';
-import type {ProjectSwitch} from './projects';
+import type {Actor,Controls} from './controls';
 import type {ProjectSettings} from './settings';
 import type {Rules} from './rules';
 import type {Backlog} from './backlog';
@@ -69,20 +67,13 @@ export type BusOptions={pingMs?:number,renewMs?:number,
  // An assignment went to its node: called after its task.assign frame (in a pump, after every frame of the batch), so what
  // it pushes to any of them reaches the node after their assign (peers.ts).
  onAssigned?:(assign:TaskAssign)=>void,
- proposals?:Proposals,projects?:ProjectSwitch,log?:(line:Record<string,unknown>)=>void,
+ // What an operator does with the hub (controls.ts): the bus reads the arguments and says who asks.
+ controls?:Controls,log?:(line:Record<string,unknown>)=>void,
  // The newest Kinetic release (releases.ts): told to every node in hello; asked again when a node connects.
  releases?:{latest():string|null,touch():void},
  access?:Access,board?:Board,push?:Pushes,items?:ProjectItems,prs?:PrStatusApi,updates?:UpdateControl,metrics?:MetricsApi,findings?:Findings,retro?:Retro,memory?:Memory,settings?:ProjectSettings,rules?:Rules,
  // The backlog (backlog.ts) and what free agents could take of it (capacity.ts): the board's Backlog panel.
  backlog?:Backlog,capacity?:Capacity,
- // A draft's report migration lines and their correction before its first publication (publish.ts, #146): the board's
- // operators only.
- migration?:{view(repo:string,number:number):unknown,preview(repo:string,number:number,r:DraftRetire):unknown,
-  retire(repo:string,number:number,r:DraftRetire,fingerprint:string,why:string,by:Record<string,unknown>):unknown},
- // A metadata-only commit on a published draft's branch, previewed and acknowledged for its latest revision (publish.ts,
- // #166): the board's operators only. Nothing here writes to GitHub or publishes.
- successor?:{preview(repo:string,number:number):unknown,
-  acknowledge(repo:string,number:number,pins:{revision:number,parent:string,child:string,fingerprint:string},why:string,by:Record<string,unknown>):unknown},
  sessions?:{fromUpgrade(req:Request):{id:string,csrf:string,login:string,account:number}|null,alive(id:string):boolean}};
 type Socket=ServerWebSocket<Peer>;
 
@@ -152,6 +143,9 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   if(at!==null)cancelWake=after(Math.min(Math.max(1,at-store.now()),2**31-1),()=>{cancelWake=null;wakeAt=null;pump();options.onRetry?.()});
  }
 
+ // The one who asks, as what they do is recorded (controls.ts).
+ const actorOf=(p:Peer):Actor=>p.kind==='token'?{token:p.name!,scope:tokenScope(db,p.name!)}:{login:p.login!};
+ const controlled=():Controls=>{if(!options.controls)throw new Refused('invalid','Not available');return options.controls};
  // Who a peer is, for permissions (access.ts).
  const who=(p:Peer):Who=>p.kind==='token'?{kind:'lead'}:(p.kind==='person'||p.kind==='node')&&p.login?{kind:'person',login:p.login,account:p.account??null}:{kind:'anonymous'};
  function visible(p:Peer,e:HubEvent):boolean{
@@ -509,7 +503,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
    if(p.kind!=='person'||!options.access?.operator(who(p)))throw new Refused('denied','Only signed-in hub operators control updates');
    if(!check[method](params))throw new Refused('invalid',method+' takes no arguments');
    const updates=options.updates??unavailableUpdates;
-   if(method==='hub.update')return updates.request();
+   if(method==='hub.update')return options.controls?options.controls.hubUpdate(actorOf(p)):updates.request();
    return updates.look?updates.look().then(()=>updates.status()):updates.status();
   }
   if(method==='roles.list'){
@@ -525,31 +519,18 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
    // Operators only: signed in on the board (with the session's CSRF token, see auth) or with a token.
    if(!(p.kind==='token'||(p.kind==='person'&&options.access?.operator(who(p)))))
     throw new Refused('denied',p.kind==='anonymous'?'Sign in as an operator to change roles':'Only the hub\'s operators change roles');
-   const by=p.kind==='person'?{login:p.login!}:{token:p.name!,scope:tokenScope(db,p.name!)};
+   const by=actorOf(p),control=controlled();
    if(method==='role.remove'){
     const r=check['role.remove'](params);
     if(!r)throw new Refused('invalid','role.remove takes {name, project?}');
-    const builtin=builtinRefusal(db,r.name,r.project);
-    if(builtin)throw new Refused('invalid',builtin);
-    if(!coord.removeRole(r.name,by,r.project))throw new Refused('invalid',`No role ${r.name}${r.project?` in ${r.project}`:''}`);
-    return {removed:r.name,...r.project?{project:r.project}:{}};
+    return control.roleRemove(by,{name:r.name,project:r.project}).then(()=>({removed:r.name,...r.project?{project:r.project}:{}}));
    }
    const r=check['role.define'](params);
    if(!r)throw new Refused('invalid','role.define takes {name, prompt, base?, project?}: a name of lowercase letters, digits and dashes, starting with a letter, at most 32, a prompt of at most 32 KiB, a project OWNER/NAME for a role of one project, and requires, what its tasks need on a node; model (fast, standard or strong) and effort (low, medium, high, xhigh or max), what its tasks run with at least (null clears)');
-   // A lead token proposes; the operators decide (proposals.ts).
-   if(p.kind==='token'&&by.scope==='lead'){
-    if(!options.proposals)throw new Refused('invalid','Not available');
-    return options.proposals.propose(person(p)!,{name:r.name,prompt:r.prompt,project:r.project??null,...r.requires!==undefined?{requires:r.requires}:{},...r.model!==undefined?{model:r.model}:{},...r.effort!==undefined?{effort:r.effort}:{}});
-   }
-   const builtin=builtinRefusal(db,r.name,r.project,r.prompt);
-   if(builtin)throw new Refused('invalid',builtin);
-   const current=coord.roleIn(r.name,r.project??'')?.version??0;
-   const what=r.project?`${r.name} in ${r.project}`:r.name;
-   if(r.base!==undefined&&r.base!==current)
-    throw new Refused('stale',!r.base?`A role named ${what} already exists`:current?`${what} changed meanwhile: it is at version ${current} now`:`${what} was removed meanwhile`);
-   const version=coord.defineRole(r.name,r.prompt,by,r.project,r.requires,{...r.model!==undefined?{model:r.model}:{},...r.effort!==undefined?{effort:r.effort}:{}});
-   const made=coord.roleIn(r.name,r.project??'');
-   return {name:r.name,version,...made?.project?{project:made.project}:{}};
+   return control.roleDefine(by,r).then(version=>{
+    const made=coord.roleIn(r.name,r.project??'');
+    return {name:r.name,version,...made?.project?{project:made.project}:{}};
+   });
   }
   // Pull requests' way to a merge (prs.ts): what GitHub shows and Kinetic's public work, for every board.
   if(method==='project.prs'||method==='pr.status'){
@@ -580,11 +561,11 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
     await access.prepare(w,[r.repo]);
     return access.maintains(w,r.repo)?{by:w.login,by_kind:'maintainer'}:null;
    };
-   return actor().then(a=>{
+   return actor().then((a):unknown=>{
     if(!a)throw new Refused('denied',w.kind==='anonymous'?'Sign in to see or change holds':`Only maintainers of ${r.repo} and the hub's operators hold and release its merges`);
     if(method==='pr.held')return prs.held(r.repo,r.number);
     if(method==='pr.hold')return prs.hold(r.repo,r.number,r.why!,a);
-    return prs.release(r.repo,r.number,a,{onlyLead:a.by_kind==='lead'});
+    return controlled().release(actorOf(p),r.repo,r.number,false,{},a.by_kind==='maintainer');
    }).catch(mapped);
   }
   // A draft's report migration lines, and their correction before its first publication (#146): an operator signed in
@@ -593,27 +574,27 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   // it only while the draft is as previewed (fingerprint). Nothing here publishes.
   if(method==='draft.migration'||method==='draft.migration_preview'||method==='draft.migration_correct'){
    const r=check[method](params) as (DraftRetire&{fingerprint?:string,why?:string})|null;
-   if(!r||!options.migration)throw new Refused('invalid',method==='draft.migration'?'draft.migration takes {repo, number}'
+   if(!r)throw new Refused('invalid',method==='draft.migration'?'draft.migration takes {repo, number}'
     :`${method} takes {repo, number, revision, retire: [{revision, index, digest}], successor: {index, digest}${method==='draft.migration_correct'?', fingerprint, why':''}}`);
    if(!(p.kind==='person'&&options.access?.operator(who(p))))
     throw new Refused('denied',p.kind==='anonymous'?'Sign in on the board as an operator to correct a draft\'s migration notes':'Only the hub\'s operators, signed in on the board, correct a draft\'s migration notes');
-   if(method==='draft.migration')return options.migration.view(r.repo,r.number);
+   if(method==='draft.migration')return controlled().migrationView(actorOf(p),r.repo,r.number);
    const sel={repo:r.repo,number:r.number,revision:r.revision,retire:r.retire,successor:r.successor};
-   if(method==='draft.migration_preview')return options.migration.preview(r.repo,r.number,sel);
-   return options.migration.retire(r.repo,r.number,sel,r.fingerprint!,r.why!.trim(),{login:p.login!});
+   if(method==='draft.migration_preview')return controlled().migrationPreview(actorOf(p),sel);
+   return controlled().migrationCorrect(actorOf(p),sel,r.fingerprint!,r.why!.trim());
   }
   // A metadata-only commit someone pushed on a published draft's branch (#166): previewed (nothing recorded) and
   // acknowledged for the latest revision (recorded only, with its audit and a note to the lead), by an operator signed in
   // on the board only, never a maintainer, a node (an agent) or a token. The lead publishes separately (draft_publish).
   if(method==='draft.successor'||method==='draft.successor_acknowledge'){
    const r=check[method](params) as (DraftSuccessorAck|PrRef)|null;
-   if(!r||!options.successor)throw new Refused('invalid',method==='draft.successor'?'draft.successor takes {repo, number}'
+   if(!r)throw new Refused('invalid',method==='draft.successor'?'draft.successor takes {repo, number}'
     :'draft.successor_acknowledge takes {repo, number, revision, parent, child, fingerprint, why}');
    if(!(p.kind==='person'&&options.access?.operator(who(p))))
     throw new Refused('denied',p.kind==='anonymous'?'Sign in on the board as an operator to acknowledge a commit on a draft\'s branch':'Only the hub\'s operators, signed in on the board, acknowledge a commit on a draft\'s branch');
-   if(method==='draft.successor')return options.successor.preview(r.repo,r.number);
+   if(method==='draft.successor')return controlled().successorPreview(actorOf(p),r.repo,r.number);
    const a=r as DraftSuccessorAck;
-   return options.successor.acknowledge(a.repo,a.number,{revision:a.revision,parent:a.parent,child:a.child,fingerprint:a.fingerprint},a.why.trim(),{login:p.login!});
+   return controlled().successorAcknowledge(actorOf(p),{...a,why:a.why.trim()});
   }
   // Metrics (metrics.ts): a project's for its maintainers and the operators; the whole hub's for the operators.
   if(method==='metrics'){
@@ -659,14 +640,10 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   // Projects on and off: operators switch (signed in on the board, or an operator token); the lead's token proposes.
   if(method==='project.set'){
    const r=check['project.set'](params);
-   if(!r||!options.projects)throw new Refused('invalid','project.set takes {repo, active}');
+   if(!r)throw new Refused('invalid','project.set takes {repo, active}');
    if(!(p.kind==='token'||(p.kind==='person'&&options.access?.operator(who(p)))))
     throw new Refused('denied',p.kind==='anonymous'?'Sign in as an operator to turn projects on or off':'Only the hub\'s operators turn projects on or off');
-   if(p.kind==='token'&&tokenScope(db,p.name!)==='lead'){
-    if(!options.proposals)throw new Refused('invalid','Not available');
-    return options.proposals.proposeProject(person(p)!,{repo:r.repo,active:r.active});
-   }
-   return options.projects.set(r.repo,r.active,p.kind==='person'?{login:p.login!}:{token:p.name!,scope:tokenScope(db,p.name!)});
+   return controlled().project(actorOf(p),r.repo,{active:r.active});
   }
   // The built-in pipeline's settings (settings.ts): the project's maintainers and the operators read them
   // (with the rules that apply there); operators change them, signed in or with an operator token.
@@ -678,7 +655,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
    if(method==='project.configure'){
     if(!operator)throw new Refused('denied','Only the hub\'s operators change a project\'s pipeline settings');
     const {repo,...rest}=r;
-    return options.settings.apply(repo,rest,p.kind==='person'?{login:p.login!}:{token:p.name!,scope:tokenScope(db,p.name!)});
+    return controlled().project(actorOf(p),repo,rest);
    }
    const may=async()=>operator||p.kind==='token'||(p.kind==='person'&&!!access&&(await access.prepare(w,[r.repo]),access.maintains(w,r.repo)));
    return may().then(ok=>{
@@ -718,7 +695,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
    const f=options.findings,access=options.access;
    const r=check[method](params) as Record<string,any>|null;
    if(!r||!f)throw new Refused('invalid',`${method} takes ${method==='findings.list'?'{repo?, state?}':method==='finding.merge'?'{id, into}':method==='finding.dismiss'?'{id, why}':'{id, why?}'}`);
-   const w=who(p),lead=p.kind==='token'&&tokenScope(db,p.name!)==='lead';
+   const w=who(p);
    const actor=p.kind==='person'?{login:p.login!}:{token:p.name!,scope:p.kind==='token'?tokenScope(db,p.name!):''};
    if(p.kind!=='token'&&!(p.kind==='person'&&access))throw new Refused('denied','Sign in to see findings');
    const mayIn=async(repo:string)=>p.kind==='token'||(await access!.prepare(w,[repo]),access!.maintains(w,repo));
@@ -736,8 +713,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
    return mayIn(repo).then(async ok=>{
     if(!ok)throw new Refused('denied',`Only maintainers of ${repo} and the hub's operators decide its findings`);
     if(method==='finding.file'){
-     if(lead){if(!options.proposals)throw new Refused('invalid','Not available');return options.proposals.proposeFinding(person(p)!,{finding:r.id,...r.why?{why:r.why}:{}})}
-     return f.file(r.id,actor,r.why??null).catch(e=>{throw e instanceof ItemsError?new Refused('invalid',e.message):e});
+     return controlled().findingFile(actorOf(p),r.id,{why:r.why},p.kind==='person').catch(e=>{throw e instanceof ItemsError?new Refused('invalid',e.message):e});
     }
     if(method==='finding.dismiss')return f.dismiss(r.id,r.why,actor);
     if(method==='finding.reopen')return f.reopen(r.id,actor);
@@ -828,33 +804,16 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
     // Its owner or an operator; an online node is refused (forgetting is for computers gone for good).
     // Anyone else is told what node.get tells them: there is no such node.
     if(!views.get(w,r.pin))throw new Refused('not-found','No such node');
-    if(nodes.has(r.pin))throw new Refused('invalid','The node is online: only an offline node can be forgotten');
-    const released=coord.forget(r.pin,p.kind==='person'?{login:p.login!}:{token:p.name!});
-    if(released.length)pump();
-    return {pin:r.pin,forgotten:true,released};
+    return controlled().nodeForget(actorOf(p),r.pin,{},p.kind==='person');
    }
    if(!options.access?.operator(w))throw new Refused('denied','Only the hub\'s operators hold or release nodes');
-   const by=p.kind==='person'?{login:p.login!}:{token:p.name!};
-   if(method==='node.update'){
-    // The node drains (finishes what runs, takes nothing new), then its host replaces it; only
-    // when its owner allows it (automatic updates on), which the node decides.
-    const latest=options.releases?.latest()??null,ws=nodes.get(r.pin);
-    if(!ws)throw new Refused('invalid','The node is not connected');
-    if(!latest)throw new Refused('invalid','The hub knows of no release to update to');
-    const sent=send(ws,notify('node.update',{latest,by:'login' in by?by.login:by.token}));
-    store.write(emit=>emit('node.update',r.pin,{latest,by},false));
-    return {pin:r.pin,latest,sent};
-   }
+   const by=actorOf(p),control=controlled();
+   if(method==='node.update')return control.nodeUpdate(by,r.pin);
    if(method==='node.hold'){
     const on=(r as unknown as {hold:boolean}).hold;
-    coord.hold(r.pin,on,p.kind==='person'?{login:p.login!}:{tokenHash:p.tokenHash!});
-    return {pin:r.pin,hold:on};
+    return control.nodeHold(by,r.pin,on).then(()=>({pin:r.pin,hold:on}));
    }
-   const released=coord.release(r.pin,by);
-   // The node stops those agents; they send their last checkpoint first (a handoff, to the node).
-   const ws=nodes.get(r.pin);
-   for(const a of released)if(ws)send(ws,notify('task.cancel',{task:String(a.task),attempt:a.attempt,reason:'handoff: released by an operator'}));
-   return {pin:r.pin,released};
+   return control.nodeRelease(by,r.pin).then(released=>({pin:r.pin,released}));
   }
   // Asking a person (rooms.ts, ask): people on the board and the lead. The lead may name a task that
   // waits on the answer.
@@ -1051,6 +1010,8 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
  const timer=setInterval(pingTick,options.pingMs??20_000);
  timer.unref?.();
  wake();
+
+ options.controls?.connect({online:pin=>nodes.has(pin),tell:(pin,method,params)=>{const ws=nodes.get(pin);return !!ws&&send(ws,notify(method as never,params as never))},pump});
 
  // An issue or pull request of a project changed: open boards reload that project's list.
  function itemsChanged(repo:string){

@@ -856,7 +856,7 @@ export function drafts(store:Store,o:{rounds?:number,then?:RoundsThen,leadFirst?
  }
 
  // The rounds a lead may grant a draft by itself, as many as its budget; past them people decide.
- const leadMay=(d:Draft)=>o.then!=='design'&&eventsOf(db,{type:'draft.granted',subject:`${d.repo}#${d.number}`}).filter(e=>e.data?.draft===d.id&&e.data.by?.scope==='lead').length<rounds;
+ const leadMay=(d:Draft)=>o.then!=='design'&&eventsOf(db,{type:'draft.granted',subject:`${d.repo}#${d.number}`}).filter(e=>e.data?.draft===d.id&&['lead','advisor'].includes(e.data.by?.scope)).length<rounds;
  const replied=(seq:number)=>{const q=db.get<{seq:number,subject:string}>('event',{seq},{cols:['seq','subject']});return !!q&&repliedTo(db,q)};
  // Its questions are over (closeQuestions); the one about rounds is then no longer kept on it.
  function withdraw(d:Draft,why:string,about?:Asks){
@@ -1089,7 +1089,7 @@ export function drafts(store:Store,o:{rounds?:number,then?:RoundsThen,leadFirst?
    db.update('draft',{id:now.id},r=>({granted:r.granted+1,question:null,disposition:null,...capped?{round_cap:Math.max(used(now),was.round_cap??0)+1}:{},updated_at:store.now()}));
    emit('draft.granted',`${now.repo}#${now.number}`,{repo:now.repo,number:now.number,draft:now.id,granted:now.granted+1,by:who,...answer?{answer:true}:{}},false);
    const room=draftRoom(db,now);
-   if(room)note(emit,room,`One more writer round for the draft of ${now.repo}#${now.number}, granted by ${String(who.login??who.token??'a person')}${who.scope==='lead'?' (the lead)':''}.`);
+   if(room)note(emit,room,`One more writer round for the draft of ${now.repo}#${now.number}, granted by ${String(who.login??who.token??'a person')}${who.scope==='lead'||who.scope==='advisor'?` (the ${who.scope})`:''}.`);
   });
  }
 
@@ -1101,7 +1101,7 @@ export function drafts(store:Store,o:{rounds?:number,then?:RoundsThen,leadFirst?
  // grant: the caller commits an authorized extra round with the opening. approved: who said yes to it, and their answer.
  // trivial: the lead says the issue needs no triage before a writer (item_give trivial, with its why). planned: a step of the
  // lead's plan, which the hub gives by itself (plans.ts): like its own, none starts where writers stopped (writerStopped).
- function gate(repo:string,number:number,kind:'pr'|'issue',role:string,who:{lead:boolean,operator:boolean,name:string,trivial?:boolean,planned?:boolean,approved?:{login:string,answer:number}|null}):
+ function gate(repo:string,number:number,kind:'pr'|'issue',role:string,who:{lead:boolean,operator:boolean,name:string,scope?:'lead'|'advisor',trivial?:boolean,planned?:boolean,approved?:{login:string,answer:number}|null}):
   {already:{task:string,verdict:string|null,revision?:number,head?:string}}|{refuse:string,kind:GateRefusal}|{grant:()=>void}|null{
   const writer=isWriter(role);
   if(kind==='pr'){
@@ -1145,7 +1145,7 @@ export function drafts(store:Store,o:{rounds?:number,then?:RoundsThen,leadFirst?
    if(!who.lead)return null;
    // A person who decides here said yes to the lead's question (item_give approved): their word, given through the lead.
    if(who.approved)return {grant:()=>grant(d,who.approved!,true)};
-   if(!stop&&leadMay(d))return {grant:()=>grant(d,{token:who.name,scope:'lead'})};
+   if(!stop&&leadMay(d))return {grant:()=>grant(d,{token:who.name,scope:who.scope??'lead'})};
    if(o.then==='design'&&!stop){
     const x=dispositionOf(db,d);
     return {kind:'rounds',refuse:`The draft of ${repo}#${number} has used its writer rounds (${used(d)} after the first revision; the budget is ${roundsMax(d,rounds)}), and the lead extends none. ${x?`${decisionSaid(x)}. Next: ${actsNext(x,whereOf(db,d))}`:'Where its reviews refused it, the hub settles another approach by itself (a design task) and then gives a writer; an operator may give one any time'}. To go on anyway, ask an operator or a maintainer (ask, in the item\'s room), and give it with approved: the number of their yes.`};

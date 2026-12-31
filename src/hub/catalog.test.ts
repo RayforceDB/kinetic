@@ -107,44 +107,6 @@ test('built-in roles: their prompt is the catalog\'s and they stay; a project ov
  }finally{await h.stop()}
 });
 
-test('the lead proposes a role; an operator decides it in "Needs you"; operators define at once',async()=>{
- const h=await startHub({catalog:true,operators:['boss']});
- try{
-  const lead=createToken(h.db,'morsel',Date.now(),'lead'),op=createToken(h.db,'anna');
-  const p=await h.tool(lead,'role_define',{name:'parser-expert',prompt:'You know the parser.',why:'Half the backlog is in the parser.'});
-  expect(p).toMatchObject({proposed:true,room:'#operators'});
-  expect(h.db.exists('role',{name:'parser-expert'})).toBe(false);
-  // The same proposal again: the open question.
-  expect(await h.tool(lead,'role_define',{name:'parser-expert',prompt:'You know the parser.',why:'Half the backlog is in the parser.'})).toEqual({...p,already:true});
-  // It waits on every operator.
-  const boss=await h.board(h.signIn('boss',7));
-  const needs=(await boss.request('needs.list')).needs;
-  expect(needs).toEqual([expect.objectContaining({kind:'question',room:'#operators',request:p.request,options:[{label:'approve'},{label:'deny'}],to:'operators'})]);
-  expect(needs[0].text).toContain('parser-expert');
-  expect(needs[0].text).toContain('Half the backlog is in the parser.');
-  // The lead's own answer decides nothing.
-  await h.tool(lead,'room_post',{room:'#operators',text:'approve',kind:'answer',reply_to:p.request});
-  await Bun.sleep(20);
-  expect(h.db.exists('role',{name:'parser-expert'})).toBe(false);
-  // An operator's approve defines it, as theirs.
-  await boss.request('room.post',{room:'#operators',kind:'answer',reply_to:p.request,text:'approve'});
-  await Bun.sleep(20);
-  expect(h.db.get('role',{name:'parser-expert',project:''},{cols:['prompt','version']})).toEqual({prompt:'You know the parser.',version:1});
-  expect(events(h.db,'role.defined').at(-1)).toMatchObject({subject:'parser-expert',by:{login:'boss'}});
-  expect(events(h.db,'role.proposal.decided')).toEqual([expect.objectContaining({subject:String(p.request),outcome:'defined',version:1})]);
-  // A deny by an operator token: nothing defined.
-  const q=await h.tool(lead,'role_define',{name:'one-off',prompt:'Fix #12 only.'});
-  await h.tool(op,'room_post',{room:'#operators',text:'deny',kind:'answer',reply_to:q.request});
-  await Bun.sleep(20);
-  expect(h.db.exists('role',{name:'one-off'})).toBe(false);
-  expect(events(h.db,'role.proposal.decided').at(-1)).toMatchObject({subject:String(q.request),outcome:'denied'});
-  // A lead cannot propose a catalog role's prompt away either.
-  await expect(h.tool(lead,'role_define',{name:'review',prompt:'Look.'})).rejects.toThrow('built-in role');
-  // An operator token defines at once.
-  expect(await h.tool(op,'role_define',{name:'release',prompt:'Cut a release.'})).toMatchObject({name:'release',version:1});
- }finally{await h.stop()}
-});
-
 const repo='octo/project';
 const gcc='   Our C tests: force a fresh compile with gcc before you trust them, and report its version.';
 // The catalog's prompt with a line of the project's own inside its list, as the copies were.
@@ -156,17 +118,9 @@ test('a project role of a hub-wide name keeps only what it adds; the hub-wide ro
   [repo,'octo/other'].forEach((full_name,i)=>h.db.insert('projects',{repo_id:900+i,full_name,installation_id:9,active:1,synced_at:0}));
   const lead=createToken(h.db,'morsel',Date.now(),'lead'),op=createToken(h.db,'anna');
   const fix=catalog.find(c=>c.name==='fix')!;
-  // The lead sends an edited copy: the operators are asked about the addition alone.
-  const p=await h.tool(lead,'role_define',{name:'fix',project:repo,prompt:copyOf(fix.prompt),why:'gcc'});
+  // The lead sends an edited copy: only what it adds is kept.
+  await h.tool(lead,'role_define',{name:'fix',project:repo,prompt:copyOf(fix.prompt),why:'gcc'});
   const boss=await h.board(h.signIn('boss',7));
-  const [need]=(await boss.request('needs.list')).needs;
-  expect(need.text).toContain('an addition to the role fix');
-  expect(need.text).toContain(gcc.trim());
-  expect(need.text).not.toContain(fix.prompt.split('\n')[0]!);
-  // The copy again, or its addition alone: the same question.
-  expect(await h.tool(lead,'role_define',{name:'fix',project:repo,prompt:copyOf(fix.prompt),why:'gcc'})).toEqual({...p,already:true});
-  await boss.request('room.post',{room:'#operators',kind:'answer',reply_to:p.request,text:'approve'});
-  await Bun.sleep(20);
   expect(h.db.get('role',{name:'fix',project:repo},{cols:['prompt','version']})).toEqual({prompt:gcc.trim(),version:1});
   expect(h.hub.coord.role('fix',repo)!.prompt).toBe(withAddition(fix.prompt,gcc,repo));
   expect(h.hub.coord.role('fix','octo/other')!.prompt).toBe(fix.prompt);
@@ -176,11 +130,11 @@ test('a project role of a hub-wide name keeps only what it adds; the hub-wide ro
   await h.tool(op,'role_define',{name:'fix',project:repo,prompt:fix.prompt,model:'fast'});
   expect(h.hub.coord.role('fix',repo)).toMatchObject({model:'fast',effort:'high',prompt:withAddition(fix.prompt,gcc,repo)});
   // Nothing new, from anyone.
-  for(const t of [lead,op])await expect(h.tool(t,'role_define',{name:'review',project:repo,prompt:catalog.find(c=>c.name==='review')!.prompt})).rejects.toThrow('already says all of this');
-  // A copy under another name: refused to the lead, with the role it copies. A role of its own is a proposal as before.
+  for(const t of [lead,op])await expect(h.tool(t,'role_define',{name:'review',project:repo,prompt:catalog.find(c=>c.name==='review')!.prompt,why:'x'})).rejects.toThrow('already says all of this');
+  // A copy under another name: refused to the lead, with the role it copies. A role of its own is made.
   await expect(h.tool(lead,'role_define',{name:'c-fix',project:repo,prompt:copyOf(fix.prompt)})).rejects.toThrow('largely the role fix');
   await expect(h.tool(lead,'role_define',{name:'c-fix',prompt:copyOf(fix.prompt)})).rejects.toThrow('largely the role fix');
-  expect(await h.tool(lead,'role_define',{name:'release',prompt:'Cut a release.'})).toMatchObject({proposed:true});
+  expect(await h.tool(lead,'role_define',{name:'release',prompt:'Cut a release.',why:'We release weekly.'})).toMatchObject({name:'release',version:1});
   const list=await boss.request('roles.list');
   expect(list.roles.find((r:any)=>r.name==='fix'&&r.project===repo)).toMatchObject({adds:true,prompt:gcc.trim(),builtin:false});
   // Removing the addition leaves its tasks the hub-wide role.

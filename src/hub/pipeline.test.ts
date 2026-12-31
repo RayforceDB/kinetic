@@ -43,14 +43,14 @@ async function world(o:{autopublish?:boolean,delivery?:boolean}={}){
  return {gh,h,lead,op,c};
 }
 
-test('the rule catalog is installed hub-wide on start, updated, overridden only by operators, turned off rather than removed',async()=>{
+test('the rule catalog is installed hub-wide on start, updated, overridden, turned off rather than removed',async()=>{
  const {h,lead,op}=await world();
  try{
   const list=(await h.tool(op,'rule_list',{})).rules;
   expect(list.filter((r:any)=>r.builtin).map((r:any)=>r.name).sort()).toEqual(ruleCatalog().map(r=>r.name).sort());
   expect(list.find((r:any)=>r.name==='people-pr-review')).toMatchObject({on:['pull_request.opened'],when:{bots:false},roles:[{role:'review'}],off:false});
-  // The lead cannot override a built-in rule hub-wide, nor remove one; an operator overrides it, and removing the override brings it back.
-  await expect(h.tool(lead,'rule_define',{name:'draft-review',on:'draft.revised',roles:[{role:'verify'}]})).rejects.toThrow('built-in rule');
+  // A built-in rule is overridden hub-wide, never removed; removing the override brings it back.
+  await expect(h.tool(lead,'rule_define',{name:'draft-review',on:'draft.revised',roles:[{role:'verify'}]})).rejects.toThrow('why is required');
   await expect(h.tool(op,'rule_remove',{name:'draft-review'})).rejects.toThrow('is a built-in rule');
   await h.tool(op,'rule_define',{name:'draft-review',on:'draft.revised',roles:[{role:'review'},{role:'verify'}]});
   expect(h.hub.rules.get('draft-review')).toMatchObject({roles:[{role:'review'},{role:'verify'}]});
@@ -59,7 +59,7 @@ test('the rule catalog is installed hub-wide on start, updated, overridden only 
   expect(h.hub.rules.get('draft-review')).toMatchObject({roles:[{role:'review'}],builtin:true});
   // Off for one project, or for the hub: it no longer applies there.
   expect(h.hub.rules.wants(repo,['draft.changes'])).toBe(true);
-  await expect(h.tool(lead,'project_set',{repo,rules:{'draft-changes':'off'}})).rejects.toThrow('Only operators');
+  await expect(h.tool(lead,'project_set',{repo,rules:{'draft-changes':'off'}})).rejects.toThrow('why is required');
   const set=await h.tool(op,'project_set',{repo,rules:{'draft-changes':'off'}});
   expect(set.settings.rules_off).toEqual(['draft-changes']);
   expect(h.hub.rules.wants(repo,['draft.changes'])).toBe(false);
@@ -493,12 +493,12 @@ test('briefs without context: notes when the item has history and none is attach
  }finally{await h.stop()}
 });
 
-test('settings: operators set them through project_set, the CLI and the board; maintainers read them; nothing else may',async()=>{
+test('settings: set through project_set, the CLI and the board; what an operator set the lead changes on their word only; maintainers read them',async()=>{
  const {h,lead,op}=await world();
  try{
   expect(await h.tool(op,'project_set',{repo,autopublish:false,automerge:'kinetic',review_delivery:'off'})).toMatchObject({repo,settings:{autopublish:false,automerge:'kinetic',review_delivery:'off',lead_merges_people_prs:false,rules_off:[]}});
   await expect(h.tool(op,'project_set',{repo,automerge:'all'})).rejects.toThrow();
-  await expect(h.tool(lead,'project_set',{repo,automerge:'off'})).rejects.toThrow('Only operators change a project\'s pipeline settings');
+  await expect(h.tool(lead,'project_set',{repo,automerge:'off'})).rejects.toThrow('an operator decided this');
   await expect(h.tool(op,'project_set',{repo:'octo/none',autopublish:true})).rejects.toThrow('is not a project on this hub');
   // The board: an operator signed in reads and changes them; a stranger may not.
   const boss=await h.board(h.signIn('boss',1));
@@ -837,7 +837,7 @@ test('the linked lead in Kinetic may self-merge into main, pinned and live-ready
   const op=createToken(h.db,'ops',Date.now(),'operator');
   const merge=(args={})=>h.tool(lead,'item_merge',{...target,sha,...args});
   await expect(merge()).rejects.toThrow('lead_merges_own_prs is off');
-  await expect(h.tool(lead,'project_set',{repo,lead_merges_own_prs:true})).rejects.toThrow('Only operators');
+  await expect(h.tool(lead,'project_set',{repo,lead_merges_own_prs:true,why:'x'})).rejects.toThrow('widens what you may do yourself');
   await h.tool(op,'project_set',{repo,lead_merges_people_prs:true});
   await expect(merge()).rejects.toThrow('lead_merges_own_prs is off');
   await h.tool(lead,'item_review',{repo,number:2,event:'APPROVE'});

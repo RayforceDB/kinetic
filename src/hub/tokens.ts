@@ -4,11 +4,11 @@ import {hashToken} from './coordinator';
 import type {Store} from './store';
 
 // Operator and lead tokens for the bus and MCP. Only a SHA-256 of each token
-// is stored; the token itself is shown once, when it is created. Both scopes
-// have the same tools, but a lead must say why it gives work, its role_define
-// is a proposal an operator approves, and it can only resume its own node holds.
-// An advisor token (HUB.md, The advisor) reads the hub and speaks in its rooms over MCP, and does nothing else: it is no
-// lead and no operator, and the bus does not take it. Whatever checks a scope names the ones it lets through.
+// is stored; the token itself is shown once, when it is created. Every scope
+// controls the hub (controls.ts); a lead's and an advisor's token must say why, change what a person decided only on a
+// person's word, and neither make nor revoke tokens: who has access is people's.
+// An advisor token (HUB.md, The advisor) works over MCP only: the bus does not take it, and what it writes in rooms is an
+// opinion. Whatever checks a scope names the ones it lets through.
 // A lead token fills the lead role (HUB.md, The lead): its name is display only,
 // never an address; agents and people write @lead.
 // The scope is stored as 'brain' (the lead's name before 1.2.0; the column's CHECK
@@ -51,13 +51,13 @@ export function setTokenGithub(db:Rdb,name:string,github:string|null):boolean{
  db.update('token',{name},{github});
  return true;
 }
-// How a token's messages record their sender (rooms.ts): its scope, and a lead's GitHub login.
+// How a token's messages record their sender (rooms.ts): its scope, and a lead's or an advisor's GitHub login.
 // null when no token has that name (any more).
 export function tokenSender(db:Rdb,name:string):{scope:TokenScope,github:string|null}|null{
  const t=db.get<{scope:string,github:string|null}>('token',{name,revoked_at:null});
  if(!t)return null;
  const scope=read(t.scope);
- return {scope,github:scope==='lead'?t.github:null};
+ return {scope,github:scope==='operator'?null:t.github};
 }
 // Revoking frees the name for a new token.
 export const revokeToken=(db:Rdb,name:string)=>db.delete('token',{name})>0;

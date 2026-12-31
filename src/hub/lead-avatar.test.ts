@@ -85,7 +85,7 @@ test('MCP: token_create {github} for lead tokens only, token_github for operator
  try{
   const op=h.token('admin'),lead=createToken(h.db,'pilot',Date.now(),'lead');
   expect(await h.tool(op,'token_create',{name:'second',scope:'lead',github:LOGIN})).toMatchObject({name:'second',scope:'lead',github:LOGIN,token:expect.stringMatching(/^kht_/)});
-  expect(await h.tool(lead,'token_create',{name:'third',scope:'lead',github:OTHER})).toMatchObject({scope:'lead',github:OTHER});
+  await expect(h.tool(lead,'token_create',{name:'third',scope:'lead',github:OTHER})).rejects.toThrow('Unknown tool');
   await expect(h.tool(op,'token_create',{name:'ops',scope:'operator',github:LOGIN})).rejects.toThrow('Only a lead or advisor token has a GitHub login');
   await expect(h.tool(op,'token_create',{name:'url',scope:'lead',github:`https://github.com/${LOGIN}`})).rejects.toThrow('A GitHub login is');
   expect(events(h.db,'token.created').filter(e=>e.subject==='second')).toEqual([{subject:'second',scope:'lead',github:LOGIN,by:{token:'admin',scope:'operator'}}]);
@@ -93,7 +93,7 @@ test('MCP: token_create {github} for lead tokens only, token_github for operator
   expect(await h.tool(op,'token_github',{name:'pilot',github:LOGIN})).toEqual({name:'pilot',github:LOGIN,changed:true});
   expect(await h.tool(op,'token_github',{name:'pilot',github:null})).toEqual({name:'pilot',github:null,changed:true});
   await expect(h.tool(op,'token_github',{name:'admin',github:LOGIN})).rejects.toThrow('only a lead or advisor token has a GitHub login');
-  await expect(h.tool(lead,'token_github',{name:'pilot',github:LOGIN})).rejects.toThrow('Operator scope required');
+  await expect(h.tool(lead,'token_github',{name:'pilot',github:LOGIN})).rejects.toThrow('Unknown tool');
   expect(events(h.db,'token.github')).toEqual([{subject:'pilot',github:LOGIN,by:{token:'admin',scope:'operator'}},{subject:'pilot',github:null,by:{token:'admin',scope:'operator'}}]);
   expect(hashOf(h.db,'pilot')).toBe(hash);
   expect(tokenName(h.db,lead)).toBe('pilot');

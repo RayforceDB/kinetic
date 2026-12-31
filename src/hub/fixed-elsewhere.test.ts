@@ -61,8 +61,6 @@ test('draft_status lists every Kinetic pull request that fixes the issue; a corr
   const calls=gh.calls.length,rows=[tests,real,closed].map(id=>row(h,id));
   const ask=(token:string,a:Record<string,unknown>)=>h.tool(token,'task_scope_correct',{task:String(tests),pull_url:pull(2930),scope:'tests',why:'Confirmed on GitHub: #2930 adds tests only.',...a});
   // Denied and invalid callers write nothing.
-  // The lead's is a proposal to the operators (the next test), which writes nothing yet.
-  expect(await ask(lead,{})).toMatchObject({proposed:true,room:'#operators'});
   await expect(ask(operator,{why:' '})).rejects.toThrow('why is');
   await expect(ask(operator,{scope:'fix'})).rejects.toThrow('scope is one of');
   await expect(ask(operator,{pull_url:pull(2931)})).rejects.toThrow(`is ${pull(2930)}, not ${pull(2931)}`);
@@ -209,27 +207,17 @@ test('a pull request with pushed corrections, or a merged real fix, is not corre
  }finally{await h.stop()}
 });
 
-test('the lead proposes a scope correction: nothing changes until an operator approves it, then it is recorded as theirs',async()=>{
+test('the lead records a scope correction itself, with the checks and the reason an operator gives',async()=>{
  const {h,tests,real}=await world();
  try{
   const lead=createToken(h.db,'morsel-lead',Date.now(),'lead');
   const ask=(a:Record<string,unknown>={})=>h.tool(lead,'task_scope_correct',{task:String(tests),pull_url:pull(2930),scope:'tests',why:'Verification 2140: #2930 adds tests only.',...a});
-  // Checked before it is asked: a fix is refused at once.
   await expect(ask({task:String(real),pull_url:pull(2931)})).rejects.toThrow('reads as a fix');
-  const p=await ask();
-  expect(p).toMatchObject({proposed:true,room:'#operators'});
-  expect(await ask()).toMatchObject({proposed:true,request:p.request,already:true});
   expect(row(h,tests).scope).toBeNull();
-  const boss=await h.board(h.signIn('boss',9));
-  expect((await boss.request('needs.list')).needs).toEqual([expect.objectContaining({kind:'question',room:'#operators',request:p.request})]);
-  // The lead's own answer decides nothing; an operator's approve records it, as theirs.
-  await h.tool(lead,'room_post',{room:'#operators',text:'approve',kind:'answer',reply_to:p.request});
-  expect(row(h,tests).scope).toBeNull();
-  await boss.request('room.post',{room:'#operators',kind:'answer',reply_to:p.request,text:'approve'});
+  await ask();
   expect(row(h,tests).scope).toBe('tests');
-  expect(events(h,'task.scope_corrected')).toEqual([expect.objectContaining({subject:String(tests),to:'tests',by:{login:'boss',proposed:'morsel-lead'}})]);
-  expect(events(h,'scope.proposal.decided')).toEqual([expect.objectContaining({subject:String(p.request),outcome:'corrected'})]);
-  expect(events(h,'room.message').some(m=>m.subject==='#octo/project/6'&&m.text.includes('corrected by boss, as the lead (morsel-lead) proposed'))).toBe(true);
+  expect(events(h,'task.scope_corrected')).toEqual([expect.objectContaining({subject:String(tests),to:'tests',by:expect.objectContaining({token:'morsel-lead',scope:'lead'})})]);
+  expect(events(h,'room.message').filter(m=>m.subject==='#control').map(m=>m.text)).toEqual([expect.stringContaining('The lead (morsel-lead) recorded')]);
  }finally{await h.stop()}
 });
 
@@ -239,13 +227,9 @@ test('a patch that changes code is recorded as part when a person confirms it, n
   const ask=(token:string,scope:string)=>h.tool(token,'task_scope_correct',{task:String(real),pull_url:pull(2931),scope,why:'Review 2160: #2931 fixes one of the two crashes the issue reports.'});
   for(const scope of ['tests','docs','docs-tests'])await expect(ask(operator,scope)).rejects.toThrow(`it is recorded as part, not ${scope}`);
   expect(row(h,real).scope).toBeNull();
-  // The lead proposes it; an operator's approve records it.
-  const p=await ask(lead,'part');
-  expect(p).toMatchObject({proposed:true,room:'#operators'});
-  const boss=await h.board(h.signIn('boss',9));
-  await boss.request('room.post',{room:'#operators',kind:'answer',reply_to:p.request,text:'approve'});
+  await ask(lead,'part');
   expect(row(h,real).scope).toBe('part');
-  expect(events(h,'task.scope_corrected')).toEqual([expect.objectContaining({subject:String(real),to:'part',by:{login:'boss',proposed:'morsel'}})]);
+  expect(events(h,'task.scope_corrected')).toEqual([expect.objectContaining({subject:String(real),to:'part',by:expect.objectContaining({scope:'lead'})})]);
  }finally{await h.stop()}
 });
 
