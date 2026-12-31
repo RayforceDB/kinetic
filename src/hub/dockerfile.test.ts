@@ -8,7 +8,7 @@ import {join} from 'node:path';
 test('the hub image copies every top-level directory the hub imports from',()=>{
  const root=join(import.meta.dir,'..','..');
  const dirs=new Set<string>();
- for(const f of readdirSync(join(root,'src','hub')).filter(f=>f.endsWith('.ts')&&!f.endsWith('.test.ts'))){
+ for(const f of readdirSync(join(root,'src','hub')).filter(f=>f.endsWith('.ts')&&!/\.(test|cases)\.ts$/.test(f))){
   for(const m of readFileSync(join(root,'src','hub',f),'utf8').matchAll(/from\s+['"]\.\.\/\.\.\/([^/'"]+)\//g))dirs.add(m[1]!);
  }
  const docker=readFileSync(join(root,'packaging','hub','Dockerfile'),'utf8');

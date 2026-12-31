@@ -49,7 +49,7 @@ mkdir -p "$context/src" "$context/scripts" "$context/packaging/rayforce-libs"
 cp "$packaging_dir/node/Dockerfile" package.json tsconfig.json rayforce.json "$context/"
 cp scripts/rayforce.sh scripts/rayforce-image.sh "$context/scripts/"
 cp -R src/node src/shared "$context/src/"
-find "$context/src" -name '*.test.ts' -exec rm -f {} +
+find "$context/src" \( -name '*.test.ts' -o -name '*.cases.ts' \) -exec rm -f {} +
 (cd "$context" && tar -cf - Dockerfile package.json tsconfig.json rayforce.json scripts packaging src | gzip -n -9) > "$build_dir/kinetic-node.tar.gz"
 rm -rf "$context"
 cp install.sh "$build_dir/install.sh"

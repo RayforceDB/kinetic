@@ -1,10 +1,12 @@
-import {test,expect} from 'bun:test';
+import {expect} from 'bun:test';
 import {createToken} from './tokens';
 import {githubApp} from './github-app';
 import {marker} from './publish';
-import {fakeGitHub,give,startHub,type BusClient,type StartedHub} from './testing';
+import {fakeGitHub,give,startHub,type BusClient,type StartedHub,type Test} from './testing';
 import {oneOf} from './rdb';
 
+// In parts, beside each other: closed-publication-1.test.ts and on (testing.ts, part).
+export default (test:Test)=>{
 // The issue closed, or its draft held (draft_hold), while a revision of the draft is being published (#261), the first one or a
 // later one: nothing more is written for it, the wait for the installation's token included. A write already sent keeps the answer
 // it gets, what GitHub accepted with its answer lost is recorded reading only, and the draft closed stays closed. A release
@@ -1690,3 +1692,4 @@ for(const plain of [true,false])merged(`another webhook said it is merged, its o
  }
  await once(w,t,plain?results(w)[0]!.seq:told(w)[0]!.seq);
 });
+};

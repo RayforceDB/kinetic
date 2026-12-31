@@ -713,3 +713,10 @@ export async function shipDraft(h:StartedHub,id:number,why='ready'){
 // Gives an item to agents on the hub, as an operator does on the board (1.5.0: labels ask for nothing).
 // Resolves to the task it opened (or the live one), or throws GitHub's or the hub's refusal.
 export const give=(h:StartedHub,repo:string,number:number,role?:string)=>h.hub.items.give(repo,number,role,undefined,{origin:'operator'});
+
+/** Every of-th test of a file from the n-th: a long file's tests (x.cases.ts) run in parts beside each other (x-1.test.ts, x-2.test.ts …). */
+export function part(test:Test,n:number,of:number):Test{
+ let i=0;
+ return ((...args:Parameters<Test>)=>{if(i++%of===n-1)test(...args)}) as Test;
+}
+export type Test=typeof import('bun:test').test;

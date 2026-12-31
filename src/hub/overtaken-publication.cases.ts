@@ -1,8 +1,10 @@
-import {test,expect} from 'bun:test';
+import {expect} from 'bun:test';
 import {createToken} from './tokens';
 import {githubApp} from './github-app';
-import {fakeGitHub,give,startHub,type StartedHub} from './testing';
+import {fakeGitHub,give,startHub,type StartedHub,type Test} from './testing';
 
+// In parts, beside each other: overtaken-publication-1.test.ts and on (testing.ts, part).
+export default (test:Test)=>{
 // A newer revision of a draft whose first publication, of an earlier one, has no pull request the hub knows of (#264): its answer
 // was lost, it is still in flight, or the hub stopped while it waited. What was sent is settled before the newer revision takes
 // over, so a draft never has two pull requests: the one found is recorded at its own revision and the newer revision goes on it as
@@ -1070,3 +1072,4 @@ for(const [what,change] of Object.entries(changed))for(const gone of [false,true
  expect(w.opened).toHaveLength(1);
  expect(w.draft()).toMatchObject({state:'open',pull_task:w.t1,pull_url:null});
 },{repo:ray});
+};

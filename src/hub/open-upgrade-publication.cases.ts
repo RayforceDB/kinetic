@@ -1,9 +1,11 @@
-import {test,expect} from 'bun:test';
+import {expect} from 'bun:test';
 import {createToken} from './tokens';
 import {githubApp} from './github-app';
 import {marker} from './publish';
-import {fakeGitHub,give,startHub,type StartedHub} from './testing';
+import {fakeGitHub,give,startHub,type StartedHub,type Test} from './testing';
 
+// In parts, beside each other: open-upgrade-publication-1.test.ts and on (testing.ts, part).
+export default (test:Test)=>{
 // An open draft an older hub had begun to publish, more than one revision of it (#272). Those hubs recorded no request to open a
 // pull request, and made the newest revision's task the draft's without looking for what an earlier one had sent. This hub settles
 // each of them before it takes or writes anything, whoever asks: draft_publish, task_republish, a start or its own publication. A
@@ -1091,3 +1093,4 @@ for(const recorded of [false,true])for(const branch of ['there','gone'] as const
   own(w,2,w.t3);
  }
 },{first:'unanswered',second:null,settleMs:0});
+};

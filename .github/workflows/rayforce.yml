@@ -1,0 +1,39 @@
+# Rayforce's library for a hub run from the binary and for the images, built from the source rayforce.json pins
+# (scripts/rayforce.sh) on each platform natively, in Debian 12 so it asks no newer glibc. Kept until the pin or
+# the script changes: every push to main and every release uses it, and a tag can read only what main kept.
+name: Rayforce libraries
+on:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  library:
+    name: Rayforce ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        include:
+          - {arch: x64, runner: ubuntu-24.04, march: x86-64-v2}
+          - {arch: arm64, runner: ubuntu-24.04-arm, march: armv8-a}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        id: kept
+        with:
+          path: out
+          key: librayforce-debian12-${{ matrix.arch }}-${{ matrix.march }}-${{ hashFiles('rayforce.json', 'scripts/rayforce.sh', '.github/workflows/rayforce.yml') }}
+      - name: Build
+        if: steps.kept.outputs.cache-hit != 'true'
+        run: |
+          docker run --rm --volume "$PWD:/kinetic" --workdir /kinetic mirror.gcr.io/library/debian:bookworm sh -euc '
+            apt-get update && apt-get install -y --no-install-recommends ca-certificates git make gcc libc6-dev
+            sh scripts/rayforce.sh /tmp/rayforce ${{ matrix.march }}
+            mkdir -p out && install -m 644 /tmp/rayforce/librayforce.so out/librayforce-linux-${{ matrix.arch }}.so'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: librayforce-linux-${{ matrix.arch }}
+          path: out/librayforce-linux-${{ matrix.arch }}.so
+          if-no-files-found: error

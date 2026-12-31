@@ -1,8 +1,10 @@
-import {test,expect} from 'bun:test';
+import {expect} from 'bun:test';
 import {createToken} from './tokens';
 import {githubApp} from './github-app';
-import {fakeGitHub,give,startHub,trackTimers,type StartedHub} from './testing';
+import {fakeGitHub,give,startHub,trackTimers,type StartedHub,type Test} from './testing';
 
+// In parts, beside each other: recovered-outcome-1.test.ts and on (testing.ts, part).
+export default (test:Test)=>{
 // An open draft's pull request whose create reply was lost, found merged or closed when the hub recovers it (#284): by its retry
 // timer, a start, draft_publish of the same revision or of a newer one. What became of it is recorded with it, in one write, and ends
 // the draft it publishes, as its webhook would have; what is not known records nothing and holds the draft back. All on the fake
@@ -949,3 +951,4 @@ run(`a consolidation's ${as}, found by ${way} after ${said?`a person's "${said}"
  await w.restart();
  expect(w.writes(n)).toEqual([]);
 },{sources:[900],controlledRetry:way==='the retry timer'});
+};

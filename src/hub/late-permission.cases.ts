@@ -1,10 +1,12 @@
-import {afterAll,beforeAll,expect,mock,test} from 'bun:test';
+import {afterAll,beforeAll,expect,mock} from 'bun:test';
 import {mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import type {RoomInfo,Viewer,Waiting} from '../../web/src/board/types';
-import {fakeGitHub,startHub,type BusClient,type StartedHub} from './testing';
+import {fakeGitHub,startHub,type BusClient,type StartedHub,type Test} from './testing';
 
+// In parts, beside each other: late-permission-1.test.ts and on (testing.ts, part).
+export default (test:Test)=>{
 // A maintainer's board when GitHub says late who they are (#304): the board's own code (hub.ts, once for each tab) on real
 // sockets to a real hub, against a fresh snapshot of the same person. What the tab sends, and what it is answered, may be
 // kept back, so messages land in every gap: before the snapshot, between it and subscribe, after that, between answers.
@@ -17,17 +19,20 @@ type Tab={hub:Hub,ws:WebSocket|null,sockets:number,calls:{method:string,params:a
  keep:Set<string>,kept:(()=>void)[],      // requests kept back, by method
  more:boolean,                            // the next subscribe is answered as after too long a gap to replay
  hush:Set<string>,hushed:(()=>void)[]};   // answers kept back, by method
-let h:StartedHub,tabs:Tab[]=[],ids=0,later=0,old=false; // later: how far the hub's clock is ahead; old: a hub from before #304
+let h:StartedHub,tabs:Tab[]=[],ids=Math.floor(Math.random()*1e9),later=0,old=false; // later: how far the hub's clock is ahead; old: a hub from before #304
 let user:{login:string,csrf:string}|null=null,cookie='';
 const saved=new Map<string,PropertyDescriptor|undefined>();
 const put=(k:string,value:unknown)=>{if(!saved.has(k))saved.set(k,Object.getOwnPropertyDescriptor(globalThis,k));Object.defineProperty(globalThis,k,{value,configurable:true,writable:true})};
-const Socket=globalThis.WebSocket,interval=globalThis.setInterval,request=globalThis.fetch;
+const Socket=globalThis.WebSocket,interval=globalThis.setInterval,request=globalThis.fetch,timeout=globalThis.setTimeout;
+// The board asks again a second after a change (hub.ts): a tenth of that here, and `repeats` waits four times as long.
+const second=100,repeats=()=>Bun.sleep(4*second);
 
 let effects=false;   // whether a hook's effect runs: a view's, called by a test as it would be on opening it
 // What the system was asked to show (notify.ts, where a tab has it): the notifications' tags, in order.
 let alerts:string[]=[];
 class Shown{static permission='granted';onclick:(()=>void)|null=null;constructor(_title:string,o:{tag:string}){alerts.push(o.tag)}close(){}}
 beforeAll(()=>{
+ put('setTimeout',Object.assign((fn:()=>void,ms?:number,...a:unknown[])=>timeout(fn,ms===1000||ms===500?ms/10:ms,...a as []),timeout));
  put('localStorage',{getItem:()=>null,setItem(){},removeItem(){}});
  mock.module('react',()=>({useSyncExternalStore:(_:unknown,get:()=>unknown)=>get(),useEffect(fn:()=>void){if(effects)fn()},useState:(v:unknown)=>[v,()=>{}]}));
  // A browser that may notify, in another tab (hidden), with no service worker: the page tells it itself.
@@ -157,7 +162,7 @@ test(`GitHub's answer comes after the first paint, ${gap}: the tab has what a fr
    release(t);await settled(t);
    posted.push(...await w.both('three'));
    // Long enough for the board to have asked again: nothing private comes before GitHub's word.
-   await Bun.sleep(1300);await settled(t);
+   await repeats();await settled(t);
   }
   expect(maintains(t)).toEqual([]);
   for(const private_ of [item,quiet,', private'])expect(t.frames.join('\n')).not.toContain(private_);
@@ -258,7 +263,7 @@ test('a refresh that GitHub fails keeps what the board knows of the person; a re
   await live(t);
   expect(maintains(t)).toEqual([repo]);
   // A lookup in time asks for nothing more.
-  await Bun.sleep(1200);
+  await repeats();
   expect(count(t,'needs.list')).toBe(0);
   const refresh=async()=>{const n=count(t,'rooms.list');t.refresh();await until('the refresh',()=>count(t,'rooms.list')>n);await settled(t)};
   w.lapse();w.fail();
@@ -302,7 +307,7 @@ test('a first lookup that fails is not taken for a refusal, nor asked about over
   await live(t);
   expect(maintains(t)).toEqual([]);
   await w.both('one');
-  await Bun.sleep(2500);
+  await Bun.sleep(8*second);
   expect(count(t,'needs.list')).toBe(1);
   expect(maintains(t)).toEqual([]);
   w.lapse(20_000);
@@ -336,7 +341,7 @@ test(`signed out while the hub waits on GitHub: an answer that comes after that 
   expect(out.ok).toBe(true);
   await until('the board is back',()=>t.ws!==first&&t.hub.currentState().status==='live');
   release(t);
-  await Bun.sleep(1300);await settled(t);
+  await repeats();await settled(t);
   const s=t.hub.currentState();
   expect(s.viewer).toEqual({kind:'anonymous',operator:false,maintains:[]});
   expect([s.rooms.has(item),s.rooms.has(shared),s.waiting]).toEqual([false,true,[]]);
@@ -356,7 +361,7 @@ test('with a hub from before this, the board works as it did: counts by the next
   await w.both('one');
   held.release();
   await h.hub.access.prepare({kind:'person',login:'maint',account:601});
-  await Bun.sleep(1300);
+  await repeats();
   expect([count(t,'needs.list'),maintains(t)]).toEqual([0,[]]);
   t.refresh();
   await until('the counts',()=>unread(t,shared)===1&&unread(t,item)===1&&has(t).needs.length===2);
@@ -379,7 +384,7 @@ async function reconnect(t:Tab){
  const n=count(t,'subscribe'),gone=t.ws!;
  gone.close();
  await until('the board is back',()=>count(t,'subscribe')>n&&t.ws!==gone&&t.hub.currentState().status==='live');
- await Bun.sleep(1300);await settled(t);
+ await repeats();await settled(t);
 }
 const say=(room:string,text:string,o:{lead_until?:number,kind?:string,reply_to?:number}={})=>h.hub.store.write(emit=>emit('room.message',room,
  {from:{kind:'person',login:'boss'},kind:'message',text,mentions:[...text.matchAll(/@([\w-]+)/g)].map(m=>m[1]!),...o},room===shared)).seq;
@@ -397,13 +402,13 @@ test(`a first visit with an old and a new mention ends as a fast one (${first}):
   expect(maintains(t)).toEqual(first==='fast'?[repo]:[]);
   const mid=await w.both('mid');await settled(t);
   if(first==='late')held!.release();
-  if(first==='failed'){await Bun.sleep(1300);w.lapse(20_000);t.refresh()}
+  if(first==='failed'){await repeats();w.lapse(20_000);t.refresh()}
   if(first==='refused'){w.gh.permissions.set(`${repo} maint`,'maintain');w.lapse();t.refresh()}
   await until('GitHub\'s yes',()=>maintains(t).length===1);
   await agrees(t,w);
   expect([unread(t,shared),unread(t,item)]).toEqual([1,1]);
   expect(has(t).needs).toEqual([...old,...mid]);
-  await Bun.sleep(1300);await settled(t);
+  await repeats();await settled(t);
   expect(alerts.sort()).toEqual(needTags(mid));
   // A reconnect, which asks GitHub again, and the refresh after GitHub's word ran out: the same.
   w.lapse();
@@ -489,7 +494,7 @@ test(`permission back after a refusal: ${meanwhile} posted meanwhile counts${mea
   await until('GitHub\'s yes',()=>maintains(t).length===1);
   await agrees(t,w);
   expect(unread(t,item)).toBe(meanwhile==='a mention'?3:2);
-  await Bun.sleep(1300);await settled(t);
+  await repeats();await settled(t);
   expect(alerts.sort()).toEqual(needTags(meanwhile==='a mention'?[a,b,c]:[a,b]));
  }finally{await stop()}
 },30_000);
@@ -510,7 +515,7 @@ test(`a question whose lead time ends after the first paint alerts once, GitHub'
   await settled(t);
   if(yes==='before')expect(alerts).toEqual([]);
   await until('the question waits on them',()=>has(t).needs.includes(q),8000);
-  await Bun.sleep(1300);await settled(t);
+  await repeats();await settled(t);
   expect(alerts).toEqual([`need-${q}`]);
   expect(has(t).needs).toEqual([...old,q].sort((x,y)=>x-y));
   await agrees(t,w);
@@ -581,7 +586,7 @@ test('a late yes whose rooms the connection ended before: after the reconnect on
   await until('the private room',()=>t.hub.currentState().rooms.has(item));
   await agrees(t,w);
   expect([unread(t,shared),unread(t,item)]).toEqual([1,1]);
-  await Bun.sleep(1300);await settled(t);
+  await repeats();await settled(t);
   expect(alerts.sort()).toEqual(needTags(mid));
  }finally{await stop()}
 },30_000);
@@ -608,7 +613,7 @@ test(`a first visit that learns ${first} of a yes: an old mention of the login, 
   expect(unread(t,item)).toBe(2);
   expect(has(t).needs).toEqual([own]);
   const mid=await w.say(item,'@maintainers mid');
-  await Bun.sleep(1300);await settled(t);
+  await repeats();await settled(t);
   expect(alerts).toEqual([`need-${mid}`]);
  }finally{await stop()}
 },30_000);
@@ -639,7 +644,7 @@ test(`a late yes whose rooms came with no word from GitHub (${where}): the next 
   await until('the private room',()=>t.hub.currentState().rooms.has(item));
   await agrees(t,w);
   expect([unread(t,shared),unread(t,item)]).toEqual([1,1]);
-  await Bun.sleep(1300);await settled(t);
+  await repeats();await settled(t);
   expect(alerts.sort()).toEqual(needTags(mid));
  }finally{await stop()}
 },30_000);
@@ -671,7 +676,7 @@ test(`a question put aside that came back ${back} the board opened ${back==='bef
   await until('GitHub\'s yes',()=>maintains(t).length===1&&has(t).needs.includes(q));
   await agrees(t,w);
   const mid=await w.say(item,'@maintainers mid');
-  await Bun.sleep(1300);await settled(t);
+  await repeats();await settled(t);
   expect(alerts.sort()).toEqual(needTags(back==='before'?[mid]:[q,mid]));
  }finally{await stop()}
 },30_000);
@@ -680,7 +685,7 @@ test(`a question put aside that came back ${back} the board opened ${back==='bef
 // "Needs you", so its room tells it; and a yes, or a no, that rooms.list alone learns.
 const told=()=>[...alerts].sort();
 const roomTag=(room:string,seq:number)=>`room-${room}-${seq}`;
-const quietly=async(t:Tab)=>{await Bun.sleep(1300);await settled(t)};
+const quietly=async(t:Tab)=>{await repeats();await settled(t)};
 const grant=(w:Awaited<ReturnType<typeof world>>,yes:boolean)=>{w.gh.permissions.set(`${repo} maint`,yes?'maintain':'read')};
 /** A first visit that is told no: the tab, which knows nothing private yet. */
 async function refusedVisit(w:Awaited<ReturnType<typeof world>>){
@@ -715,7 +720,7 @@ test(`an ${kind} to @${who} posted after the first paint alerts once (${first} y
   for(const r of [shared,item])for(const n of [1,2,3,4])await w.say(r,`Chatter ${n}.`);
   await settled(t);
   if(first==='late')held!.release();
-  if(first==='failed'){await Bun.sleep(1300);w.lapse(20_000);t.refresh()}
+  if(first==='failed'){await repeats();w.lapse(20_000);t.refresh()}
   if(first==='refused'){grant(w,true);w.lapse();t.refresh()}
   await until('GitHub\'s yes',()=>maintains(t).length===1);
   await agrees(t,w);await quietly(t);
@@ -899,3 +904,4 @@ test('after too long a gap to replay, a lookup that fails takes no room from the
   expect(told()).toEqual(needTags([one,two]));
  }finally{await stop()}
 },30_000);
+};

@@ -14,38 +14,33 @@ concurrency:
   group: release-${{ inputs.tag || github.ref }}
   cancel-in-progress: false
 jobs:
-  # Rayforce's library for a hub run from the binary, built from the source rayforce.json pins
-  # (scripts/rayforce.sh) on each platform natively, in Debian 12 so it asks no newer glibc.
   rayforce:
-    name: Rayforce ${{ matrix.arch }}
+    name: Libraries
     if: github.event_name == 'push'
-    runs-on: ${{ matrix.runner }}
-    container: mirror.gcr.io/library/debian:bookworm
-    timeout-minutes: 30
-    strategy:
-      matrix:
-        include:
-          - {arch: x64, runner: ubuntu-24.04, march: x86-64-v2}
-          - {arch: arm64, runner: ubuntu-24.04-arm, march: armv8-a}
+    uses: ./.github/workflows/rayforce.yml
+  # Whether this very commit passed the whole test workflow on main: then its tests are not run again here.
+  tested:
+    name: Tested on main
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      passed: ${{ steps.main.outputs.passed }}
     steps:
-      - name: Build tools
-        run: apt-get update && apt-get install -y --no-install-recommends ca-certificates git make gcc libc6-dev
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - name: Build
+      - id: main
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          sh scripts/rayforce.sh "$RUNNER_TEMP/rayforce" ${{ matrix.march }}
-          mkdir -p out && cp "$RUNNER_TEMP/rayforce/librayforce.so" "out/librayforce-linux-${{ matrix.arch }}.so"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: librayforce-linux-${{ matrix.arch }}
-          path: out/librayforce-linux-${{ matrix.arch }}.so
-          if-no-files-found: error
-  # Every test file, in six parts beside each other: one after another they took half an hour.
+          passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/test.yml/runs?head_sha=$GITHUB_SHA&branch=main&event=push&status=success" --jq '.total_count > 0') || passed=false
+          echo "Passed on main: $passed"
+          echo "passed=$passed" >> "$GITHUB_OUTPUT"
+  # For a commit main has not tested.
   tests:
     name: Tests ${{ matrix.part }} of 6
-    if: github.event_name == 'push'
+    needs: tested
+    if: needs.tested.outputs.passed != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -59,6 +54,10 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.4
+      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ~/.cache/kinetic/rayforce
+          key: rayforce-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rayforce.json', 'scripts/rayforce.sh') }}-x86-64-v2
       - name: Rayforce
         run: sh scripts/rayforce.sh "$HOME/.cache/kinetic/rayforce" x86-64-v2
       - name: Test
@@ -66,11 +65,11 @@ jobs:
           bun install --frozen-lockfile --ignore-scripts
           git config --global user.name 'Kinetic test fixture'
           git config --global user.email 'fixture@example.invalid'
-          bun run test --shard=${{ matrix.part }}/6
+          bun run test --parallel=4 --shard=${{ matrix.part }}/6
   release:
     name: Build and publish
-    needs: [rayforce, tests]
-    if: github.event_name == 'push'
+    needs: [rayforce, tested, tests]
+    if: ${{ !cancelled() && github.event_name == 'push' && needs.rayforce.result == 'success' && (needs.tests.result == 'success' || needs.tested.outputs.passed == 'true' && needs.tests.result == 'skipped') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -88,6 +87,10 @@ jobs:
         run: |
           version=$(bun -e 'console.log((await Bun.file("package.json").json()).version)')
           [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "Tag $GITHUB_REF_NAME does not match package.json $version"; exit 1; }
+      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ~/.cache/kinetic/rayforce
+          key: rayforce-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rayforce.json', 'scripts/rayforce.sh') }}-x86-64-v2
       - name: Rayforce
         run: sh scripts/rayforce.sh "$HOME/.cache/kinetic/rayforce" x86-64-v2
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -108,17 +111,17 @@ jobs:
           sh packaging/test.sh
       - name: Build
         run: sh packaging/build.sh
-      - name: Smoke test the wrapper and the node image
+      # The node's sources as published are what its image is built from: packaging/test.sh and the images'
+      # own checks below; the image itself is built and run once, before it is pushed.
+      - name: Smoke test the wrapper
         run: |
           sh packaging/dist/kinetic version | grep -qx "${GITHUB_REF_NAME#v}"
           context=$(mktemp -d)
           gzip -dc packaging/dist/kinetic-node.tar.gz | tar -xf - -C "$context"
-          docker build --quiet --tag kinetic-node:smoke --build-arg "UID=$(id -u)" --build-arg "GID=$(id -g)" "$context"
-          state=$(mktemp -d)
-          docker run --rm --init --volume "$state:/home/kinetic/.kinetic" kinetic-node:smoke version | grep -qx "${GITHUB_REF_NAME#v}"
-          docker run --rm --init --volume "$state:/home/kinetic/.kinetic" kinetic-node:smoke status
-          docker run --rm --entrypoint claude kinetic-node:smoke --version
-          docker run --rm --init --entrypoint sh kinetic-node:smoke -c 'python3 --version && uv --version && gcc --version && clang --version && make --version && cmake --version && node --version && npm --version && go version && cargo --version && zig version && javac -version && mise --version && sudo -n true'
+          for path in $(sed -n 's/^COPY \([^-].*\) [^ ]*$/\1/p' packaging/node/Dockerfile); do
+            [ -e "$context/$path" ] || { echo "kinetic-node.tar.gz lacks $path, which its Dockerfile copies"; exit 1; }
+            [ "$path" = src/node ] || [ "$path" = src/shared ] || [ "$path" = packaging/rayforce-libs/ ] || diff -r "$path" "$context/$path"
+          done
       - name: Smoke test the Linux x64 hub binary
         run: sh packaging/hub-smoke.sh packaging/dist/kinetic-hub-linux-x64 "${GITHUB_REF_NAME#v}"
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
@@ -187,19 +190,12 @@ jobs:
           version=${TAG#v}
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "minor=${version%.*}" >> "$GITHUB_OUTPUT"
-      # What makes cached layers change when they should (packaging/node/Dockerfile): the year, for the
-      # Debian packages and toolchains, the month, for their updates in a small late layer, and Claude
-      # Code's current stable version, for its layer. The hub's image takes none of them: its build
-      # does not depend on Claude Code's download service (the empty build args are unused there).
+      # What makes cached layers change when they should (packaging/image-inputs.sh). The hub's image takes
+      # none of them: its build does not depend on Claude Code's download service.
       - name: Inputs of the cached layers
         if: matrix.image == 'kinetic-node'
         id: inputs
-        run: |
-          claude=$(curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 https://downloads.claude.ai/claude-code-releases/stable)
-          printf '%s' "$claude" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+' || { echo "Unexpected Claude Code stable version: $claude"; exit 1; }
-          echo "claude=$claude" >> "$GITHUB_OUTPUT"
-          echo "year=$(date -u +%Y)" >> "$GITHUB_OUTPUT"
-          echo "month=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
+        run: sh packaging/image-inputs.sh >> "$GITHUB_OUTPUT"
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
         with:
           platforms: arm64

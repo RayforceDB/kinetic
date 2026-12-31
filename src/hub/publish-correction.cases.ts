@@ -1,4 +1,4 @@
-import {test,expect} from 'bun:test';
+import {expect} from 'bun:test';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -7,8 +7,10 @@ import {Rdb} from './rdb';
 import {TABLES} from './tables';
 import {createToken} from './tokens';
 import {githubApp} from './github-app';
-import {fakeGitHub,give,startHub,type BusClient,type StartedHub} from './testing';
+import {fakeGitHub,give,startHub,type BusClient,type StartedHub,type Test} from './testing';
 
+// In parts, beside each other: publish-correction-1.test.ts and on (testing.ts, part).
+export default (test:Test)=>{
 // A writer that starts on a draft, or finishes a newer revision, while a revision of it is being published (#259): from then on
 // nothing more is written for it, whatever GitHub call the publication was at, the wait for the installation's token included.
 // A write already sent keeps the answer it gets, what an earlier try left on GitHub is recorded without a write, no try is
@@ -846,3 +848,4 @@ test('a draft revision kept by an older hub has its task\'s message, until a lat
   db.close();
  }finally{rmSync(dir,{recursive:true,force:true})}
 });
+};

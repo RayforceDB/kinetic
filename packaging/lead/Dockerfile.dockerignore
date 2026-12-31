@@ -4,5 +4,6 @@
 !lead/src/
 !src/shared/
 src/**/*.test.ts
+src/**/*.cases.ts
 lead/src/**/*.test.ts
 lead/src/**/*.local.ts
