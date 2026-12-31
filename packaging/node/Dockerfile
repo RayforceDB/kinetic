@@ -15,7 +15,7 @@
 # unchanged is the same layer, so a node updating pulls only what changed (often just the last ones).
 # What makes the cached layers change when they should, as the release passes them: PACKAGES_BASE (the
 # year) rebuilds the Debian packages and every toolchain, PACKAGES_REFRESH (the month) only a small late
-# layer with their security updates, CLAUDE_VERSION (the exact stable version) only Claude Code's.
+# layer with their security updates, CLAUDE_VERSION (the exact latest version) only Claude Code's.
 # Build context: a checkout's root, or the kinetic-node.tar.gz release asset unpacked.
 FROM mirror.gcr.io/oven/bun:1.4.4
 SHELL ["/bin/sh", "-eu", "-c"]
@@ -142,8 +142,9 @@ ENV HOME=/home/kinetic \
     BUN_INSTALL_CACHE_DIR=/home/kinetic/.kinetic/cache/bun ZIG_GLOBAL_CACHE_DIR=/home/kinetic/.kinetic/cache/zig \
     MISE_DATA_DIR=/home/kinetic/.kinetic/cache/mise MISE_CACHE_DIR=/home/kinetic/.kinetic/cache/mise-cache MISE_YES=1
 # Claude Code, the official native installer (it verifies its download). CLAUDE_VERSION pins one; the
-# release passes the current stable version's number, so this layer changes only when Claude Code does.
-ARG CLAUDE_VERSION=stable
+# release passes the latest version's number, so this layer changes only when Claude Code does. Latest, not
+# stable: a new model comes with a new version, and stable lags a week or more behind.
+ARG CLAUDE_VERSION=latest
 RUN curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 https://claude.ai/install.sh | bash -s "$CLAUDE_VERSION" && claude --version
 RUN git config --global user.name 'Kinetic agent' \
  && git config --global user.email 'agent@kinetic.invalid' \

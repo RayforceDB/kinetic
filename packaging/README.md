@@ -21,8 +21,8 @@ see [HUB.md](../HUB.md).
 ## The node's container
 
 `packaging/node/Dockerfile` builds `kinetic-node` from `oven/bun:1.4.4` (pulled through `mirror.gcr.io`, Google's Docker Hub mirror, so builds do not hit Docker Hub's pull limits) with
-git, tzdata and the Claude Code CLI (its official installer; `CLAUDE_VERSION`
-pins one). It runs as a user with the contributor's uid and gid (build
+git, tzdata and the Claude Code CLI (its official installer, the latest
+version, since new models come with it; `CLAUDE_VERSION` pins one). It runs as a user with the contributor's uid and gid (build
 arguments `UID`, `GID`), with `CLAUDE_CONFIG_DIR=~/.kinetic/claude`. Its
 entry point is the `kinetic` command; the default is `kinetic run`.
 
