@@ -508,7 +508,8 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
    if(p.kind!=='person'||!options.access?.operator(who(p)))throw new Refused('denied','Only signed-in hub operators control updates');
    if(!check[method](params))throw new Refused('invalid',method+' takes no arguments');
    const updates=options.updates??unavailableUpdates;
-   return method==='hub.update.status'?updates.status():updates.request();
+   if(method==='hub.update')return updates.request();
+   return updates.look?updates.look().then(()=>updates.status()):updates.status();
   }
   if(method==='roles.list'){
    if(!options.board)throw new Refused('not-found','Unknown method');

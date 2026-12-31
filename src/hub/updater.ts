@@ -16,7 +16,7 @@ import {isVersion,newer} from '../shared/version';
 // not become healthy.
 type Written={phase?:unknown,from?:unknown,to?:unknown,detail?:unknown,at?:unknown,auto?:unknown};
 
-export function hostUpdater(o:{dir:string,current:string,latest:()=>string|null,now?:()=>number}):UpdateControl{
+export function hostUpdater(o:{dir:string,current:string,latest:()=>string|null,look?:()=>Promise<void>,now?:()=>number}):UpdateControl{
  const now=o.now??Date.now;
  let requested=0;
  const read=():Written=>{
@@ -36,6 +36,7 @@ export function hostUpdater(o:{dir:string,current:string,latest:()=>string|null,
  }
  return {
   status,
+  ...o.look?{look:o.look}:{},
   request(){
    requested=now();
    mkdirSync(o.dir,{recursive:true,mode:0o700});

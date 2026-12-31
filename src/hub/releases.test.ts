@@ -1,7 +1,12 @@
 import {test,expect} from 'bun:test';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {codes} from '../shared/bus';
 import {nodeImagePublished,releases} from './releases';
 import {fakeGitHub,startHub} from './testing';
+import {createToken} from './tokens';
+import {hostUpdater} from './updater';
 
 // The newest release the hub tells its nodes (README, Updates; HUB.md, Updates).
 
@@ -149,4 +154,21 @@ test('nodes hear the latest release, see which nodes are outdated, and operators
   await again.request('ready',{agents:1,projects:'all',name:'atlas',version:'1.1.0',update:{mode:'auto',updater:true,state:'current'}});
   expect((await boss.request('nodes.list')).nodes.find((n:any)=>n.pin===old.pin)).toMatchObject({version:'1.1.0',update_available:false,updated:{from:'1.0.3'}});
  }finally{await h.stop()}
+});
+
+test('an operator who looks at the hub\'s updates sees a release that came out since the last check, asked for once',async()=>{
+ let now=Date.UTC(2026,11,31,12);
+ const gh=github([{tag:'v1.0.3',published:now-10*hour},{tag:'v1.0.4',published:now-4*hour}]);
+ const dir=mkdtempSync(join(tmpdir(),'kinetic-look-'));
+ const r=releases({current:'1.0.3',url:'https://api.example/latest',fetch:gh.fetch,now:()=>now});
+ const updates=hostUpdater({dir,current:'1.0.3',latest:r.latest,look:r.look,now:()=>now});
+ const h=await startHub({operators:['boss'],updates});
+ try{
+  await r.check();
+  now+=60_000;
+  const boss=await h.board(h.signIn('boss',1)),brain=createToken(h.db,'brain',Date.now(),'brain');
+  expect(await boss.request('hub.update.status',{})).toMatchObject({running:'1.0.3',target:'1.0.4'});
+  expect(await h.tool(brain,'hub_update_status')).toMatchObject({target:'1.0.4'});
+  expect(gh.asked.length).toBe(2);
+ }finally{r.stop();await h.stop();rmSync(dir,{recursive:true,force:true})}
 });

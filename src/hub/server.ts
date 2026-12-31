@@ -254,7 +254,7 @@ export function createHub(options:Options){
  const push=makePushes(store,boardData,{origin,log,access:acl,...options.push?{fetch:options.push.fetch,allowed:options.push.allowed}:{}});
  const measure=makeMetrics(options.db,now);
  const updates=options.updates&&'dir' in options.updates
-  ?hostUpdater({dir:options.updates.dir,current:pkg.version,latest:()=>release.latest(),now})
+  ?hostUpdater({dir:options.updates.dir,current:pkg.version,latest:()=>release.latest(),look:()=>release.look(),now})
   :options.updates;
  // Projects on and off: turning one on checks its live tasks against GitHub, as at start-up (projects.ts).
  const switcher=projectSwitch(store,{reconcile:repo=>github.reconcileProject(repo),log});

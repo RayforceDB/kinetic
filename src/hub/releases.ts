@@ -2,8 +2,8 @@ import {isVersion,newer} from '../shared/version';
 
 // The newest Kinetic release, which the hub tells its nodes (hello's latest, hub.latest) so that an
 // older node updates itself (README, Updates). It is the newest release GitHub has published
-// (/releases/latest): asked when the hub starts, then every refreshMs (an hour), and when a node
-// connects after that long without an answer. A release is out before its container images are built
+// (/releases/latest): asked when the hub starts, then every refreshMs (ten minutes), when an operator
+// looks at the hub's updates (look), and when a node connects after that long without an answer. A release is out before its container images are built
 // and pushed, and a node that pulls too soon would build its image itself: so it waits until the
 // registry has the node's image (published, asked every retryMs), or settleMs (3 hours) at most when
 // the registry does not say so. The hub's own version counts only once GitHub has published it the same way: a hub
@@ -25,6 +25,7 @@ export async function nodeImagePublished(version:string,f:typeof fetch=fetch):Pr
  if(!r.ok)throw Error(`the image registry answered ${r.status}`);
  return true;
 }
+const lookMs=20_000;
 export type ReleaseOptions={
  current:string,
  // null: do not ask GitHub, the hub's own version is the latest.
@@ -36,7 +37,7 @@ export type ReleaseOptions={
  onChange?:(latest:string)=>void,
 };
 export function releases(o:ReleaseOptions){
- const now=o.now??Date.now,refreshMs=o.refreshMs??3600_000,settleMs=o.settleMs??3*3600_000,retryMs=o.retryMs??5*60_000,log=o.log??(()=>{});
+ const now=o.now??Date.now,refreshMs=o.refreshMs??10*60_000,settleMs=o.settleMs??3*3600_000,retryMs=o.retryMs??2*60_000,log=o.log??(()=>{});
  const doFetch=o.fetch??fetch;
  let latest=!o.url&&isVersion(o.current)?o.current:null,checked=-Infinity,timer:ReturnType<typeof setTimeout>|null=null,inflight:Promise<void>|null=null,stopped=false;
  const schedule=(ms:number)=>{
@@ -74,6 +75,8 @@ export function releases(o:ReleaseOptions){
   latest:()=>latest,
   /** Asks now; resolves when answered. */
   check,
+  /** Someone looks at the hub's updates: asks now, unless it did within lookMs. */
+  look:():Promise<void>=>now()-checked>=lookMs?check():inflight??Promise.resolve(),
   /** A node connected: asks again when the last answer is older than refreshMs. */
   touch(){if(o.url&&now()-checked>=refreshMs)void check()},
   stop(){stopped=true;if(timer)clearTimeout(timer);timer=null},

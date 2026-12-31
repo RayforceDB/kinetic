@@ -295,8 +295,9 @@ alone). With the hub stopped, the command opens the database itself.
 ## Updates
 
 A hub set up with `install.sh --hub` updates itself from GitHub releases of
-RayforceDB/kinetic. A systemd timer looks for a new release every hour.
-Automatic updates install each new release of the running **major** version;
+RayforceDB/kinetic. A systemd timer looks for a new release every hour; the
+hub itself asks every ten minutes, and when an operator opens or refreshes Hub
+update on the board. Automatic updates install each new release of the running **major** version;
 a new major version waits for `sudo kinetic-hub update`. Operators can also
 ask for an update at any time:
 

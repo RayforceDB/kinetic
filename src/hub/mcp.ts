@@ -292,7 +292,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
  const operatorTools:Record<string,Tool>={
   'hub_update_status':{description:'Read the hub\'s update status from its host updater: running version, newest release (target), automatic updates on or off, phase and detail.',inputSchema:obj({}),run:a=>{
    if(!check['hub.update.status'](a))throw new ToolError('hub_update_status takes no arguments');
-   return updates.status();
+   return updates.look?updates.look().then(()=>updates.status()):updates.status();
   }},
   'hub_update':{description:'Ask the host updater to install the newest release now. The hub restarts for a few seconds; if the new release does not become healthy the updater goes back to the previous one.',inputSchema:obj({}),run:a=>{
    if(!check['hub.update'](a))throw new ToolError('hub_update takes no arguments');
