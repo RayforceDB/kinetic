@@ -4793,8 +4793,9 @@ else, and the work they refer to travels with them.
   A review's report (a reading role's, with a verdict) that does not fit is
   given findings first instead: its `RAN:` and `CHECKED:` lines give way
   first, counted in one line, then the end of what is left (`[…]`), and its
-  verdict line stays last, all in what the entry has room for. Such an
-  excerpt says `Cut to fit:`, the report's size and the read that returns it
+  verdict line stays last, all in what the entry has room for. Any cut
+  report excerpt (including designs without a verdict) says `Cut to fit:`,
+  the report's size and the read that returns it
   whole: `context_report {task, attempt, sha256}`, the agent's tool for
   reports cut in its own task's related work, in pages of at most 8 KiB, also
   past the 16 KiB a room message holds and from another item's room. Each

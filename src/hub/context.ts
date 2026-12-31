@@ -123,14 +123,18 @@ export function taskEntry(db:Rdb,id:number,note?:string):ContextEntry{
  const entry=(text:string):ContextEntry=>({kind:'task',ref:`task ${t.id}`,title:head(t.title,200),text:clip(text,contextLimits.text),...url?{url}:{},...note?{note}:{}});
  const ended=(text:string,label:string)=>`${lead}\n${label}\n${text}`;
  if(!report)return entry(`${lead}\nNo final report.`);
+ const pointer=()=>pointerLine({task:String(t.id),attempt:t.attempts,sha256:reportDigest(t.output!)},Buffer.byteLength(t.output!));
  // A review's findings fill what its entry has room for; the end of another report keeps to the excerpt, as before.
  if(reviewOf(t.role,report)){
   const whole=ended(report,'The end of its final report:');
   if(Buffer.byteLength(whole)<=contextLimits.text)return entry(whole);
-  const at=`${lead}\n${pointerLine({task:String(t.id),attempt:t.attempts,sha256:reportDigest(t.output!)},Buffer.byteLength(t.output!))}\nIts final report, findings first:\n`;
+  const at=`${lead}\n${pointer()}\nIts final report, findings first:\n`;
   return entry(at+findingsFirst(report,contextLimits.text-Buffer.byteLength(at)));
  }
- const prefix=`${lead}\nThe end of its final report:\n`;
+ const label='The end of its final report:';
+ const whole=ended(report,label);
+ if(Buffer.byteLength(report)<=excerpt&&Buffer.byteLength(whole)<=contextLimits.text)return entry(whole);
+ const prefix=`${lead}\n${pointer()}\n${label}\n`;
  // Reserve the report's end even with long refs and why.
  return entry(prefix+tail(report,Math.min(excerpt,contextLimits.text-Buffer.byteLength(prefix))));
 }
