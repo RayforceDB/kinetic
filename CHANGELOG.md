@@ -5,6 +5,16 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+## 1.13.18
+
+- **The lead can open tasks without a GitHub issue (#481).** Until now it could
+  give work only on an issue or a pull request, so two groups looking at one
+  question shared a conversation. The new tool `task_open` opens a task with
+  its own title, instructions and room, for a role that reads, on an exact
+  commit. Nothing of it goes to GitHub. The hub tells the lead when it is done,
+  and its report stays in `task_get`. The title shows on the hub to anyone who
+  sees the project; the rest is private.
+
 ## 1.13.17
 
 - **The switch for automatic work is at the top of the project page (#479).**
