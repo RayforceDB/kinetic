@@ -46,7 +46,8 @@ export function makeCache(state:string){
 }
 
 // How each tool says its version; the first x.y[.z] in what it prints is the version.
-const ASK:Record<string,string[]>={go:['version'],zig:['version'],java:['-version'],node:['-e','process.stdout.write(process.version)']};
+// Java keeps a directory in /tmp unless told not to: asking leaves nothing there (clean.ts counts it).
+const ASK:Record<string,string[]>={go:['version'],zig:['version'],java:['-XX:-UsePerfData','-version'],javac:['-J-XX:-UsePerfData','-version'],node:['-e','process.stdout.write(process.version)']};
 const VERSION=/\d+\.\d+(?:\.\d+)?/;
 async function ask(bin:string,args:string[],env:Record<string,string>,ms:number):Promise<string|null>{
  try{

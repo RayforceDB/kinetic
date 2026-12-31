@@ -33,7 +33,7 @@ test('the node finds toolchains on the agents\' PATH, with their versions, and t
  fake(bin,'python3','echo "Python 3.13.5"');
  fake(bin,'gcc','echo "gcc (Debian 14.2.0-19) 14.2.0"; echo "Copyright (C) 2024"');
  fake(bin,'go','[ "$1" = version ] && echo "go version go1.27.5 linux/amd64"');
- fake(bin,'java','[ "$1" = -version ] && echo \'openjdk version "25.0.1" 2025-10-21\' >&2');
+ fake(bin,'java','[ "$1 $2" = "-XX:-UsePerfData -version" ] && echo \'openjdk version "25.0.1" 2025-10-21\' >&2');
  fake(bin,'node','echo -n v26.15.0');
  fake(bin,'make','exit 3'); // broken: not reported
  // One a task installed with rustup: in the cache's cargo/bin, found though not on the given PATH.
