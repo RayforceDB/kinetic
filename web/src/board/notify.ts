@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { needsYou, tabTitle } from "./attention";
 import { callWhenLive, currentState, watchState, type State } from "./hub";
+import { roomTitle } from "./format";
 import { go, roomPath } from "./route";
 import type { From, RoomInfo } from "./types";
 
@@ -243,7 +244,7 @@ function check(s: State) {
       const news = seqs.filter((q) => q > painted.seq && !told.has(`${whom()} need-${q}`) && !told.has(looked(q))), seq = news.at(-1);
       if (seq !== undefined && !asked.has(r.room)) {
         const m = r.recent.find((x) => x.seq === seq);
-        tell(`room-${r.room}-${seq}`, m ? `${senderName(m.from)} in ${r.room}` : `New for you in ${r.room}`, clip(m?.text ?? ""), roomPath(r.room));
+        tell(`room-${r.room}-${seq}`, m ? `${senderName(m.from)} in ${roomTitle(r.room)}` : `New for you in ${roomTitle(r.room)}`, clip(m?.text ?? ""), roomPath(r.room));
         // Told with it: "Needs you" may have one of them only later.
         for (const q of news) told.add(`${whom()} need-${q}`);
       }
@@ -251,7 +252,7 @@ function check(s: State) {
     // With no new message, a higher count is the hub's correction (a question now people's, or theirs again): its entry of "Needs you" tells it.
     else if (r.last && r.last !== before?.last && (r.unread ?? 0) > (before?.unread ?? 0) && !asked.has(r.room)) {
       const m = r.recent.at(-1);
-      tell(`room-${r.room}-${r.last}`, lead ? "The lead answered you" : `${senderName(m?.from)} in ${r.room}`, clip(m?.text ?? ""), lead ? "/lead" : roomPath(r.room));
+      tell(`room-${r.room}-${r.last}`, lead ? "The lead answered you" : `${senderName(m?.from)} in ${roomTitle(r.room)}`, clip(m?.text ?? ""), lead ? "/lead" : roomPath(r.room));
     }
     for (const q of seqs) told.add(looked(q));
   }

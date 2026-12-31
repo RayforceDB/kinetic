@@ -1,6 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import type { Card, Choice, Column, Counts, Delivery, HubEvent, LeadStatus, Message, RoomInfo, RoomItem, Session, Snapshot, Viewer, Waiting, WorkQuery } from "./types";
-import { speakerOf } from "./format";
+import { CONTROL_ROOM, speakerOf } from "./format";
 
 // The board's one connection to its hub: the bus on this origin. The first
 // paint comes from `snapshot`; after that every change arrives as an event, so
@@ -354,6 +354,8 @@ function apply(e: HubEvent) {
       const to = addressing(m, repo);
       // A person's own conversation with the lead: whatever comes there is for them (unread; not "Needs you").
       const own = !!state.viewer.login && e.subject === `#lead/${state.viewer.login.toLowerCase()}`;
+      // In the control room the lead's or the advisor's word to them is news too, though it asks nothing (board.ts, news).
+      const told = !mine && e.subject === CONTROL_ROOM && !!state.viewer.login && m.mentions.some((x) => x.toLowerCase() === state.viewer.login!.toLowerCase());
       const ahead = e.seq > (r.seen ?? 0);
       // The hub's record of what it did is nothing new to read.
       const note = m.kind === "note" && speakerOf(m.from).kind === "hub";
@@ -365,7 +367,7 @@ function apply(e: HubEvent) {
       else if (m.kind === "note" && m.from.name === "hub" && state.waiting.some((w) => w.room === m.room && w.kind === "question")) reconcile(false);
       // What the viewer wrote moves seen only as the hub says (room.seen): not as far as the last of several, the one it adds
       // under a question the lead passed on, and a later seen here would refuse the hub's counts from then on (newer).
-      const read = mine ? { unread: 0, new: false } : ahead && (own || !note) ? { unread: (r.unread ?? 0) + (own || (to && !held) ? 1 : 0), new: true } : {};
+      const read = mine ? { unread: 0, new: false } : ahead && (own || !note) ? { unread: (r.unread ?? 0) + (own || told || (to && !held) ? 1 : 0), new: true } : {};
       rooms.set(e.subject, { ...r, ...read, messages: r.messages + 1, last: e.seq, last_ts: e.ts, recent: note ? r.recent : [...r.recent, m].slice(-3) });
       if (mine && state.viewer.kind === "anonymous") remember(e.subject, e.seq, r.messages + 1);
       const pulse = new Map(state.pulse);

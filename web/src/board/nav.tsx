@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { ChevronDown, Hash, House, Lock, LogIn, LogOut, Menu, Search, ShieldCheck, Wrench } from "lucide-react";
 import { countUnit, navCounts } from "./attention";
 import { signInUrl, signOut, useHub, usePick } from "./hub";
-import { ADVISOR_ROOM, roomFull, roomTitle } from "./format";
+import { CONTROL_ROOM, roomFull, roomTitle } from "./format";
 import { NavIcon } from "./icons";
 import { projectPath, roomPath, usePath, type Route } from "./route";
 import { Avatar, Link } from "./ui";
@@ -19,7 +19,7 @@ function usePref(key: string, initial: boolean): [boolean, (v: boolean) => void]
 type Item = { to: string; label: string; icon: (typeof NavIcon)[keyof typeof NavIcon]; views: Route["view"][]; count?: number; hot?: boolean; room?: string; unit?: (n: number) => string };
 
 /** The views in front, and those under More. */
-function useViews(phone = false): { front: Item[]; more: Item[] } {
+function useViews(): { front: Item[]; more: Item[] } {
   const s = useHub();
   const c = navCounts(s, s.session.user?.login);
   const signedIn = !!s.session.user;
@@ -37,25 +37,23 @@ function useViews(phone = false): { front: Item[]; more: Item[] } {
     ...(s.viewer.operator ? [{ to: "/recommendations", label: "Recommendations", icon: NavIcon.recommendations, views: ["recommendations"] as Route["view"][] },
       { to: "/memory", label: "Lead's memory", icon: NavIcon.memory, views: ["memory"] as Route["view"][] }] : []),
   ];
-  // The room of the lead and the advisor, for those who may read it, once somebody fills that role.
-  const advice: Item[] = s.rooms.has(ADVISOR_ROOM) ? [{ to: roomPath(ADVISOR_ROOM), label: roomTitle(ADVISOR_ROOM), icon: NavIcon.advisor, views: [], room: ADVISOR_ROOM, count: s.rooms.get(ADVISOR_ROOM)?.unread || undefined, unit: countUnit.unread }] : [];
   if (!signedIn) return { front: [everything, tasks, nodes], more: rest };
   return {
     front: [
       { to: "/", label: "Home", icon: House, views: ["home"] },
-      { to: "/lead", label: "The lead", icon: NavIcon.lead, views: ["lead"], count: c.lead || undefined, unit: countUnit.unread },
-      ...(phone ? [] : advice),
+      // An operator talks with the lead in the control room, with the advisor and the other operators.
+      { to: "/lead", label: s.viewer.operator ? roomTitle(CONTROL_ROOM) : "The lead", icon: s.viewer.operator ? NavIcon.control : NavIcon.lead, views: ["lead"], room: s.viewer.operator ? CONTROL_ROOM : undefined, count: c.lead || undefined, unit: countUnit.unread },
       { to: "/needs", label: "Needs you", icon: NavIcon.waiting, views: ["waiting"], count: c.needs || undefined, hot: true, unit: countUnit.needs },
       nodes,
     ],
-    more: [...(phone ? advice : []), everything, tasks, ...rest],
+    more: [everything, tasks, ...rest],
   };
 }
 
 function ItemLink({ n, route }: { n: Item; route: Route }) {
   const at = route.view === "room" ? route.room.toLowerCase() : null;
   // A room with a place of its own here is not also "Rooms".
-  const on = n.room ? at === n.room : n.views.includes(route.view) && at !== ADVISOR_ROOM;
+  const on = (!!n.room && at === n.room) || (n.views.includes(route.view) && at !== CONTROL_ROOM);
   return (
     <Link to={n.to} className={on ? "on" : undefined}>
       <n.icon aria-hidden="true" />
@@ -134,7 +132,7 @@ export function SideNav({ route }: { route: Route }) {
 
 /** The navigation on a phone: a bar under the thumb, the rest in a sheet over the page. */
 export function Tabs({ route }: { route: Route }) {
-  const { front, more } = useViews(true);
+  const { front, more } = useViews();
   const [open, setOpen] = useState(false);
   const path = usePath();
   useEffect(() => setOpen(false), [path]);

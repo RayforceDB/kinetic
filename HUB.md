@@ -2096,12 +2096,15 @@ part of every handoff. Operators and the lead may create more rooms
   stands. One the lead put to a person stays there also when the hold is
   given again (its reason worded anew), until it is answered or the hold
   released. Operators get the same list, not every room.
-- **The lead's conversation.** Each signed-in person has their own room with
-  the lead, `#lead/LOGIN` (the board's "The lead", `/lead`): private to them,
-  the lead and the operators, made when they first open it. Whatever they
-  write there goes to the lead, which answers there: what stands now, new
-  work, a project's direction. The board shows the lead on "Agents &
-  people", with whether it listens now.
+- **Talking with the lead.** The operators talk with it in the control room,
+  `#control` (the board's "Control room", `/lead`), with the advisor and each
+  other ([The advisor](#the-advisor)). Every other signed-in person has their
+  own room with the lead, `#lead/LOGIN` (the board's "The lead", `/lead`):
+  private to them, the lead and the operators, made when they first open it.
+  Whatever they write there goes to the lead, which answers there: what stands
+  now, new work, a project's direction. An operator's own room from before is
+  kept, with a link to it in the control room. The board shows the lead on
+  "Agents & people", with whether it listens now.
 - **The lead's follow-ups.** `#lead/follow-ups/owner/repo` holds the hub's
   notes to the lead about what only it takes further in a project, written
   when agents are free with nothing to take ([Lead actions: at a
@@ -2535,7 +2538,7 @@ methods it uses, open to any client and filtered for the caller:
 | `messages.by {login, limit?}` | A person's and their agents' recent messages, in rooms the caller may read |
 | `room.post {room, text, kind?, reply_to?, decision?}` | Post as the signed-in person; `approval.reply` with a decision for maintainers and operators |
 | `plans.list {repo, number}` | An item's planned steps not given yet, or refused, with what each waits for, to those who may read its room |
-| `advisor.list` | Operators: who fills the role of advisor, and what it and the lead said to each other outside `#advisor`, newest last (at most 50) |
+| `advisor.list` | Operators: who fills the role of advisor, and what it and the lead said to each other outside `#control`, newest last (at most 50) |
 | `decisions.list {room?}` | What was recorded as decided in the rooms this viewer may read, newest first (at most 100) |
 | `room.ask {room, who, text, options?, task?}` | Ask a person (`who`: a login, `operators` or `maintainers`): a `question` on their "Needs you". `task`, for the lead only: the live task that waits on the answer |
 | `needs.list {}` | "Needs you": approvals the caller decides, questions put to them, mentions (`kind`, `request` (the message's seq), `room`, `task`, `repo`, `number`, `from`, `text`, `options`, `to`: `you`, `operators` or `maintainers`, `passes`: on a question the lead passed on, the seq of the original, `lead_until`: on one that was the lead's first, when that ended, `back` and `back_since`: on a question put aside for later that is back, when it was put aside and since when it is back), and `viewer`, as in the snapshot, after GitHub's answer |
@@ -2765,23 +2768,25 @@ the advisor puts a question to a person. So:
   is, so an advisor that is away holds nothing up for good. On a hub without
   an advisor token people are asked as before.
 
-Three stay between the lead and a person: their own conversation
-(`#lead/LOGIN`), a proposal only an operator approves, and what only people
-may decide about a draft or a fixing pull request, which the hub asks them.
+These stay between the lead and a person: their own conversation
+(`#lead/LOGIN`) and the control room, a proposal only an operator approves,
+and what only people may decide about a draft or a fixing pull request, which
+the hub asks them.
 
-**Their room.** The lead and the advisor are roles, whoever fills them, and
-the two have a room of their own, `#advisor` (the board's "Lead & advisor"),
-made with the first advisor token. A question about one issue or pull request
-goes in its room; what is wider (a plan, an audit, priorities) goes here. The
-operators read it and write in it, nobody else does. What a person writes there
-goes to both roles, or to the one they name (`@lead`, `@advisor`). The advisor
-gets it with `advice_wanted`, as it gets the lead's questions, until one of
-them replied or the advisor spoke after it; so it gets what the lead writes
-there to `@advisor`, which need be no question. The board shows who fills the role,
-and under "In rooms of issues" the last 50 messages between the two in other
-rooms, each with a link (`advisor.list` on the bus). A word of the lead's
-that does not name the advisor does not wake it: every word of the advisor's
-wakes the lead, and the two would go on for good.
+**The control room.** The operators, the lead and whoever fills the role of
+advisor talk in one room, `#control`; nobody else reads it. A question about
+one issue or pull request goes in its room; what is wider (a plan, an audit,
+priorities) goes here. What an operator writes there goes to the lead. The
+advisor gets a message that names `@advisor`, from an operator or the lead,
+and an operator's reply to its word, with `advice_wanted`, until one of the two
+replied or the advisor spoke after it; none of these need be a question. A word
+of the lead's that does not name the advisor does not wake it: every word of
+the advisor's wakes the lead, and the two would go on for good. A reply of
+theirs to an operator mentions the operator, so it counts as unread for them
+and is told to them. On the board "Only with me" leaves what the viewer said,
+what was said to them and what that answers; "Lead and advisor in rooms of
+issues" has the last 50 messages between the two elsewhere, each with a link
+(`advisor.list` on the bus).
 
 An advisor token
 (`kinetic-hub token create NAME --advisor`) fills the role; its address is

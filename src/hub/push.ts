@@ -3,7 +3,7 @@ import type {Access,Who} from './access';
 import {readTo,type Need} from './board';
 import {closedRow} from './item-events';
 import {gt,le,lt,oneOf,raw,type Params,type Rdb} from './rdb';
-import {itemOf,itemRoom,passedMs,taskOf} from './rooms';
+import {CONTROL_ROOM,itemOf,itemRoom,passedMs,taskOf} from './rooms';
 import type {HubEvent,Store} from './store';
 import type {LeadStatus} from '../shared/bus';
 
@@ -108,9 +108,9 @@ export function pushes(store:Store,board:Board,o:PushOptions){
  const sender=(f:Record<string,unknown>|undefined)=>!f?'Someone':f.kind==='person'?`@${f.login}`:f.kind==='agent'?`An agent${f.task?` on task ${f.task}`:''}`:f.name==='hub'?'The hub':'The lead';
  const clip=(t:unknown,n=180)=>{const s=String(t??'').replace(/\s+/g,' ').trim();return s.length>n?s.slice(0,n-1)+'…':s};
 
- const asks=(from:Record<string,unknown>|undefined,kind:string)=>`${sender(from)} ${kind==='approval.request'||kind==='approval'?'asks you to approve':kind==='question'?'asks you':'mentions you'}`;
+ const asks=(room:string,from:Record<string,unknown>|undefined,kind:string)=>`${sender(from)} ${kind==='approval.request'||kind==='approval'?'asks you to approve':kind==='question'?'asks you':room===CONTROL_ROOM?'answered you':'mentions you'}`;
  const need=(m:{seq:number,room:string,from:Record<string,unknown>|undefined,kind:string,text:unknown}):Note=>
-  ({title:asks(m.from,m.kind),body:clip(m.text),url:`/r/${m.room.replace(/^#/,'')}`,tag:`need-${m.seq}`});
+  ({title:asks(m.room,m.from,m.kind),body:clip(m.text),url:`/r/${m.room.replace(/^#/,'')}`,tag:`need-${m.seq}`});
  const wasTold=(account:number,seqs:number[])=>db.exists('push_told',{account,seq:oneOf(seqs)});
  function repoOf(room:string):string|null{
   const item=itemOf(room),t=taskOf(room);

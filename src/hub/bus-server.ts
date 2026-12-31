@@ -28,7 +28,7 @@ import type {MetricsApi} from './metrics';
 import type {Findings} from './findings';
 import type {Retro} from './retro';
 import type {Memory} from './memory';
-import {ADVISOR_ROOM,itemOf,itemRoom,mentionsIn,taskOf} from './rooms';
+import {CONTROL_ROOM,itemOf,itemRoom,mentionsIn,taskOf} from './rooms';
 import {nodes as nodeViews} from './nodes';
 
 // The bus (ARCHITECTURE.md, Bus): JSON-RPC 2.0 over one WebSocket per client.
@@ -892,11 +892,11 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
    const w=person(p)??{kind:'anonymous' as const};
    return {decisions:decisions(db,{...r.room?{rooms:[r.room]}:{},limit:200}).filter(d=>rooms.canRead(w,d.room)).slice(0,100)};
   }
-  // Who fills the role of advisor, and what it and the lead said to each other outside their own room (rooms.ts, withAdvisor).
+  // Who fills the role of advisor, and what it and the lead said to each other outside the control room (rooms.ts, withAdvisor).
   if(method==='advisor.list'){
    if(!check['advisor.list'](params))throw new Refused('invalid','advisor.list takes no arguments');
    const w=person(p);
-   if(!w||!rooms.canRead(w,ADVISOR_ROOM))throw new Refused('denied','Only the lead, the advisor and the operators read this');
+   if(!w||!rooms.canRead(w,CONTROL_ROOM))throw new Refused('denied','Only the lead, the advisor and the operators read this');
    return {advisors:db.find<{name:string,github:string|null}>('token',{scope:'advisor',revoked_at:null},{order:'created_at',cols:['name','github']}),messages:rooms.withAdvisor(w)};
   }
   // "Needs you" (board.ts, needs): what waits on this person, and taking an entry off it.

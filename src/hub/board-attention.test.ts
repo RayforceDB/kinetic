@@ -1,5 +1,5 @@
 import {afterAll,beforeAll,expect,mock,test} from 'bun:test';
-import {countUnit,navCounts,needsYou,tabTitle} from '../../web/src/board/attention';
+import {countUnit,navCounts,needsYou,tabTitle,withMe} from '../../web/src/board/attention';
 import type {Message,RoomInfo,Viewer,Waiting} from '../../web/src/board/types';
 
 // The board's tab (its title, the dot on its icon) and the installed app's badge count "Needs you" only;
@@ -1013,6 +1013,14 @@ test('tab and navigation counts of synthetic states',()=>{
  }
  // The lead's conversation is the viewer's own, whatever the case of their login.
  expect(navCounts(state({rooms:rooms(room('#lead/alice',5),room('#lead/bob',7))}),'Alice').lead).toBe(5);
+ // An operator's is the control room.
+ expect(navCounts(state({viewer:{kind:'person',login:'alice',operator:true,maintains:[]},rooms:rooms(room('#lead/alice',5),room('#control',2))}),'Alice').lead).toBe(2);
+});
+
+test("a person's part of the control room: their words, those to them, and what each of these answers",()=>{
+ const m=(seq:number,login:string|null,mentions:string[]=[],reply_to?:number)=>({seq,ts:seq,room:'#control',from:login?{kind:'person',login}:{kind:'lead',name:'x'},kind:'message',text:'',mentions,...reply_to?{reply_to}:{}}) as any;
+ const all=[m(1,null),m(2,null,['advisor']),m(3,'Alice',[],1),m(4,null,['alice'],3),m(5,'bob'),m(6,null,['bob'],5),m(7,null,['operators'])];
+ expect(withMe(all,'alice').map(x=>x.seq)).toEqual([1,3,4,7]);
 });
 
 test('the tab title keeps the page title and caps the count',()=>{

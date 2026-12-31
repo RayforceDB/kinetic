@@ -1,5 +1,7 @@
 import * as L from "lucide-react";
 import { plainText, Ago, Link, Section, Speaker, WaitingItem } from "../ui";
+import { leadRoomFor } from "../attention";
+import { CONTROL_ROOM, roomTitle } from "../format";
 import { useCards, useHub } from "../hub";
 import { NavIcon } from "../icons";
 import { groupNodes, nodesLine } from "../node-groups";
@@ -13,20 +15,20 @@ import { isHubNote, LeadHead } from "./rooms";
 
 const cut = (text: string, n: number) => { const t = plainText(text); return t.length > n ? `${t.slice(0, n).trimEnd()}…` : t; };
 
-/** The lead: whether it listens, and the last words of one's conversation with it. */
+/** The lead: whether it listens, and the last words of one's conversation with it (an operator's: the control room). */
 function TheLead({ login }: { login: string }) {
   const s = useHub();
-  const room = s.rooms.get(`#lead/${login.toLowerCase()}`);
+  const name = leadRoomFor(s.viewer.operator, login), room = s.rooms.get(name);
   const said = (room?.recent ?? []).filter((m) => !isHubNote(m)).slice(-2);
   const unread = room?.unread ?? 0;
   return (
-    <Section title="The lead" id="o-lead" icon={NavIcon.lead} action={unread > 0 ? <span className="unread-n">{unread > 98 ? "99+" : unread} new</span> : undefined}>
+    <Section title={name === CONTROL_ROOM ? roomTitle(name) : "The lead"} id="o-lead" icon={NavIcon.lead} action={unread > 0 ? <span className="unread-n">{unread > 98 ? "99+" : unread} new</span> : undefined}>
       <LeadHead short />
       {said.length > 0 && (
         <Link to="/lead" className="said" label="Open the conversation with the lead">
           {said.map((m) => (
             <span key={m.seq} className="said-one">
-              <span className="said-who">{m.from.kind === "person" ? "You" : <Speaker from={m.from} compact plain />} <span className="muted small"><Ago ts={m.ts} /></span></span>
+              <span className="said-who">{m.from.kind === "person" && m.from.login?.toLowerCase() === login.toLowerCase() ? "You" : <Speaker from={m.from} compact plain />} <span className="muted small"><Ago ts={m.ts} /></span></span>
               <span className="said-text">{cut(m.text, 320)}</span>
             </span>
           ))}

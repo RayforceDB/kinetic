@@ -1,6 +1,6 @@
 import type {Choice} from '../shared/choices';
 import {parseContext} from './coordinator';
-import {itemOf,itemRoom,roomOfTask,taskRoom,taskOf,taskOfMessage,toMessage,passedMs,type Message,type Reader,type Rooms} from './rooms';
+import {CONTROL_ROOM,itemOf,itemRoom,roomOfTask,taskRoom,taskOf,taskOfMessage,toMessage,passedMs,type Message,type Reader,type Rooms} from './rooms';
 import type {Access,Who} from './access';
 import {redact,type Store} from './store';
 import {defaultRole} from './github-events';
@@ -223,7 +223,7 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
   let unread=0,fresh=false;
   const seqs:number[]=[];
   // A person's own conversation with the lead: whatever comes there is for them.
-  const own=!!me&&room===`#lead/${me}`;
+  const own=!!me&&room===`#lead/${me}`,control=room===CONTROL_ROOM;
   for(const r of rows){
    if(r.from_kind==='person'&&(r.from_login??'').toLowerCase()===me)continue;
    // The hub's record of what it did is nothing new to read.
@@ -231,7 +231,7 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
    fresh=true;
    if(own){if(unread<99)unread++;continue}
    if(off.has(r.seq)||!leadOver(r.lead_until,t)||(r.lead_until!=null&&(passed.get(r.seq)??0)>r.seq))continue;
-   if((r.kind==='approval.request'&&a.decides)||((r.from_kind==='person'||r.kind==='question'||r.options===1)&&to.some(x=>r.mentions.includes(x)))){
+   if((r.kind==='approval.request'&&a.decides)||((r.from_kind==='person'||r.kind==='question'||r.options===1)&&to.some(x=>r.mentions.includes(x)))||(control&&!!me&&r.mentions.includes(` ${me} `))){
     if(unread<99)unread++;
     if(r.lead_until==null)seqs.push(r.seq);
    }
@@ -247,7 +247,7 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
  // "Needs you": what the board tells after a late yes. Their first look starts with everything read.
  // Of the settled rooms only the settledMax most recently active come.
  // all: every room (the Rooms view, rooms.list), settled ones too; otherwise the snapshot's: the live rooms
- // newest first, at most `top` of them, and any other with something for the viewer.
+ // newest first, at most `top` of them, the lobby and the control room (the menu has it), and any other with something for the viewer.
  function roomList(who:Who,o:{all?:boolean,top?:number}={},recent=3,max=60,settledMax=200){
   // Settled rooms: the most recently active ones only (a hub keeps thousands), and only when all are asked for.
   let settled=0;
@@ -282,7 +282,7 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
   const lastTs=new Map(db.find<{seq:number,ts:number}>('event',{seq:oneOf(visible.filter(r=>r.last).map(r=>r.last!))},{cols:['seq','ts']}).map(r=>[r.seq,r.ts]));
   let shown=0;
   const top=o.all?Infinity:o.top??40;
-  const kept=visible.filter((r,i)=>i<top||r.room==='#lobby'||(account!==null&&!!r.last&&r.last>(cursors.get(r.room)??0)&&since(r.room,cursors.get(r.room)??0).unread>0));
+  const kept=visible.filter((r,i)=>i<top||r.room==='#lobby'||r.room===CONTROL_ROOM||(account!==null&&!!r.last&&r.last>(cursors.get(r.room)??0)&&since(r.room,cursors.get(r.room)??0).unread>0));
   return kept.map(r=>{
    const task=taskOf(r.room),about=aboutOf(r.room);
    const full=!r.settled&&shown++<max;
@@ -420,6 +420,9 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
    if(shelved([{seq:0,room:e.subject,about:d.about??null,passes:d.passes??null}]).size)return null;
    const a=addressing(who,e.subject);
    if(d.kind==='approval.request')return a.decides?'you':null;
+   // In the control room the lead's or the advisor's word to them is told too (rooms.ts, post).
+   const mine=e.subject===CONTROL_ROOM&&Array.isArray(d.mentions)&&d.mentions.some((x:unknown)=>String(x).toLowerCase()===me);
+   if(mine&&d.kind!=='note')return 'you';
    if(from.kind!=='person'&&d.kind!=='question'&&!(Array.isArray(d.options)&&d.options.length))return null;
    const mentions=(Array.isArray(d.mentions)?d.mentions:[]).map((x:unknown)=>String(x).toLowerCase());
    return [me,a.operators,a.maintainers].filter(Boolean).some(x=>mentions.includes(x))?'you':null;
