@@ -5,6 +5,18 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+## 1.13.24
+
+- **A node just started is clean (#487).** Before, asking the installed Java
+  for its version left an empty directory in the node's `/tmp`, so "Clean the
+  nodes" listed one entry after each start. Now the node asks without leaving
+  it. On 1.13.23 cleaning removes it until the node starts again.
+- **Read long reports in full (#490).** When related work shows only the
+  end of a design, verification or other report, the agent can now read the
+  rest with `context_report`, just as for reviews. For excerpts saved before
+  the upgrade, select the same tasks again with `task_instruct` and the full
+  context list. The original reports need not be run again.
+
 ## 1.13.23
 
 - **A node that ran nothing is clean, and what cannot be removed is named (#487).**
