@@ -5,6 +5,16 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+## 1.13.16
+
+- **Hub update shows a new release at once (#476).** The hub asked GitHub
+  once an hour, so right after a release the board still said "This one".
+  Now it asks when an operator opens or refreshes Hub update, and every ten
+  minutes otherwise.
+- **Nodes run the latest Claude Code, with the newest models (#477).** The
+  node's image took the stable version, which lags behind and did not know
+  Opus 5.6. A release now builds in the latest version.
+
 ## 1.13.15
 
 - **The hub no longer uses up GitHub's hourly request limit (#474).** It
