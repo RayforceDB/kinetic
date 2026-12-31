@@ -5,7 +5,10 @@
 import { afterAll } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { rdbTestDir } from './rdb';
+import { rayLibrary, rdbTestDir } from './rdb';
+
+// Children a test starts with another HOME find the developer's build of the library too, whichever file runs first.
+try { rayLibrary(); } catch { /* the tests that need it say so */ }
 
 const parent = rdbTestDir();
 if (parent) {
