@@ -252,3 +252,46 @@ test('a request GitHub never answered is marked so, its message unchanged; an an
  expect(isUnanswered(e)).toBe(true);
  expect(isUnanswered(Error('A directory of the repository is too large to read'))).toBe(false);
 });
+
+test('nothing is read twice: what a SHA names is asked for once, the rest with its ETag, and a changed answer replaces the one kept',async()=>{
+ const gh=fakeGitHub(),sha='a'.repeat(40),lines:Record<string,unknown>[]=[];
+ let head='one';
+ gh.routes.set(`/repos/o/p/git/trees/${sha}`,()=>Response.json({sha,tree:[]}));
+ gh.routes.set('/repos/o/p/commits/dev',c=>c.headers['If-None-Match']===`"${head}"`?new Response(null,{status:304}):Response.json({sha:head},{headers:{etag:`"${head}"`,'x-ratelimit-remaining':'41'}}));
+ const app=githubApp({appId:7,privateKey:pem,fetch:gh.fetch,now:gh.now,log:l=>lines.push(l)});
+ const tree=()=>app.installationCall(9,'GET',`/repos/o/p/git/trees/${sha}`,undefined,undefined,{once:true}),dev=()=>app.installationCall(9,'GET','/repos/o/p/commits/dev');
+ const of=(path:string)=>gh.calls.filter(c=>c.url.endsWith(path)).length;
+ // Several at once, and later: one request.
+ for(const r of await Promise.all([tree(),tree(),tree()]))expect(r).toEqual({status:200,body:{sha,tree:[]}});
+ expect((await tree()).status).toBe(200);
+ expect(of(sha)).toBe(1);
+ // Another installation may not see it: it asks for itself.
+ await app.installationCall(8,'GET',`/repos/o/p/git/trees/${sha}`,undefined,undefined,{once:true});
+ expect(of(sha)).toBe(2);
+ // Who does not say once asks GitHub.
+ await app.installationCall(9,'GET',`/repos/o/p/git/trees/${sha}`);
+ expect(of(sha)).toBe(3);
+ expect((await dev()).body).toEqual({sha:'one'});
+ expect(await dev()).toEqual({status:200,body:{sha:'one'}});
+ head='two';
+ expect((await dev()).body).toEqual({sha:'two'});
+ expect((await dev()).body).toEqual({sha:'two'});
+ expect(of('/commits/dev')).toBe(4);
+ gh.advance(3600_000);
+ await dev();
+ expect(lines).toEqual([{level:'info',job:'github',sent:expect.any(Number),saved:5,refused:0,left:41,most:expect.objectContaining({'GET /git/trees/*':3,'GET /commits/*':2})}]);
+});
+
+test('what was read is kept up to a bound, and an answer that failed is not kept',async()=>{
+ const gh=fakeGitHub(),shas=['a','b','c','d','e'].map(x=>x.repeat(40));
+ for(const s of shas)gh.routes.set(`/repos/o/p/git/blobs/${s}`,()=>Response.json({content:'x'.repeat(200)}));
+ const app=githubApp({appId:7,privateKey:pem,fetch:gh.fetch,now:gh.now,keepBytes:900});
+ const read=(s:string)=>app.installationCall(9,'GET',`/repos/o/p/git/blobs/${s}`,undefined,undefined,{once:true}),of=(s:string)=>gh.calls.filter(c=>c.url.endsWith(s)).length;
+ for(const s of shas)await read(s);
+ await read(shas[4]!);await read(shas[0]!);
+ expect([of(shas[4]!),of(shas[0]!)]).toEqual([1,2]);
+ const gone='f'.repeat(40);
+ expect((await read(gone)).status).toBe(404);
+ gh.routes.set(`/repos/o/p/git/blobs/${gone}`,()=>Response.json({content:''}));
+ expect((await read(gone)).status).toBe(200);
+});

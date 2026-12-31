@@ -342,3 +342,17 @@ test('a revision made while the one before it is merged is not blamed for that o
   expect(events(w.h,'draft.conflict').filter(e=>e.revision!==1)).toEqual([]);
  }finally{await w.h.stop()}
 });
+
+test('many looks at drafts when the base moved read its head at most twice and each commit, directory and file once (#474)',async()=>{
+ const w=await world('clean');
+ try{
+  await settle(w.h);
+  const next=w.gh.push(repo,'main',{'src/a.ts':'export const a=4;\n'}),from=w.gh.calls.length;
+  await Promise.all(Array.from({length:20},()=>w.h.hub.pipeline.checkBase(w.draft().id)));
+  const reads=w.gh.calls.slice(from).filter(c=>c.startsWith('GET ')),heads=reads.filter(c=>c===`GET /repos/${repo}/commits/main`),fixed=reads.filter(c=>/\/git\/(commits|trees|blobs)\//.test(c));
+  expect(heads.length).toBe(2);
+  expect(new Set(fixed).size).toBe(fixed.length);
+  // They saw the head as it is.
+  expect(w.conflicts().map(x=>x[1])).toEqual([next]);
+ }finally{await w.h.stop()}
+});

@@ -177,7 +177,7 @@ export function createHub(options:Options){
  seed(options.db);
  const log=options.log??(line=>console.log(JSON.stringify(line)));
  const shutdown=new AbortController();
- const app:GitHubApp|null=!options.githubApp?null:'jwt' in options.githubApp?options.githubApp:makeApp({...options.githubApp,signal:shutdown.signal});
+ const app:GitHubApp|null=!options.githubApp?null:'jwt' in options.githubApp?options.githubApp:makeApp({...options.githubApp,signal:shutdown.signal,log:line=>log(line)});
  // Checked before anything below arms a timer: a caller this throws at gets no hub to stop.
  const operator=operatorAccess(options.verifier);
  const signIn=options.github?githubPairing(options.db,{...options.github,now}):null;

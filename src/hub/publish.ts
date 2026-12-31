@@ -240,8 +240,8 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
 
  // before: run once the installation's token is there, with nothing awaited between it and the request (github-app.ts): what
  // it throws is thrown on and nothing is sent. Past it the request counts as sent, and its answer is recorded.
- async function call(inst:number,method:'GET'|'POST'|'PATCH'|'DELETE',path:string,body?:unknown,expect:number[]=[200,201],maxBytes?:number,before?:()=>void){
-  const r=await app!.installationCall(inst,method,path,body,maxBytes,before&&{before});
+ async function call(inst:number,method:'GET'|'POST'|'PATCH'|'DELETE',path:string,body?:unknown,expect:number[]=[200,201],maxBytes?:number,before?:()=>void,once=false){
+  const r=await app!.installationCall(inst,method,path,body,maxBytes,before||once?{...before&&{before},...once&&{once}}:undefined);
   if(!expect.includes(r.status)){
    // Only what the answer says of itself is kept (GitHubError.why), never its body.
    throw new GitHubError(r.status,path.split('?')[0]!,answerWhy(r.status,r.limited,messageOf(r.body)));
@@ -266,13 +266,14 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
 
  // Reads files of the repository's trees: only the paths asked for, one directory at a time (a large
  // repository's whole tree, ?recursive=1, is more than GitHub sends in one response), each directory and
- // file once.
- function reader(inst:number,repo:string){
+ // file once. once: not at all what any such reader read before (github-app.ts), for the many looks at open drafts; what is
+ // written to GitHub is worked out from what it says then.
+ function reader(inst:number,repo:string,once=false){
   const dirs=new Map<string,Promise<Map<string,{sha:string,mode:string,type:string}>>>(),blobs=new Map<string,Promise<string>>();
   const dir=(sha:string)=>{
    let d=dirs.get(sha);
    if(!d){d=(async()=>{
-    const tree=record((await call(inst,'GET',`/repos/${repo}/git/trees/${sha}`,undefined,[200,201],bigBytes)).body);
+    const tree=record((await call(inst,'GET',`/repos/${repo}/git/trees/${sha}`,undefined,[200,201],bigBytes,undefined,once)).body);
     if(!tree||!Array.isArray(tree.tree)||tree.truncated)throw Error('A directory of the repository is too large to read');
     const out=new Map<string,{sha:string,mode:string,type:string}>();
     for(const e of tree.tree)if(typeof e?.path==='string'&&typeof e.sha==='string')out.set(e.path,{sha:e.sha,mode:String(e.mode),type:String(e.type)});
@@ -314,7 +315,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    if(!e)return null;
    let b=blobs.get(e.sha);
    if(!b){b=(async()=>{
-    const blob=record((await call(inst,'GET',`/repos/${repo}/git/blobs/${e.sha}`,undefined,[200,201],bigBytes)).body);
+    const blob=record((await call(inst,'GET',`/repos/${repo}/git/blobs/${e.sha}`,undefined,[200,201],bigBytes,undefined,once)).body);
     if(typeof blob?.content!=='string')throw Error('Invalid blob response');
     const bytes=Buffer.from(blob.content,blob.encoding==='base64'?'base64':'utf8');
     try{return new TextDecoder('utf-8',{fatal:true}).decode(bytes)}
@@ -326,11 +327,27 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    entry:(root:string)=>async(path:string)=>{const e=await lookup(root,path);return e?{blob:e.sha,mode:e.mode}:null}});
  }
  // The commit and its tree; the commit alone (git/commits), not /commits/REF: that one also carries the commit's whole diff.
- async function commitAt(inst:number,repo:string,ref:string){
-  const commit=record((await call(inst,'GET',/^[0-9a-f]{40}$/.test(ref)?`/repos/${repo}/git/commits/${ref}`:`/repos/${repo}/commits/${ref}`,undefined,[200,201],bigBytes)).body);
+ async function commitAt(inst:number,repo:string,ref:string,once=false){
+  const commit=record((await call(inst,'GET',/^[0-9a-f]{40}$/.test(ref)?`/repos/${repo}/git/commits/${ref}`:`/repos/${repo}/commits/${ref}`,undefined,[200,201],bigBytes,undefined,once)).body);
   const sha=commit?.sha,tree=commit?.tree?.sha??commit?.commit?.tree?.sha;
   if(typeof sha!=='string'||typeof tree!=='string')throw Error('Invalid commit response');
   return {sha,tree};
+ }
+
+ // The head of a branch for all who ask at once: every draft on a branch is looked at when it moves. The first is read for
+ // right away; who asks while that read is on its way shares the one after it, so nobody is told of a head older than their
+ // question.
+ type Head=ReturnType<typeof commitAt>;
+ const heads=new Map<string,{next:Head|null,done:Head|null}>();
+ function headTogether(inst:number,repo:string,branch:string):Head{
+  const k=`${inst} ${repo} ${branch}`,going=heads.get(k);
+  const read=():Head=>{
+   const mine:{next:Head|null,done:Head|null}={next:null,done:null};
+   heads.set(k,mine);
+   return mine.done=commitAt(inst,repo,branch).finally(()=>{if(!mine.next&&heads.get(k)===mine)heads.delete(k)});
+  };
+  if(!going)return read();
+  return going.next??=going.done!.then(read,read);
  }
 
  // The task's patch as one commit on parent (whose tree is baseTree), crediting every contributor.
@@ -3378,9 +3395,9 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   const rev=latestRevision(db,d.id);
   if(inst===null||!rev||!rev.patch.trim())return null;
   try{
-   const {sha,tree}=await commitAt(inst,d.repo,d.base);
+   const {sha,tree}=await headTogether(inst,d.repo,d.base);
    if(sha===d.base_ref)return {base_sha:sha,patch:rev.patch,conflicts:[],overlap:[],upstream:''};
-   const from=await commitAt(inst,d.repo,d.base_ref),read=reader(inst,d.repo),overlap=new Map<string,string>();
+   const from=await commitAt(inst,d.repo,d.base_ref,true),read=reader(inst,d.repo,true),overlap=new Map<string,string>();
    const m=await mergePatch(rev.patch,read(from.tree),read(tree),{ours:oursLabel(rev.n),theirs:d.base},overlap);
    const paths=[...overlap.keys()].sort();
    return {base_sha:sha,...m,overlap:paths,upstream:paths.map(p=>`${p}\0${overlap.get(p)}`).join('\n')};
@@ -3395,9 +3412,9 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   const inst=app?installation(d.repo):null;
   const sides={approved:{revision:was.n,base:was.base_ref??'',tasks:ok.tasks,...ok.more_tasks?{more_tasks:ok.more_tasks}:{},patch:was.patch,compacted:!!was.compacted},current:{revision:now.n,base:now.base_ref??'',patch:now.patch}};
   if(inst===null)return compareRevisions({...sides,trees:()=>Promise.reject(Error(app?'the project is not registered':'this hub does not act as a GitHub App')),descends:async()=>true});
-  const read=reader(inst,d.repo);
+  const read=reader(inst,d.repo,true);
   return compareRevisions({...sides,labels:{ours:oursLabel(was.n),theirs:d.base??'the base branch'},
-   trees:async sha=>{const {tree}=await commitAt(inst,d.repo,sha);return {read:read(tree),entry:read.entry(tree)}},
+   trees:async sha=>{const {tree}=await commitAt(inst,d.repo,sha,true);return {read:read(tree),entry:read.entry(tree)}},
    // GitHub's comparison of the two (its second page: no list of files, ancestry.ts): ahead or identical, the new base has the old.
    descends:async(old,next)=>{
     const r=await app!.installationCall(inst,'GET',`/repos/${d.repo}/compare/${old}...${next}?per_page=1&page=2`);

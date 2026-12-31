@@ -524,6 +524,19 @@ that fell due meanwhile go together. The event log otherwise, tasks,
 attempts, credits, usage, room messages, device keys and projects are never
 pruned: they are the public record of who did what.
 
+### GitHub's request limit
+
+GitHub allows an installation of the App some thousand requests an hour. The
+hub asks again only for what changed: it sends the ETag of its last answer,
+and GitHub does not count an unchanged one. When a base branch moves, the
+open drafts on it share one read of the branch, and commits, directories and
+files that were read before are not read again (up to 256 MB are kept in
+memory). Before it writes, the hub always asks GitHub.
+
+Once an hour the hub logs what its requests went to: `{"job":"github"}` with
+`sent`, `saved` (unchanged or kept), `refused` (over the limit), `left` (what
+GitHub said remains of the hour) and the kinds asked for `most`.
+
 ## Contributor sign-in with GitHub
 
 Every contributor is a GitHub account. Kinetic records which account each
