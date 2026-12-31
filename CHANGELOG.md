@@ -5,6 +5,18 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+## 1.13.15
+
+- **The hub no longer uses up GitHub's hourly request limit (#474).** It
+  reads a commit, directory or file once when it looks at the open drafts,
+  and asks for everything else in a way GitHub does not count when nothing
+  changed. Many merges in an hour no longer stop publications and issue
+  lists. The log says once an hour what the requests went to.
+- **A project can work only on what is given (#475).** A new setting on the
+  project page (Pipeline, Work) keeps the project on while the hub opens no
+  triage, fix, review, round or audit there by itself. The lead and people
+  give each step. Also `kinetic-hub project work OWNER/NAME auto|given`.
+
 ## 1.13.14
 
 - **Nodes update as soon as a release can be installed (#472).** The hub asks
