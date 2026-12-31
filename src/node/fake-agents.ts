@@ -12,15 +12,16 @@
 // FAKE_RETRY_AFTER: the retry-after header OpenCode's quota sends (default 3600).
 import {appendFileSync,existsSync,mkdirSync,readFileSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
+import {publishCall} from './fake-call';
 const [agent='codex',...argv]=process.argv.slice(2);
 const mode=process.env[`FAKE_MODE_${agent.toUpperCase()}`]??process.env.FAKE_MODE??'edit',log=process.env.FAKE_LOG;
 const prompt=await new Response(Bun.stdin.stream()).text();
 const read=(f:string)=>existsSync(f)?readFileSync(f,'utf8'):null;
 const env=Object.fromEntries(['PWD','KINETIC_MCP_TOKEN','CODEX_HOME','GEMINI_CLI_HOME','GEMINI_CLI_TRUST_WORKSPACE','XDG_CONFIG_HOME','XDG_DATA_HOME','OPENCODE_CONFIG_CONTENT','CLAUDE_CONFIG_DIR','KINETIC_INBOX'].map(k=>[k,process.env[k]??null]));
-if(log)writeFileSync(join(log,`call-${Date.now()}-${process.pid}.json`),JSON.stringify({agent,argv,prompt,cwd:process.cwd(),env,
+if(log)publishCall(log,{agent,argv,prompt,cwd:process.cwd(),env,
  journal:read('.kinetic/journal.jsonl'),readme:read('README.md'),
  codexProfile:process.env.CODEX_HOME?read(join(process.env.CODEX_HOME,'kinetic.config.toml')):null,
- geminiSettings:process.env.GEMINI_CLI_HOME?JSON.parse(read(join(process.env.GEMINI_CLI_HOME,'.gemini','settings.json'))??'null'):null}));
+ geminiSettings:process.env.GEMINI_CLI_HOME?JSON.parse(read(join(process.env.GEMINI_CLI_HOME,'.gemini','settings.json'))??'null'):null});
 const out=(e:object)=>process.stdout.write(JSON.stringify(e)+'\n');
 const forever=()=>new Promise(()=>{setInterval(()=>{},1000)});
 function edit(){
