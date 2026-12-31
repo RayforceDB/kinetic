@@ -5,6 +5,26 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+## 1.13.23
+
+- **A node that ran nothing is clean, and what cannot be removed is named (#487).**
+  Before, "Clean the nodes" left two or three entries on every node and did not
+  say why: the image brought them from its own build. Now the image leaves
+  nothing in `/tmp`, tools the node asks for their versions keep their cache
+  elsewhere, files an agent left as root are removed too, and `nodes_clean`
+  answers with `stuck`: the name of each entry that stayed, with why. Nodes
+  need this version.
+- **Messages in rooms are shown as Markdown (#488).** Before, tables, lists,
+  code and `**bold**` appeared as they were typed. Now a message has its
+  headings, lists, tables, quotes, links and code (with a button that copies
+  it; a diff in colours), `owner/repo#12` leads to that item's room, and a
+  task's journal and what waits on a person are shown the same way. Pictures
+  sent to the hub are shown in place; pictures of other sites are links, so
+  that opening a room tells nobody who reads it.
+
+  A numbered list in what the lead or the advisor tells is no longer offered as
+  buttons to answer with; their questions keep the options they give.
+
 ## 1.13.22
 
 - **The lead and the advisor can do on the hub what its operators can (#486).**
