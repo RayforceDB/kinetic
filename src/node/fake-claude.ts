@@ -11,12 +11,13 @@
 // FAKE_SAY: lines added to edit's final message.
 import {appendFileSync,existsSync,readFileSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
+import {publishCall} from './fake-call';
 const mode=process.env.FAKE_MODE_CLAUDE??process.env.FAKE_MODE??'edit',log=process.env.FAKE_LOG;
 const prompt=await new Response(Bun.stdin.stream()).text();
-if(log)writeFileSync(join(log,`call-${Date.now()}-${process.pid}.json`),JSON.stringify({argv:process.argv.slice(2),prompt,cwd:process.cwd(),
+if(log)publishCall(log,{argv:process.argv.slice(2),prompt,cwd:process.cwd(),
  journal:existsSync('.kinetic/journal.jsonl')?readFileSync('.kinetic/journal.jsonl','utf8'):null,
  mcp:existsSync('.kinetic/mcp.json')?JSON.parse(readFileSync('.kinetic/mcp.json','utf8')):null,
- readme:existsSync('README.md')?readFileSync('README.md','utf8'):null}));
+ readme:existsSync('README.md')?readFileSync('README.md','utf8'):null});
 const session='0f6d1c1e-5a3b-4c55-9d1a-3f8f1b2c4d5e';
 const out=(e:object)=>process.stdout.write(JSON.stringify({...e,session_id:session})+'\n');
 // FAKE_GONE=1: a session to go on with is not there any more, as Claude Code 2.1.358 says it.
