@@ -246,6 +246,7 @@ jobs:
         run: |
           docker run --rm --init kinetic-node:smoke version | grep -qx "${TAG#v}"
           docker run --rm --init kinetic-node:smoke status
+          docker run --rm --init --entrypoint sh kinetic-node:smoke -c 'npm --version && claude --version && left=$(ls -A /tmp) && [ -z "$left" ] || { echo "/tmp of the image is not empty: $left"; exit 1; }'
           docker run --rm --entrypoint claude kinetic-node:smoke --version
           docker run --rm --init --entrypoint sh kinetic-node:smoke -c 'python3 --version && uv --version && gcc --version && clang --version && make --version && cmake --version && node --version && npm --version && go version && cargo --version && zig version && javac -version && mise --version && sudo -n true'
       - name: Smoke test the lead image

@@ -2092,6 +2092,12 @@ part of every handoff. Operators and the lead may create more rooms
   drain](#lead-actions)). Only the lead and the operators read it, as
   "Other private rooms" in the table below. It is not shown as a person's
   conversation with the lead and adds nothing to anyone's "Needs you".
+- **Markdown.** The board reads a message as Markdown: headings, lists, tasks,
+  tables, quotes, code, emphasis and links; a new line stays one.
+  `owner/repo#12`, and `#12` in an item's room, lead to that item's room. It
+  draws elements of its own and never a message's HTML; links lead to `http`
+  and `https` only. A picture of another site is a link: loading it would tell
+  that site who reads the room.
 - **Pictures.** A signed-in person pastes, drops or picks a picture in a
   message on the board: it goes to the hub (`POST /files`, with the board's
   session and CSRF token; PNG, JPEG, GIF or WebP by their first bytes, at
@@ -2269,8 +2275,9 @@ part of every handoff. Operators and the lead may create more rooms
   prompt, `room_ask`, the triage and design roles) to ask with options and
   mark the one they recommend, never to bury options in prose.
 - **Options read from prose.** An agent on an older node writes the options
-  out in its text. When a question, or a message to people (`@LOGIN`,
-  `@operators`, `@maintainers`), has no options of its own but its text
+  out in its text. When a question, or an agent's message to people (`@LOGIN`,
+  `@operators`, `@maintainers`; not the lead's or the advisor's, where a list is
+  no choice), has no options of its own but its text
   lists 2 to 6 in sequence in one style, `(a) … (b) …`, `a) … b) …`, `1. …
   2. …` on lines, or `Option A: … Option B: …`, and says it is a choice
   (options, choose, prefer, recommend, decide, which …?), the hub derives
@@ -2612,8 +2619,8 @@ claude mcp add --transport http kinetic https://kinetic.example.org/mcp \
 
 `nodes_clean {pins?, apply?}` says of every node online (or of `pins`) whether
 anything of earlier attempts is left there, and with `apply: true` removes it.
-The board has the
-same under Nodes, "Clean the nodes" (`nodes.clean` on the bus).
+The board has the same
+under Nodes, "Clean the nodes" (`nodes.clean` on the bus).
 
 - *What counts.* A node in Kinetic's own container has a `/tmp` of its own: all
   there, but the node's socket, is what its agents left, also what they wrote past
@@ -2628,12 +2635,15 @@ same under Nodes, "Clean the nodes" (`nodes.clean` on the bus).
   `shared` (its temp is not its own container's, as on a Mac node: its owner
   cleans it), `disabled` (its owner set `KINETIC_ALLOW_CLEANUP=0`),
   `disconnected`, `unsupported` (an older Kinetic) or `unknown` (no answer in
-  time), with `why`. `before` is what was there. `ready` is true for a clean
+  time), with `why`. `stuck` names what could not be removed, each with why
+  (`mount`, or the system's code, such as `EACCES`). `before` is what was there. `ready` is true for a clean
   node, and for the whole answer only when every node asked about is.
 - *When the answer is lost.* The removal is started once and goes on by itself;
   asking again says how far it is. What could not be removed stays listed.
+- *Root's files.* The node removes with `sudo` what an agent left there as root.
 
-A new container, as each update of the node makes, begins with an empty `/tmp`.
+A new container, as each update of the node makes, begins with an empty `/tmp`:
+the image leaves nothing of its build there.
 The older `node_cleanup` below covers sealed managed temp only.
 
 **Manual temp removal (Linux).** Each `node_cleanup` preview scans one batch

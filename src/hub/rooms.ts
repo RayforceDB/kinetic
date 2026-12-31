@@ -307,11 +307,11 @@ export function ensureRoom(emit:Emit,store:Store,t:TaskRef){
  createRoom(emit,store,name,false,name===taskRoom(t.id)?t.id:undefined);
  return name;
 }
-// Whether a message without options may have them read from its text: a question, or a message to
-// people (not to the lead or agents alone), by anyone but the hub itself.
+// Whether a message without options may have them read from its text: a question by anyone but the hub itself, or an agent's
+// message to people. The lead and the advisor give options when they ask: a list in what they tell is no choice.
 const asksPeople=(kind:unknown,mentions:unknown,from:unknown)=>(kind==='question'||kind==='message'||kind===undefined)
  &&!((from as {name?:unknown}|undefined)?.name==='hub'&&(from as {kind?:unknown}).kind!=='person')
- &&(kind==='question'||(Array.isArray(mentions)&&mentions.some(m=>typeof m==='string'&&!isNoPerson(m))));
+ &&(kind==='question'||(from as {kind?:unknown}|undefined)?.kind==='agent'&&(Array.isArray(mentions)&&mentions.some(m=>typeof m==='string'&&!isNoPerson(m))));
 /** Options a message's text lists, when it may have them (asksPeople) and has none of its own. */
 export const derivedOptions=(kind:unknown,text:unknown,mentions:unknown,from:unknown):Choice[]|undefined=>
  asksPeople(kind,mentions,from)&&typeof text==='string'?deriveChoices(text):undefined;
@@ -321,10 +321,10 @@ export const isHubNote=(d:{from?:any,kind?:unknown,report?:unknown})=>d.kind==='
 // Before 1.13.6 an agent's report was kept as the hub's note: it reads as what it is.
 const saidBy=(d:any)=>typeof d.report==='number'&&d.from?.name==='hub'?{kind:'agent',task:d.report}:d.from;
 export const toMessage=(e:HubEvent):Message=>{
- const own=toChoices(e.data.options),derived=own?undefined:derivedOptions(e.data.kind,e.data.text,e.data.mentions,e.data.from);
+ const own=e.data.derived===true?undefined:toChoices(e.data.options),derived=own?undefined:derivedOptions(e.data.kind,e.data.text,e.data.mentions,e.data.from);
  return {seq:e.seq,ts:e.ts,room:e.subject,from:saidBy(e.data),kind:e.data.kind??'message',text:e.data.text,mentions:e.data.mentions??[],
  ...e.data.reply_to!==undefined?{reply_to:e.data.reply_to}:{},...e.data.decision?{decision:e.data.decision}:{},...isLeadKind(e.data.for)?{for:LEAD_WIRE}:{},
- ...typeof e.data.task==='number'?{task:e.data.task}:{},...own?{options:own,...e.data.derived===true?{derived:true as const}:{}}:derived?{options:derived,derived:true as const}:{},
+ ...typeof e.data.task==='number'?{task:e.data.task}:{},...own?{options:own}:derived?{options:derived,derived:true as const}:{},
  ...typeof e.data.choice==='string'?{choice:e.data.choice}:{},...typeof e.data.lead_until==='number'?{lead_until:e.data.lead_until}:{},...e.data.first==='advisor'?{first:'advisor' as const}:{},...typeof e.data.passes==='number'?{passes:e.data.passes}:{},...e.data.about==='rounds'||e.data.about==='refresh'||e.data.about==='disposition'?{about:e.data.about}:{},...e.data.undecided===true?{undecided:true as const}:{}};
 };
 // What a question of the hub's to people carries while a lead listens (waitMs, else 0): the lead's first.

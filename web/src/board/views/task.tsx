@@ -125,7 +125,7 @@ export function TaskView({ id }: { id: number }) {
             <ul className="waits">
               {d.waiting.map((w) => (
                 <li key={w.request} className="wait wait-approval">
-                  <div className="wait-body"><Speaker from={w.from} compact /><p className="wait-text"><Rich text={w.text} /></p></div>
+                  <div className="wait-body"><Speaker from={w.from} compact /><div className="wait-text"><Rich text={w.text} room={w.room} /></div></div>
                   {d.access.approve && s.session.user ? <Decide request={w.request} room={w.room} /> : <p className="muted small">A maintainer of {t.repo} or an operator decides.</p>}
                 </li>
               ))}

@@ -1,6 +1,6 @@
 import { FileDiff, Terminal, Wrench } from "lucide-react";
 import type { JournalBatch } from "./types";
-import { AgentMark } from "./ui";
+import { AgentMark, Rich } from "./ui";
 
 // A task's journal as people read it: what the agent said, the tools it used
 // (collapsed), the files it changed. Each entry is the agent CLI's own JSON
@@ -94,8 +94,8 @@ export function Journal({ batches }: { batches: JournalBatch[] }) {
   return (
     <ol className="journal">
       {list.map((it, i) => {
-        if (it.t === "text") return <li key={i} className="j-text"><AgentMark agent={it.agent} /><div className="j-body">{it.text}</div></li>;
-        if (it.t === "final") return <li key={i} className="j-final"><span className="label accent">Final answer</span><div className="j-body">{it.text}</div></li>;
+        if (it.t === "text") return <li key={i} className="j-text"><AgentMark agent={it.agent} /><div className="j-body"><Rich text={it.text} /></div></li>;
+        if (it.t === "final") return <li key={i} className="j-final"><span className="label accent">Final answer</span><div className="j-body"><Rich text={it.text} /></div></li>;
         if (it.t === "edit") return <li key={i} className="j-edit"><FileDiff aria-hidden="true" /><span className="mono">{it.path}</span><span className="muted">{it.how}</span></li>;
         if (it.t === "tool")
           return (

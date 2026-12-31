@@ -7,13 +7,13 @@ import {cleaner} from './clean';
 
 const made:string[]=[],was=process.env.KINETIC_ALLOW_CLEANUP;
 afterEach(()=>{for(const d of made.splice(0))rmSync(d,{recursive:true,force:true});if(was===undefined)delete process.env.KINETIC_ALLOW_CLEANUP;else process.env.KINETIC_ALLOW_CLEANUP=was});
-function setup(o:{isolated?:boolean,running?:()=>number,unsent?:()=>number}={}){
+function setup(o:{isolated?:boolean,running?:()=>number,unsent?:()=>number,force?:(path:string)=>Promise<void>}={}){
  const base=mkdtempSync(join(tmpdir(),'clean-test-'));made.push(base);
  const tmp=join(base,'tmp'),state=join(base,'state'),work=join(tmp,'kinetic-work'),host=join(base,'host');
  for(const d of [tmp,state,work,host])mkdirSync(d);
  writeFileSync(join(host,'keep'),'x');writeFileSync(join(tmp,'node.sock'),'');
  const db=new Rdb();let changed=0;
- const c=cleaner({db,state,work,tmp,root:base,keep:[join(tmp,'node.sock')],isolated:()=>o.isolated??true,running:o.running??(()=>0),unsent:o.unsent??(()=>0),changed:()=>{changed++}});
+ const c=cleaner({db,state,work,tmp,root:base,keep:[join(tmp,'node.sock')],isolated:()=>o.isolated??true,running:o.running??(()=>0),unsent:o.unsent??(()=>0),force:o.force??(async()=>{}),changed:()=>{changed++}});
  const done=async()=>{while(c.active())await Bun.sleep(2);return c.look()};
  return {tmp,state,work,host,db,c,done,changes:()=>changed};
 }
@@ -56,4 +56,19 @@ test('a temp on another filesystem than the container is not its own',async()=>{
  if(statSync('/dev/shm').dev===statSync(s.tmp).dev)return;
  const c=cleaner({db:s.db,state:s.state,work:s.work,tmp:s.tmp,root:'/dev/shm',isolated:()=>true,running:()=>0,unsent:()=>0,changed:()=>{}});
  expect((await c.look()).state).toBe('shared');
+});
+
+test('what this user may not remove goes as root; what stays all the same is named, with why',async()=>{
+ if(process.getuid?.()===0)return;
+ let root=false;const asked:string[]=[];
+ const s=setup({force:async p=>{asked.push(p);if(root){chmodSync(s.tmp,0o700);rmSync(p,{recursive:true})}}});
+ rmSync(s.work,{recursive:true});writeFileSync(join(s.tmp,'theirs'),'x');chmodSync(s.tmp,0o500);
+ await s.c.clean();
+ expect(await s.done()).toMatchObject({state:'leftovers',entries:1,failed:1,stuck:[{name:'theirs',why:'EACCES'}]});
+ root=true;
+ await s.c.clean();
+ const r=await s.done();
+ expect(r).toMatchObject({state:'clean',entries:0,failed:0});
+ expect(r.stuck).toBeUndefined();
+ expect(asked).toEqual([join(s.tmp,'theirs'),join(s.tmp,'theirs')]);
 });

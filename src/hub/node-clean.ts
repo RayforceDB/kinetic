@@ -1,13 +1,13 @@
 import type {RequestNode} from './node-requests';
 import type {Nodes} from './nodes';
-import {cleanReport,type CleanReport} from '../shared/cleanup';
+import {cleanReport,type CleanReport,type Stuck} from '../shared/cleanup';
 
 // Cleaning the nodes (HUB.md): what earlier attempts left on every node asked about, and its removal, told node by node.
 // A node that did not answer is never called clean. Applying waits until each has finished, by looking again: the removal
 // is started once and never sent twice for one call.
 export type NodeClean={pin:string,name:string|null,owner:string|null,hold:boolean,
  state:CleanReport['state']|'disconnected'|'unsupported'|'unknown',ready:boolean,why?:string,
- entries?:number,bytes?:number,truncated?:boolean,failed?:number,running?:number,unsent?:number,before?:{entries:number,bytes:number,truncated:boolean}};
+ entries?:number,bytes?:number,truncated?:boolean,failed?:number,running?:number,unsent?:number,stuck?:Stuck[],before?:{entries:number,bytes:number,truncated:boolean}};
 const WHY:Record<string,string>={
  leftovers:'Files of earlier attempts are there: clean it.',busy:'It runs tasks. Hold it and ask again once they ended.',
  unsent:'It has results the hub has not received yet; they go by themselves.',cleaning:'The removal is still under way: ask again.',
@@ -35,7 +35,7 @@ export function nodeCleaning(o:{nodes:Pick<Nodes,'list'>,requestNode:RequestNode
     for(const end=Date.now()+(o.waitMs??90_000);Date.now()<end&&(last==='unknown'||typeof last==='object'&&last.state==='cleaning');){await Bun.sleep(o.stepMs??500);last=await ask(n.pin,false)}
    }
    if(typeof last==='string')return {...base,state:last,ready:false,why:WHY[last]};
-   const failed=last.failed>0?` ${last.failed} could not be removed.`:'';
+   const failed=last.failed>0?` ${last.failed} could not be removed${last.stuck?`: ${last.stuck.map(s=>`${s.name} (${s.why})`).join(', ')}`:''}.`:'';
    return {...base,...last,ready:last.state==='clean',...WHY[last.state]?{why:WHY[last.state]+failed}:{},
     ...q.apply&&typeof first==='object'&&first.state==='leftovers'?{before:{entries:first.entries,bytes:first.bytes,truncated:first.truncated}}:{}};
   }));

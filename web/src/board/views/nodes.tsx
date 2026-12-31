@@ -191,7 +191,7 @@ export function NodeLine({ n }: { n: NodeCard }) {
 /** The nodes online, those with something to see to first. */
 export const NodeLines = ({ list }: { list: NodeCard[] }) => <ul className="nlines">{nodesByNeed(list).map((n) => <NodeLine key={n.pin} n={n} />)}</ul>;
 
-type CleanNode = { pin: string; name: string | null; owner: string | null; hold: boolean; state: string; ready: boolean; why?: string; entries?: number; bytes?: number; truncated?: boolean; before?: { entries: number; bytes: number; truncated: boolean } };
+type CleanNode = { pin: string; name: string | null; owner: string | null; hold: boolean; state: string; ready: boolean; why?: string; entries?: number; failed?: number; bytes?: number; truncated?: boolean; before?: { entries: number; bytes: number; truncated: boolean } };
 const CLEAN: Record<string, string> = { clean: "clean", leftovers: "leftovers", busy: "running tasks", unsent: "sending results", cleaning: "cleaning", shared: "not its own container", disabled: "turned off by its owner", disconnected: "offline", unsupported: "too old", unknown: "no answer" };
 const size = (n: number) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n >= 1e6 ? `${Math.round(n / 1e6)} MB` : `${Math.ceil(n / 1e3)} KB`);
 
@@ -216,7 +216,7 @@ function CleanNodes() {
               <Link to={nodePath(n.pin)} className="nline-name">{n.name ?? `node ${n.pin.slice(0, 8)}`}</Link>
               {n.owner ? <span className="muted small ellipsis">@{n.owner}</span> : null}
               <span className="nline-st" title={n.why}>{CLEAN[n.state] ?? n.state}{n.state === "leftovers" ? ` · ${n.entries} item${n.entries === 1 ? "" : "s"}, ${n.truncated ? "over " : ""}${size(n.bytes ?? 0)}` : ""}{n.before && n.ready ? ` · removed ${n.before.truncated ? "over " : ""}${size(n.before.bytes)}` : ""}</span>
-              {n.why && n.state !== "leftovers" ? <span className="muted small">{n.why}</span> : null}
+              {n.why && (n.state !== "leftovers" || n.failed) ? <span className="muted small">{n.why}</span> : null}
             </li>
           ))}
         </ul>

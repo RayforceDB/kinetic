@@ -28,13 +28,13 @@ test('cleaning is started once and then only looked at, also when its answer is 
   a:(apply,n)=>apply?{...left,state:'cleaning'}:n===1?left:n<5?{...left,state:'cleaning',entries:1}:{...at,state:'clean'},
   lost:(apply,n)=>apply?'timeout':n===1?left:{...at,state:'clean'},
   dropped:(apply,n)=>apply?'timeout':n===1?left:'disconnected',
-  stuck:(apply,n)=>n===1?left:apply?{...left,state:'cleaning'}:{...left,entries:1,failed:1},
+  stuck:(apply,n)=>n===1?left:apply?{...left,state:'cleaning'}:{...left,entries:1,failed:1,stuck:[{name:'mnt',why:'mount'}]},
   busy:()=>({...at,state:'busy',running:1})});
  const r=await f.clean({apply:true}),by=Object.fromEntries(r.nodes.map(n=>[n.pin,n]));
  expect(by.a).toMatchObject({state:'clean',ready:true,hold:true,before:{entries:3,bytes:900}});
  expect(by.lost).toMatchObject({state:'clean',ready:true});
  expect(by.dropped).toMatchObject({state:'disconnected',ready:false});
- expect(by.stuck).toMatchObject({state:'leftovers',ready:false,entries:1,why:expect.stringContaining('1 could not be removed')});
+ expect(by.stuck).toMatchObject({state:'leftovers',ready:false,entries:1,why:expect.stringContaining('1 could not be removed: mnt (mount).')});
  expect(by.busy!.before).toBeUndefined();
  for(const p of ['a','lost','dropped','stuck'])expect(f.sent[p]!.filter(Boolean)).toHaveLength(1);
  expect(f.sent.busy).toEqual([false]);

@@ -6,7 +6,7 @@ import { signInUrl, useCards, useHub, weekCards } from "../hub";
 import { ago, cost, roomTitle, span, tokens, num } from "../format";
 import { roomPath, taskPath } from "../route";
 import type { RoomInfo } from "../types";
-import { AgentMark, Link, Rich, Section, Speaker, useTick, WaitingItem , plainText } from "../ui";
+import { AgentMark, Link, Mentions, Section, Speaker, useTick, WaitingItem , plainText } from "../ui";
 import { Columns } from "./tasks";
 import { APP_URL, INSTALL } from "../../site/base";
 
@@ -35,7 +35,7 @@ export function RoomTile({ r }: { r: RoomInfo }) {
           {r.recent.map((m) => (
             <li key={m.seq} className={`k-${m.kind.replace(".", "-")}`}>
               <Speaker from={m.from} compact />
-              <p><Rich text={plainText(m.text).length > 220 ? plainText(m.text).slice(0, 220) + "…" : plainText(m.text)} /></p>
+              <p><Mentions text={plainText(m.text).length > 220 ? plainText(m.text).slice(0, 220) + "…" : plainText(m.text)} /></p>
             </li>
           ))}
         </ul>

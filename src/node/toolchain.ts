@@ -29,7 +29,7 @@ export function toolchainEnv(state:string,path=process.env.PATH??''):Record<stri
   // the registry and cargo install go to the cache.
   CARGO_HOME:join(c,'cargo'),
   GOPATH:join(c,'go'),GOMODCACHE:join(c,'go','pkg','mod'),GOCACHE:join(c,'go-build'),
-  npm_config_cache:join(c,'npm'),npm_config_prefix:join(c,'npm-global'),
+  NODE_COMPILE_CACHE:join(c,'node-compile'),npm_config_cache:join(c,'npm'),npm_config_prefix:join(c,'npm-global'),
   BUN_INSTALL_CACHE_DIR:join(c,'bun'),
   ZIG_GLOBAL_CACHE_DIR:join(c,'zig'),
   MISE_DATA_DIR:join(c,'mise'),MISE_CACHE_DIR:join(c,'mise-cache'),MISE_YES:'1',

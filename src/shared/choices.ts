@@ -72,6 +72,7 @@ const keyIndex = (k: string) => /\d/.test(k) ? Number(k) - 1 : k.toLowerCase().c
 const keyKind = (k: string) => /\d/.test(k) ? 'digit' : k === k.toLowerCase() ? 'lower' : 'upper';
 
 function clause(body: string): { label: string; detail: string } {
+  body = body.replace(/\*\*|__|`/g, '');
   // The first clause: up to a comma, semicolon, colon or sentence end followed by a space, or a dash.
   const m = /^(.+?)(?:[,;:.](?=\s|$)|\s[—–-]\s|$)/s.exec(body);
   let label = (m ? m[1]! : body).replace(/\s+/g, ' ').trim();

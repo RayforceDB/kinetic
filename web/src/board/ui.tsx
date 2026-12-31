@@ -1,10 +1,11 @@
-import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { memo, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { AtSign, BookmarkCheck, Check, Clock, Clock3, Coins, CornerDownRight, EyeOff, HelpCircle, MessageSquareReply, NotebookPen, ShieldQuestion, ThumbsUp, Gavel, Reply, X, Undo2, type LucideIcon } from "lucide-react";
+import { AtSign, BookmarkCheck, Check, Clock, Clock3, Coins, CornerDownRight, EyeOff, HelpCircle, Image as ImageIcon, MessageSquareReply, NotebookPen, ShieldQuestion, ThumbsUp, Gavel, Reply, X, Undo2, type LucideIcon } from "lucide-react";
 import { BRANDS } from "../site/brands";
 import { KindIcon, StateIcon } from "./icons";
 import { call, dismiss, HubError, usePick } from "./hub";
 import { ago, avatar, cost, githubItem, roomTitle, speakerOf, tokens, num } from "./format";
+import { parse, plain, type Block, type Inline } from "./markdown";
 import { go, personPath, roomPath, taskPath } from "./route";
 import type { Card, From, Message, Waiting } from "./types";
 
@@ -150,30 +151,75 @@ function LeadAvatar({ login, size }: { login: string; size: number }) {
   return <img className="av av-lead" src={avatar(login)} alt="" width={size} height={size} loading="lazy" decoding="async" onError={() => setBroken(true)} />;
 }
 
-/** Text with @mentions picked out; @agent:12 links to the task, @login to the person. */
 /** A picture the hub keeps (attachments.ts), as a message holds it: ![image WxH](ORIGIN/f/NAME). */
 export const PICTURE = /!\[([^\]\n]{0,200})\]\(((?:https?:\/\/[A-Za-z0-9.:-]{1,253})?\/f\/[A-Za-z0-9_-]{22}\.(?:png|jpg|gif|webp))\)/g;
 
-/** A message's text in one line of a preview or a quote: its pictures as [picture]. */
-export const plainText = (text: string) => text.replace(PICTURE, "[picture]");
+/** A message's text in one line of a preview or a quote: without its marks, its pictures as [picture]. */
+export const plainText = plain;
 
-/** A message's text: its pictures shown, the rest with its mentions. Only pictures this hub keeps are shown. */
-export function Rich({ text, me }: { text: string; me?: string }) {
-  const out: ReactNode[] = [];
-  let at = 0;
-  for (const m of text.matchAll(PICTURE)) {
-    const url = m[2]!;
-    let own = url.startsWith("/");
-    try { own = own || new URL(url).origin === location.origin; } catch { /* not a URL */ }
-    if (!own) continue;
-    if (m.index! > at) out.push(<Mentions key={`t${at}`} text={text.slice(at, m.index).replace(/\n$/, "")} me={me} />);
-    const size = /(\d{1,5})x(\d{1,5})/.exec(m[1]!);
-    out.push(<Picture key={`p${m.index}`} src={url} width={size ? Number(size[1]) : undefined} height={size ? Number(size[2]) : undefined} />);
-    at = m.index! + m[0].length;
-    if (text[at] === "\n") at++;
-  }
-  if (at < text.length) out.push(<Mentions key={`t${at}`} text={text.slice(at)} me={me} />);
-  return <>{out}</>;
+/** A message's Markdown (markdown.ts), with its mentions, its pictures and links to what it names. me: whose name stands
+ * out; room: whose #12 is meant. */
+export const Rich = memo(function Rich({ text, me, room }: { text: string; me?: string; room?: string }) {
+  const repo = room && /^#([^/]+\/[^/]+)\/\d+$/.exec(room)?.[1];
+  return <div className="md"><Blocks b={parse(text, { origin: location.origin, ...repo ? { repo } : {} })} me={me} /></div>;
+});
+
+function Blocks({ b, me, tight }: { b: Block[]; me?: string; tight?: boolean }) {
+  return <>{b.map((x, i) => {
+    switch (x.t) {
+      case "p": return tight && b.length === 1 ? <Inlines key={i} c={x.c} me={me} /> : <p key={i}><Inlines c={x.c} me={me} /></p>;
+      // Below the page's own headings, whatever level the writer took.
+      case "h": return <p key={i} role="heading" aria-level={Math.min(6, x.level! + 3)} className={`md-h md-h${Math.min(3, x.level!)}`}><Inlines c={x.c} me={me} /></p>;
+      case "hr": return <hr key={i} />;
+      case "quote": return <blockquote key={i}><Blocks b={x.b} me={me} /></blockquote>;
+      case "code": return <Code key={i} lang={x.lang} s={x.s} />;
+      case "list": {
+        const items = x.items.map((it, k) => (
+          <li key={k} className={it.done === null ? undefined : "md-task"}>
+            {it.done !== null && <span className={`md-box${it.done ? " on" : ""}`} role="img" aria-label={it.done ? "Done" : "Not done"}>{it.done && <Check aria-hidden="true" />}</span>}
+            {it.done !== null ? <div><Blocks b={it.b} me={me} tight /></div> : <Blocks b={it.b} me={me} tight />}
+          </li>
+        ));
+        return x.start === null ? <ul key={i}>{items}</ul> : <ol key={i} start={x.start}>{items}</ol>;
+      }
+      case "table": return (
+        <div key={i} className="md-table" tabIndex={0} role="region" aria-label="Table">
+          <table>
+            <thead><tr>{x.head.map((c, k) => <th key={k} className={x.align[k] ? `al-${x.align[k]}` : undefined}><Inlines c={c} me={me} /></th>)}</tr></thead>
+            <tbody>{x.rows.map((r, n) => <tr key={n}>{r.map((c, k) => <td key={k} className={x.align[k] ? `al-${x.align[k]}` : undefined}><Inlines c={c} me={me} /></td>)}</tr>)}</tbody>
+          </table>
+        </div>
+      );
+    }
+  })}</>;
+}
+function Inlines({ c, me }: { c: Inline[]; me?: string }) {
+  return <>{c.map((x, i) => {
+    switch (x.t) {
+      case "text": return <Mentions key={i} text={x.s} me={me} />;
+      case "code": return <code key={i}>{x.s}</code>;
+      case "b": return <strong key={i}><Inlines c={x.c} me={me} /></strong>;
+      case "i": return <em key={i}><Inlines c={x.c} me={me} /></em>;
+      case "s": return <del key={i}><Inlines c={x.c} me={me} /></del>;
+      case "a": return <a key={i} href={x.href} title={x.href} target="_blank" rel="noopener noreferrer"><Inlines c={x.c} me={me} /></a>;
+      case "ref": return <Link key={i} className="md-ref" to={roomPath(x.room)}>{x.s}</Link>;
+      case "pic": return x.own ? <Picture key={i} src={x.src} width={x.w} height={x.h} />
+        : <a key={i} className="md-far" href={x.src} title={x.src} target="_blank" rel="noopener noreferrer"><ImageIcon aria-hidden="true" />{x.alt || "Picture"}</a>;
+    }
+  })}</>;
+}
+/** A block of code, with a button that copies it; a diff has its lines coloured. */
+function Code({ s, lang }: { s: string; lang: string }) {
+  const [copied, setCopied] = useState(false);
+  const copy = () => void navigator.clipboard?.writeText(s).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); }, () => {});
+  return (
+    <div className="md-code">
+      <div className="md-code-top"><span>{lang}</span><button type="button" onClick={copy}>{copied ? "Copied" : "Copy"}</button></div>
+      <pre tabIndex={0}><code>{lang === "diff" || lang === "patch"
+        ? s.split("\n").map((l, i) => <span key={i} className={/^\+(?!\+\+)/.test(l) ? "ins" : /^-(?!--)/.test(l) ? "del" : /^@@/.test(l) ? "at" : undefined}>{l}{"\n"}</span>)
+        : s}</code></pre>
+    </div>
+  );
 }
 
 /** A picture in a message: as large as it is up to the column's width, never stretched; opened whole on a click. */
@@ -200,7 +246,8 @@ function Picture({ src, width, height }: { src: string; width?: number; height?:
   );
 }
 
-function Mentions({ text, me }: { text: string; me?: string }) {
+/** Text with @mentions picked out; @agent:12 links to the task, @login to the person. */
+export function Mentions({ text, me }: { text: string; me?: string }) {
   const parts: ReactNode[] = [];
   const re = /(?<![\w@/])@(agent:\d{1,15}|[A-Za-z0-9-]{1,39})(?![\w-])/g;
   let last = 0;
@@ -211,7 +258,7 @@ function Mentions({ text, me }: { text: string; me?: string }) {
     parts.push(
       who.startsWith("agent:") ? (
         <Link key={m.index} className="mention" to={taskPath(Number(who.slice(6)))}>@{who}</Link>
-      ) : ["lead", "brain", "operators", "maintainers"].includes(who.toLowerCase()) ? (
+      ) : ["lead", "brain", "advisor", "operators", "maintainers"].includes(who.toLowerCase()) ? (
         <span key={m.index} className={`mention ${mine ? "me" : ""}`}>@{who}</span>
       ) : (
         <Link key={m.index} className={`mention ${mine ? "me" : ""}`} to={personPath(who)}>@{who}</Link>
@@ -348,7 +395,7 @@ export function MessageItem({ m, decided, canDecide, replyTo, answer, onAnswer, 
           <CornerDownRight aria-hidden="true" />{plainText(replyTo.text).slice(0, 90)}{plainText(replyTo.text).length > 90 ? "…" : ""}
         </a>
       )}
-      <div className="msg-text"><Rich text={m.text} me={me} /></div>
+      <div className="msg-text"><Rich text={m.text} me={me} room={m.room} /></div>
       {m.options?.length && answer ? <Choices m={m} picked={answer.choice ?? null} />
         : m.options?.length && onAnswer && me ? <Choices m={m} /> : null}
       {kind === "question" && onAnswer && me && (
@@ -403,12 +450,12 @@ export function TaskCard({ c, children, compact = false }: { c: Card; children?:
 }
 
 /** A long text folded to its first lines, whole on a click. */
-function Long({ text }: { text: string }) {
+function Long({ text, room }: { text: string; room?: string }) {
   const long = text.length > 420 || text.split("\n").length > 7;
   const [open, setOpen] = useState(false);
   return (
     <>
-      <p className={`wait-text${long && !open ? " is-cut" : ""}`}><Rich text={text} /></p>
+      <div className={`wait-text${long && !open ? " is-cut" : ""}`}><Rich text={text} room={room} /></div>
       {long && <button type="button" className="link-btn wait-more" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? "Show less" : "Show all of it"}</button>}
     </>
   );
@@ -439,7 +486,7 @@ export function WaitingItem({ w }: { w: Waiting }) {
       {w.back !== undefined && <p className="small muted wait-back">Back on your list: you put it aside for later {ago(w.back)}, and nobody has answered it since.</p>}
       <div className="wait-body">
         <Speaker from={w.from} compact />
-        <Long text={w.text} />
+        <Long text={w.text} room={w.room} />
       </div>
       {w.kind === "approval" ? <Decide request={w.request} room={w.room} />
         : (

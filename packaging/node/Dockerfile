@@ -138,6 +138,7 @@ ENV HOME=/home/kinetic \
     PIPX_HOME=/home/kinetic/.kinetic/cache/pipx PIPX_BIN_DIR=/home/kinetic/.kinetic/tools/bin \
     CARGO_HOME=/home/kinetic/.kinetic/cache/cargo GOPATH=/home/kinetic/.kinetic/cache/go \
     GOMODCACHE=/home/kinetic/.kinetic/cache/go/pkg/mod GOCACHE=/home/kinetic/.kinetic/cache/go-build \
+    NODE_COMPILE_CACHE=/home/kinetic/.kinetic/cache/node-compile \
     npm_config_cache=/home/kinetic/.kinetic/cache/npm npm_config_prefix=/home/kinetic/.kinetic/cache/npm-global \
     BUN_INSTALL_CACHE_DIR=/home/kinetic/.kinetic/cache/bun ZIG_GLOBAL_CACHE_DIR=/home/kinetic/.kinetic/cache/zig \
     MISE_DATA_DIR=/home/kinetic/.kinetic/cache/mise MISE_CACHE_DIR=/home/kinetic/.kinetic/cache/mise-cache MISE_YES=1
@@ -171,6 +172,8 @@ COPY scripts/rayforce.sh scripts/rayforce-image.sh /opt/kinetic-rayforce/scripts
 COPY packaging/rayforce-libs/ /opt/kinetic-rayforce/prebuilt/
 RUN sh /opt/kinetic-rayforce/scripts/rayforce-image.sh /usr/local/lib/kinetic /opt/kinetic-rayforce/prebuilt \
  && rm -rf /opt/kinetic-rayforce
+# What building left in /tmp, some of it root's: a new node starts clean (src/node/clean.ts counts all that lies there).
+RUN find /tmp -mindepth 1 -delete
 USER kinetic
 WORKDIR /opt/kinetic
 COPY package.json tsconfig.json ./

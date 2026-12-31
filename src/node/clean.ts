@@ -3,7 +3,7 @@ import {lstat,readdir,rm} from 'node:fs/promises';
 import {join,relative,resolve} from 'node:path';
 import {tmpdir} from 'node:os';
 import type {Rdb} from './rdb';
-import type {CleanReport} from '../shared/cleanup';
+import {STUCK_MAX,type CleanReport,type Stuck} from '../shared/cleanup';
 
 // What earlier attempts left on this node, and its removal while nothing runs here (HUB.md, Cleaning the nodes).
 // Whose a file is follows from where it is, never from its name: Kinetic's own container has a /tmp of its own, where
@@ -13,13 +13,22 @@ import type {CleanReport} from '../shared/cleanup';
 // hub, never in these places. Removal runs on by itself; the hub asks again for how far it is, so nothing is retried blindly.
 const LOOK_MS=3000;
 type Options={db:Rdb,state:string,work:string,running:()=>number,unsent:()=>number,changed:()=>void,keep?:string[],
- tmp?:string,root?:string,isolated?:()=>boolean};
+ tmp?:string,root?:string,isolated?:()=>boolean,force?:(path:string)=>Promise<void>};
 // The image says it is Kinetic's (Dockerfile); the engine's marker, that this is a container.
 const ownContainer=()=>process.platform==='linux'&&process.env.KINETIC_ISOLATED==='1'&&!process.env.KINETIC_NATIVE&&(existsSync('/.dockerenv')||existsSync('/run/.containerenv'));
 
+// An agent may leave root's files there (it has sudo in the container, and so has the node).
+const asRoot=async(path:string)=>{
+ const p=Bun.spawn(['sudo','-n','rm','-rf','--one-file-system','--',path],{stdin:'ignore',stdout:'ignore',stderr:'ignore'});
+ await p.exited;
+};
+const codeOf=(e:unknown)=>String((e as {code?:unknown})?.code??'error');
+
 export function cleaner(o:Options){
  const tmp=resolve(o.tmp??tmpdir()),isolated=o.isolated??ownContainer;
- let cleaning:Promise<void>|null=null,failed=0;
+ let cleaning:Promise<void>|null=null,failed=0,stuck:Stuck[]=[];
+ const force=o.force??asRoot;
+ const fail=(name:string,why:string)=>{failed++;if(stuck.length<STUCK_MAX)stuck.push({name:name.slice(0,100),why})};
  const dirAt=(p:string)=>{try{const s=lstatSync(p);return s.isDirectory()?s:null}catch{return null}};
  const own=()=>{const t=dirAt(tmp),r=dirAt(o.root??'/');return isolated()&&!!t&&!!r&&t.dev===r.dev};
  // Where attempts leave things: the container's temp, the workspaces, and the managed temp under the node's state.
@@ -35,7 +44,7 @@ export function cleaner(o:Options){
  }
  // The node's own socket, and the links Bun makes there for programs that call node.
  const mine=(dir:string,name:string)=>(o.keep??[]).some(k=>resolve(k)===join(dir,name))||dir===tmp&&/^bun-node-/.test(name);
- const items=()=>places().flatMap(p=>{let names:string[]=[];try{names=readdirSync(p.dir)}catch{failed++}
+ const items=(unread:Stuck[]=[])=>places().flatMap(p=>{let names:string[]=[];try{names=readdirSync(p.dir)}catch(e){unread.push({name:p.dir,why:codeOf(e)})}
   return names.filter(n=>!mine(p.dir,n)).map(name=>({...p,name,path:join(p.dir,name)}))});
  // The size of a tree, as far as time allows; mounted: something in it is another filesystem, so it is left alone.
  async function size(path:string,dev:number,until:number):Promise<{bytes:number,cut:boolean,mounted:boolean}>{
@@ -56,16 +65,19 @@ export function cleaner(o:Options){
   for(const n of readdirSync(path))writable(join(path,n));
  }
  async function remove(){
-  for(const i of items()){
+  const unread:Stuck[]=[],found=items(unread);
+  for(const u of unread)fail(u.name,u.why);
+  for(const i of found){
    try{
-    if((await size(i.path,i.dev,Infinity)).mounted){failed++;continue}
-    await rm(i.path,{recursive:true,force:true}).catch(async()=>{writable(i.path);await rm(i.path,{recursive:true,force:true})});
+    if((await size(i.path,i.dev,Infinity)).mounted){fail(i.name,'mount');continue}
+    await rm(i.path,{recursive:true,force:true}).catch(()=>{writable(i.path);return rm(i.path,{recursive:true,force:true})})
+     .catch(async e=>{await force(i.path).catch(()=>{});if(await lstat(i.path).catch(()=>null))throw e});
     if(i.managed)o.db.delete('completed_scratch',{id:i.name});
-   }catch{failed++}
+   }catch(e){fail(i.name,codeOf(e))}
   }
  }
  async function look():Promise<CleanReport>{
-  const at={entries:0,bytes:0,truncated:false,failed,running:o.running(),unsent:o.unsent()};
+  const at={entries:0,bytes:0,truncated:false,failed,running:o.running(),unsent:o.unsent(),...stuck.length?{stuck}:{}};
   if(process.env.KINETIC_ALLOW_CLEANUP==='0')return {state:'disabled',...at};
   if(!own())return {state:'shared',...at};
   const until=performance.now()+LOOK_MS,found=items();
@@ -80,10 +92,10 @@ export function cleaner(o:Options){
   async clean():Promise<CleanReport>{
    const before=await look();
    if(before.state!=='leftovers'||cleaning||o.running()||o.unsent())return before.state==='leftovers'?look():before;
-   failed=0;
+   failed=0;stuck=[];
    cleaning=remove().finally(()=>{cleaning=null;o.changed()});
    o.changed();
-   return {...before,state:'cleaning',failed:0};
+   return {...before,state:'cleaning',failed:0,stuck:undefined};
   },
  };
 }
