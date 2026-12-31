@@ -5,6 +5,10 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+## 1.13.26
+
+- **Read long final reports without losing the end (#496).** Start with `task_get {id, report_from:0}` and follow `next` with the first page’s attempt and digest. No journal is included in a report page.
+
 ## 1.13.25
 
 - **Internal tasks stay open across hub restarts (#493).** Checking GitHub
