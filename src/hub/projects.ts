@@ -1,5 +1,6 @@
 import {Refused} from './coordinator';
 import {projectStates,setAutofill,setPaused,setWatchCi} from './registry';
+import {givenOnly} from './settings';
 import type {Store} from './store';
 import {oneOf} from './rdb';
 
@@ -14,7 +15,7 @@ import {oneOf} from './rdb';
 export type By={login:string}|{token:string,scope:string}|{cli:true};
 // watch_ci: whether the hub watches the default branch's checks (pull-rounds.ts), off unless an operator turns it on.
 // autofill: whether the hub fills free agents from its backlog by itself (autofill.ts), on unless an operator turns it off.
-export type ProjectView={repo:string,active:boolean,watch_ci:boolean,autofill:boolean,open:number,live:number};
+export type ProjectView={repo:string,active:boolean,watch_ci:boolean,autofill:boolean,work:'auto'|'given',open:number,live:number};
 
 export function projectSwitch(store:Store,o:{reconcile?:(repo:string)=>Promise<unknown>,log?:(line:Record<string,unknown>)=>void}={}){
  const {db}=store,log=o.log??(()=>{});
@@ -27,7 +28,8 @@ export function projectSwitch(store:Store,o:{reconcile?:(repo:string)=>Promise<u
     c.live++;if(t.state==='open')c.open++;
     counts.set(t.repo.toLowerCase(),c);
    }
-   return projectStates(db).map(p=>({repo:p.repo,active:p.active,watch_ci:p.watchCi,autofill:p.autofill,open:counts.get(p.repo.toLowerCase())?.open??0,live:counts.get(p.repo.toLowerCase())?.live??0}));
+   const given=givenOnly(db);
+   return projectStates(db).map(p=>({repo:p.repo,active:p.active,watch_ci:p.watchCi,autofill:p.autofill,work:given.has(p.repo.toLowerCase())?'given':'auto',open:counts.get(p.repo.toLowerCase())?.open??0,live:counts.get(p.repo.toLowerCase())?.live??0}));
   },
   // Turns a project on or off. Unchanged when it already is; refused for a repository that is not a project here.
   set(repo:string,active:boolean,by?:By):{repo:string,active:boolean,changed:boolean}{

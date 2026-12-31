@@ -5,7 +5,7 @@ import type {Findings} from './findings';
 import type {ProjectItems} from './project-items';
 import {ci,ge,gt,oneOf} from './rdb';
 import {isPaused,projectStates} from './registry';
-import {settingsOf} from './settings';
+import {onlyGiven,settingsOf} from './settings';
 import type {Store} from './store';
 
 // Audits (HUB.md, Audits). A review sees one change; what was there before it, or came in piece by piece, nobody reads
@@ -78,7 +78,7 @@ export function audits(store:Store,coord:Coordinator,found:Pick<Findings,'file'|
  const queued=()=>db.find('task',{number:0,state:'open'},{cols:['id']}).length;
  const spare=(repo:string)=>Math.max(0,(o.free?.(repo)??1)-queued());
  async function open(repo:string){
-  if(!settingsOf(db,repo).audit)return;
+  if(!settingsOf(db,repo).audit||onlyGiven(db,repo))return;
   // An older node refuses work without an issue: it would only sit in the queue.
   if(!db.find<{detail:string}>('node',{online:1},{cols:['detail']}).some(n=>projectWorkOf(n.detail)))return;
   // As many as agents are free, so none waits in the queue before other work. What was seen already comes before looking for more.
@@ -86,7 +86,7 @@ export function audits(store:Store,coord:Coordinator,found:Pick<Findings,'file'|
   if(!spare(repo)||!(verify&&checks.due(repo).length||audit&&due(repo).length))return;
   const at=await o.items!.wholeProject(repo,'');
   // Turned off, paused or stopped while GitHub answered.
-  if(stopped||!settingsOf(db,repo).audit||isPaused(db,repo))return;
+  if(stopped||!settingsOf(db,repo).audit||isPaused(db,repo)||onlyGiven(db,repo))return;
   if(verify)checks.open(repo,spare(repo),{...at,role:'verify'});
   if(audit)for(const next of due(repo).slice(0,spare(repo)))store.write(emit=>{
    const kind=KINDS[next.kind]!,t=coord.open({...at,title:`Audit: ${kind.title}`,role:AUDIT,origin:'hub'});
@@ -124,7 +124,7 @@ export function audits(store:Store,coord:Coordinator,found:Pick<Findings,'file'|
  settle();
  const off=store.listen(e=>{
   // After the finding is kept (findings.ts hears the end first).
-  if(e.type==='hub.idle'||e.type==='project.setting'&&e.data?.key==='audit'
+  if(e.type==='hub.idle'||e.type==='project.setting'&&(e.data?.key==='audit'||e.data?.key==='work')
    ||e.type==='finding.reported'&&e.data?.new===true||e.type==='task.done'&&db.exists('task',{id:Number(e.subject),number:0}))queueMicrotask(look);
  });
  return {look,due,checks,idle:async()=>{while(running)await running},stop(){stopped=true;off()}};

@@ -50,7 +50,7 @@ export function ProjectSwitch({ repo }: { repo: string }) {
 
 type PipelineSettings = {
   repo: string; can_change: boolean;
-  settings: { autopublish: boolean; automerge: "off" | "kinetic"; review_delivery: "comment" | "request_changes" | "off"; lead_merges_people_prs: boolean; lead_merges_own_prs: boolean; importance: "low" | "normal" | "high"; audit?: boolean; rules_off: string[] };
+  settings: { work?: "auto" | "given"; autopublish: boolean; automerge: "off" | "kinetic"; review_delivery: "comment" | "request_changes" | "off"; lead_merges_people_prs: boolean; lead_merges_own_prs: boolean; importance: "low" | "normal" | "high"; audit?: boolean; rules_off: string[] };
   rules: { name: string; project: string | null; on: string[]; roles: string[]; builtin: boolean; off: boolean }[];
 };
 
@@ -78,6 +78,7 @@ export function PipelinePanel({ repo }: { repo: string }) {
     <Section title="Pipeline" id="p-pipeline" icon={L.Workflow}>
       <p className="muted small">What the hub does by itself here, without the lead. {p.can_change ? "Operators change it." : "The hub's operators change it."}</p>
       <dl className="stats metrics">
+        <div><dt>Work</dt><dd>{pick("work", st.work ?? "auto", [["auto", "Automatic"], ["given", "Only what is given"]], "Work")}<span className="sub">only what is given: the hub opens no triage, fix, review, round or audit here by itself; the lead or a person gives each one, and what was begun is finished</span></dd></div>
         <div><dt>Importance</dt><dd>{pick("importance", st.importance, [["low", "Low"], ["normal", "Normal"], ["high", "High"]], "Importance")}<span className="sub">its share of the free agents: each step up is twice as many</span></dd></div>
         <div><dt>Audit</dt><dd>{pick("audit", st.audit ? "on" : "off", [["off", "Off"], ["on", "While agents are free"]], "Audit")}<span className="sub">the code read for one kind of problem at a time; what is proved is filed as an issue</span></dd></div>
         <div><dt>Publish ready drafts</dt><dd>{pick("autopublish", st.autopublish ? "on" : "off", [["on", "By the hub"], ["off", "The lead decides"]], "Auto-publish")}<span className="sub">once every required review approved the revision</span></dd></div>

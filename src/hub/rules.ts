@@ -6,7 +6,7 @@ import type {GitHubApp} from './github-app';
 import {kindOf} from './catalog';
 import type {Emit,Store} from './store';
 import {latestRevision,liveDraft,draftOfPull,draftById,type Draft,type Revision} from './drafts';
-import {ruleOff,rulesOffHubWide} from './settings';
+import {onlyGiven,ruleOff,rulesOffHubWide} from './settings';
 import {catalogRule} from './rule-catalog';
 import {ci,ne,oneOf} from './rdb';
 import {carriedFor,handCarried,type Carried} from './carried';
@@ -320,7 +320,8 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
    return instructions;
   },
   // Whether any rule of the repository listens for one of these triggers (so a caller fetches what an item needs only then).
-  wants:(repo:string,triggers:string[])=>applying(repo).some(r=>r.on.some(t=>triggers.includes(t))),
+  // None where only what is given is worked on; what the project requires (required) stays as it is.
+  wants:(repo:string,triggers:string[])=>!onlyGiven(db,repo)&&applying(repo).some(r=>r.on.some(t=>triggers.includes(t))),
   // The roles the project's rules want done at a pull request's head before it merges: those of every
   // rule that fires on a pull request's heads (pull_request.kinetic for Kinetic's own, opened and
   // synchronize for any; and the chains task.done:ROLE behind them) and whose filters it passes.
@@ -453,13 +454,18 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
  }
  // A draft's new revision: the rules on draft.revised open their roles on it.
  store.listen(e=>{
-  if(e.type!=='draft.revised')return;
-  const d=draftById(db,e.data.draft),rev=d&&latestRevision(db,d.id);
-  if(!d||!rev||rev.n!==e.data.revision||!api.wants(d.repo,['draft.revised']))return;
+  if(e.type==='draft.revised')revised(e.data.draft,e.data.revision);
+  // Automatic again (settings.ts, work): what no rule opened meanwhile, once per revision and role as ever.
+  else if(e.type==='project.setting'&&e.data.key==='work'&&e.data.value==='auto')
+   for(const d of db.find<{id:number}>('draft',{repo:ci(e.subject),state:ne('closed')},{order:'id',cols:['id']})){const n=latestRevision(db,d.id)?.n;if(n)revised(d.id,n)}
+ });
+ function revised(draft:number,n:number){
+  const d=draftById(db,draft),rev=d&&latestRevision(db,d.id);
+  if(!d||!rev||rev.n!==n||!api.wants(d.repo,['draft.revised']))return;
   const i=api.draftItem(d,rev);
   if(!i.opening)return;
   void api.fire(['draft.revised'],{...i,opening:i.opening}).catch(err=>log({level:'error',job:'rules',draft:d.id,error:String((err as Error)?.message??err).slice(0,300)}));
- });
+ }
  // A skipped correction leaves the original head eligible; a pushed one needs synchronize.
  store.listen(e=>{
   if(e.type!=='task.done'&&!(e.type==='task.published'&&e.data.kind==='correction')&&

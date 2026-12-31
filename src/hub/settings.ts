@@ -1,12 +1,15 @@
 import {ci,like,oneOf,type Rdb} from './rdb';
 import {Refused} from './coordinator';
 import type {Store} from './store';
+import {createRoom} from './rooms';
+import {LEAD_WIRE} from '../shared/bus';
 import {isImportance,type Importance} from './share';
 
 // A project's pipeline settings (HUB.md, The pipeline): what the hub does by itself in it, apart from
 // the lead. Kept in project_setting (schema version 30), one row per changed value; a project without
 // a row has the default. Only operators change them (project_set, kinetic-hub project, the board).
 //
+// work                    auto | given  given: the hub gives nobody anything by itself here, only what the lead or a person gives; default auto
 // autopublish             on | off      a ready draft is published by the hub (draft.ready); default on
 // automerge               off | kinetic a Kinetic pull request ready to merge is merged by the hub; default off
 // review_delivery         comment | request_changes | off   a review of a person's pull request is posted on it; default comment
@@ -18,9 +21,9 @@ import {isImportance,type Importance} from './share';
 //
 // project.setting  subject OWNER/REPO, data {key, value, was, by}
 
-export type Settings={autopublish:boolean,automerge:'off'|'kinetic',review_delivery:'comment'|'request_changes'|'off',lead_merges_people_prs:boolean,lead_merges_own_prs:boolean,importance:Importance,audit:boolean,rules_off:string[]};
-export const defaults:Settings={autopublish:true,automerge:'off',review_delivery:'comment',lead_merges_people_prs:false,lead_merges_own_prs:false,importance:'normal',audit:false,rules_off:[]};
-const allowed:Record<string,readonly string[]>={autopublish:['on','off'],automerge:['off','kinetic'],review_delivery:['comment','request_changes','off'],lead_merges_people_prs:['on','off'],lead_merges_own_prs:['on','off'],importance:['low','normal','high'],audit:['on','off']};
+export type Settings={work:'auto'|'given',autopublish:boolean,automerge:'off'|'kinetic',review_delivery:'comment'|'request_changes'|'off',lead_merges_people_prs:boolean,lead_merges_own_prs:boolean,importance:Importance,audit:boolean,rules_off:string[]};
+export const defaults:Settings={work:'auto',autopublish:true,automerge:'off',review_delivery:'comment',lead_merges_people_prs:false,lead_merges_own_prs:false,importance:'normal',audit:false,rules_off:[]};
+const allowed:Record<string,readonly string[]>={work:['auto','given'],autopublish:['on','off'],automerge:['off','kinetic'],review_delivery:['comment','request_changes','off'],lead_merges_people_prs:['on','off'],lead_merges_own_prs:['on','off'],importance:['low','normal','high'],audit:['on','off']};
 export const settingKeys=Object.keys(allowed);
 
 const rows=(db:Rdb,repo:string)=>db.find<{key:string,value:string}>('project_setting',{repo:repo.toLowerCase()},{cols:['key','value']});
@@ -32,7 +35,8 @@ export const leadMergeRepo=(repo:string)=>repo.toLowerCase()==='rayforcedb/kinet
 export function settingsOf(db:Rdb,repo:string):Settings{
  const s:Settings={...defaults,rules_off:[]};
  for(const r of rows(db,repo)){
-  if(r.key==='autopublish')s.autopublish=r.value!=='off';
+  if(r.key==='work')s.work=r.value==='given'?'given':'auto';
+  else if(r.key==='autopublish')s.autopublish=r.value!=='off';
   else if(r.key==='automerge')s.automerge=r.value==='kinetic'?'kinetic':'off';
   else if(r.key==='review_delivery')s.review_delivery=(allowed.review_delivery!.includes(r.value)?r.value:'comment') as Settings['review_delivery'];
   else if(r.key==='lead_merges_people_prs')s.lead_merges_people_prs=r.value==='on';
@@ -44,6 +48,13 @@ export function settingsOf(db:Rdb,repo:string):Settings{
  s.rules_off.sort();
  return s;
 }
+// The projects (lowercase) where only what the lead or a person gives is worked on: no rule, round, review, audit or step of the
+// backlog opens by itself (planner.ts asks), what the hub had queued waits, and what was begun is finished.
+export const givenOnly=(db:Rdb)=>new Set(db.find<{repo:string}>('project_setting',{key:'work',value:'given'},{cols:['repo']}).map(r=>r.repo.toLowerCase()));
+export const onlyGiven=(db:Rdb,repo:string)=>db.exists('project_setting',{repo:repo.toLowerCase(),key:'work',value:'given'});
+// Whether a queued task waits because its project is one of those: the hub's own, not begun.
+export const waitsToBeGiven=(t:{repo:string,parent:number|null,origin?:string|null,attempts:number},given:Set<string>)=>
+ t.parent===null&&t.attempts===0&&(t.origin==='rule'||t.origin==='hub')&&given.has(t.repo.toLowerCase());
 // Whether a rule is off in a repository: turned off for the project, or for the whole hub.
 export function ruleOff(db:Rdb,repo:string,name:string):boolean{
  return db.exists('project_setting',{repo:oneOf([repo.toLowerCase(),'']),key:`rule:${name}`,value:'off'});
@@ -76,6 +87,13 @@ export function settings(store:Store){
    if(before===value)return {repo:name||null,key,value,changed:false};
    db.upsert('project_setting',{repo:name.toLowerCase(),key,value,updated_at:store.now()},['value','updated_at']);
    emit('project.setting',name||'hub',{key,value,was:before,...by?{by}:{}},false);
+   if(key==='work'){
+    const room=`#${name}`,person=typeof by?.login==='string'?`@${by.login}`:'an operator';
+    createRoom(emit,store,room,false);
+    emit('room.message',room,{from:{kind:'brain',name:'hub'},kind:'note',mentions:['lead'],for:LEAD_WIRE,about:'work',text:value==='given'
+     ?`@lead ${person} set ${name} to work only on what is given: the hub opens no triage, fix, review, round or audit here by itself, and what it had queued waits. Give each step you want yourself, the reviews of a draft included, and only toward what people asked for; free agents are no reason to give anything.`
+     :`@lead ${person} set ${name} back to automatic: the hub gives the backlog's steps, reviews and rounds by itself again.`},false);
+   }
    return {repo:name||null,key,value,changed:true};
   });
  }
@@ -83,7 +101,7 @@ export function settings(store:Store){
   get:(repo:string)=>settingsOf(db,repo),
   set,
   // project_set's settings at once: each one given, in order; the answer lists what changed.
-  apply(repo:string,a:{autopublish?:unknown,automerge?:unknown,review_delivery?:unknown,lead_merges_people_prs?:unknown,lead_merges_own_prs?:unknown,importance?:unknown,audit?:unknown,rules?:unknown},by?:Record<string,unknown>){
+  apply(repo:string,a:{work?:unknown,autopublish?:unknown,automerge?:unknown,review_delivery?:unknown,lead_merges_people_prs?:unknown,lead_merges_own_prs?:unknown,importance?:unknown,audit?:unknown,rules?:unknown},by?:Record<string,unknown>){
    const out:Record<string,unknown>={};
    const onOff=(k:string,v:unknown)=>{
     if(typeof v==='boolean')return v?'on':'off';
@@ -91,6 +109,7 @@ export function settings(store:Store){
     throw new Refused('invalid',`${k} is on or off`);
    };
    const todo:[string,string][]=[];
+   if(a.work!==undefined){if(a.work!=='auto'&&a.work!=='given')throw new Refused('invalid','work is auto or given');todo.push(['work',a.work])}
    if(a.autopublish!==undefined)todo.push(['autopublish',onOff('autopublish',a.autopublish)]);
    if(a.audit!==undefined)todo.push(['audit',onOff('audit',a.audit)]);
    if(a.lead_merges_people_prs!==undefined)todo.push(['lead_merges_people_prs',onOff('lead_merges_people_prs',a.lead_merges_people_prs)]);

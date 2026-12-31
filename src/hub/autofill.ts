@@ -12,7 +12,7 @@ import type {PullRounds} from './pull-rounds';
 import type {Backlog,BacklogReport,MatchedEntry} from './backlog';
 import type {ProjectItems} from './project-items';
 import {autofills} from './registry';
-import {ruleOff} from './settings';
+import {onlyGiven,ruleOff} from './settings';
 import type {Store} from './store';
 
 // Auto-fill (HUB.md, Auto-fill): free agents take the backlog's routine steps by themselves, by the projects'
@@ -42,7 +42,7 @@ import type {Store} from './store';
 //
 // action.autofill  subject OWNER/REPO#N, data {repo, number, role, step, task, why, by: {token: 'hub', scope: 'hub'}}
 
-export type NotAutofilled='lead-first'|'autofill-off'|'project-autofill-off'|'lead-decides'|'no-accept'|'overlaps'|'rule-off'|'no-free-slot'|'no-github'|'failed';
+export type NotAutofilled='lead-first'|'autofill-off'|'project-autofill-off'|'only-given'|'lead-decides'|'no-accept'|'overlaps'|'rule-off'|'no-free-slot'|'no-github'|'failed';
 // The built-in rule whose switch governs each kind of round: off for the project or the hub, auto-fill does
 // not open that round either (the backlog still lists it, for the lead).
 export const roundRule={checks:'checks-failed',conflict:'draft-conflict',findings:'draft-changes'} as const;
@@ -64,6 +64,7 @@ export function autofill(store:Store,coord:Pick<Coordinator,'pendWhy'|'dropPendi
  // Whether auto-fill may open this entry's step, and why not.
  function reason(e:MatchedEntry):{not:NotAutofilled,detail?:string}|null{
   if(!enabled)return {not:'autofill-off'};
+  if(onlyGiven(db,e.repo))return {not:'only-given',detail:'its project works only on what the lead or a person gives'};
   if(!autofills(db,e.repo))return {not:'project-autofill-off'};
   const triage=e.kind==='issue'&&e.step==='triage'&&e.next_role==='triage';
   const fix=e.kind==='issue'&&e.step==='fix'&&!e.draft;

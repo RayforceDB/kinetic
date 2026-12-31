@@ -7,6 +7,7 @@ import {lastModelsOf} from './nodes';
 import {newer} from '../shared/version';
 import {overlaps} from './quality';
 import {pausedRepos} from './registry';
+import {givenOnly,waitsToBeGiven} from './settings';
 import {backlogKey,type Backlog,type BacklogReport,type FreeNode,type MatchedEntry} from './backlog';
 import type {Autofill,Left} from './autofill';
 import {askAgainMs} from './turns';
@@ -157,10 +158,10 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
  function report(){
   const online=nodes(),free=online.filter(n=>n.free>0);
   // A paused project's queued tasks are not for anyone until it is on again (coordinator.pump).
-  const paused=pausedRepos(db);
+  const paused=pausedRepos(db),given=givenOnly(db);
   // Nor is a review the lead claimed (review-claim.ts): the pump never gives it.
   const claimed=new Set(db.find<{task:number}>('review_claim',{},{cols:['task']}).map(c=>c.task));
-  const open=db.find<Task>('task',{state:'open'},{order:[['priority','desc'],['id','asc']]}).filter(t=>(t.parent!==null||!paused.has(t.repo.toLowerCase()))&&!claimed.has(t.id));
+  const open=db.find<Task>('task',{state:'open'},{order:[['priority','desc'],['id','asc']]}).filter(t=>(t.parent!==null||!paused.has(t.repo.toLowerCase())&&!waitsToBeGiven(t,given))&&!claimed.has(t.id));
   const roles=new Map<string,boolean>();
   const hasRole=(t:Task)=>{const k=t.role+'\n'+t.repo.toLowerCase();if(!roles.has(k))roles.set(k,!!coord.role(t.role,t.repo));return roles.get(k)!};
   // Takeable: a free node may take it now (the pump hands it out at once, so after it this is 0 unless agents are short).
@@ -417,6 +418,9 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
     if(stopped)return;
     r=report();
     if(b)b=current(b,r);
+    // Where only what is given is worked on, free agents are no reason to ask for more.
+    const given=givenOnly(db);
+    if(b&&given.size){const asks=(e:{repo:string})=>!given.has(e.repo.toLowerCase());b={...b,entries:b.entries.filter(asks),...b.accounted?{accounted:b.accounted.filter(asks)}:{}}}
     // What only the lead may take further, asked about while agents are free (nudges.ts).
     try{o.nudges?.backlog(r.free,b?.accounted??[],b?{at:b.computed_at,still:a=>o.backlog!.stillWaits(a,b!.computed_at)}:undefined)}catch{/* asked again on the next check */}
    }

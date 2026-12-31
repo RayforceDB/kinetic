@@ -7,7 +7,7 @@ import {noImplementation,triageOf} from './quality';
 import {isPaused} from './registry';
 import {itemRoom} from './room-names';
 import {isWriter} from './rules';
-import {isAuditIssue} from './settings';
+import {isAuditIssue,onlyGiven} from './settings';
 import {AUDIT,RETRO} from './catalog';
 import {ci,oneOf,type Rdb} from './rdb';
 import type {Store} from './store';
@@ -26,7 +26,7 @@ export type Work={repo:string,number:number,kind:'issue'|'pr',role:string,
  asked?:boolean,
  // reviews: a round for the reviews that asked for changes.
  reviews?:boolean};
-export type Stop={reason:'paused'|'closed'|'blocked'|'planned'|'held'|'asked'|'writer'|'disposition'|'rounds'|'disagree'|'complete'|'audit',
+export type Stop={reason:'paused'|'given'|'closed'|'blocked'|'planned'|'held'|'asked'|'writer'|'disposition'|'rounds'|'disagree'|'complete'|'audit',
  // The vertex that stands before it, as graph names it.
  by:string,detail:string};
 
@@ -54,6 +54,7 @@ export function planner(store:Store,o:{rounds:number}){
   const d=w.kind==='pr'?draftOfPull(db,w.repo,w.number):liveDraft(db,w.repo,w.number);
   const pull=d?pullOf(d):null,on=[...new Set([w.number,...d?[d.number]:[],...pull?[pull]:[]])];
   if(isPaused(db,w.repo))stop('paused',`project:${w.repo}`,'its project is paused');
+  if(onlyGiven(db,w.repo))stop('given',`project:${w.repo}`,'its project works only on what the lead or a person gives');
   // A review of a revision that is there waits for nothing, nor does a retrospective of what has ended. Work that begins
   // something (a triage, a first fix, a round, another approach to a draft) waits for what blocks its item.
   const writes=isWriter(w.role);

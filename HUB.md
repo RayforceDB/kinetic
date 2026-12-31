@@ -1442,6 +1442,25 @@ for the first time starts as `KINETIC_HUB_PROJECTS_DEFAULT` says (`active` by
 default); GitHub never changes the switch afterwards, so uninstalling and
 reinstalling the App keeps it.
 
+**Only what is given.** To keep a project on without the hub giving work
+there by itself (for an experiment, say), set its work to *Only what is
+given*: the project page's Pipeline, `project_set {repo, work: "given"}` or
+`kinetic-hub project work OWNER/NAME given`. Then:
+
+- the hub opens no triage, fix, review, round, retrospective or audit there,
+  whatever its rules, auto-fill and audit settings say; they keep their
+  values;
+- what it had queued by itself waits; running work, and work that was begun
+  and handed back, is finished;
+- the lead and people give each step (`item_give`, `item_plan`,
+  `draft_round`), the reviews of a draft included. A draft still needs the
+  reviews its rules require before it is ready;
+- the lead is told once, in the project's room, and free agents are no
+  longer a reason to ask it for work there.
+
+`auto` turns it back: what waited moves, and open drafts get the reviews and
+rounds they lack.
+
 ### Labels from before 1.5
 
 Before 1.5 a `kinetic` or `kinetic:ROLE` label asked for work, and the hub

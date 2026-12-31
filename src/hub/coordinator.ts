@@ -10,7 +10,7 @@ import {consolidationText,coverageFor,eventsOf,type CreditSources,creditSourcesT
 import {acceptanceLeftOut,acceptanceSaid,acceptanceSnapshot,type AcceptancePin,evidenceSaid,maxAccept,triageOf} from './quality';
 import {failedIntegration,runsSaid} from './integration-evidence';
 import {AUDIT,kindOf} from './catalog';
-import {isAuditIssue} from './settings';
+import {givenOnly,isAuditIssue,waitsToBeGiven} from './settings';
 import {scopeSaid} from './scope';
 import {carriedTo,dispositionsOf,roleExists} from './carried';
 import {isPaused,pausedRepos} from './registry';
@@ -932,7 +932,8 @@ export function coordinator(store:Store,origin?:string){
   return null;
  }
  // A paused project's queued tasks wait until it is on again; subtasks serve live work, which finishes.
- const projectAdmits=(t:Task,paused:Set<string>)=>t.parent!==null||!paused.has(t.repo.toLowerCase());
+ // So do those the hub queued by itself in a project that works only on what is given (settings.ts).
+ const projectAdmits=(t:Task,paused:Set<string>,given:Set<string>)=>t.parent!==null||!paused.has(t.repo.toLowerCase())&&!waitsToBeGiven(t,given);
  function queueRole(t:Task){
   // A review claimed by the lead is never given to a node.
   if(!admits(t)||db.exists('review_claim',{task:t.id}))return null;
@@ -1112,7 +1113,10 @@ export function coordinator(store:Store,origin?:string){
     // A writer at work on this revision is the one writer, also one that started on the newer base the draft moves to.
     // A scope given with it (item_give), also the one it has, is its own from then on, not one it carries (grantTo). One
     // that is superseded below was not given it: the new one is.
-    const goesOn=(t:Task)=>{if(o.scope)emit('task.scope_given',String(t.id),{scope:o.scope},false);return {id:t.id,created:false}};
+    const goesOn=(t:Task)=>{
+     // Queued by the hub where only what is given is worked on, and now given: it no longer waits.
+     if(people(o.origin)&&waitsToBeGiven(t,givenOnly(db))){db.update('task',{id:t.id},{origin:o.origin!});emit('task.given',String(t.id),{origin:o.origin},false)}
+     if(o.scope)emit('task.scope_given',String(t.id),{scope:o.scope},false);return {id:t.id,created:false}};
     if(old&&from?.writer&&old.draft===from.draft&&old.draft_rev===from.rev)return goesOn(old);
     if(old&&(old.credit_selection??null)===selection&&old.ref===o.ref&&(!from||from.writer||(old.draft===from.draft&&old.draft_rev===from.rev)))return goesOn(old);
     // Heads only move forward (item-events.ts, keep): an opening for a head the pull request has moved
@@ -1507,8 +1511,8 @@ export function coordinator(store:Store,origin?:string){
     out.push({pin:n.pin,assign});
    }
    if(!nodes.some(n=>n.running<n.limit))return out;
-   const paused=pausedRepos(db);
-   const open=db.find<Task>('task',{state:'open'},{order:[['priority','desc'],['id','asc']]}).filter(t=>projectAdmits(t,paused));
+   const paused=pausedRepos(db),given=givenOnly(db);
+   const open=db.find<Task>('task',{state:'open'},{order:[['priority','desc'],['id','asc']]}).filter(t=>projectAdmits(t,paused,given));
    const prior=api.prior(open),load=loads(db);
    // Highest priority first; within one, each slot goes to the project with the least running for its importance (share.ts).
    const queue=function*(){
@@ -1764,7 +1768,7 @@ export function coordinator(store:Store,origin?:string){
     if(n&&n.online&&n.pin!==a.node){
      const {limit}=checkoutStatus(n.pin),prior=api.prior([t0]).get(t0.id)??[];
      const job={...t0,needs:api.needs(t0),run:api.runNeeds(t0),reviews:reviewsDraft(t0),fits:api.fits(t0)};
-     if(limit===1&&projectAdmits(t0,pausedRepos(db))&&queueRole(t0)){
+     if(limit===1&&projectAdmits(t0,pausedRepos(db),givenOnly(db))&&queueRole(t0)){
       // A recovery handoff must qualify for the same slot as queued work. Count the
       // sender's handoff too, just as the pump will once this attempt ends.
       const bound=api.boundPins(),nodes=dispatchNodes().filter(x=>!bound.has(x.pin));

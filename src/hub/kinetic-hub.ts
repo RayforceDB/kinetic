@@ -26,6 +26,7 @@ const usage=`Usage: kinetic-hub [serve] [--config=FILE] [--option=VALUE ...]
                          | project autofill OWNER/NAME on|off | project autopublish OWNER/NAME on|off
                          | project automerge OWNER/NAME off|kinetic | project reviews OWNER/NAME comment|request_changes|off
                          | project importance OWNER/NAME low|normal|high
+                         | project work OWNER/NAME auto|given  (given: only what the lead or a person gives is worked on)
                          | project lead-merges OWNER/NAME on|off | project rule OWNER/NAME RULE on|off
        kinetic-hub waiting | approve SEQ [TEXT] | deny SEQ [TEXT]
        kinetic-hub labels clean OWNER/NAME [--apply]  (Kinetic's labels from before 1.5.0: dry run unless --apply)

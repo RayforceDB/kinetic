@@ -1119,7 +1119,7 @@ export function pullRounds(store:Store,coord:Coordinator,o:{app:GitHubApp|null,i
     if(data.kind==='pr'?now.state!=='published':!Number.isSafeInteger(data.revision)||latestRevision(db,now.id)?.n!==data.revision)return;
     drafts.ask(now,`A rule (${String(data.rule)}, on ${String(data.on)}) wants a writer on ${data.kind==='pr'?now.pull_url:`${now.repo}#${now.number}`}.`);
    });
-  }else if(e.type==='project.resumed'){
+  }else if(e.type==='project.resumed'||e.type==='project.setting'&&data.key==='work'&&data.value==='auto'){
    // What was told about a draft's kept checks while the project was paused is read again.
    recheckAll(e.subject);
   }else if(e.type==='draft.published'&&data.kind==='commit'&&typeof data.sha==='string'&&Number.isSafeInteger(data.revision)){

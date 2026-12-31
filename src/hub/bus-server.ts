@@ -102,7 +102,7 @@ const roleEvents=new Set(['role.defined','role.removed']);
 const taskPrivate=new Set(['task.journal','task.checkpoint','task.instructed']);
 // Events after which an assignment may have become possible. task.instructed, task.context and draft.consolidation: what the
 // task must be told may fit now (coordinator.ts, oversize). review.released: a lead's claim of a review ended (review-claim.ts).
-const triggers=new Set(['node.checked_out','task.opened','task.released','task.reopened','task.prioritized','task.required','task.done','task.cancelled','task.superseded','node.ready','role.defined','project.resumed','task.instructed','task.context','draft.consolidation','review.released']);
+const triggers=new Set(['node.checked_out','task.opened','task.released','task.reopened','task.prioritized','task.required','task.done','task.cancelled','task.superseded','node.ready','role.defined','project.resumed','project.setting','task.given','task.instructed','task.context','draft.consolidation','review.released']);
 
 export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions={}){
  const {db}=store,log=options.log??(()=>{});
@@ -670,7 +670,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   // (with the rules that apply there); operators change them, signed in or with an operator token.
   if(method==='project.settings'||method==='project.configure'){
    const r=check[method](params) as {repo:string}&Record<string,unknown>|null;
-   if(!r||!options.settings)throw new Refused('invalid',method==='project.settings'?'project.settings takes {repo}':'project.configure takes {repo, autopublish?, automerge?, review_delivery?, lead_merges_people_prs?, lead_merges_own_prs?, importance?, audit?, rules?}');
+   if(!r||!options.settings)throw new Refused('invalid',method==='project.settings'?'project.settings takes {repo}':'project.configure takes {repo, work?, autopublish?, automerge?, review_delivery?, lead_merges_people_prs?, lead_merges_own_prs?, importance?, audit?, rules?}');
    const w=who(p),access=options.access;
    const operator=p.kind==='token'?tokenScope(db,p.name!)==='operator':p.kind==='person'&&!!access?.operator(w);
    if(method==='project.configure'){

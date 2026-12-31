@@ -1,3 +1,4 @@
+import {onlyGiven} from './settings';
 import {limits} from '../shared/bus';
 import {RETRO} from './catalog';
 import {clip,Refused,type Coordinator} from './coordinator';
@@ -72,7 +73,7 @@ export function retro(store:Store,coord:Coordinator,o:{enabled?:boolean,log?:(li
  function open(draft:number,why:string):number|null{
   const d=draftById(db,draft);
   if(!d||d.state!=='closed')return null;
-  if(db.exists('task',{draft:d.id,role:RETRO,parent:null}))return null;
+  if(onlyGiven(db,d.repo)||db.exists('task',{draft:d.id,role:RETRO,parent:null}))return null;
   if(!coord.role(RETRO,d.repo)){log({level:'warn',job:'retro',repo:d.repo,number:d.number,skipped:'no retro role'});return null}
   const last=latestRevision(db,d.id);
   const t=last&&db.get<{title:string,body:string|null,base:string|null,target:string|null,author_id:number|null}>('task',{id:last.task},{cols:['title','body','base','target','author_id']});

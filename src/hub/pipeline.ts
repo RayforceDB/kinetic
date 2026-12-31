@@ -742,6 +742,9 @@ export function pipeline(store:Store,coord:Coordinator,o:{rules:Rules,drafts:Dra
  store.listen(e=>{
   const data=e.data??{};
   if(wakes(e.type)&&(e.type!=='room.message'||typeof data.reply_to==='number'))wake();
+  // Automatic again: every open draft of the project is looked at as at start.
+  if(e.type==='project.setting'&&data.key==='work'&&data.value==='auto')for(const d of db.find<{id:number}>('draft',{repo:ci(e.subject),state:ne('closed')},{order:'id',cols:['id']}))
+   void serial(`draft:${d.id}`,async()=>{await checkBase(d.id);await lastTold(d.id);await advance(d.id)});
   if(e.type==='rule.defined'||e.type==='rule.removed')ruleUpdates.set((data.project??'').toLowerCase(),e.seq);
   else if(e.type==='project.setting'&&data.key?.startsWith('rule:'))ruleUpdates.set(e.subject==='hub'?'':e.subject.toLowerCase(),e.seq);
   else if(e.type==='draft.ready'&&typeof data.repo==='string')void serial(`publish:${k(data.repo,data.number)}`,()=>autopublish(data.repo,data.number));
