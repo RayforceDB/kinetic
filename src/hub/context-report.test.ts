@@ -189,3 +189,26 @@ test('an automatic round on the same issue has the review\'s findings first, its
   expect(got.length).toBeGreaterThan(2);
  }finally{await h.stop()}
 });
+
+test('design and verify tails without verdicts page the selected reports after reselection (#490)',async()=>{
+ const {h,c,lead}=await world(true);
+ try{
+  const insert=(role:string,output:string)=>h.db.insert('task',{repo,number:0,role,state:'done',title:role,created_at:1,kind:'issue',ref:'main',attempts:1,output}).id;
+  const outputs=[`Start\n${'😀界'.repeat(8000)}\nDesign end\n`,'x'.repeat(1537),'y'.repeat(1536)];
+  const context=outputs.map((s,i)=>({task:insert(i?'verify':'design',s)}));
+  await h.tool(lead,'item_give',{repo,number:6,role:'fix',trivial:true,why:'Typo.'});
+  const a=await c.next('task.assign');
+  await h.tool(lead,'task_instruct',{task:a.task,context});
+  const saved:ContextEntry[]=JSON.parse(h.hub.coord.task(Number(a.task))!.context!);
+  expect(isContext(saved)).toBe(true);
+  expect(saved[0]!.text).toEndWith('Design end');
+  expect(saved[2]!.text).toEndWith(outputs[2]!);
+  expect(pointer(saved[2]!)).toBeNull();
+  for(const i of [0,1]){
+   const at=pointer(saved[i]!);
+   expect(at).toEqual({task:String(context[i]!.task),attempt:1,sha256:sha(outputs[i]!)});
+   const got=await pages(h,a.mcp.token,at);
+   expect(got.map(p=>p.text).join('')).toBe(outputs[i]!);
+  }
+ }finally{await h.stop()}
+});
