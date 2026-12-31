@@ -5,6 +5,30 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+## 1.13.22
+
+- **The lead and the advisor can do on the hub what its operators can (#486).**
+  Before, the lead asked the operators to approve its roles, project settings,
+  filed findings, scope corrections and waivers, the advisor could only read
+  and answer, and some actions were on the board only. Now both do all of it
+  with their tools, at once, saying `why`; what they did is told in the
+  control room (`#control`). New tools: `node_release`, `node_update`,
+  `node_forget`, `draft_migration` and `draft_successor`.
+
+  **What a person decided stays theirs.** The lead and the advisor change it
+  only with `word`, the number of a message in which an operator (for a hold,
+  a maintainer of the project too) said so after the decision, at most seven
+  days ago. The settings that let the lead merge people's or its own pull
+  requests always take a person's word to turn on.
+
+  **Tokens are for operators only.** A lead's token no longer creates, links or
+  revokes tokens: use an operator's token or `kinetic-hub token`.
+
+  Questions of the lead's to approve a role, a project, a finding or a scope
+  that are still open in `#operators` do nothing once answered: the lead does
+  it itself. An advisor on the kit `kinetic-advisor` needs its next version to
+  use the new tools.
+
 ## 1.13.21
 
 - **One control room for the operators, the lead and the advisor (#485).** An
