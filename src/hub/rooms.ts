@@ -511,8 +511,8 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
   const replied=opts.reply_to!==undefined?message(opts.reply_to):null;
   if(opts.reply_to!==undefined&&(!replied||replied.room!==name))throw new RoomError('invalid','reply_to is not a message in this room');
   if(who.kind==='advisor'){
-   if(replied?.kind==='question'&&!replied.mentions.some(isAdvisorAddress)&&!toBoth(replied))throw new RoomError('denied','That question is not the advisor\'s to answer: tell the lead (@lead) what you think');
-   if(kind==='answer'&&replied?.kind!=='question'&&!(replied&&toBoth(replied)))throw new RoomError('invalid','An answer needs reply_to, a question to @advisor');
+   if(replied?.kind==='question'&&!replied.mentions.some(isAdvisorAddress)&&!toldAdvisor(replied))throw new RoomError('denied','That question is not the advisor\'s to answer: tell the lead (@lead) what you think');
+   if(kind==='answer'&&replied?.kind!=='question'&&!(replied&&toldAdvisor(replied)))throw new RoomError('invalid','An answer needs reply_to, a question to @advisor');
   }
   // Agents ask the lead, who consults the advisor where it helps: one place decides what an agent hears.
   if(who.kind==='agent'&&[...opts.mentions??[],...mentionsIn(text)].some(isAdvisorAddress))throw new RoomError('denied','Agents ask the lead (@lead), who consults the advisor');
@@ -829,10 +829,14 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
   return task;
  }
 
- // What a person says where the lead and the advisor talk is for the advisor too, unless it names the lead alone.
- function toBoth(m:Pick<Message,'room'|'from'|'kind'|'mentions'>):boolean{
-  return m.room===ADVISOR_ROOM&&(m.from as {kind?:string}).kind==='person'&&(m.kind==='message'||m.kind==='question')
-   &&(m.mentions.some(isAdvisorAddress)||!m.mentions.some(x=>!x.startsWith('agent:')));
+ // What is for the advisor where it and the lead talk, without being a question: what a person says, unless it names the lead
+ // alone, and what the lead says to @advisor. Not each word of the lead: every word of the advisor wakes the lead already,
+ // and the two would answer each other for good.
+ function toldAdvisor(m:Pick<Message,'room'|'from'|'kind'|'mentions'>):boolean{
+  const kind=(m.from as {kind?:string}).kind;
+  if(m.room!==ADVISOR_ROOM||m.kind!=='message'&&m.kind!=='question')return false;
+  if(isLeadKind(kind))return m.mentions.some(isAdvisorAddress);
+  return kind==='person'&&(m.mentions.some(isAdvisorAddress)||!m.mentions.some(x=>!x.startsWith('agent:')));
  }
  // Whether a question is the advisor's to put to a person: put to it, or people's that the lead left over its own time.
  function toAdvisor(q:Message):boolean{
@@ -844,9 +848,9 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
   const left=db.find<{seq:number,room:string}>('message',{kind:'question',lead_until:gt(store.now())},{order:'seq',cols:['seq','room']}).flatMap(q=>{const m=message(q.seq);return m&&ledFirst(m)&&toAdvisor(m)&&!answered(q.room,q.seq)&&!passed(q)&&!db.exists('need_dismissed',{seq:q.seq})?[m]:[]});
   const asked=db.find<{seq:number,room:string}>('message',{kind:'question',mentions:like('% advisor %')},{order:'seq',cols:['seq','room']});
   // Theirs until the advisor or the lead replied to it, or the advisor said anything there after it.
-  const people=db.find<{seq:number,room:string}>('message',{room:ADVISOR_ROOM,from_kind:'person',kind:oneOf(['message','question'])},{order:'seq',cols:['seq','room']});
-  const spoke=people.length?db.find<{seq:number}>('message',{room:ADVISOR_ROOM,from_kind:'advisor'},{order:[['seq','desc']],limit:1,cols:['seq']})[0]?.seq??0:0;
-  for(const p of people){const m=p.seq>spoke&&!asked.some(q=>q.seq===p.seq)?message(p.seq):null;if(m&&toBoth(m)&&!roomMessages(db,p.room,{after:p.seq,match:{reply_to:p.seq}}).length)left.push(m)}
+  const told=db.find<{seq:number,room:string}>('message',{room:ADVISOR_ROOM,from_kind:oneOf(['person',LEAD_WIRE]),kind:oneOf(['message','question'])},{order:'seq',cols:['seq','room']});
+  const spoke=told.length?db.find<{seq:number}>('message',{room:ADVISOR_ROOM,from_kind:'advisor'},{order:[['seq','desc']],limit:1,cols:['seq']})[0]?.seq??0:0;
+  for(const p of told){const m=p.seq>spoke&&!asked.some(q=>q.seq===p.seq)?message(p.seq):null;if(m&&toldAdvisor(m)&&!roomMessages(db,p.room,{after:p.seq,match:{reply_to:p.seq}}).length)left.push(m)}
   return [...asked.filter(q=>!answered(q.room,q.seq)&&!passed(q)).flatMap(q=>message(q.seq)??[]),...left].sort((a,b)=>a.seq-b.seq);
  }
 

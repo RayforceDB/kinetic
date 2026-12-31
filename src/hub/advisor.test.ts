@@ -210,6 +210,15 @@ test('what is said where the lead and the advisor talk reaches whom it is for; w
   await h.tool(advisor,'room_post',{room:own,text:'It holds.'});
   expect((await say('@lead Go on.')).for).toBe('brain');
   expect(await wanted()).toEqual([]);
+  // The lead's word to @advisor comes to it without being a question; one that names nobody does not. Waited for, too.
+  const next=h.tool(advisor,'advice_wanted',{wait_seconds:5}) as Promise<any>;
+  await h.tool(lead,'room_post',{room:own,text:'Three nodes are free.'});
+  expect(await wanted()).toEqual([]);
+  await h.tool(lead,'room_post',{room:own,text:'@advisor The nodes are clean: may I begin?'});
+  const heard=(await next).questions;
+  expect(heard).toEqual([expect.objectContaining({room:own,text:'@advisor The nodes are clean: may I begin?'})]);
+  await h.tool(advisor,'room_post',{room:own,kind:'answer',reply_to:heard[0].question,text:'Yes.'});
+  expect(await wanted()).toEqual([]);
   // Who fills the role, and what the two said elsewhere.
   const list=await board.request('advisor.list',{}) as any;
   expect(list.advisors).toEqual([{name:'morsel',github:'robot-ray'}]);

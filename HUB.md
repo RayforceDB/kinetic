@@ -2774,12 +2774,14 @@ the two have a room of their own, `#advisor` (the board's "Lead & advisor"),
 made with the first advisor token. A question about one issue or pull request
 goes in its room; what is wider (a plan, an audit, priorities) goes here. The
 operators read it and write in it, nobody else does. What a person writes there
-goes to both roles, or to the one they name (`@lead`, `@advisor`); the advisor
+goes to both roles, or to the one they name (`@lead`, `@advisor`). The advisor
 gets it with `advice_wanted`, as it gets the lead's questions, until one of
-them replied or the advisor spoke after it. The board shows who fills the role,
+them replied or the advisor spoke after it; so it gets what the lead writes
+there to `@advisor`, which need be no question. The board shows who fills the role,
 and under "In rooms of issues" the last 50 messages between the two in other
-rooms, each with a link (`advisor.list` on the bus). A lead's message there
-that asks nothing wakes the advisor no more than elsewhere: it asks with `ask`.
+rooms, each with a link (`advisor.list` on the bus). A word of the lead's
+that does not name the advisor does not wake it: every word of the advisor's
+wakes the lead, and the two would go on for good.
 
 An advisor token
 (`kinetic-hub token create NAME --advisor`) fills the role; its address is
