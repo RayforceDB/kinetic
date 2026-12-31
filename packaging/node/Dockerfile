@@ -152,6 +152,8 @@ RUN git config --global user.name 'Kinetic agent' \
  && git config --global advice.detachedHead false
 # Every agent keeps its login with the rest of the state, so it survives new containers and images.
 # The node sets these for the agents it runs; here they also hold for a shell in the container.
+# This container is the node's alone: what lies in its /tmp is what its agents left (src/node/clean.ts).
+ENV KINETIC_ISOLATED=1
 ENV CLAUDE_CONFIG_DIR=/home/kinetic/.kinetic/claude CODEX_HOME=/home/kinetic/.kinetic/codex \
     GEMINI_CLI_HOME=/home/kinetic/.kinetic/gemini
 # The node's database engine (src/shared/rdb.ts): Rayforce's library, portable across this platform's

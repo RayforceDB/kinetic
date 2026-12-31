@@ -17,6 +17,16 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   is kept, linked from the room. Everyone else still has "The lead", their own
   conversation with it. An empty `#advisor` room of 1.13.19 or 1.13.20 is
   removed; one with messages stays readable.
+- **Clean the nodes from the hub (#484).** Files that earlier tasks left on a
+  node outside their own temporary directory could not be seen or removed from
+  the hub. Now `nodes_clean` (for the lead and the operators; the advisor may
+  look), and "Clean the nodes" under Nodes on the board, say what is left on
+  every node online and remove it. Only a node that runs nothing and has sent all
+  its results is cleaned, and it takes no task meanwhile; results, drafts,
+  logins and tool caches stay. A node that is busy, offline, too old or not in
+  Kinetic's own container (`kinetic mac`) is named with the reason, never called
+  clean. A node's owner turns this off with `KINETIC_ALLOW_CLEANUP=0`. Nodes need
+  this release for it.
 
 ## 1.13.20
 

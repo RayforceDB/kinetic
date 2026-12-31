@@ -6,7 +6,8 @@ import {hostname} from 'node:os';
 // Imported, not read at run time, so the version travels with the code.
 import pkg from '../../package.json';
 import {taskScratch} from './scratch';
-import {cleanupArgs} from '../shared/cleanup';
+import {cleanArgs,cleanupArgs} from '../shared/cleanup';
+import {cleaner} from './clean';
 import {resources} from './resources';
 import {busClient,type BusState} from './bus-client';
 import {outbox} from './outbox';
@@ -55,6 +56,8 @@ export type NodeOptions={
  version?:string,drainMs?:number,
  // The host's name, for ready's machine (default: hostName(); null: say none).
  host?:string|null,
+ // Where cleaning looks and whether this is Kinetic's own container (clean.ts), for tests.
+ clean?:{tmp?:string,root?:string,isolated?:()=>boolean},
 };
 const MAX_WAIT=2**31-1;
 
@@ -69,6 +72,7 @@ export function startNode(o:NodeOptions){
  const runs=new Map<string,{a:TaskAssign,run:AgentRun,started:number,continued:boolean,agent:AgentName,replaced?:boolean}>();
  const state=o.state??stateDir(),bin=(name:AgentName)=>o.bins?.[name]??agentBin(name,process.env,state);
  const scratch=taskScratch(db,state);
+ const cleaning=cleaner({db,state,work:o.work,keep:o.socket?[o.socket]:[],running:()=>runs.size,unsent:()=>box.size(),changed:()=>{if(!stopped)refresh()},...o.clean});
  // Which agent runs the next task: of those that may take work and are installed, the one running
  // the fewest now; on a tie, the one that started a task longest ago, so work goes round.
  const picked=new Map<AgentName,number>();let picks=0;
@@ -114,7 +118,7 @@ export function startNode(o:NodeOptions){
  // Only installed agents count: one that is not runs nothing, so its share of the node's limit is not offered.
  const offer=(w:Want)=>{
   const installed=w.usable.filter(n=>bin(n));
-  if(stopped||!upd.accepting()||!installed.length)return 0;
+  if(stopped||cleaning.active()||!upd.accepting()||!installed.length)return 0;
   const most=ceiling(readSettings(db).agents,readAgents(db).filter(c=>installed.includes(c.name)));
   return Math.max(0,Math.min(w.agents,most)-lingering());
  };
@@ -122,7 +126,7 @@ export function startNode(o:NodeOptions){
   const w=want(db,held().length,now()),st=readSettings(db),t=now(),machine=machineOf(login(db),host),recover=readRecover(state);
   return {agents:offer(w),projects:w.projects,
    name:hostname().slice(0,64),version,limit:Math.min(ceiling(st.agents,readAgents(db).filter(x=>x.enabled)),32),paused:st.paused||stopped,
-   ...w.reason?{reason:REASON[w.reason]}:stopped?{reason:'stopping'}:upd.reason()?{reason:upd.reason()!}:{},
+   ...w.reason?{reason:REASON[w.reason]}:stopped?{reason:'stopping'}:cleaning.active()?{reason:'cleaning up'}:upd.reason()?{reason:upd.reason()!}:{},
    update:upd.ready(),
    ...tools?{tools}:{},...machine?{machine}:{},drafts:true,context:true,project_work:true,...recover?{recover}:{},
    agents_detail:readAgents(db).slice(0,8).map(x=>({name:x.name,state:!x.enabled?'disabled' as const:!bin(x.name)?'missing' as const:blocked(x,t)?'quota' as const:'ready' as const,
@@ -140,7 +144,10 @@ export function startNode(o:NodeOptions){
   handBack:()=>{for(const r of active())r.run.stop('stopped')},
   changed:()=>{if(!stopped)bus.refresh();changed()},log:s=>record(db,'update',s),now:()=>now().getTime(),retry:retryFile(state)});
  const bus=busClient({url:busUrl(o.origin),publicKey:o.publicKey,key:o.key,outbox:box,ready,assign,cancel,log,WebSocket:o.WebSocket,
-  requests:{'node.cleanup':{
+  requests:{'node.clean':{
+   valid:cleanArgs,
+   run:p=>(p as {apply?:true}).apply?cleaning.clean():cleaning.look(),
+  },'node.cleanup':{
    valid:cleanupArgs,
    run:async p=>{
     if(!cleanupArgs(p))throw Error('invalid cleanup');
@@ -174,6 +181,7 @@ export function startNode(o:NodeOptions){
   // ready that says why, so it is not handed back here at once.
   const refuse=(message:string)=>{bus.refresh();box.put('task.yield',{task:a.task,attempt:a.attempt,reason:'limit'});changed();return {ok:false,code:codes.busy,message} as const};
   if(stopped||held().length>=w.agents)return refuse(w.reason?`not taking work: ${REASON[w.reason]}`:'no free agent');
+  if(cleaning.active())return refuse('not taking work: cleaning up');
   if(!upd.accepting())return refuse(`not taking work: ${upd.reason()}`);
   // A role's model tier and effort (#84): only an agent that runs them within its caps takes the task;
   // none here, it goes back rather than running below them. The contributor's model, effort and caps as

@@ -12,3 +12,16 @@ export function cleanupResult(value:unknown,apply:boolean){
  if(!apply&&validPlan(preview)&&typeof allowed==='boolean'&&count(n)&&count(expires)&&(more===undefined||typeof more==='boolean'))return {preview,allowed,count:n,expires,estimatedBytes,...(more===undefined?{}:{more})};
  if(apply&&typeof status==='string'&&['disabled','stale','applied','partial'].includes(status)&&count(removed))return {status,removed,estimatedBytes};
 }
+
+// node.clean {apply?}: what earlier attempts left on a node, and its removal while it is idle (node/clean.ts).
+// leftovers: something is there; busy, unsent: not while it works or has results the hub lacks; cleaning: under way;
+// shared: its temp is not its own container's; disabled: its owner turned this off. failed: what could not be removed.
+export const CLEAN_STATES=['clean','leftovers','busy','unsent','cleaning','shared','disabled'] as const;
+export type CleanReport={state:typeof CLEAN_STATES[number],entries:number,bytes:number,truncated:boolean,failed:number,running:number,unsent:number};
+export const cleanArgs=(p:unknown):p is {apply?:true}=>!!p&&typeof p==='object'&&!Array.isArray(p)&&Object.entries(p).every(([k,v])=>k==='apply'&&v===true);
+export function cleanReport(v:unknown):CleanReport|null{
+ if(!v||typeof v!=='object')return null;
+ const {state,entries,bytes,truncated,failed,running,unsent}=v as Record<string,unknown>;
+ return CLEAN_STATES.includes(state as CleanReport['state'])&&[entries,bytes,failed,running,unsent].every(count)&&typeof truncated==='boolean'
+  ?{state,entries,bytes,truncated,failed,running,unsent} as CleanReport:null;
+}

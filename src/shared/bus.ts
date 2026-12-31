@@ -152,6 +152,8 @@ const isTools = (v: unknown): v is Tools => isObj(v) && Object.keys(v).length <=
 // node (it takes no new work) and release what it runs (back to the queue, with its work).
 export type NodeRef = { pin: string };
 export type NodeHold = { pin: string; hold: boolean };
+// nodes.clean: what earlier attempts left on the nodes (pins, else all online), and with apply its removal.
+export type NodesClean = { pins?: string[]; apply?: boolean };
 // nodes.list: replaced (default false) also lists nodes replaced by a reinstall or forgotten.
 export type NodesList = { replaced?: boolean };
 // node.forget (board to hub, the node's owner or an operator): hide an offline node for good; its
@@ -358,7 +360,7 @@ export type NodeToHub = {
   'findings.list': FindingsQuery; 'finding.file': FindingAct; 'finding.dismiss': FindingAct; 'finding.reopen': FindingAct; 'finding.merge': FindingMerge;
   'recommendations.list': RecommendationsQuery; 'recommendation.decide': RecommendationDecide;
   'memory.list': MemoryQuery; 'memory.keep': MemoryKeep; 'memory.forget': MemoryForget;
-  'nodes.list': NodesList; 'node.get': NodeRef; 'node.hold': NodeHold; 'node.release': NodeRef; 'node.update': NodeRef; 'node.forget': NodeRef;
+  'nodes.list': NodesList; 'node.get': NodeRef; 'node.hold': NodeHold; 'nodes.clean': NodesClean; 'node.release': NodeRef; 'node.update': NodeRef; 'node.forget': NodeRef;
 };
 export type HubToNode = { hello: Hello; 'task.assign': TaskAssign; 'task.cancel': TaskCancel; event: Event; 'room.message': RoomDelivery; 'hub.latest': HubLatest; 'node.update': NodeUpdate };
 
@@ -435,6 +437,8 @@ export const check = {
   'node.get': (p: unknown): NodeRef | null => isObj(p) && typeof p.pin === 'string' && /^[0-9a-f]{64}$/.test(p.pin) ? p as NodeRef : null,
   'node.release': (p: unknown): NodeRef | null => isObj(p) && typeof p.pin === 'string' && /^[0-9a-f]{64}$/.test(p.pin) ? p as NodeRef : null,
   'node.update': (p: unknown): NodeRef | null => isObj(p) && typeof p.pin === 'string' && /^[0-9a-f]{64}$/.test(p.pin) ? p as NodeRef : null,
+  'nodes.clean': (p: unknown): NodesClean | null => p === undefined || p === null ? {} : isObj(p) && Object.keys(p).every(k => k === 'pins' || k === 'apply') && (p.apply === undefined || typeof p.apply === 'boolean')
+    && (p.pins === undefined || (Array.isArray(p.pins) && p.pins.length > 0 && p.pins.length <= 100 && p.pins.every(x => typeof x === 'string' && /^[0-9a-f]{64}$/.test(x)))) ? p as NodesClean : null,
   'node.hold': (p: unknown): NodeHold | null => isObj(p) && typeof p.pin === 'string' && /^[0-9a-f]{64}$/.test(p.pin) && typeof p.hold === 'boolean' ? p as NodeHold : null,
   subscribe: (p: unknown): Subscribe | null => isObj(p) && Array.isArray(p.topics) && p.topics.length <= 16 && p.topics.every(t => str(t, 64))
     && (p.since === undefined || nat(p.since)) ? p as Subscribe : null,

@@ -2607,6 +2607,7 @@ claude mcp add --transport http kinetic https://kinetic.example.org/mcp \
 | `ask {who, text, room? \| task, options?, passes?, question?, wait_seconds?}` | Ask a person (a login, `operators` or `maintainers`): a question on their "Needs you". With `task`, in that task's room, and the task waits on the answer; `question` keeps waiting on an earlier one |
 | `capacity {}`, `nodes_list {}`, `node_get {pin}` | What the agents online can take now, and the nodes as the board's Nodes view shows them (see The lead) |
 | `backlog {repo?, limit?}` | The real backlog: items with a next step for agents and nothing in flight, matched to the free agents (see [Backlog](#backlog)) |
+| `nodes_clean {pins?, apply?}` | Whether the nodes are clean of what earlier attempts left, and cleaning them ([Cleaning the nodes](#cleaning-the-nodes)); the advisor may look |
 | `node_cleanup {pin, preview?}` | Omit preview for count and estimated logical bytes. Pass the exact one-use preview ID within 60 seconds to apply. Never retry an uncertain result. On Linux the node owner must opt in with `KINETIC_ALLOW_CLEANUP=1` before running tasks. Only managed temp directories sealed on successful completion are eligible, never arbitrary paths or pre-upgrade files in /tmp. |
 | `node_hold {pin, hold}` | `true` stops new assignments without handing back running tasks; `false` resumes scheduling. Only the same lead token or an operator can lift a lead's hold. Repeating `true` as an operator protects the hold from leads. |
 | `node_resources {pin}` | Private live sample from one connected node, or `available:false` with a reason (including disconnected, unsupported, busy or timeout). No history. |
@@ -2623,6 +2624,34 @@ claude mcp add --transport http kinetic https://kinetic.example.org/mcp \
 | `draft_footer {repo, number, revision, head, tree, scope, why}` | On Rayforce `dev`, repair the squash footer of a published pull request settled as a fix with `draft_scope` whose final footer still says partial work: one pinned commit that changes no file, then `draft_scope` again at the head it answers (see *A stale Rayforce footer after partial → fix* under [A scope that changed](#a-scope-that-changed)). The lead or an operator |
 | `draft_scope {repo, number, scope, why, head?}` | Settle whether a published draft's pull request is partial work or a fix after another scope was given or reported, once its title and description on GitHub say so; until then nothing merges it through the hub (see [A scope that changed](#a-scope-that-changed)). The lead or an operator |
 | `draft_waive {task, pull_url, why}` | For an issue reopened after Kinetic's fix of it merged: waive that merged pull request for the issue's new draft, until the issue is closed or reopened again; every other blocker stays. At once from an operator token, as a proposal the operators approve from the lead's (see Publishing) |
+
+### Cleaning the nodes
+
+`nodes_clean {pins?, apply?}` says of every node online (or of `pins`) whether
+anything of earlier attempts is left there, and with `apply: true` removes it.
+The lead and the operators may clean; the advisor may look. The board has the
+same under Nodes, "Clean the nodes" (`nodes.clean` on the bus).
+
+- *What counts.* A node in Kinetic's own container has a `/tmp` of its own: all
+  there, but the node's socket, is what its agents left, also what they wrote past
+  their `$TMPDIR`. So are the workspaces and the managed temp under the node's
+  state. Where a file is says whose it is, never its name. Logins, tool caches,
+  the node's database and results are elsewhere and stay.
+- *When.* Only while the node runs nothing and the hub has all its results. It
+  takes no task meanwhile. A node that works is left alone: hold it
+  (`node_hold`), let its tasks end, ask again. Holds stay as they are.
+- *What it answers.* `state` of each node: `clean`, `leftovers` (`entries`,
+  `bytes`; `truncated`: at least that much), `busy`, `unsent`, `cleaning`,
+  `shared` (its temp is not its own container's, as on a Mac node: its owner
+  cleans it), `disabled` (its owner set `KINETIC_ALLOW_CLEANUP=0`),
+  `disconnected`, `unsupported` (an older Kinetic) or `unknown` (no answer in
+  time), with `why`. `before` is what was there. `ready` is true for a clean
+  node, and for the whole answer only when every node asked about is.
+- *When the answer is lost.* The removal is started once and goes on by itself;
+  asking again says how far it is. What could not be removed stays listed.
+
+A new container, as each update of the node makes, begins with an empty `/tmp`.
+The older `node_cleanup` below covers sealed managed temp only.
 
 **Manual temp removal (Linux).** Each `node_cleanup` preview scans one batch
 in local insertion order: at most 256 records and 4,096 filesystem entries

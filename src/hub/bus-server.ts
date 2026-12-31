@@ -28,6 +28,7 @@ import type {MetricsApi} from './metrics';
 import type {Findings} from './findings';
 import type {Retro} from './retro';
 import type {Memory} from './memory';
+import {nodeCleaning} from './node-clean';
 import {CONTROL_ROOM,itemOf,itemRoom,mentionsIn,taskOf} from './rooms';
 import {nodes as nodeViews} from './nodes';
 
@@ -797,6 +798,19 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
    };
    // Whether a person maintains the task's project, or may talk to a mentioned agent, is GitHub's answer: ask before deciding.
    return speaker.kind==='person'?prepareFor(p,r.room,r.text??'',r.mentions).then(post):post();
+  }
+  // What earlier attempts left on the nodes, and its removal (node-clean.ts): the operators, as the lead does with nodes_clean.
+  if(method==='nodes.clean'){
+   const w=who(p);
+   if(!views||!options.access?.operator(w))throw new Refused('denied','Only the hub\'s operators clean the nodes');
+   const q=check['nodes.clean'](params);
+   if(!q)throw new Refused('invalid','nodes.clean takes {pins?, apply?}');
+   const by=p.kind==='person'?{login:p.login!}:{token:p.name!};
+   return nodeCleaning({nodes:views,requestNode:queries.requestNode})(q).then(r=>{
+    const done=r.nodes.filter(n=>n.before);
+    if(done.length)store.write(emit=>{for(const n of done)emit('node.cleaned',n.pin,{state:n.state,before:n.before,left:n.entries??null,by},false)});
+    return r;
+   });
   }
   if(method==='nodes.list'||method==='node.get'||method==='node.hold'||method==='node.release'||method==='node.update'||method==='node.forget'){
    if(!views)throw new Refused('not-found','Unknown method');

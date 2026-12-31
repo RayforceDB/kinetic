@@ -37,7 +37,7 @@ test('it has no tool that acts, records no decision, answers no question of othe
  const {h,lead,advisor}=await world();
  try{
   const names=(await h.mcp(advisor,'tools/list')).result.tools.map((t:any)=>t.name).sort();
-  expect(names).toEqual(['advice_wanted','ask_person','draft_status','findings_list','graph','item_get','metrics','pr_status','prs_status','recall','room_post','room_read','rooms_list','task_get','tasks_list']);
+  expect(names).toEqual(['advice_wanted','ask_person','draft_status','findings_list','graph','item_get','metrics','nodes_clean','pr_status','prs_status','recall','room_post','room_read','rooms_list','task_get','tasks_list']);
   expect((await h.mcp(advisor,'tools/call',{name:'item_give',arguments:{repo,number:6,role:'fix'}})).error.message).toContain('Unknown tool');
   await h.tool(lead,'ask',{who:'advisor',room,text:'Anything?'});
   const board=await h.board(h.signIn('boss',5));

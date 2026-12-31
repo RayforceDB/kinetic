@@ -3,6 +3,7 @@ import {unavailableUpdates,type UpdateControl} from './update-control';
 import {graph,GraphError,KINDS as GRAPH_KINDS} from './graph';
 import type {RequestNode} from './node-requests';
 import {cleanupResult,validPlan} from '../shared/cleanup';
+import {nodeCleaning} from './node-clean';
 import {isResources} from '../shared/resources';
 import {createHash} from 'node:crypto';
 import pkg from '../../package.json';
@@ -1144,6 +1145,16 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     if(!result)return {pin,available:false,reason:r.ok?'invalid reply':r.reason,unconfirmed:apply};
     return {pin,available:true,...result};
    }},
+  'nodes_clean':{description:'Whether the nodes are clean of what earlier attempts left there, and cleaning them: all nodes online, or pins. Each node says its state: clean, leftovers (entries, bytes; truncated: at least that many bytes), busy (it runs tasks), unsent (results the hub lacks), cleaning, shared (its temp is not its own container\'s: only its owner cleans it), disabled (by its owner), disconnected, unsupported (an older Kinetic) or unknown (no answer), with why and ready. With apply: true, each idle node with leftovers removes them (before says what was there) and takes no task meanwhile; a node that works is left alone, so hold it first (node_hold) and ask again; holds stay. Results, drafts and what continues work are never in what is removed. ready is true only when every node asked about is clean.',
+   inputSchema:obj({pins:{type:'array',items:S,minItems:1,maxItems:100},apply:B}),run:async(a,c)=>{
+    if(!options.nodes||!options.requestNode)throw new ToolError('Not available');
+    const q=check['nodes.clean'](a);
+    if(!q)throw new ToolError('nodes_clean takes {pins?, apply?}');
+    if(q.apply&&c.kind!=='brain')throw new ToolError('The lead and the operators clean the nodes: tell @lead');
+    const r=await nodeCleaning({nodes:options.nodes,requestNode:options.requestNode})(q);
+    for(const n of r.nodes)if(n.before)audit('node.cleaned',n.pin,{state:n.state,before:n.before,left:n.entries??null},c);
+    return r;
+   }},
   'node_hold':{description:'Set hold true to stop new assignments without interrupting running tasks, false to resume scheduling. A lead token can only resume its own hold. An operator repeating true protects the hold from lead tokens.',
    inputSchema:obj({pin:S,hold:B},['pin','hold']),run:(a,c)=>{
     if(c.kind!=='brain'||!options.nodes)throw new ToolError('Not available');
@@ -1325,7 +1336,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
  // What an advisor token may call: reads, and its word in a room. Named one by one, so a new tool is not its by accident.
  const advisorTools:Record<string,Tool>={
   ...shared,
-  ...Object.fromEntries(['tasks_list','task_get','item_get','pr_status','prs_status','draft_status','graph','findings_list','metrics','recall'].map(n=>[n,operatorTools[n]!])),
+  ...Object.fromEntries(['tasks_list','task_get','item_get','pr_status','prs_status','draft_status','graph','findings_list','metrics','recall','nodes_clean'].map(n=>[n,operatorTools[n]!])),
   'ask_person':{description:'Put a question that came to you (its message, from advice_wanted) to a person: only what neither the lead nor you can settle. It goes to their "Needs you" and their answer goes to whoever asked. text: for someone who does not know the hub\'s words, in three parts: what happened, the one decision needed, your recommendation. options: the answers to pick from. who: a login, operators or maintainers; by default whom the question was for, else operators.',
    inputSchema:obj({question:I,text:S,who:S,options:optionsSchema},['question','text']),
    run:async(a,c)=>{

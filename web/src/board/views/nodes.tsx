@@ -191,6 +191,45 @@ export function NodeLine({ n }: { n: NodeCard }) {
 /** The nodes online, those with something to see to first. */
 export const NodeLines = ({ list }: { list: NodeCard[] }) => <ul className="nlines">{nodesByNeed(list).map((n) => <NodeLine key={n.pin} n={n} />)}</ul>;
 
+type CleanNode = { pin: string; name: string | null; owner: string | null; hold: boolean; state: string; ready: boolean; why?: string; entries?: number; bytes?: number; truncated?: boolean; before?: { entries: number; bytes: number; truncated: boolean } };
+const CLEAN: Record<string, string> = { clean: "clean", leftovers: "leftovers", busy: "running tasks", unsent: "sending results", cleaning: "cleaning", shared: "not its own container", disabled: "turned off by its owner", disconnected: "offline", unsupported: "too old", unknown: "no answer" };
+const size = (n: number) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n >= 1e6 ? `${Math.round(n / 1e6)} MB` : `${Math.ceil(n / 1e3)} KB`);
+
+/** What earlier attempts left on the nodes online, and cleaning it: looked at only when an operator asks. */
+function CleanNodes() {
+  const [r, setR] = useState<{ ready: boolean; nodes: CleanNode[] } | null>(null);
+  const [busy, setBusy] = useState<"look" | "clean" | null>(null);
+  const [error, setError] = useState("");
+  const ask = async (apply: boolean) => {
+    setBusy(apply ? "clean" : "look"); setError("");
+    try { setR(await call<NonNullable<typeof r>>("nodes.clean", apply ? { apply } : {})); } catch (e) { setError(e instanceof HubError ? e.message : "Could not reach the hub"); } finally { setBusy(null); }
+  };
+  const dirty = r?.nodes.some((n) => n.state === "leftovers");
+  return (
+    <>
+      <p className="quiet">Temporary files earlier tasks left behind. Only nodes that run nothing are cleaned; results, drafts and logins stay.</p>
+      {r && (r.nodes.length ? (
+        <ul className="nlines">
+          {r.nodes.map((n) => (
+            <li key={n.pin} className={`nline st-${n.ready ? "free" : n.state === "leftovers" || n.state === "busy" || n.state === "cleaning" ? "working" : "offline"}`}>
+              <span className="st-dot" aria-hidden="true" />
+              <Link to={nodePath(n.pin)} className="nline-name">{n.name ?? `node ${n.pin.slice(0, 8)}`}</Link>
+              {n.owner ? <span className="muted small ellipsis">@{n.owner}</span> : null}
+              <span className="nline-st" title={n.why}>{CLEAN[n.state] ?? n.state}{n.state === "leftovers" ? ` · ${n.entries} item${n.entries === 1 ? "" : "s"}, ${n.truncated ? "over " : ""}${size(n.bytes ?? 0)}` : ""}{n.before && n.ready ? ` · removed ${n.before.truncated ? "over " : ""}${size(n.before.bytes)}` : ""}</span>
+              {n.why && n.state !== "leftovers" ? <span className="muted small">{n.why}</span> : null}
+            </li>
+          ))}
+        </ul>
+      ) : <p className="quiet">No node is connected now.</p>)}
+      {error && <p className="error" role="alert">{error}</p>}
+      <p className="head-actions">
+        <button type="button" className="btn" disabled={!!busy} onClick={() => void ask(false)}><L.Search aria-hidden="true" /> {busy === "look" ? "Looking…" : r ? "Look again" : "Look for leftovers"}</button>
+        {dirty && <button type="button" className="btn primary" disabled={!!busy} onClick={() => void ask(true)}><L.Eraser aria-hidden="true" /> {busy === "clean" ? "Cleaning…" : "Clean the nodes"}</button>}
+      </p>
+    </>
+  );
+}
+
 export function Nodes() {
   useTick();
   const s = useHub();
@@ -241,6 +280,12 @@ export function Nodes() {
       )}
       {signedIn && s.viewer.operator && (
         <details className="fold">
+          <summary>Clean the nodes</summary>
+          <CleanNodes />
+        </details>
+      )}
+      {signedIn && s.viewer.operator && (
+        <details className="fold">
           <summary>Update of the hub itself</summary>
           {s.status === "live" ? <HubUpdate /> : <p className="quiet">Hub update status will refresh when the board reconnects.</p>}
         </details>
@@ -272,6 +317,7 @@ const HISTORY: Record<string, (d: any) => string> = {
   "node.ready": () => "Connected",
   "node.lost": () => "Disconnected; its running work went back to the queue",
   "node.held": (d) => `${d.hold ? "Held" : "Let go"} by ${d.by?.login ? "@" + d.by.login : d.by?.token ?? "an operator"}`,
+  "node.cleaned": (d) => `Cleaned by ${d.by?.login ? "@" + d.by.login : d.by?.token ?? "the lead"}: ${d.before?.entries ?? "?"} leftover${d.before?.entries === 1 ? "" : "s"}, ${size(d.before?.bytes ?? 0)}${d.state === "clean" ? "" : ` (${d.state})`}`,
   "node.update": (d) => `Asked to update to ${d.latest} by ${d.by?.login ? "@" + d.by.login : d.by?.token ?? "an operator"}`,
   "node.replaced": (d) => `Replaced by node ${String(d.by ?? "").slice(0, 12)}, reinstalled on the same machine${d.released?.length ? `; ${d.released.length} open task${d.released.length === 1 ? "" : "s"} went back to the queue` : ""}`,
   "node.forgotten": (d) => `Forgotten by ${d.by?.login ? "@" + d.by.login : d.by?.token ?? "an operator"}${d.released?.length ? `; ${d.released.length} open task${d.released.length === 1 ? "" : "s"} went back to the queue` : ""}`,

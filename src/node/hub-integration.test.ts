@@ -14,7 +14,7 @@ const helper=join(import.meta.dir,'..','hub','testing.ts');
 const maybe=existsSync(helper)?test:test.skip;
 
 // github: the hub acts as an App with issue 3 of octo/demo, whose main is the fixture's, so work can be given (item_give).
-async function setup(mode:string,o:{now?:()=>Date,env?:Record<string,string>,github?:boolean,operators?:string[]}={}){
+async function setup(mode:string,o:{now?:()=>Date,env?:Record<string,string>,github?:boolean,operators?:string[],clean?:boolean}={}){
  const {startHub,fakeGitHub}=await import(helper);
  const root=mkdtempSync(join(tmpdir(),'kinetic-int-'));
  const {gitBase,head}=fixtureRepo(root);
@@ -32,7 +32,8 @@ async function setup(mode:string,o:{now?:()=>Date,env?:Record<string,string>,git
  writeSettings(db,{enabled:true,agents:1});
  const env=Object.assign(o.env??{},{FAKE_MODE:mode});
  // start again after node.stop: the same node, restarted.
- const start=()=>startNode({db,origin:h.url,publicKey:n.publicKey,key:n.privateKey,bins:{claude:fakeClaude(root)},state:root,work:join(root,'work'),gitBase,env,tools:async()=>({}),...o.now?{now:o.now}:{}});
+ const start=()=>startNode({db,origin:h.url,publicKey:n.publicKey,key:n.privateKey,bins:{claude:fakeClaude(root)},state:root,work:join(root,'work'),gitBase,env,tools:async()=>({}),...o.now?{now:o.now}:{},...o.clean?{clean:{tmp:join(root,'tmp'),root,isolated:()=>true}}:{}});
+ if(o.clean)mkdirSync(join(root,'tmp'));
  const node=start();
  const events=(type:string):any[]=>h.db.find('event',{type},{order:'seq',cols:['subject','data']}).map((e:any)=>({subject:e.subject,...JSON.parse(e.data)}));
  const until=async(f:()=>boolean,ms=15000)=>{const end=Date.now()+ms;while(!f()){if(Date.now()>end)throw Error('timed out');await Bun.sleep(25)}};
@@ -355,6 +356,30 @@ maybe('node_resources samples the authenticated node before its workspace exists
   expect(await t.h.hub.bus.requestNode(pin,'node.resources',{path:'/'})).toEqual({ok:false,reason:'failed'});
  }finally{await t.close()}
 });
+
+maybe('the hub cleans an idle node of what attempts left outside their own temp, not one that works, and gives it work again',async()=>{
+ const env:Record<string,string>={},t=await setup('slow',{clean:true,env});
+ try{
+  await t.until(()=>t.node.bus.online());
+  const op=t.h.token(),one=async(apply=false)=>(await t.h.tool(op,'nodes_clean',{pins:[t.pin],...apply?{apply}:{}})).nodes[0];
+  const left=join(t.root,'tmp','build');mkdirSync(left);writeFileSync(join(left,'out'),'x'.repeat(9000));
+  const id=t.open();
+  await t.until(()=>t.events('task.checkpoint').some(e=>e.subject===id));
+  expect(await one(true)).toMatchObject({state:'busy',ready:false,running:1});
+  expect(existsSync(left)).toBe(true);
+  await t.h.tool(op,'node_hold',{pin:t.pin,hold:true});
+  await t.h.tool(op,'task_cancel',{id,reason:'enough'});
+  await t.until(()=>!t.node.snapshot().running.length&&!t.node.snapshot().outbox);
+  expect(await one()).toMatchObject({state:'leftovers',hold:true});
+  expect(await one(true)).toMatchObject({state:'clean',ready:true,hold:true,before:{entries:expect.any(Number)}});
+  expect(existsSync(left)).toBe(false);
+  expect(t.events('node.cleaned')).toEqual([expect.objectContaining({subject:t.pin,state:'clean',left:0})]);
+  env.FAKE_MODE='edit';
+  await t.h.tool(op,'node_hold',{pin:t.pin,hold:false});
+  const next=t.open();
+  await t.until(()=>t.events('task.done').some(e=>e.subject===next));
+ }finally{await t.close()}
+},30000);
 
 // The whole chain: a fix, a review that asks for changes, and the next fix by another contributor's node. What the first
 // writer thought and tried must be in the second one's workspace and prompt: a round is a task of its own, with a journal of its own.
