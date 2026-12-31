@@ -5,6 +5,16 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+## 1.13.19
+
+- **The lead and the advisor have a room of their own (#482).** What they
+  discussed beyond one issue went on in whatever issue's room it began in,
+  where nobody would look for it. Now there is `#advisor`, on the board as
+  "Lead & advisor", for the two roles, whoever fills them. Operators read it
+  and write in it: to both, or to one with `@lead` or `@advisor`. "In rooms of
+  issues" lists what the two said to each other elsewhere, with links. The room
+  is made by itself on a hub that has an advisor token.
+
 ## 1.13.18
 
 - **The lead can open tasks without a GitHub issue (#481).** Until now it could
