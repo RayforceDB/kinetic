@@ -5,6 +5,19 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+## 1.13.21
+
+- **One control room for the operators, the lead and the advisor (#485).** An
+  operator had a conversation with the lead, and the lead and the advisor a
+  room of their own; on a hub with many rooms the menu did not show that one
+  until somebody spoke in it. Now the three talk in the "Control room"
+  (`#control`), in the menu where "The lead" was. What an operator writes goes
+  to the lead; naming `@advisor`, or answering it, reaches the advisor. "Only
+  with me" leaves what concerns the viewer. An operator's earlier conversation
+  is kept, linked from the room. Everyone else still has "The lead", their own
+  conversation with it. An empty `#advisor` room of 1.13.19 or 1.13.20 is
+  removed; one with messages stays readable.
+
 ## 1.13.20
 
 - **In #advisor the lead's word to @advisor reaches the advisor (#483).** Only a
