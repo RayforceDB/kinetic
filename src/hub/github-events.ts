@@ -347,7 +347,7 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
   const isLive=(id:number)=>{const t=coord.task(id);return t&&['open','assigned','waiting'].includes(t.state)?t:null};
   for(const id of before){
    const t=isLive(id);
-   if(!t)continue;
+   if(!t||t.number===0)continue; // Internal tasks have no GitHub item to reconcile (#493).
    // The head the hub knew before asking: a webhook about the item while the answer is awaited knows more than it.
    const knew=items.head(project.fullName,t.number);
    const overtaken=watch(t.number);

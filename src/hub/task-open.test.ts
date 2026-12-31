@@ -89,3 +89,14 @@ test('a rule that follows a role on an issue follows no internal task',async()=>
   expect(w.h.db.count('task',{})).toBe(1);
  }finally{await w.h.stop()}
 },30000);
+
+test('startup reconciliation keeps open internal work without asking GitHub for issue zero',async()=>{
+ const w=await world();
+ try{
+  const a=await w.open({ref:w.old});
+  await w.restart();
+  await w.h.hub.github.reconcile();
+  expect(w.h.hub.coord.task(Number(a.task))).toMatchObject({state:'open',number:0,ref:w.old});
+  expect(w.gh.calls.filter(c=>c.includes('/issues/0'))).toEqual([]);
+ }finally{await w.h.stop()}
+});
