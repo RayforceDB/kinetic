@@ -76,7 +76,7 @@ function AgentChip({ a }: { a: AgentDetail }) {
     <span className={`chip agent-chip as-${a.state}`} title={`${a.name}: ${STATE_LABEL[a.state]}${until} · model chosen: ${chosen}${a.last_model ? ` · last ran on ${a.last_model}` : ""}`}>
       <AgentMark agent={a.name} />
       <span>{a.name}</span>
-      <span className="chip-model">{chosen}{a.last_model && a.last_model !== a.model ? <span className="muted"> → {a.last_model}</span> : null}</span>
+      <span className="chip-model">{chosen}{a.last_model && a.last_model !== a.model ? <span className="muted"> · last task: {a.last_model}</span> : null}</span>
       <span className="chip-state">{STATE_LABEL[a.state]}{until}{a.running ? ` · ${a.running} running` : ""}</span>
     </span>
   );
