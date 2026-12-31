@@ -47,3 +47,9 @@ test('what is large inside a part is cut there, and named',()=>{
  expect(v.graph.state).toBe('ok');
  expect(r.left).toContain('graph.nodes: first');
 });
+
+test('a short journal does not hide a long report or its paging hint',()=>{
+ const r=fit({journal:[],output:'a'.repeat(80000)});
+ expect(r.left).toContain('report_from:0');
+ expect(size(r.value)).toBeLessThanOrEqual(answerLimit);
+});

@@ -6,7 +6,7 @@
 export const answerLimit=45_000;
 // Kept from their newest end; other lists are kept from their start.
 const newestLast=new Set(['journal','thread','comments','reviews','inline_comments','messages','attempts','revisions','timeline']);
-const how:Record<string,string>={journal:'the agent\'s session, not needed for its report',patch:'read it with task_patch_read'};
+const how:Record<string,string>={journal:'the agent\'s session, not needed for its report',output:'read a completed report with task_get and report_from:0',patch:'read it with task_patch_read'};
 const size=(v:unknown)=>JSON.stringify(v)?.length??0;
 const clip=(s:string,n:number)=>s.slice(0,n).replace(/[\uD800-\uDBFF]$/,'')+'…';
 // The most of a list's items, from one end, that take at most room.
@@ -27,7 +27,7 @@ function cut(value:Record<string,unknown>,limit:number,at:string,said:string[]):
   if(k===undefined)break;
   done.add(k);
   const v=out[k],name=at+k,room=Math.max(1000,limit-(total-size(v))-200),more=how[k]?` (${how[k]})`:'';
-  if(size(v)<=1000)break;
+  if(size(v)<=1000){if(k==='journal')continue;break}
   if(Array.isArray(v)){
    const kept=part(v,room,newestLast.has(k));
    out[k]=kept;said.push(`${name}: ${newestLast.has(k)?'newest':'first'} ${kept.length} of ${v.length}${more}`);
