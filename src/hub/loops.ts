@@ -213,6 +213,12 @@ export function loopLedger(store:Store){
  const {db}=store;
  const all=()=>keptEvents(db,'loop.ledger',LOOP_TYPES,r=>r);
  const roundsOf=(key:string)=>fold(all().by.get(`loop:${key}`)??[]);
+ // The rounds with an event this write just emitted: on a hub's database on disk the history takes an event only when its
+ // transaction commits (rdb.ts, putRows), so what is kept of it does not hold that event yet; where it does, once only.
+ const roundsWith=(key:string,e:HubEvent)=>{
+  const rows=all().by.get(`loop:${key}`)??[];
+  return fold(rows.some(r=>r.seq===e.seq)?rows:[...rows,{seq:e.seq,ts:e.ts,type:e.type,data:JSON.stringify(e.data)}]);
+ };
  const task=(id:number)=>db.get<TaskRow>('task',{id},{cols:taskCols});
  // Which loop a task is a round of, and the wakes told so far: kept in memory, read on from the last event (kept-events.ts).
  const tasks=()=>keptEvents(db,'loop.tasks',['loop.registered'],r=>{const d=JSON.parse(r.data);return {task:d.task as number,key:d.key as string}});
@@ -321,8 +327,8 @@ export function loopLedger(store:Store){
    throw new LoopError(`Task ${id}'s stored context does not carry the report of task ${q.prior.task}, attempt ${q.prior.attempt}: give it that task as context (task_instruct context [{task: ${q.prior.task}}]) first, so it reads what came before`);
   return t;
  }
- function record(emit:Emit,q:RoundAsk,t:TaskRow,priorRound:number|undefined,head:Round|undefined,by:By){
-  emit('loop.registered',`loop:${q.key}`,{key:q.key,round:q.round,kind:q.kind,task:t.id,repo:head?.repo??t.repo,pin:q.pin,max_trials:head?.max_trials??q.max,
+ function record(emit:Emit,q:RoundAsk,t:TaskRow,priorRound:number|undefined,head:Round|undefined,by:By):HubEvent{
+  return emit('loop.registered',`loop:${q.key}`,{key:q.key,round:q.round,kind:q.kind,task:t.id,repo:head?.repo??t.repo,pin:q.pin,max_trials:head?.max_trials??q.max,
    prior:q.prior?{...priorRound!==undefined?{round:priorRound}:{},...q.prior}:null,why:q.why,by},false);
  }
  /**
@@ -349,8 +355,8 @@ export function loopLedger(store:Store){
     'Where its evidence went stale (loop_get), a done round settles only as inconclusive (a hypothesis: rejected). Nothing was opened for a next round: that stays yours.'},false);
  }
  // What task_open answers of the loop: where it stands, not every round.
- const brief=(key:string,round:number,replayed:boolean)=>{
-  const v=view(key,roundsOf(key),false);
+ const brief=(key:string,round:number,replayed:boolean,rounds=roundsOf(key))=>{
+  const v=view(key,rounds,false);
   return {key,round,replayed,status:v.status,next:v.next,trials:{used:v.totals.trials.registered,max:v.max_trials,left:v.totals.trials.left}};
  };
 
@@ -364,10 +370,10 @@ export function loopLedger(store:Store){
     loopHolds(q.key,rounds);
     const t=taskFits(id,q);
     priorHolds(q);
-    record(emit,q,t,ok.priorRound,rounds[0],by);
+    const now=roundsWith(q.key,record(emit,q,t,ok.priorRound,rounds[0],by));
     // Registered after its task was done: it ended before the ledger knew of it, so no end will wake the lead for it.
-    const told=tell(emit,q.key,'registered');
-    return {replayed:false,round:q.round,...view(q.key),...told?{told:told.seq}:{}};
+    const told=tell(emit,q.key,'registered',now);
+    return {replayed:false,round:q.round,...view(q.key,now),...told?{told:told.seq}:{}};
    });
   },
   /**
@@ -392,7 +398,7 @@ export function loopLedger(store:Store){
    if(ok.replay)return {replay:{task:ok.replay.task,loop:brief(q.key,q.round,true)}};
    loopHolds(q.key,rounds);
    priorHolds(q);
-   return {replay:null,record:(id,by)=>store.write(emit=>{record(emit,q,taskFits(id,q),ok.priorRound,rounds[0],by);return brief(q.key,q.round,false)})};
+   return {replay:null,record:(id,by)=>store.write(emit=>brief(q.key,q.round,false,roundsWith(q.key,record(emit,q,taskFits(id,q),ok.priorRound,rounds[0],by))))};
   },
   /** Settles a round on its task as it stands: the outcome the lead gives a done task, or the one an ended task has. */
   settle(a:Record<string,unknown>,by:By){
@@ -452,9 +458,9 @@ export function loopLedger(store:Store){
      if(!judged.independent&&(outcome==='confirmed'||outcome==='refuted'))
       throw new LoopError(`Task ${id} is not an independent validation of the candidate (task ${cand.task}): ${judged.why}. It neither confirms nor refutes; settle it as inconclusive`);
     }
-    emit('loop.settled',`loop:${key}`,{key,round,kind:r.kind,task:id,outcome,reason,task_state:t.state,attempt,attempt_outcome:row?.outcome??null,sha256:sha,
+    const e=emit('loop.settled',`loop:${key}`,{key,round,kind:r.kind,task:id,outcome,reason,task_state:t.state,attempt,attempt_outcome:row?.outcome??null,sha256:sha,
      ...stale?{stale_prior:true}:{},...independent!==undefined?{independent}:{},by},false);
-    return {replayed:false,round,...view(key)};
+    return {replayed:false,round,...view(key,roundsWith(key,e))};
    });
   },
   get:(key:unknown)=>view(keyArg(key)),
