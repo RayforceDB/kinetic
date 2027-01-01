@@ -109,3 +109,51 @@ test('startup reconciliation keeps open internal work without asking GitHub for 
   expect(w.gh.calls.filter(c=>c.includes('/issues/0'))).toEqual([]);
  }finally{await w.h.stop()}
 });
+
+import {retire} from './retire';
+import {resolveContext,taskEntry} from './context';
+test('retire a real internal task after completion; no replay or context reuse',async()=>{
+ const w=await world();
+ try{
+  await w.h.tool(w.op,'project_set',{repo,work:'given'});
+  const c=await w.node('alice',7),one=await w.open({ref:w.old}),a=await c.next('task.assign');
+  await w.done(c,a,'example output');
+  const db=w.h.db,s={projects:[{repo,tasks:[Number(one.task)]}],versions:[],rooms:[]};
+  const id=Number(one.task);
+  const messages=()=>db.find('event',{type:'room.message'},{order:'seq'});
+  for(let i=0;i<300&&!messages().some(e=>JSON.parse(e.data).report===id);i++)await Bun.sleep(10);
+  const report=messages().find(e=>JSON.parse(e.data).report===id)!;
+  const {seq}=report,data=JSON.parse(report.data);
+  const context=(seq:number)=>resolveContext(db,null,[{kind:'message',seq}]);
+  expect((await context(seq))[0]?.text).toBe('example output');
+  const p=retire(db,s);
+  expect(p.events).toContain(seq);
+  expect(p.messages).toContain(seq);
+  expect(p.messages).toHaveLength(3); // report, why and completion title
+  const edit=(change:object)=>db.update('event',{seq},change);
+  edit({data:JSON.stringify({...data,text:'changed output'})});
+  expect(()=>retire(db,s,p.digest)).toThrow('Stale');
+  for(const change of [{attempt:a.attempt+1},{report:id+1},{from:{...data.from,task:id+1}}]){
+   edit({data:JSON.stringify({...data,...change})});
+   expect(()=>retire(db,s)).toThrow('task report');
+  }
+  edit({data:report.data,subject:'#task/999'});
+  expect(()=>retire(db,s)).toThrow('task report');
+  edit({subject:report.subject,public:1});
+  expect(()=>retire(db,s)).toThrow('message room');
+  edit({public:0});
+  db.update('message',{seq},{from_task:id+1});
+  expect(()=>retire(db,s)).toThrow('projection');
+  db.update('message',{seq},{from_task:id});
+  expect(()=>retire(db,s,'0'.repeat(64))).toThrow('Stale');
+  expect(taskEntry(db,Number(one.task)).text).toContain('example output');
+  expect(retire(db,s,p.digest)).toEqual(p);
+  expect(JSON.parse(db.get('event',{seq})!.data)).toEqual({...data,text:'[retired]',content_retired:true});
+  expect(db.get('message',{seq})).toMatchObject({room:one.room,kind:'note',from_task:id});
+  for(const n of p.messages)await expect(context(n)).rejects.toThrow('retired');
+  expect(JSON.stringify(messages())).not.toMatch(/example output|boss asked for it|Design the engine anew/);
+  expect(()=>taskEntry(db,Number(one.task))).toThrow('retired');
+  expect(db.get('task',{id:Number(one.task)})!.output).toBeNull();
+  await expect(w.h.tool(w.lead,'task_reopen',{id:String(Number(one.task)),why:'repeat'})).rejects.toThrow();
+ }finally{await w.h.stop()}
+});
