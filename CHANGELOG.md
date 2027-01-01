@@ -5,6 +5,17 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+## 1.15.0
+
+- **A room shows who prepares an answer (#531).** Before, a message to the lead
+  stood without a sign until the answer came. Now the hub tells the board which
+  messages the lead is answering, what the lead and the advisor do at that
+  moment, and who is writing (`lead.turn`, `room.typing`, `advisor.activity`;
+  HUB.md, Who prepares an answer). A room's activity is told only to those who
+  may read the room. The lead reports its turns from this version on; with an
+  older lead the board shows only what it does. The redone board comes as board
+  1.1.0.
+
 ## 1.14.2
 
 - **Start a new lead conversation without automatic history (#521).** With the lead stopped, run `kinetic-lead fresh` on the existing state volume, then start it again. Upgrade both the hub and lead first. The event cursor and pending work remain; this does not erase stored history. Use `normal` while stopped to start another conversation with the usual playbook.
