@@ -450,7 +450,7 @@ export const Thread = memo(function Thread({ room, messages: all, canDecide, onA
   }, [messages]);
   const answers = useMemo(() => {
     const a = new Map<number, Message>();
-    for (const m of messages) if (m.reply_to !== undefined && !a.has(m.reply_to)) a.set(m.reply_to, m);
+    for (const m of messages) if (!m.undecided && m.reply_to !== undefined && !a.has(m.reply_to)) a.set(m.reply_to, m);
     return a;
   }, [messages]);
   const toggle = notes > 0 && !linked ? (
