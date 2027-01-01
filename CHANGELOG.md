@@ -5,6 +5,14 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+## 1.14.2
+
+- **Start a new lead conversation without automatic history (#521).** With the lead stopped, run `kinetic-lead fresh` on the existing state volume, then start it again. Upgrade both the hub and lead first. The event cursor and pending work remain; this does not erase stored history. Use `normal` while stopped to start another conversation with the usual playbook.
+- **Compact selected task journals early (#523).** An operator can preview the affected batches on a stopped hub and approve that exact selection. This removes journal entries from active history, not reports, patches, or earlier copies.
+- **Focused internal requirements reports (#525).** Updated nodes omit general project workflow instructions from internal reads using the custom roles `requirements`, `requirements-review` or `measurement-review`. Each review can use a single explicitly attached task.
+- **Retire selected internal work offline (#526).** Preview exact task, room and former note version selections on a stopped hub. Logical removal does not erase delivered copies or other storage generations.
+- **Identify context before retirement (#526).** On a stopped hub, `context-index` returns selected note and room event IDs and task metadata without printing their bodies.
+
 ## 1.14.1
 
 - **Reading the hub's update status no longer uses up GitHub's hourly limit (#517).**

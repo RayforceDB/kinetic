@@ -1,1 +1,0 @@
-- **Identify context before retirement (#526).** On a stopped hub, `context-index` returns selected note and room event IDs and task metadata without printing their bodies.
