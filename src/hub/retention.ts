@@ -76,6 +76,7 @@ export function prune(db:Rdb,now=Date.now(),options:{compact?:boolean}={}):Prune
  if(due.length)db.tx(()=>{
   db.update('event',{subject:oneOf(due.map(String)),type:'task.journal'},e=>{
    const d=JSON.parse(e.data),entries=d?.entries;
+   if(Array.isArray(entries)&&!entries.length&&d.compacted!==undefined)return null;
    return {data:JSON.stringify({attempt:d?.attempt??null,n:d?.n??null,entries:[],compacted:entries===undefined?null:Array.isArray(entries)?entries.length:0})};
   });
   db.update('task',{id:oneOf(due)},{patch:'',compacted:1});

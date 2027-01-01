@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync, readdirSync, openSync, fsyncSync, closeSync, cpSync, chmodSync, mkdtempSync } from 'node:fs';
+import { lstatSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync, readdirSync, openSync, fsyncSync, closeSync, cpSync, chmodSync, mkdtempSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dlopen } from 'bun:ffi';
 import { lockFile, Locked } from './lock';
@@ -866,8 +866,10 @@ export class Rdb {
       writeFileSync(join(dir, 'CURRENT.tmp'), '0\n', { mode: 0o600 });
       renameSync(join(dir, 'CURRENT.tmp'), current);
     }
-    this.gen = Number(readFileSync(current, 'utf8').trim());
+    const generation = readFileSync(current, 'utf8').trim();
+    this.gen = Number(generation);
     const genDir = join(dir, `gen-${this.gen}`);
+    if (!Number.isSafeInteger(this.gen) || this.gen < 0 || this.gen >= Number.MAX_SAFE_INTEGER || String(this.gen) !== generation || !lstatSync(genDir, {throwIfNoEntry:false})?.isDirectory()) throw new Error("Invalid or missing database generation");
     for (const spec of Object.values(this.tables)) {
       if (spec.name === this.history) { this.openEvents(); continue; }
       const at = join(genDir, spec.name);
