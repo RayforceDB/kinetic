@@ -7608,6 +7608,108 @@ title, instructions and room (`#task/ID`):
   no other node takes them they wait until it ends, so a measurement should not
   wait on its own subtasks.
 
+### Experiment loops
+
+The lead keeps a ledger of experiments it runs with internal tasks
+(`src/hub/loops.ts`): a named loop holds one hypothesis, a bounded number of
+trials and, for a candidate, independent validations. The ledger gives,
+cancels, publishes and adopts nothing, and it changes no policy.
+
+- **Opened as a round: the budget holds.** `task_open` with
+  `loop: {key, round, kind, pin, max_trials?, prior?, why?}` (lead tokens only)
+  opens the task as that round. The hub checks the loop before it reads
+  GitHub or opens anything: it refuses a round out of order, a round while
+  another is unsettled, and a round past a stop, past a waiting candidate or
+  past `max_trials`, and no task is opened. It checks the loop again in the
+  write that opens the task, and records the round in that same write. A
+  refusal there (the round was taken meanwhile, or the task's context lacks
+  the prior) undoes the whole write, the task included. The same key and
+  round asked for again (same kind, prior and task placement) returns the task that round
+  already has, with `replayed: true`, and opens no second task. A replay is
+  matched on the loop's key, round, repo, commit, kind, prior and placement: a changed title,
+  instructions, context, priority or role is not compared, not applied to the
+  existing task and not refused. Change that task with `task_instruct` or
+  `task_prioritize`. `ref` is the pin, or left out.
+- **Recorded after the fact: nothing is limited.** `loop_register` records a
+  task that was already opened. It checks the same rules, but the task exists
+  whatever it answers. Work opened without `loop` (`task_open` alone,
+  `item_give`, plans, rules) is counted against no loop, so the ledger limits
+  only what is opened through `task_open`'s `loop`. It does not limit what a
+  node or an agent runs once a task exists (retries, attempts, subtasks).
+  For other callers that open work, `admit` (pure, over a loop's rounds) and
+  the ledger's `precheck` and `seat` in `loops.ts` are the checks to call
+  before and while opening.
+
+- **The lead's alone.** `loop_register`, `loop_settle`, `loop_get` and
+  `loop_list` are on lead tokens only, not an operator's or the advisor's.
+  Their events, `loop.registered` and `loop.settled` under the subject
+  `loop:KEY`, are private. On the bus only lead tokens get them, and
+  `events_since` leaves them out for operators. No board, node or REST view
+  shows them. A record points at a report by task, attempt and sha256, the way
+  `context_report` does, and never holds its text. Read a report with
+  `task_get`.
+- **One loop, one place.** Round 0 is the hypothesis. It names the loop's
+  `repo`, its `pin` (the full commit every round reads) and `max_trials`
+  (1 to 10, fixed from then on). Every later call gives the same repo and pin.
+  Each round is an internal task of that project whose `ref` is the pin. A
+  task is one round of one loop.
+- **One round at a time, in order.** `round` is the next number. A round
+  settles before the next registers. A trial or validation names `prior`,
+  `{task, attempt, sha256}`: for a trial, the last report the ledger settled
+  (the hypothesis or a trial), and for a validation, the candidate's report.
+  That report must be unchanged on the hub, and the new task's stored context
+  must carry it (`task_open` or `task_instruct` with `context: [{task}]`, taken
+  once that task was done). `loop_get`'s `next` names the exact prior to give.
+- **Settled on the task as it is.** `loop_settle` is refused while the task
+  runs. It records the task's state, its attempt, that attempt's outcome and
+  the sha256 of the report, with the lead's `reason`. A done task takes the
+  lead's outcome: a hypothesis `stated` or `rejected`; a trial `rejected`,
+  `inconclusive`, `correctness_stop` (no more trials) or `candidate` (waits for
+  validation and takes no more trials); a validation `confirmed`, `refuted` or
+  `inconclusive`. An abandoned task settles as `failed`, a cancelled or
+  superseded one as `cancelled`, and a done task with no report on the hub
+  (none, or retired) as `report_missing`, whatever the lead says. All three
+  count against the budget and are never evidence. The loop goes on from the
+  last report it has, so a missing report does not strand it. A round whose prior changed since it registered (the prior
+  task ran again, or the round's context was replaced) settles only as
+  `inconclusive`, or a hypothesis only as `rejected`, marked `stale_prior`.
+  Such a round's report is never the next round's evidence: the next round
+  rests on the last report whose own prior held when it settled.
+- **Independent validation.** `confirmed` and `refuted` both need comparable
+  evidence that someone else checked the candidate; without it a validation
+  settles only as `inconclusive` (`independent: false`). Every attempt of
+  both tasks counts, since a task's attempts hand their work on. Each must
+  have run on a node paired with GitHub, whose account id the hub records
+  (a login can be renamed and reused, so a login alone compares with
+  nothing). No account id, and no login, may be in both. At most 3
+  validations. A confirmed loop is `validated`, and `adopted` stays `false`:
+  adoption is not the ledger's decision.
+- **Replays.** The same register or settle call again writes nothing and
+  answers `replayed: true`. A different task, kind, prior, outcome or reason
+  for a round that stands is refused.
+- **Where it stands.** `loop_get` gives the status (`hypothesis_pending`,
+  `open`, `trial_pending`, `pending_validation`, `validation_pending`, or the
+  final `validated`, `refuted`, `unvalidated`, `stopped`, `exhausted`,
+  `rejected`, `failed`, `evidence_stale`) and each round with its task's state
+  now. `ended_unsettled` marks a task that failed or was cancelled and waits to
+  be settled. The totals count every outcome (failures, cancellations and
+  missing reports included), and `reconciled` says they add up to what was
+  registered within the budget. A terminal loop takes no more rounds; use
+  another key.
+- **Stale evidence stops the loop.** A settled report, or a prior a round
+  rested on (a hypothesis's predecessor too), that no longer holds makes the
+  loop `evidence_stale`: it ran again (another attempt, even with the same
+  words), was reopened, or its report is gone or retired. `evidence_stale`
+  lists what broke. It fails closed over the whole chain, since every round
+  rests on the ones before. It is terminal, because attempts only grow and
+  retirement stays, and `next` is null. Registering, `task_open`'s `loop`,
+  `precheck` and `seat` are all refused. An unsettled round can still be
+  settled, but only as `inconclusive` (a hypothesis: `rejected`) or as its
+  task ended, to keep the totals whole. The recorded outcomes are kept as
+  they were: `recorded_status` is what they came to (say `validated`), and
+  each round's `settled` is unchanged. The status is computed from the tasks
+  each time it is read; no event marks it.
+
 ### Audits
 
 A review sees one change. What was in the code before it, or came in piece by

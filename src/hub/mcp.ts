@@ -52,6 +52,7 @@ import {RETRO} from './catalog';
 import type {Pipeline} from './pipeline';
 import type {PullRounds} from './pull-rounds';
 import {reviewClaims} from './review-claim';
+import {KINDS as LOOP_KINDS,leadsAlone,LoopError,loopLedger,loopLimits,loopOpenSchema,OUTCOMES as LOOP_OUTCOMES} from './loops';
 
 // MCP at /mcp: Streamable HTTP, answered as plain JSON (no server-initiated
 // stream), stateless, bearer token. Operator, lead and advisor tokens steer the hub,
@@ -144,6 +145,19 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
  // The caller's attempt ended: stop waiting on its behalf.
  const ended=(c:Caller)=>(e:HubEvent)=>c.kind==='agent'&&e.subject===String(c.attempt.task)&&['task.released','task.done','task.cancelled','task.superseded','task.abandoned'].includes(e.type);
  const agent=(c:Caller)=>{if(c.kind!=='agent')throw new ToolError('Only an agent working on a task calls this');return c.attempt};
+ // The log as this caller may read it: an operator's token is not given the lead's experiment ledger (loops.ts), and a
+ // page goes on past those events, so a page full of them does not read as the end of the log.
+ const eventsFor=(c:Caller,since:number,limit:number,filter?:{types?:string[]})=>{
+  if(c.kind==='brain'&&c.scope==='lead')return store.since(since,limit,filter);
+  const out:HubEvent[]=[];
+  for(let at=since;out.length<limit;){
+   const page=store.since(at,limit,filter);
+   if(!page.length)break;
+   out.push(...page.filter(e=>!leadsAlone(e.type)));
+   at=page.at(-1)!.seq;
+  }
+  return out.slice(0,limit);
+ };
  const usageBy=(group:string)=>{
   const key={task:'t.id',contributor:'a.login',project:'t.repo',role:'t.role'}[group];
   if(!key)throw new ToolError('by is task, contributor, project or role');
@@ -360,7 +374,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
    inputSchema:obj({id:taskId,digest:{type:'string',description:'sha256:<hex>, from the first page; required when offset > 0'},offset:{...I,minimum:0,description:'Byte offset: 0, then each page\'s next'},limit:{...I,minimum:1,maximum:patchPageMax,description:'Bytes per page at most'}},['id']),run:(a,c)=>patchRead(c.kind==='brain'&&c.scope==='lead'&&(a.limit===undefined||a.limit>leadPatchPage)?{...a,limit:leadPatchPage}:a)},
   'events_since':{description:'Events after a sequence number, oldest first: the hub\'s whole history.',
    inputSchema:obj({since:{...I,minimum:0},limit:{...I,minimum:1,maximum:1000},types:{type:'array',items:S}}),
-   run:a=>store.since(Math.max(0,a.since??0),Math.min(1000,a.limit??200),{types:Array.isArray(a.types)?a.types:undefined})},
+   run:(a,c)=>eventsFor(c,Math.max(0,a.since??0),Math.min(1000,a.limit??200),{types:Array.isArray(a.types)?a.types:undefined})},
   'contributors_list':{description:'Contributors with what they did, credits and usage.',inputSchema:obj({}),run:()=>restJson('/api/v1/contributors?limit=100')},
   'usage_summary':{description:'Tokens and cost summed by task, contributor, project or role.',inputSchema:obj({by:{type:'string',enum:['task','contributor','project','role']}},['by']),run:a=>usageBy(a.by)},
   'item_plan':{description:'Plan a step ahead in the work graph: an item_give kept as the planned step plan:N, given by the hub itself (through item_give, with all its checks) when all prerequisites are satisfied. Use {ref:"task:345",condition:"task_success"} for non-stale completion or {ref:"owner/repo#12",condition:"pr_merged",base:"main"} for a merge into an exact branch. Bare PR refs require merge but accept any base. after: what it waits for: items (owner/repo#12, open until closed or merged), tasks (task:345, open until ended) or other planned steps (plan:7, open until the task they opened is done). "The fix of #12 after #10 merges", "docs once task:345 is done", "the review of #7 after plan:3". Without after it is given at once, as item_give. The other fields are item_give\'s (why required). Plan only the next steps that follow from what is decided, never chains to fill capacity. A step whose item closes is cancelled; one item_give refuses when it is due is kept refused, and you are told in the item\'s room. A read step (review, verify, ...) planned with a lead token whose result already stands at the draft\'s revision or the pull request\'s head when it is due opens nothing and is refused, naming that result; one planned with an operator token opens a new task, as an operator\'s item_give does. A refused step holds what waits for it until you cancel it (plan_cancel); planning again does not release it. For a fresh result instead, at a new revision or head: plan it, link it as blocks to each step that waited for the refused one, check plans, then cancel the refused step. graph shows the steps and what they wait for; plans lists them; plan_cancel takes one back.',
@@ -1039,7 +1053,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
    }},
   'task_open':{description:'Open an internal task: work on a project as a whole that has no issue, for a role that reads (design, review, verify, audit or your own reading role). Nothing goes to GitHub, its result included. It has its own id, title, instructions and room: an agent on one internal task sees neither the conversation nor the instructions or report of another, so give independent looks at one question as separate tasks, and refer in one to another (context) only when it should read it. ref: the exact commit (or a branch or tag, resolved now) it reads; default the head of the default branch. The title is seen by anyone who sees the project on the hub; instructions, room and report are private. Each call opens another task. When it is done the hub tells you, and task_get gives its report (output) for good; steer it with task_instruct, task_prioritize and task_cancel. A change to the code needs an issue: item_give. pin and exclusive, for a measurement that must be comparable: they only narrow who takes it, never widen it, and stay for its retries.',
    inputSchema:obj({repo:S,role:S,title:{type:'string',maxLength:256},instructions:{type:'string',description:'The whole task: what to look at, what to answer, when it is done. '+instructionsHelp},
-    why:{type:'string',maxLength:whyLimit,description:'Why this work is given (required from the lead)'},ref:{type:'string',description:'Commit, branch or tag'},context:contextSchema,requires:requiresSchema,priority:I,
+    why:{type:'string',maxLength:whyLimit,description:'Why this work is given (required from the lead)'},ref:{type:'string',description:'Commit, branch or tag'},context:contextSchema,requires:requiresSchema,priority:I,loop:loopOpenSchema,
     pin:{type:'string',description:'Only this registered node (nodes_list pin) takes it, and only when it would take it anyway (online, not held, the project chosen, requires met, a free slot); otherwise it waits. Not a package requirement: leave requires for toolchains.'},
     exclusive:{type:'boolean',description:'It runs on a node with no other Kinetic task running, and that node is given nothing else until it ends. It says nothing of other programs on that host.'}},['repo','role','title','instructions']),
    run:async(a,c)=>{
@@ -1052,20 +1066,35 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     if(a.exclusive!==undefined&&typeof a.exclusive!=='boolean')throw new ToolError('exclusive is true or false');
     const why=whyArg(a.why,c),text=instructionsArg(a.instructions),needs=a.requires===undefined?undefined:requiresArg(a.requires);
     if(!coord.role(role,repo))throw new ToolError(`No role ${role}`);
+    // A round of the lead's experiment loop (loops.ts): asked before anything is read or opened, again in the write that opens it.
+    const loop=a.loop===undefined?null:loopArgs(a.loop,repo,a.ref,why,c),again=loop&&looped(()=>ledger.precheck(loop));
+    const replay=(r:{task:number,loop:unknown})=>{
+     const p=coord.placementOf(r.task);
+     if(p.only!==(a.pin?.trim()??null)||p.exclusive!==(a.exclusive??false))
+      throw new ToolError('Loop round already opened with different placement: see task '+r.task);
+     return {task:String(r.task),replayed:true,loop:r.loop};
+    };
+    if(again)return replay(again);
     const context=a.context===undefined?undefined:await contextOf(a.context);
-    const at=await github(()=>items().wholeProject(repo,title,a.ref));
+    const at=await github(()=>items().wholeProject(repo,title,loop?loop.pin:a.ref));
     // One write: a part that is refused leaves no task.
+    const round:{seat?:ReturnType<typeof ledger.seat>,loop?:unknown}={};
     const t=store.write(()=>{
+     round.seat=loop?looped(()=>ledger.seat(loop)):undefined;
+     if(round.seat?.replay)return null;
      const t=coord.open({...at,role,origin:steers(c)?'lead':'operator',...context?{context}:{}});
      coord.instruct(t.id,text,{by:by(c)});
      if(why!==undefined)coord.explain(t.id,why,by(c));
      if(needs)coord.require(t.id,needs,by(c));
      if(a.pin!==undefined||a.exclusive!==undefined)coord.place(t.id,{...a.pin!==undefined?{pin:(a.pin as string).trim()}:{},...a.exclusive!==undefined?{exclusive:a.exclusive as boolean}:{}},by(c));
      if(a.priority!==undefined)coord.prioritize(t.id,a.priority);
+     if(round.seat&&!round.seat.replay){const s=round.seat;round.loop=looped(()=>s.record(t.id,leadOnly(c)))}
      return t;
     });
+    if(round.seat?.replay)return replay(round.seat.replay);
+    if(!t)throw new Error('task_open opened nothing');
     const notes=checkInstructions(text,context??[]);
-    return {task:String(t.id),repo:at.repo,role,ref:at.ref,room:roomOfTask(db,t.id),...notes.length?{notes}:{}};
+    return {task:String(t.id),repo:at.repo,role,ref:at.ref,room:roomOfTask(db,t.id),...notes.length?{notes}:{},...round.loop?{loop:round.loop}:{}};
    }},
   'finding_file':{description:'File an open finding as a GitHub issue of its project, through the App (its title, severity, place and evidence; no work starts until it is given). why says why it deserves an issue.',
    inputSchema:obj({id:I,why:{type:'string',maxLength:whyLimit}},['id']),
@@ -1370,12 +1399,39 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
  // Who has access is people's: the lead and the advisor are not even shown these.
  const accessTools=['token_create','token_github','token_revoke'];
  const without=(tools:Record<string,Tool>,names:readonly string[])=>Object.fromEntries(Object.entries(tools).filter(([n])=>!names.includes(n)));
- const leadTools=without(brainTools,accessTools);
+ // The experiment ledger (loops.ts; HUB.md, Experiment loops): the lead's alone. Not an operator's, not the advisor's.
+ const ledger=loopLedger(store);
+ const leadOnly=(c:Caller):{token:string,scope:string}=>{if(c.kind!=='brain'||c.scope!=='lead')throw new ToolError('Only the lead keeps experiment loops');return {token:c.name,scope:c.scope}};
+ const looped=<T>(f:()=>T)=>{try{return f()}catch(e){if(e instanceof LoopError)throw new ToolError(e.message);throw e}};
+ // task_open's loop: the round asked for, on task_open's repo, with its why unless the loop gives one; ref may only be the pin.
+ const loopArgs=(v:unknown,repo:string,ref:unknown,why:string|undefined,c:Caller)=>{
+  leadOnly(c);
+  if(!v||typeof v!=='object'||Array.isArray(v))throw new ToolError('loop is {key, round, kind, pin, max_trials?, prior?, why?}');
+  const l=v as Record<string,unknown>,pin=typeof l.pin==='string'?l.pin.toLowerCase():'';
+  if(ref!==undefined&&(typeof ref!=='string'||ref.toLowerCase()!==pin))throw new ToolError('With loop, ref is the loop\'s pin, or left out');
+  return {...l,pin,repo,why:l.why??why};
+ };
+ const pointerSchema={type:'object',properties:{task:{type:['integer','string']},attempt:I,sha256:S},required:['task','attempt','sha256'],additionalProperties:false};
+ const loopTools:Record<string,Tool>={
+  'loop_register':{description:`Record, after the fact, an internal task you already opened as the next round of a named experiment loop. This limits nothing that was opened: to keep a loop within its budget, open its rounds with task_open loop instead, which checks the loop before opening. Rounds: round 0 its hypothesis (with max_trials, 1 to ${loopLimits.maxTrials}), then trials, then, once a trial settled as candidate, its independent validation (at most ${loopLimits.maxValidations}). Every round is on the loop's repo and reads its pin, the exact commit; give both each time. A trial or a validation rests on prior: {task, attempt, sha256} of the report the ledger settled last (a validation: the candidate's), as loop_get's next says; the task must carry that report in its stored context (task_instruct context [{task}] first), and the report must not have changed since. One round at a time: settle one before the next. Nothing is opened, given or published: the ledger only records. The same call again writes nothing (replayed: true); another task for a round that stands is refused.`,
+   inputSchema:obj({key:{type:'string',description:'The loop\'s name: a-z, 0-9, ".", "_", "-", at most 64'},round:{...I,minimum:0},kind:{type:'string',enum:[...LOOP_KINDS]},task:taskId,repo:S,pin:{type:'string',description:'The full 40-digit commit every round reads'},
+    max_trials:{...I,minimum:1,maximum:loopLimits.maxTrials,description:'With the hypothesis: how many trials at most (cannot change)'},prior:{...pointerSchema,description:'The report this round rests on: required for a trial or a validation, optional predecessor evidence for a hypothesis'},
+    why:{type:'string',maxLength:loopLimits.why}},['key','round','kind','task','repo','pin','why']),
+   run:(a,c)=>looped(()=>ledger.register(a,leadOnly(c)))},
+  'loop_settle':{description:`Settle a loop's round on its task as it stands now: the task's state, attempt and the sha256 of its report are recorded, never the report. A done task takes the outcome you give: a hypothesis ${LOOP_OUTCOMES.hypothesis.join('|')}, a trial ${LOOP_OUTCOMES.trial.join('|')} (candidate: waits for an independent validation; correctness_stop: no more trials), a validation ${LOOP_OUTCOMES.validation.join('|')} (confirmed or refuted only when every attempt of both it and the candidate ran on a known GitHub account, none shared: else inconclusive). A task that failed or was cancelled settles as failed or cancelled, and a done task with no report on the hub (none, or retired) as report_missing, whatever you give; each counts against the budget and is no evidence. Refused while the task runs. When what the round rested on changed since, it settles only as inconclusive (a hypothesis: rejected), and its report is never the next round's prior. reason: why, in your words. Confirmed is not adoption: the ledger never adopts. The same call again writes nothing.`,
+   inputSchema:obj({key:S,round:{...I,minimum:0},task:taskId,outcome:S,reason:{type:'string',maxLength:loopLimits.reason}},['key','round','task','reason']),
+   run:(a,c)=>looped(()=>ledger.settle(a,leadOnly(c)))},
+  'loop_get':{description:'One experiment loop: its status, each round with its task\'s state now (ended_unsettled: it ended and waits for loop_settle; evidence_stale: its report changed since it settled), the totals (failures and cancellations included; reconciled says they add up), and what may come next. status evidence_stale (terminal, next null, the breaks listed in evidence_stale): a report the loop rests on changed since it was recorded; recorded_status keeps what the rounds came to. Pointers to reports only, never their text: read a report with task_get.',
+   inputSchema:obj({key:S},['key']),run:(a,c)=>{leadOnly(c);return looped(()=>ledger.get(a.key))}},
+  'loop_list':{description:'The experiment loops, newest first, each with its status and trials used.',
+   inputSchema:obj({}),run:(_a,c)=>{leadOnly(c);return {loops:ledger.list()}}},
+ };
+ const leadTools={...without(brainTools,accessTools),...loopTools};
  // The advisor has what the lead has, a new tool too, but for: the event log and lead_actions (people's own conversations
  // with the lead are in them), a claimed review (the lead's linked account answers for it), and ask, which it has as
  // ask_person.
  const advisorTools:Record<string,Tool>={
-  ...without(leadTools,['events_since','lead_actions','review_claim','review_complete','ask']),
+  ...without(leadTools,['events_since','lead_actions','review_claim','review_complete','ask',...Object.keys(loopTools)]),
   'ask_person':{description:'Put a question that came to you (its message, from advice_wanted) to a person: only what neither the lead nor you can settle. It goes to their "Needs you" and their answer goes to whoever asked. text: for someone who does not know the hub\'s words, in three parts: what happened, the one decision needed, your recommendation. options: the answers to pick from. who: a login, operators or maintainers; by default whom the question was for, else operators.',
    inputSchema:obj({question:I,text:S,who:S,options:optionsSchema},['question','text']),
    run:async(a,c)=>{
@@ -1417,7 +1473,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
   const u=new URL(uri);
   if(u.protocol!=='kinetic:')throw new ToolError('Unknown resource');
   const what=u.host+u.pathname;
-  if(what==='events')return store.since(Number(u.searchParams.get('since')??0)||0,1000);
+  if(what==='events')return eventsFor(c,Number(u.searchParams.get('since')??0)||0,1000);
   if(what==='tasks')return operatorTools['tasks_list']!.run({},c);
   if(what==='roles')return coord.roles();
   if(what==='contributors')return restJson('/api/v1/contributors?limit=100');

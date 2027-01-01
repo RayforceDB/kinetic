@@ -14,6 +14,7 @@ import {keyFingerprint} from './device-pair';
 import {RoomError,type Rooms,type Speaker,type Message as RoomMessage,type Recipient} from './rooms';
 import {redact,type HubEvent,type Store} from './store';
 import {tokenName,tokenScope} from './tokens';
+import {leadsAlone} from './loops';
 import {decisions} from './decisions';
 import {stats} from './api';
 import {ci,oneOf} from './rdb';
@@ -151,7 +152,8 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
  // Who a peer is, for permissions (access.ts).
  const who=(p:Peer):Who=>p.kind==='token'?{kind:'lead'}:(p.kind==='person'||p.kind==='node')&&p.login?{kind:'person',login:p.login,account:p.account??null}:{kind:'anonymous'};
  function visible(p:Peer,e:HubEvent):boolean{
-  if(p.kind==='token')return true;
+  // The experiment ledger (loops.ts) is the lead's alone: not an operator's token's.
+  if(p.kind==='token')return !leadsAlone(e.type)||tokenScope(db,p.name!)==='lead';
   if(e.public||roleEvents.has(e.type))return true;
   if(p.kind==='person'){
    // A signed-in board: rooms it may read, and the journal and checkpoints of tasks it may see. Never node identities.
