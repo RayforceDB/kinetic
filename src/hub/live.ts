@@ -69,7 +69,8 @@ export function createLive<C>(send:(client:C,ids:number[])=>void,repoOf:(task:nu
   const s=clients.get(c);if(!s)return;
   s.timer=null;
   const now=Date.now(),ids:number[]=[];
-  for(const w of s.watches)if(w.due!==null&&w.due<=now){w.due=null;w.last=now;ids.push(w.id)}
+  // What is due in a moment goes along: the events of one burst are milliseconds apart.
+  for(const w of s.watches)if(w.due!==null&&w.due<=now+gather){w.due=null;w.last=now;ids.push(w.id)}
   if(ids.length)send(c,ids);
   arm(c);
  };
