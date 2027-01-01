@@ -140,6 +140,25 @@ test('a board that was away while an earlier message was read elsewhere has what
  }finally{await stop()}
 });
 
+// After a sleep a connection looks open for minutes though nobody is at its other end.
+test('a connection that answers nothing is given up, and what came meanwhile is on the board; one that answers stays',async()=>{
+ const {say}=await world();
+ try{
+  const t=await open(),probe=(t.hub as any).probe as (now?:boolean,ms?:number)=>void,was=t.ws!;
+  probe(true,100);await Bun.sleep(200);
+  expect(t.ws).toBe(was);expect(t.calls).toContain('ping');
+  // Nothing gets through any more, either way, and no close comes.
+  was.onmessage=null;was.send=()=>{};was.close=()=>{};
+  const missed=await say(lobby,'@maint while it slept');
+  await Bun.sleep(50);
+  expect(t.hub.currentState()).toMatchObject({status:'live'});expect(t.hub.currentState().rooms.get(lobby)?.last).not.toBe(missed);
+  probe(true,100);
+  await until('a new connection',()=>t.ws!==was&&t.hub.currentState().status==='live');
+  await got(lobby,missed);
+  Socket.prototype.close.call(was);
+ }finally{await stop()}
+});
+
 // The hub's word from GitHub on a maintainer is good for five minutes; a board stays open longer.
 for(const [room,sent] of [[shared,true],[item,false]] as const)
 test(`with GitHub's word on a maintainer run out, a reading loses nothing in ${sent?'a public room that asks the maintainers':'a private room'}`,async()=>{

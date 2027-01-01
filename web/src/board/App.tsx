@@ -1,6 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ArrowUpRight, Bell, BellOff, LogOut } from "lucide-react";
 import { disableNotify, enableNotify, setBaseTitle, useNotifyState } from "./notify";
+import { newerBuild, reload, watchBuild } from "./fresh";
 import { SideNav, Tabs } from "./nav";
 import { restore, useNarrow } from "./scroll";
 import { Home } from "./views/home";
@@ -96,6 +97,17 @@ function NotifyBell() {
   );
 }
 
+/** A newer board is there and the page could not take it by itself yet (fresh.ts): something is typed here. */
+function NewBoard() {
+  const build = useSyncExternalStore(watchBuild, newerBuild);
+  if (!build) return null;
+  return (
+    <p className="notice new-board" role="status">
+      The board has a new version. It loads by itself when you are not in the middle of something. <button type="button" className="link-btn" onClick={reload}>Load it now</button>
+    </p>
+  );
+}
+
 export function App() {
   const path = usePath();
   const route = parse(path);
@@ -152,6 +164,7 @@ export function App() {
           </div>
         </div>
       </header>
+      <NewBoard />
       {notice && notice !== "ok" && (
         <p className="notice" role="status">
           {notice === "refused" ? "This GitHub account cannot sign in to this hub (it may be too new)." : notice === "denied" ? "Sign-in was cancelled on GitHub." : notice === "off" ? "Signing in is not set up on this hub." : "Signing in did not work; try again."}

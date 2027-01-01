@@ -4,6 +4,7 @@
 // Each gets index.html, app.js, style.css and img/. The board's content security
 // policy comes from the hub as a header; the site carries its own in a meta tag.
 // Output is generated and committed; CI fails if rebuilding changes it.
+import { createHash } from "node:crypto";
 import { copyFile, mkdir, readdir, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -113,7 +114,19 @@ async function build(t: Target) {
     appFiles.push("sw.js", "manifest.webmanifest", "icon-180.png", "icon-192.png", "icon-512.png");
   }
   const csp = (html: string) => html.replaceAll("%CONNECT_SRC%", t.site.connect);
-  await Bun.write(join(t.out, "index.html"), csp(await readFile(join(t.src, "index.html"), "utf8")));
+  let index = csp(await readFile(join(t.src, "index.html"), "utf8"));
+  if (t.name === "board") {
+    // Which board this is, from what it is made of: in the addresses of its script and style, which a browser may so keep for
+    // good, and in build.json, which an open page compares with its own (fresh.ts).
+    const h = createHash("sha256").update(index);
+    for (const f of ["app.js", "style.css"]) h.update(await readFile(join(t.out, f)));
+    const build = h.digest("hex").slice(0, 16);
+    index = index.replace('"/app.js"', `"/app.js?v=${build}"`).replace('"/style.css"', `"/style.css?v=${build}"`);
+    if (index.split(`?v=${build}`).length !== 3) throw Error("board/index.html does not name its script and style");
+    await Bun.write(join(t.out, "build.json"), `${JSON.stringify({ build })}\n`);
+    appFiles.push("build.json");
+  }
+  await Bun.write(join(t.out, "index.html"), index);
   const pages = ["index.html"];
   const extras: string[] = [];
   if (t.site.notFound) {

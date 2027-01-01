@@ -443,6 +443,8 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
 
  function call(ws:Socket,method:string,params:unknown):unknown{
   const p=ws.data;
+  // A board that woke up asks whether the connection still is one.
+  if(method==='ping')return {};
   if(method==='auth')return authenticate(ws,params);
   if(method==='subscribe')return subscribe(ws,params);
   if(method==='snapshot')return snapshot(p);

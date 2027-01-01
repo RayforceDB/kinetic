@@ -8,6 +8,7 @@ import styleCss from '../../board/style.css' with {type:'file'};
 // The board as an app: its service worker (Web Push), manifest and icons.
 // @ts-expect-error A plain asset without type declarations.
 import swJs from '../../board/sw.js' with {type:'file'};
+import buildJson from '../../board/build.json' with {type:'file'};
 // @ts-expect-error A plain asset without type declarations.
 import manifest from '../../board/manifest.webmanifest' with {type:'file'};
 import icon180 from '../../board/icon-180.png' with {type:'file'};
@@ -31,6 +32,7 @@ import rooms_600 from '../../board/img/rooms-600.webp' with {type:'file'};
 const html='text/html; charset=utf-8';
 export const boardFiles:Record<string,[string,string]>={
  '/index.html':[indexHtml as unknown as string,html],
+ '/build.json':[buildJson as unknown as string,'application/json'],
  '/app.js':[appJs as string,'text/javascript; charset=utf-8'],
  '/sw.js':[swJs as string,'text/javascript; charset=utf-8'],'/manifest.webmanifest':[manifest as string,'application/manifest+json'],
  '/icon-180.png':[icon180 as unknown as string,'image/png'],'/icon-192.png':[icon192 as unknown as string,'image/png'],'/icon-512.png':[icon512 as unknown as string,'image/png'],'/style.css':[styleCss as string,'text/css; charset=utf-8'],
