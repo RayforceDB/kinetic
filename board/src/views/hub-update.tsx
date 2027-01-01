@@ -1,4 +1,4 @@
-import { ArrowUpCircle, Server } from "lucide-react";
+import { ArrowUpCircle, Server } from "../icon-set";
 import { useEffect, useState } from "react";
 import { call, HubError } from "../hub";
 import { useHubQuery } from "../query";

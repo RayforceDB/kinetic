@@ -118,9 +118,14 @@ export type Waiting = {
 };
 /** unconfirmed: the projects GitHub has not answered about now (an older hub does not say). */
 export type Viewer = { kind: "anonymous" | "person" | "lead" | "agent"; login?: string; operator: boolean; maintains: string[]; unconfirmed?: string[] };
+/** The last thing the lead or the advisor did on the hub: when, with which tool, and in which room, when the viewer may read it. */
+export type Acted = { at: number; tool: string; room?: string };
+/** The messages the lead's turn deals with now, of those the viewer may read; none: it has none. */
+export type LeadTurn = { at: number; messages: { room: string; seq: number }[] };
 export type Snapshot = {
   seq: number;
-  lead?: { online: boolean; name?: string; github?: string; activity?: { at: number; tool: string }; status?: LeadStatus };
+  lead?: { online: boolean; name?: string; github?: string; activity?: Acted; status?: LeadStatus; turn?: LeadTurn };
+  advisor?: { activity?: Acted };
   board: {
     viewer: Viewer;
     agents: { agents: number; nodes: number };

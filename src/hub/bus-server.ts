@@ -239,25 +239,38 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
    :db.find<{name:string,github:string|null,scope:string}>('token',{revoked_at:null},{order:[['created_at','desc']],cols:['name','github','scope']}).find(x=>x.scope==='lead'||x.scope==='brain');
   return t?{name:t.name,...t.github?{github:t.github}:{}}:{};
  };
- // What the lead does now: its token's last tool call over MCP (mcp.ts, onLead), told to boards so a person
- // who wrote to it sees it at work, not silence. At most every two seconds, the last one always.
+ // What the lead and the advisor do now: their tokens' last tool call over MCP (mcp.ts, onActed), told to boards so a person
+ // who wrote to them sees them at work, not silence. At most every two seconds, the last one always. The room it is about
+ // goes only to those who may read that room.
  let leadStatus:LeadStatus|null=null;
- let leadActivity:{at:number,tool:string}|null=null,activityTimer:ReturnType<typeof setTimeout>|null=null,activitySent=0;
- function leadActed(tool:string){
-  leadActivity={at:Date.now(),tool:tool.slice(0,64)};
+ type Acted={at:number,tool:string,room?:string};
+ const activity:Partial<Record<'lead'|'advisor',Acted>>={},telling:Partial<Record<'lead'|'advisor',{sent:number,timer:ReturnType<typeof setTimeout>|null}>>={};
+ const boards=()=>[...sockets].filter(ws=>ws.data.kind!=='node'&&ws.data.kind!=='token'&&ws.data.topics);
+ const mayRead=(p:Peer,name:string)=>{const s=person(p);return !!s&&rooms.canRead(s,name)};
+ const actedFor=(p:Peer,a:Acted):Acted=>a.room===undefined||mayRead(p,a.room)?a:{at:a.at,tool:a.tool};
+ // The messages somebody waits on that the lead's turn deals with now (lead.turn): each board hears of those its person may read.
+ let leadTurn:{at:number,messages:{room:string,seq:number}[]}|null=null;
+ const turnFor=(p:Peer)=>leadTurn?{at:leadTurn.at,messages:leadTurn.messages.filter(m=>mayRead(p,m.room))}:{at:0,messages:[]};
+ const tellTurn=()=>{for(const ws of boards())if(ws.data.kind==='person')send(ws,notify('lead.turn',turnFor(ws.data)))};
+ const endTurn=()=>{if(leadTurn){leadTurn=null;tellTurn()}};
+ // People writing: told at most every two seconds a room, to the others who may read it. Nothing of it is kept.
+ const typed=new WeakMap<object,Map<string,number>>();
+ function acted(who:'lead'|'advisor',tool:string,about?:string){
+  activity[who]={at:Date.now(),tool:tool.slice(0,64),...about?{room:about}:{}};
   // A tool call is the model answering: whatever its kit said of a failing provider is over.
-  if(leadStatus?.state==='unavailable'){
+  if(who==='lead'&&leadStatus?.state==='unavailable'){
    leadStatus={state:'ok',since:Date.now()};
    for(const w of sockets)if(w.data.kind!=='node'&&w.data.kind!=='token'&&w.data.topics)send(w,notify('lead.status',leadStatus));
   }
-  if(activityTimer)return;
-  const flush=()=>{activityTimer=null;activitySent=Date.now();for(const ws of sockets)if(ws.data.kind!=='node'&&ws.data.kind!=='token'&&ws.data.topics)send(ws,notify('lead.activity',leadActivity!))};
-  const wait=Math.max(0,2000-(Date.now()-activitySent));
-  if(wait===0)flush();else activityTimer=setTimeout(flush,wait);
+  const t=telling[who]??={sent:0,timer:null};
+  if(t.timer)return;
+  const flush=()=>{t.timer=null;t.sent=Date.now();for(const ws of boards())send(ws,notify(`${who}.activity`,actedFor(ws.data,activity[who]!)))};
+  const wait=Math.max(0,2000-(Date.now()-t.sent));
+  if(wait===0)flush();else t.timer=setTimeout(flush,wait);
  }
  let leadWas=false,listened=false;
  function presence(){
-  if(leadListens()!==listened){listened=!listened;options.onLead?.(listened)}
+  if(leadListens()!==listened){listened=!listened;if(!listened)endTurn();options.onLead?.(listened)}
   const now=leadOnline();
   if(now===leadWas)return;
   leadWas=now;
@@ -416,7 +429,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   const roles=coord.roles().map(r=>p.kind==='token'?r:{name:r.name,version:r.version});
   const seq=store.head();
   const extra=options.board?{board:options.board.snapshot(w)}:{};
-  return {seq,stats:stats(db),tasks,roles,lead:{online:leadOnline(),...leadWho(),...leadActivity?{activity:leadActivity}:{},...leadStatus?{status:leadStatus}:{}},brain:{online:leadOnline()},...extra};
+  return {seq,stats:stats(db),tasks,roles,lead:{online:leadOnline(),...leadWho(),...activity.lead?{activity:actedFor(p,activity.lead)}:{},...leadStatus?{status:leadStatus}:{},...leadTurn&&p.kind==='person'?{turn:turnFor(p)}:{}},...activity.advisor?{advisor:{activity:actedFor(p,activity.advisor)}}:{},brain:{online:leadOnline()},...extra};
  }
 
  // Before a person posts: what GitHub says about the task of the room and the tasks of mentioned agents.
@@ -483,6 +496,26 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
    if(st.state==='unavailable'&&leadStatus?.state!=='unavailable')options.push?.leadDown({...st,since:st.since??Date.now()});
    leadStatus={state:st.state,...st.reason?{reason:st.reason}:{},...typeof st.retry_at==='number'?{retry_at:st.retry_at}:{},since:st.since??Date.now()};
    for(const w of sockets)if(w.data.kind!=='node'&&w.data.kind!=='token'&&w.data.topics)send(w,notify('lead.status',leadStatus));
+   return {ok:true};
+  }
+  // The lead's kit says which of the messages told to it its turn deals with now: whoever wrote them sees an answer being prepared.
+  if(method==='lead.turn'){
+   const t=check['lead.turn'](params);
+   if(!t)throw new Refused('invalid','lead.turn is {messages: [seq]}, none once the turn is over');
+   if(p.kind!=='token'||tokenScope(db,p.name!)!=='lead')throw new Refused('denied','Only the lead tells what its turn deals with');
+   const messages=t.messages.flatMap(seq=>{const m=db.get<{room:string}>('message',{seq},{cols:['room']});return m?[{room:m.room,seq}]:[]});
+   if(messages.length){leadTurn={at:Date.now(),messages};tellTurn()}else endTurn();
+   return {ok:true};
+  }
+  if(method==='room.typing'){
+   const t=check['room.typing'](params);
+   if(!t)throw new Refused('invalid','room.typing is {room}');
+   if(p.kind!=='person'||!mayRead(p,t.room))throw new Refused('denied','Only who reads a room says that they write in it');
+   const mine=typed.get(p)??new Map<string,number>(),now=Date.now();
+   if(now-(mine.get(t.room)??0)<2000)return {ok:true};
+   if(mine.size>=32)mine.clear();
+   typed.set(p,mine.set(t.room,now));
+   for(const w of boards())if(w.data.kind==='person'&&w.data.account!==p.account&&mayRead(w.data,t.room))send(w,notify('room.typing',{room:t.room,login:p.login,at:now}));
    return {ok:true};
   }
   if(method==='lead.started'){
@@ -1062,7 +1095,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
  return {
   websocket,
   /** The lead's token called a tool (mcp.ts): boards see it at work. */
-  leadActed,
+  acted,
   requestNode:queries.requestNode,
   pump,
   // The Nodes view (nodes.ts), for MCP's nodes_list and node_get.
@@ -1089,7 +1122,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   announce(latest:string){for(const ws of nodes.values())send(ws,notify('hub.latest',{latest}))},
   send:(pin:string,assign:TaskAssign)=>{const ws=nodes.get(pin),sent=!!ws&&send(ws,notify('task.assign',assign));if(sent)assigned(assign);return sent},
   stop(){
-   if(activityTimer){clearTimeout(activityTimer);activityTimer=null}
+   for(const t of Object.values(telling))if(t?.timer)clearTimeout(t.timer);
    clearInterval(timer);
    stopped=true;cancelWake?.();cancelWake=null;wakeAt=null;
    live.stop();

@@ -10,6 +10,8 @@ export type LeadOptions={start:(s:Start)=>Model,system:()=>Promise<string>,
  // A session was opened, and when: the hub shows it, and knows by it that a restart asked for is done.
  started?:(s:{at:number,hub?:string,standalone?:true,resumed?:boolean})=>void,load:()=>State,save:(s:State)=>void,
  status:(s:{state:'ok'|'unavailable',reason?:string,retry_at?:number|null})=>void,
+ // The messages somebody waits on that the turn now deals with; none once it is over. The hub shows an answer being prepared.
+ answering?:(messages:number[])=>void,
  log?:(line:Record<string,unknown>)=>void,
  batchMs?:number,      // how long events that nobody waits on are gathered (a minute)
  questionMs?:number,   // the same where somebody waits (two seconds: a second message often follows)
@@ -82,7 +84,9 @@ export function lead(o:LeadOptions){
   if(!await session())return;
   const again=!!state.again;
   save({again:true});
-  const t=await turn(model!,turnText(events,{fresh,again,standalone:state.standalone}));
+  const asked=events.filter(e=>e.type==='room.message'&&worth(e)==='now').map(e=>e.seq);
+  if(asked.length)o.answering?.(asked);
+  const t=await turn(model!,turnText(events,{fresh,again,standalone:state.standalone})).finally(()=>{if(asked.length)o.answering?.([])});
   if(stopped)return;
   // Its events are still in the queue: the new session is told them, and that they were begun.
   if(!t){log({level:'warn',turn:'restarted',events:events.length});drop();due=now();return}

@@ -279,3 +279,35 @@ test('the lead\'s kit tells whether its model answers (lead.status): boards hear
   expect(await board.next('lead.status')).toMatchObject({state:'ok'});
  }finally{await h.stop()}
 });
+
+test('who prepares an answer: the lead\'s turn, what the lead and the advisor do and in which room, and a person writing, each told only to who may read the room',async()=>{
+ const h=await startHub({operators:['boss','second']});
+ try{
+  const boss=await h.board(h.signIn('boss',5)),second=await h.board(h.signIn('second',6)),guest=await h.board(h.signIn('guest',9));
+  for(const b of [boss,second,guest])await b.request('subscribe',{topics:['public','rooms']});
+  const lead=createToken(h.db,'claude',Date.now(),'lead'),advisor=createToken(h.db,'morsel',Date.now(),'advisor'),room='#control';
+  const kit=await h.connect(lead);await kit.request('subscribe',{topics:['rooms','capacity']});
+  const {seq}=await boss.request('room.post',{room,text:'What is left?'});
+  await expect(boss.request('lead.turn',{messages:[seq]})).rejects.toMatchObject({code:codes.denied});
+  await expect(kit.request('lead.turn',{messages:['x']})).rejects.toMatchObject({code:codes.params});
+  await kit.request('lead.turn',{messages:[seq]});
+  expect(await boss.next('lead.turn')).toEqual({at:expect.any(Number),messages:[{room,seq}]});
+  expect((await guest.next('lead.turn')).messages).toEqual([]);
+  expect((await second.request('snapshot',{})).lead.turn.messages).toEqual([{room,seq}]);
+  await h.tool(lead,'room_read',{room});
+  expect(await boss.next('lead.activity')).toEqual({at:expect.any(Number),tool:'room_read',room});
+  expect(await guest.next('lead.activity')).toEqual({at:expect.any(Number),tool:'room_read'});
+  await h.tool(advisor,'room_read',{room});
+  expect(await boss.next('advisor.activity')).toMatchObject({tool:'room_read',room});
+  expect((await guest.request('snapshot',{})).advisor.activity).toEqual({at:expect.any(Number),tool:'room_read'});
+  await boss.request('room.typing',{room});
+  expect(await second.next('room.typing')).toEqual({room,login:'boss',at:expect.any(Number)});
+  await expect(guest.request('room.typing',{room})).rejects.toMatchObject({code:codes.denied});
+  // The turn is over, or the lead is gone.
+  await kit.request('lead.turn',{messages:[]});
+  expect((await boss.next('lead.turn')).messages).toEqual([]);
+  await kit.request('lead.turn',{messages:[seq]});expect((await boss.next('lead.turn')).messages).toHaveLength(1);
+  kit.close();
+  expect((await boss.next('lead.turn')).messages).toEqual([]);
+ }finally{await h.stop()}
+});

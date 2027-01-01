@@ -21,6 +21,9 @@ export function span(from: number, to: number): string {
   return h < 48 ? `${h} h ${m % 60} min` : `${Math.round(h / 24)} d`;
 }
 
+/** How long something goes on, in a narrow place: now, 12 min, 3 h 5 min. */
+export const since = (ts: number): string => { const t = span(ts, Date.now()); return t === "under a minute" ? "now" : t; };
+
 export function tokens(n: number): string {
   if (n < 1000) return String(n);
   if (n < 1e6) return `${(n / 1000).toFixed(n < 1e4 ? 1 : 0)}k`;

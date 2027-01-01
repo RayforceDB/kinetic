@@ -168,6 +168,14 @@ test('a hub of another version gets a new session of the same conversation, befo
  await w.l.stop();
 });
 
+test('the hub is told which messages a turn deals with, where somebody waits, and when it is over',async()=>{
+ const told:number[][]=[];
+ const w=loop(()=>({}),{answering:m=>told.push(m)});
+ w.l.event(ask(1));await until(()=>w.disk.state.seq===1);
+ expect(told).toEqual([[1],[]]);
+ await w.l.stop();
+});
+
 test('a restart waits for the turn under way, or cuts it and tells its events again; idle, it is done at once',async()=>{
  let go!:()=>void;const held=new Promise<void>(r=>{go=r});
  const w=loop(async(_,n)=>{if(n===1)await held;if(n===3)await new Promise(()=>{});return {}});

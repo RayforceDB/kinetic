@@ -2148,11 +2148,18 @@ part of every handoff. Operators and the lead may create more rooms
   picture). Who has the address sees it, as with a picture on GitHub; agents
   get the address in the message. The board shows it as large as it is up to
   the column, and whole on a click.
-- **The lead at work.** Each tool call of the lead's token over MCP is told
-  to boards (`lead.activity {at, tool}`, at most every two seconds, and in
-  the snapshot's `lead.activity`): under a person's message for the lead the
-  board says whether the lead is at work since, and on what, until it
-  answers.
+- **Who prepares an answer.** Each tool call of the lead's token over MCP is
+  told to boards (`lead.activity {at, tool, room?}`, at most every two
+  seconds, and in the snapshot's `lead.activity`), and each of the advisor's
+  (`advisor.activity`, the snapshot's `advisor.activity`). The lead's kit says
+  which of the messages told to it, where somebody waits for it, its turn
+  deals with (`lead.turn {messages}`, none once the turn is over); boards hear
+  it as `lead.turn {at, messages: [{room, seq}]}`, and the snapshot's
+  `lead.turn` has it. A person writing says so (`room.typing {room}`, signed-in
+  people, told to the others at most every two seconds, never kept). The room
+  and its messages go only to those who may read the room. Above the composer
+  the board says who prepares an answer there and what they do, and under a
+  person's message what became of it.
 - **The lead's model failing.** The lead's kit reads its body's journal and
   tells the hub when its model's provider fails (a usage or rate limit, a
   refused key, an outage, no answer) and when it answers again:
@@ -2612,6 +2619,8 @@ methods it uses, open to any client and filtered for the caller:
 | `work.counts {}` | The snapshot's `counts` again, as tasks move |
 | `rooms.list {}` | Every room the viewer may read, settled ones too (the 200 newest of those), with unread counts (where there are any, `unread_seqs` too: which messages, the newest 99, but those the viewer took off "Needs you" and those that were the lead's first), and `viewer`, as in `needs.list` (GitHub may be asked again for this answer) |
 | `push.key {}`, `push.subscribe {endpoint, keys}`, `push.unsubscribe {endpoint}` | Signed-in people: the hub's VAPID key, and this browser's push subscription given to the hub or taken back (Web Push) |
+| `lead.turn {messages}` | Lead tokens: the messages, by `seq`, that the lead's turn deals with now and somebody waits on; none once it is over |
+| `room.typing {room}` | Signed-in people who may read the room: they write in it; told to its other readers as `room.typing {room, login, at}` |
 | `lead.status {state, reason?, retry_at?, since?}` | Lead tokens: whether the lead's model answers now (its kit reads the body's journal); told to boards as `lead.status` |
 | `task.get {task}` | One task: card, attempts, public history, subtasks, what the caller may do (`access`), and for those who may see it the thread, journal, checkpoints, `instructions` and `brief {why, origin, context, scope}` (null for others); for operators `actions`, what the lead, operators and maintainers did to its item and pull request |
 | `room.read {room, since?, last?}` | A room's messages; `last` gives the newest N |

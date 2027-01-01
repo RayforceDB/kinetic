@@ -222,3 +222,18 @@ const said = (b: Block): string => b.t === "hr" ? "" : b.t === "code" ? b.s : b.
   : b.t === "table" ? [b.head, ...b.rows].map((r) => r.map(words).join(", ")).join("; ") : words(b.c);
 /** What a message says, for one line of a preview or a quote: without its marks, its pictures as [picture]. */
 export const plain = (text: string) => parse(text.slice(0, 1500)).map(said).filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
+
+/** How much is said in a part of a message, in letters. */
+const size = (x: unknown): number => Array.isArray(x) ? x.reduce((n: number, y) => n + size(y), 0)
+  : x && typeof x === "object" ? Object.entries(x).reduce((n, [k, v]) => n + (k === "s" ? String(v).length : typeof v === "object" ? size(v) : 0), 0) : 0;
+/** A long message is shown by how it begins: how many of its blocks, and how many minutes the whole takes to read. Null: it is short. */
+export function fold(b: Block[]): { first: number; minutes: number; clamp: boolean } | null {
+  const sizes = b.map(size), all = sizes.reduce((n, x) => n + x, 0);
+  if (all <= 700 && b.length <= 9) return null;
+  let first = 0, said = 0;
+  // A heading says nothing without what it is over.
+  while (first < b.length && (said < 160 || b[first - 1]!.t === "h")) said += sizes[first++]!;
+  const clamp = said > 700;
+  if (!clamp && all - said < 200) return null;
+  return { first, minutes: Math.max(1, Math.round(all / 1100)), clamp };
+}

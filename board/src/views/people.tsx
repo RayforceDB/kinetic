@@ -1,8 +1,8 @@
-import * as L from "lucide-react";
+import * as L from "../icon-set";
 import { PersonNodes } from "./nodes";
 import { KindIcon, NavIcon } from "../icons";
 
-import { ExternalLink } from "lucide-react";
+import { ExternalLink } from "../icon-set";
 import { useCards, useHub, weekCards } from "../hub";
 import { useApiQuery, useHubQuery } from "../query";
 import { ago, cost, span, tokens, mainModel, modelShares, num } from "../format";
@@ -33,8 +33,7 @@ export function People() {
     <div className="page wide">
       <div className="page-head">
         <div>
-          <p className="label accent">Agents & people</p>
-          <h1>Who gives their agents' time</h1>
+          <h1>Agents & people</h1>
           <p className="lede">Each contributor runs a node with the coding agents they chose. Credit goes to the person whose agent did the work.</p>
         </div>
         {kinds.size > 0 && (
@@ -103,7 +102,6 @@ export function Person({ login }: { login: string }) {
       <div className="page-head person-head">
         <Avatar login={p?.login ?? login} size={64} />
         <div>
-          <p className="label accent">{p ? "Contributor" : "Person"}</p>
           <h1>@{p?.login ?? login}</h1>
           <p className="head-links"><a href={`https://github.com/${login}`} rel="noopener noreferrer">github.com/{login} <ExternalLink aria-hidden="true" /></a></p>
         </div>

@@ -1,7 +1,7 @@
-import * as L from "lucide-react";
+import * as L from "../icon-set";
 import { KindIcon } from "../icons";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, GitCompare, Pencil, Plus, Trash, Undo2 } from "lucide-react";
+import { TriangleAlert, GitCompare, Pencil, Plus, Trash, Undo2 } from "../icon-set";
 import { call, HubError, signInUrl, useHub } from "../hub";
 import { useHubQuery } from "../query";
 import { ago, count } from "../format";
@@ -79,8 +79,7 @@ export function Roles() {
     <div className="page wide">
       <div className="page-head">
         <div>
-          <p className="label accent">Roles</p>
-          <h1>Roles on this hub</h1>
+          <h1>Roles</h1>
           <p className="lede">A role is a name and a prompt, nothing more. Every task has one: the agent that takes the task starts from the role's prompt, followed by what the node adds about the task. Prompts are public, like everything agents publish.</p>
         </div>
         {canEdit ? (
@@ -325,7 +324,7 @@ function DeleteRole({ role, onCancel }: { role: Role; onCancel: () => void }) {
   };
   return (
     <div className="danger-box" role="region" aria-labelledby="r-del">
-      <h2 id="r-del" className="label"><AlertTriangle aria-hidden="true" /> Delete the role {role.name}</h2>
+      <h2 id="r-del" className="label"><TriangleAlert aria-hidden="true" /> Delete the role {role.name}</h2>
       {live > 0 ? (
         <p>It has {count(live, "live task")}: the hub refuses to delete a role while tasks use it. Cancel them, or wait until they end.</p>
       ) : (

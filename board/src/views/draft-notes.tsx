@@ -1,4 +1,4 @@
-import * as L from "lucide-react";
+import * as L from "../icon-set";
 import { useEffect, useState } from "react";
 import { call, HubError } from "../hub";
 import { useHubQuery } from "../query";

@@ -83,8 +83,8 @@ const effortSchema={type:'string',enum:[...EFFORTS],description:'The effort its 
 class ToolError extends Error{}
 
 export type McpOptions={origin:string,
- // The lead's token called a tool: what the boards show of the lead at work (bus-server.ts, leadActed).
- onLead?:(tool:string)=>void,
+ // The lead's or the advisor's token called a tool, about which room: what the boards show of them at work (bus-server.ts, acted).
+ onActed?:(who:'lead'|'advisor',tool:string,room?:string)=>void,
  deliver:(pin:string,assign:TaskAssign)=>void,items?:ProjectItems,capacity?:Capacity,actions?:import('./lead-actions').LeadActions,backlog?:Backlog,nodes?:Nodes,requestNode?:RequestNode,rules?:Rules,
  publish?:{republish:(id:number,o?:{force?:boolean,lead?:boolean})=>Promise<Record<string,unknown>>,publishDraft?:(repo:string,number:number,why:string,by:Record<string,unknown>,supersedes?:number[],o?:{lead?:boolean})=>Promise<Record<string,unknown>>,
   creditDraft?:(repo:string,number:number,why:string,by:Record<string,unknown>)=>Promise<Record<string,unknown>>,
@@ -1450,7 +1450,10 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
    case 'tools/call':{
     const tool=tools[m.params?.name];
     if(!tool)return err(-32602,`Unknown tool ${String(m.params?.name).slice(0,64)}`);
-    if(c.kind==='brain'&&c.scope==='lead')options.onLead?.(String(m.params?.name));
+    if(c.kind==='brain'&&(c.scope==='lead'||c.scope==='advisor')){
+     const a=m.params?.arguments,at=itemIn(m.params.name,a);
+     options.onActed?.(c.scope,String(m.params.name),typeof a?.room==='string'?a.room.slice(0,200):at?`#${at.repo.toLowerCase()}/${at.number}`:undefined);
+    }
     try{
      let value=await tool.run(m.params?.arguments??{},c);
      // What the lead noted about the item it looks at or acts on, by title.

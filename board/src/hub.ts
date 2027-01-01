@@ -1,5 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
-import type { Card, Choice, Column, Counts, Delivery, HubEvent, LeadStatus, Message, RoomInfo, RoomItem, Session, Snapshot, Viewer, Waiting, WorkQuery } from "./types";
+import type { Acted, Card, Choice, Column, Counts, Delivery, HubEvent, LeadStatus, LeadTurn, Message, RoomInfo, RoomItem, Session, Snapshot, Viewer, Waiting, WorkQuery } from "./types";
 import { CONTROL_ROOM, speakerOf } from "./format";
 
 // The board's one connection to its hub: the bus on this origin. The first
@@ -39,7 +39,13 @@ export type State = {
   /** Who the lead is: its token's name, and its GitHub login for the avatar when it has one. */
   leadWho: { name?: string; github?: string };
   /** The lead's last tool call (lead.activity): when, and which tool. */
-  leadActivity: { at: number; tool: string } | null;
+  leadActivity: Acted | null;
+  /** What the lead's turn deals with (lead.turn); null: its kit never said. */
+  leadTurn: LeadTurn | null;
+  /** The advisor's last tool call (advisor.activity). */
+  advisorActivity: Acted | null;
+  /** Who writes in a room now (room.typing): room -> login -> when they last said so. */
+  typing: Map<string, Map<string, number>>;
   /** Whether the lead's model answers now (lead.status), as its kit tells; null when it never said. */
   leadStatus: LeadStatus | null;
   error: string | null;
@@ -65,6 +71,9 @@ const empty = (): State => ({
   lead: false,
   leadWho: {},
   leadActivity: null,
+  leadTurn: null,
+  advisorActivity: null,
+  typing: new Map(),
   leadStatus: null,
   error: null,
 });
@@ -789,6 +798,8 @@ function load(s: Snapshot, asked: number) {
     lead: !!s.lead?.online,
     leadWho: { ...(s.lead?.name ? { name: s.lead.name } : {}), ...(s.lead?.github ? { github: s.lead.github } : {}) },
     leadActivity: s.lead?.activity ?? null,
+    leadTurn: s.lead?.turn ?? null,
+    advisorActivity: s.advisor?.activity ?? null,
     leadStatus: s.lead?.status ?? null,
     viewer,
     agents: b.agents,
@@ -808,6 +819,8 @@ function load(s: Snapshot, asked: number) {
   // Questions still the lead's, as far as the rooms' last messages show them.
   for (const r of b.rooms) deadlines(r);
 }
+
+const acted = (p: any): Acted => ({ at: p.at, tool: String(p.tool ?? ""), ...(typeof p.room === "string" ? { room: p.room } : {}) });
 
 function reconnect() {
   set({ status: "offline" });
@@ -851,7 +864,13 @@ async function open() {
     // Whether the lead listens; how far this person read a room (on another of their boards).
     if (m.method === "presence") return set({ lead: !!(m.params?.lead ?? m.params?.brain) });
     if (m.method === "lead.status" && (m.params?.state === "ok" || m.params?.state === "unavailable")) return set({ leadStatus: m.params as LeadStatus });
-    if (m.method === "lead.activity" && typeof m.params?.at === "number") return set({ leadActivity: { at: m.params.at, tool: String(m.params.tool ?? "") } });
+    if (m.method === "lead.activity" && typeof m.params?.at === "number") return set({ leadActivity: acted(m.params) });
+    if (m.method === "advisor.activity" && typeof m.params?.at === "number") return set({ advisorActivity: acted(m.params) });
+    if (m.method === "lead.turn" && Array.isArray(m.params?.messages)) return set({ leadTurn: m.params as LeadTurn });
+    if (m.method === "room.typing" && typeof m.params?.room === "string" && typeof m.params.login === "string") {
+      const { room, login } = m.params as { room: string; login: string };
+      return set({ typing: new Map(state.typing).set(room, new Map(state.typing.get(room)).set(login, Date.now())) });
+    }
     if (m.method === "room.seen") return seenTo(m.params);
     // Another of this person's boards took an entry off their "Needs you".
     if (m.method === "needs.dismissed") {

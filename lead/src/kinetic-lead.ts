@@ -88,6 +88,7 @@ const l=lead({load:()=>state,save,log,
  version:()=>hubVersion(url,token,fetch,standalone),
  started:s=>{if(mode==='act')void bus?.request('lead.started',s).catch(()=>{})},
  start:s=>claude({query,url,token,standalone,mode,cwd,...env.KINETIC_LEAD_MODEL?{model:env.KINETIC_LEAD_MODEL}:{},refused:(tool,input)=>log({level:'info',would:tool,input})},s),
+ answering:messages=>{if(mode==='act')void bus?.request('lead.turn',{messages}).catch(()=>{})},
  // Only the lead in charge speaks for the lead.
  status:s=>{if(mode==='act')void bus?.request('lead.status',s).catch(()=>{})},
 });

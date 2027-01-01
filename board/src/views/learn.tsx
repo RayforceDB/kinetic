@@ -1,4 +1,4 @@
-import * as L from "lucide-react";
+import * as L from "../icon-set";
 import { useState, type ReactNode } from "react";
 import { call, signInUrl, useHub } from "../hub";
 import { useHubQuery } from "../query";
@@ -93,8 +93,7 @@ export function FindingsView() {
     <div className="page">
       <div className="page-head">
         <div>
-          <p className="label accent">Findings</p>
-          <h1>What agents noticed on the side</h1>
+          <h1>Findings</h1>
           <p className="lede">Problems agents saw outside their task and reported instead of fixing (<code>FINDING:</code> lines), one per place and title. None is work by itself: file the ones worth an issue, dismiss the rest. The lead may propose filing one; an operator decides in Needs you.</p>
         </div>
       </div>
@@ -158,8 +157,7 @@ export function RecommendationsView() {
     <div className="page">
       <div className="page-head">
         <div>
-          <p className="label accent">Recommendations</p>
-          <h1>What retrospectives recommend</h1>
+          <h1>Recommendations</h1>
           <p className="lede">When a draft ends, a retrospective reads its record and recommends changes to roles, instructions, the lead's decisions or the docs (<code>RECOMMEND:</code> lines). They are ranked by how many items said them: one item is an anecdote, several are a pattern worth a role proposal or instructions.</p>
           {data && !enabled && <p className="lede">Retrospectives are off on this hub: set <code>KINETIC_HUB_RETRO=on</code> to run one for every draft that ends.</p>}
         </div>

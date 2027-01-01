@@ -1,4 +1,4 @@
-import * as L from "lucide-react";
+import * as L from "../icon-set";
 import { useEffect, useState } from "react";
 import { call, signInUrl, useHub } from "../hub";
 import { useHubQuery } from "../query";
@@ -94,8 +94,7 @@ export function MemoryView() {
     <div className="page">
       <div className="page-head">
         <div>
-          <p className="label accent">Lead's memory</p>
-          <h1>What the lead keeps in mind</h1>
+          <h1>Lead's memory</h1>
           <p className="lede">The lead's session ends when it grows long. These notes are what it learned and the next one starts with. Correct what is wrong. A search also looks through decisions, task reports, rooms and the titles of issues and pull requests, as the lead's does.</p>
         </div>
       </div>

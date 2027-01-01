@@ -267,7 +267,7 @@ export function createHub(options:Options){
  const idleWatch=capacity.watch(options.idle);
  // What answered an exact step of hub.underused, proven by the log (answers.ts): hub.answered.
  const answered=makeAnswers(store,work);
- const agentMcp=makeMcp(store,coord,rooms,{actions,origin,deliver,onLead:bus.leadActed,startOf:flow.startOf,settings:projectSettings,requestNode:bus.requestNode,items,capacity,backlog:work,rules:pipeline,publish,prs,updates,metrics:measure,drafts:draftsApi,controls:control,projects:switcher,pullRounds:githubRounds,findings:found,retro:retros,memory:notes,...bus.views?{nodes:bus.views}:{}});
+ const agentMcp=makeMcp(store,coord,rooms,{actions,origin,deliver,onActed:bus.acted,startOf:flow.startOf,settings:projectSettings,requestNode:bus.requestNode,items,capacity,backlog:work,rules:pipeline,publish,prs,updates,metrics:measure,drafts:draftsApi,controls:control,projects:switcher,pullRounds:githubRounds,findings:found,retro:retros,memory:notes,...bus.views?{nodes:bus.views}:{}});
  const pair=pairing(options.db);
  const rest=api(options.db);
  const limited=rateLimiter(now);

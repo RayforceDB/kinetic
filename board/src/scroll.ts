@@ -52,8 +52,11 @@ export function useStick(): Stick {
     const main = document.getElementById("main");
     if (main) size.observe(main);
     addEventListener("scroll", scrolled, { passive: true });
+    // Something opens under the reader: even at the end, the page stays where it is.
+    const reads = () => { place.current = null; };
+    addEventListener("board:read", reads);
     for (const m of MOVES) addEventListener(m, moved, { passive: true });
-    return () => { size.disconnect(); removeEventListener("scroll", scrolled); for (const m of MOVES) removeEventListener(m, moved); };
+    return () => { size.disconnect(); removeEventListener("board:read", reads); removeEventListener("scroll", scrolled); for (const m of MOVES) removeEventListener(m, moved); };
   }, [apply]);
   const to = useCallback((p: "end" | { id: string }) => {
     place.current = p;

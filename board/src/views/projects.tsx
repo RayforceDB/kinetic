@@ -1,7 +1,7 @@
-import * as L from "lucide-react";
+import * as L from "../icon-set";
 import { KindIcon, NavIcon } from "../icons";
 import { useEffect, useState } from "react";
-import { ExternalLink } from "lucide-react";
+import { ExternalLink } from "../icon-set";
 import { call, useCards, useHub, weekCards } from "../hub";
 import { useHubQuery } from "../query";
 import { cost, tokens, num } from "../format";
@@ -11,7 +11,7 @@ import { AgentMark, Avatar, Empty, Link, Section, useTick, WaitingItem } from ".
 import { RoomTile } from "./everything";
 import { ProjectItemsSection } from "./items";
 import { MetricsPanel, ProjectPrsSection } from "./prs";
-import { Columns, NoWork } from "./tasks";
+import { NoWork, Work } from "./tasks";
 import { APP_URL } from "../../../web/src/site/base";
 
 type ProjectTotals = { repo: string; open: number; done: number; assigned: number; usage: Usage };
@@ -203,18 +203,17 @@ const waitsOnText = { people: "Wait on people", lead: "Wait on the lead", work: 
 type HubBacklog = BacklogView & { running: number; nodes: number; queue: { open: number; takeable: number } };
 
 /** Why agents are free (HUB.md, Backlog): the free and running slots, and what every open item waits on. Operators.
- * home: only while agents are free, and only what waits on people or the lead. */
-export function AgentsAndWork({ home = false }: { home?: boolean }) {
+ */
+export function AgentsAndWork() {
   const s = useHub();
   const { data: b, error } = useHubQuery<HubBacklog>("hub.backlog", {}, { enabled: s.viewer.operator });
-  if (!s.viewer.operator || (home && !b?.free)) return null;
+  if (!s.viewer.operator) return null;
   const open = (b?.projects ?? []).reduce((n, p) => n + p.open, 0);
   const groups = (["people", "lead", "work", "nothing"] as const).map((g) => ({ g, items: (b?.accounted ?? []).filter((a) => (waitsOn[a.reason] ?? "nothing") === g) }));
   const link = (i: BacklogItem) => <a href={i.url} rel="noopener noreferrer">{i.repo.split("/")[1]}#{i.number}</a>;
-  const shown = groups.filter((x) => x.items.length && (!home || x.g === "people" || x.g === "lead"));
+  const shown = groups.filter((x) => x.items.length);
   return (
-    <Section title={home ? "What stands still" : "Agents and work"} id="hub-backlog" icon={L.Gauge}
-      action={home ? <Link to="/projects" className="more">All</Link> : undefined}>
+    <Section title="What stands still, and why" id="hub-backlog" icon={L.Gauge}>
       {error && <span className="error inline small" role="alert">{error}</span>}
       {!b ? <p className="quiet">Reading…</p> : (
         <>
@@ -257,13 +256,11 @@ export function Projects() {
     <div className="page wide">
       <div className="page-head">
         <div>
-          <p className="label accent">Projects</p>
-          <h1>Projects on this hub</h1>
+          <h1>Projects</h1>
           {viewer.operator && projects.length > 0 && <p className="lede">Every repository the GitHub App is installed on. Turn on the ones Kinetic works on now; a paused one takes in no work until it is on again.</p>}
           {!viewer.operator && paused.size > 0 && <p className="lede">{paused.size} of them paused by the hub's operators.</p>}
         </div>
       </div>
-      <AgentsAndWork />
       {ready && projects.length === 0 ? (
         <Empty pic="badge" title="No projects yet.">
           <p>A project joins when a maintainer installs the <a href={APP_URL} rel="noopener noreferrer">Kinetic GitHub App</a> on a public repository. It gets a room here; its maintainers give issues and pull requests to agents from its page, and the lead and its rules give work too.</p>
@@ -327,7 +324,6 @@ export function Project({ repo }: { repo: string }) {
     <div className="page wide">
       <div className="page-head">
         <div>
-          <p className="label accent">Project</p>
           <h1 className="repo-title">{repo} {known && <ProjectSwitch repo={known} />}</h1>
           {known && s.paused.has(known.toLowerCase()) && <p className="lede">Paused: Kinetic takes in no new work here and its queued tasks wait; live tasks finish.</p>}
           {known && <WorkSwitch repo={known} />}
@@ -351,7 +347,7 @@ export function Project({ repo }: { repo: string }) {
         </Section>
       )}
 
-      <Section title="Tasks" id="p-tasks" icon={NavIcon.tasks}>{live.length ? <Columns cards={live} /> : <NoWork />}</Section>
+      <Section title="Work" id="p-tasks" icon={NavIcon.tasks}>{live.length ? <Work cards={live} /> : <NoWork />}</Section>
 
       <ProjectPrsSection repo={known ?? repo} />
 

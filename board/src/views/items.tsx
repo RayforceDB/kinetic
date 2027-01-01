@@ -1,6 +1,6 @@
-import * as L from "lucide-react";
+import * as L from "../icon-set";
 import { useState } from "react";
-import { Bot, ExternalLink, MessageSquare, RefreshCw, Search, Undo2 } from "lucide-react";
+import { Bot, ExternalLink, MessageSquare, RefreshCw, Search, Undo2 } from "../icon-set";
 import { call, HubError, signInUrl, useHub } from "../hub";
 import { useHubQuery } from "../query";
 import { ago } from "../format";
@@ -72,7 +72,7 @@ function Give({ repo, item, roles, onDone }: { repo: string; item: ProjectItem; 
 
 const list = (xs?: string[]) => (xs ?? []).join(", ");
 /** One line of what happened on the project's items, as the lead hears it (item.* and result.* events), and what tokens did (action.* events). */
-export function activityText(a: Activity): { icon: L.LucideIcon; text: string } {
+export function activityText(a: Activity): { icon: L.Icon; text: string } {
   const what = a.kind === "pr" ? "pull request" : "issue";
   switch (a.type) {
     case "action.item_merge": return { icon: L.GitMerge, text: `merged #${a.number}${a.method ? ` (${a.method})` : ""}${a.forced ? ", forced past its checks" : ""}` };
@@ -161,7 +161,7 @@ export function ProjectItemsSection({ repo }: { repo: string }) {
       ) : (
         <ul className="items">
           {items.map((i) => {
-            const KI = i.kind === "pr" ? (i.draft ? KindIcon.draft : KindIcon.pr) : KindIcon.issue;
+            const KI = i.kind === "pr" ? KindIcon.pr : KindIcon.issue;
             const live = i.tasks.filter((t) => LIVE.includes(t.state));
             const last = live[0] ?? i.tasks[0];
             return (

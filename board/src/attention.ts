@@ -1,4 +1,4 @@
-import { CONTROL_ROOM } from "./format";
+import { CONTROL_ROOM, speakerOf } from "./format";
 import type { Message, RoomInfo, Viewer, Waiting } from "./types";
 
 // What the board counts for the person, and in which unit. The tab's title, the dot on its icon and the
@@ -40,3 +40,7 @@ export function withMe(messages: Message[], me: string): Message[] {
   const answers = new Set(part.map((m) => m.reply_to));
   return messages.filter((m) => part.includes(m) || answers.has(m.seq));
 }
+
+/** The hub's own notes (rounds given, revisions pushed, jobs re-run, notes for the lead): its record of what it did,
+ * folded on the board so a room reads as people, the lead and agents talking. Its questions stay in the open. */
+export const isHubNote = (m: Message) => m.kind === "note" && (m.from.kind === "brain" || m.from.kind === "lead") && speakerOf(m.from).kind === "hub";

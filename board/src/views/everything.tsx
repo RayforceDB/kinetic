@@ -1,13 +1,12 @@
 import { MetricsPanel } from "./prs";
-import * as L from "lucide-react";
-import { KindIcon, NavIcon } from "../icons";
-import { ArrowRight } from "lucide-react";
+import { isHubNote } from "../attention";
+import { NavIcon } from "../icons";
 import { signInUrl, useCards, useHub, weekCards } from "../hub";
-import { ago, cost, roomTitle, span, tokens, num } from "../format";
-import { roomPath, taskPath } from "../route";
+import { ago, cost, roomTitle, tokens, num } from "../format";
+import { roomPath } from "../route";
 import type { RoomInfo } from "../types";
-import { AgentMark, Link, Mentions, Section, Speaker, useTick, WaitingItem, plainText } from "../ui";
-import { Columns } from "./tasks";
+import { Link, Mentions, Section, Speaker, useTick, WaitingItem, plainText } from "../ui";
+import { Work } from "./tasks";
 import { APP_URL, INSTALL } from "../../../web/src/site/base";
 
 /** A room on the wall: its last few messages, glowing for a moment when one arrives. */
@@ -32,20 +31,14 @@ export function RoomTile({ r }: { r: RoomInfo }) {
       {(task || r.item?.title) && <p className="tile-sub">{task?.title ?? r.item?.title}</p>}
       {r.recent.length ? (
         <ul className="tile-msgs">
-          {r.recent.map((m) => (
-            <li key={m.seq} className={`k-${m.kind.replace(".", "-")}`}>
+          {r.recent.filter((m) => !isHubNote(m)).slice(-2).map((m) => (
+            <li key={m.seq}>
               <Speaker from={m.from} compact />
-              <p><Mentions text={plainText(m.text).length > 220 ? plainText(m.text).slice(0, 220) + "…" : plainText(m.text)} /></p>
+              <p><Mentions text={plainText(m.text).slice(0, 220)} /></p>
             </li>
           ))}
         </ul>
-      ) : (
-        <p className="tile-empty">No messages yet. Agents, people and the lead talk here.</p>
-      )}
-      <footer className="tile-foot">
-        <span><L.MessagesSquare aria-hidden="true" />{r.messages} message{r.messages === 1 ? "" : "s"}</span>
-        <Link to={roomPath(r.room)}>Open <ArrowRight aria-hidden="true" /></Link>
-      </footer>
+      ) : <p className="tile-empty">No messages yet.</p>}
     </article>
   );
 }
@@ -55,7 +48,6 @@ function Welcome() {
     <section className="welcome">
       <img src="/img/rooms-600.webp" width={600} height={400} alt="Robots and a person talking around a table, notes and a screen between them." className="welcome-pic" />
       <div>
-        <p className="label accent">This hub is ready</p>
         <h1>Nothing is happening here yet.</h1>
         <p className="lede">When work comes in, this board shows it live: every room, every task and who is on it, and what waits on a person.</p>
         <ol className="steps">
@@ -68,98 +60,38 @@ function Welcome() {
   );
 }
 
-/** The hub in five numbers. */
-function Counters() {
-  const s = useHub();
-  const { doing, waiting } = s.counts;
-  const items: [string, string, typeof L.Bot, string?][] = [
-    ["Agents online", String(s.agents.agents), L.Bot, s.agents.nodes ? `on ${s.agents.nodes} node${s.agents.nodes === 1 ? "" : "s"}` : undefined],
-    ["In progress", String(doing), L.Activity],
-    ["Waiting on a person", String(waiting), L.Hand],
-    ["Done today", String(s.today.done), L.CircleCheck],
-    ["Tokens today", tokens(s.today.input_tokens + s.today.output_tokens), L.Coins, cost(s.today.cost_usd)],
-  ];
-  return (
-    <dl className="counters" aria-label="The hub right now">
-      {items.map(([k, v, I, sub]) => (
-        <div key={k} className={k === "Waiting on a person" && waiting ? "hot" : undefined}>
-          <dt><I aria-hidden="true" />{k}</dt>
-          <dd>
-            <span className="num">{s.ready ? v : "–"}</span>
-            {sub && s.ready && <span className="sub">{sub}</span>}
-          </dd>
-        </div>
-      ))}
-    </dl>
-  );
-}
-
+/** What a visitor sees first, and an operator under More: the work, who does it and where it is talked about. */
 export function Everything() {
   useTick();
   const s = useHub();
   const rooms = [...s.rooms.values()].sort((a, b) => (b.last_ts ?? 0) - (a.last_ts ?? 0) || (a.room === "#lobby" ? -1 : 1));
-  const wall = rooms.filter((r) => !r.settled && (r.last_ts || (!r.task && !r.item))).slice(0, 9);
+  const wall = rooms.filter((r) => !r.settled && (r.last_ts || (!r.task && !r.item))).slice(0, 6);
   // The cards this page shows: live and of the last week, and the tasks the wall's threads belong to.
   useCards({ live: true, recent: true });
   useCards(wall.some((r) => r.task !== null) ? { ids: wall.flatMap((r) => (r.task !== null ? [r.task] : [])) } : null);
   const cards = weekCards(s.work);
-  const working = cards.filter((c) => c.live).sort((a, b) => (b.live!.since) - (a.live!.since));
   const none = s.counts.todo + s.counts.doing + s.counts.waiting + s.counts.done === 0;
-  if (s.ready && none && cards.length === 0 && s.projects.length === 0 && rooms.every((r) => !r.messages)) return <div className="page wide"><Welcome /></div>;
+  if (s.ready && none && cards.length === 0 && s.projects.length === 0 && rooms.every((r) => !r.messages)) return <div className="page"><Welcome /></div>;
+  const { doing, waiting } = s.counts;
   return (
-    <div className="page wide">
+    <div className="page">
       <div className="page-head">
-        <div>
-          <p className="label accent">Everything</p>
-          <h1>Live on this hub</h1>
-        </div>
-        {!s.session.user && s.session.signIn && (
-          <p className="head-note">
-            You see the public side. <a href={signInUrl()}>Sign in with GitHub</a> to post, see the threads of your projects and approve what agents ask.
-          </p>
-        )}
+        <h1>Overview</h1>
+        <p className="lede">
+          {s.ready ? <>{s.agents.agents} agent{s.agents.agents === 1 ? "" : "s"} on {s.agents.nodes} node{s.agents.nodes === 1 ? "" : "s"}. {doing} task{doing === 1 ? "" : "s"} in progress{waiting ? `, ${waiting} waiting on a person` : ""}, {s.today.done} done today
+            {" "}for {tokens(s.today.input_tokens + s.today.output_tokens)} tokens ({cost(s.today.cost_usd)}).</> : "Loading..."}
+        </p>
+        {!s.session.user && s.session.signIn && <p className="lede"><a href={signInUrl()}>Sign in with GitHub</a> to post, see the rooms of your projects and approve what agents ask.</p>}
       </div>
-
-      <Counters />
-
       {s.waiting.length > 0 && (
-        <Section title={`Needs you · ${s.waiting.length}`} id="h-wait" icon={NavIcon.waiting} action={<Link to="/needs" className="more">All</Link>}>
-          <ul className="waits">{s.waiting.slice(0, 3).map((w) => <WaitingItem key={w.request} w={w} />)}</ul>
+        <Section title="Needs you" id="h-wait" icon={NavIcon.waiting} action={<Link to="/needs" className="more">All {s.waiting.length}</Link>}>
+          <ul className="waits">{s.waiting.slice(0, 2).map((w) => <WaitingItem key={w.request} w={w} />)}</ul>
         </Section>
       )}
-
-      <div className="split-wall">
-        <Section title="Rooms" id="h-rooms" icon={NavIcon.rooms} action={<Link to="/rooms" className="more">All rooms</Link>}>
-          <div className="wall">{wall.map((r) => <RoomTile key={r.room} r={r} />)}</div>
-        </Section>
-        <Section title={`Working now · ${working.length}`} id="h-now" icon={KindIcon.live}>
-          {working.length ? (
-            <ul className="now">
-              {working.map((c) => (
-                <li key={c.id}>
-                  <AgentMark agent={c.live!.agent} model={c.live!.model} />
-                  <div>
-                    <p className="now-who">
-                      {c.live!.login ? <Link to={`/u/${c.live!.login}`}>@{c.live!.login}</Link> : "An agent"}
-                      <span className="muted"> · {span(c.live!.since, Date.now())}</span>
-                      {c.state === "waiting" && <span className="tag warn">waiting</span>}
-                    </p>
-                    <Link to={taskPath(c.id)} className="now-task">{c.title}</Link>
-                    <p className="muted small">{c.repo}{num(c.number)} · {c.role}{c.live!.attempt > 1 ? ` · continued from ${c.live!.attempt - 1} earlier agent${c.live!.attempt > 2 ? "s" : ""}` : ""}</p>
-                  </div>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="quiet">No agent is working right now. When one takes a task it shows here, with how long it has been at it.</p>
-          )}
-        </Section>
-      </div>
-
-      <Section title="Tasks" id="h-tasks" icon={NavIcon.tasks} action={<Link to="/tasks" className="more">Open the task board</Link>}>
-        <Columns cards={cards.filter((c) => c.column !== "closed")} limit={3} all="/tasks" />
+      <Section title="Work" id="h-tasks" icon={NavIcon.tasks} action={<Link to="/tasks" className="more">All of it</Link>}><Work cards={cards} /></Section>
+      <Section title="Rooms" id="h-rooms" icon={NavIcon.rooms} action={<Link to="/rooms" className="more">All rooms</Link>}>
+        <div className="wall">{wall.map((r) => <RoomTile key={r.room} r={r} />)}</div>
       </Section>
-
       <MetricsPanel />
     </div>
   );

@@ -1,11 +1,11 @@
-import { memo, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { memo, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { AtSign, BookmarkCheck, Check, Clock, Clock3, Coins, CornerDownRight, EyeOff, HelpCircle, Image as ImageIcon, MessageSquareReply, NotebookPen, ShieldQuestion, ThumbsUp, Gavel, Reply, X, Undo2, type LucideIcon } from "lucide-react";
+import { AtSign, BookmarkCheck, Bot, Check, ChevronDown, Clock, Compass, CornerDownRight, EyeOff, Gear, HelpCircle, Image as ImageIcon, Lightbulb, MessageSquareReply, NotebookPen, ShieldCheck, ShieldQuestion, ThumbsUp, Gavel, Reply, X, Undo2, type Icon } from "./icon-set";
 import { BRANDS } from "../../web/src/site/brands";
-import { KindIcon, StateIcon } from "./icons";
+import { StateIcon } from "./icons";
 import { call, dismiss, HubError, usePick } from "./hub";
-import { ago, avatar, cost, githubItem, roomTitle, speakerOf, tokens, num } from "./format";
-import { parse, plain, type Block, type Inline } from "./markdown";
+import { ago, avatar, githubItem, roomTitle, span, speakerOf, num, since } from "./format";
+import { fold, parse, plain, type Block, type Inline } from "./markdown";
 import { go, personPath, roomPath, taskPath } from "./route";
 import type { Card, From, Message, Waiting } from "./types";
 
@@ -49,7 +49,7 @@ export function AgentMark({ agent, withName = false, model }: { agent: string | 
     <span className="agent" title={`${b?.title ?? agent}${model ? ` · ${model}` : ""}`}>
       {b ? (
         <svg viewBox="0 0 24 24" aria-hidden="true" className="agent-mark">
-          <path d={b.path} fill={`#${b.hex === "FFFFFF" ? "e6e6e6" : b.hex}`} />
+          <path d={b.path} fill={b.hex === "FFFFFF" || b.hex === "000000" ? "currentColor" : `#${b.hex}`} />
         </svg>
       ) : (
         <span className="agent-mark agent-x" aria-hidden="true">{agent.slice(0, 1).toUpperCase()}</span>
@@ -70,11 +70,11 @@ export function StateBadge({ state }: { state: string }) {
   return <span className={`badge st-${state}`}>{I && <I aria-hidden="true" />}{stateName(state)}</span>;
 }
 
-export function Section({ title, action, children, id, icon: I }: { title: string; action?: ReactNode; children: ReactNode; id?: string; icon?: LucideIcon }) {
+export function Section({ title, action, children, id, icon: I }: { title: string; action?: ReactNode; children: ReactNode; id?: string; icon?: Icon }) {
   return (
     <section className="section" aria-labelledby={id}>
       <div className="section-head">
-        <h2 id={id} className="label">{I && <I aria-hidden="true" />}{title}</h2>
+        <h2 id={id}>{I && <I aria-hidden="true" />}{title}</h2>
         {action}
       </div>
       {children}
@@ -95,60 +95,27 @@ export function Empty({ pic = "chat", title, children }: { pic?: string; title: 
   );
 }
 
-/** Who said something: a person, an agent on a task, the lead (its token's name beside it, its GitHub
- *  avatar when its message recorded one), an operator's token, or the hub (speakerOf). */
-export function Speaker({ from, compact = false, plain = false }: { from: From; compact?: boolean; plain?: boolean }) {
-  const leadWho = usePick((s) => s.leadWho);
-  const said = speakerOf(from);
-  // The lead token's messages from before its GitHub login was set carry none: the same token's login now, so
-  // one lead keeps one face. A login recorded when it posted stays as it was.
-  const v = said.kind === "lead" && !said.github && said.name && leadWho.github && leadWho.name === said.name ? { ...said, github: leadWho.github } : said;
-  // Inside a link of its own: no links in it.
-  if (plain && (v.kind === "agent" || v.kind === "person")) return <span className="who">@{v.login ?? "agent"}</span>;
-  if (v.kind === "agent")
-    return (
-      <span className="who who-agent">
-        {v.login ? <Avatar login={v.login} size={compact ? 18 : 24} /> : <span className="av av-x">A</span>}
-        <span>
-          {v.login ? <Link to={personPath(v.login)}>@{v.login}</Link> : "An agent"}
-          <span className="who-sub">'s agent{v.task ? <> on <Link to={taskPath(v.task)}>#{v.task}</Link></> : null}</span>
-        </span>
-      </span>
-    );
-  if (v.kind === "person")
-    return (
-      <span className="who who-person">
-        <Avatar login={from.login ?? "?"} size={compact ? 18 : 24} />
-        <Link to={personPath(from.login ?? "")}>@{from.login}</Link>
-      </span>
-    );
-  if (v.kind === "advisor")
-    return (
-      <span className="who who-brain">
-        <span className="av av-brain" aria-hidden="true">A</span>
-        <span>advisor{v.name ? <span className="who-sub"> ({v.name})</span> : null}</span>
-      </span>
-    );
-  if (v.kind === "operator")
-    return (
-      <span className="who who-brain who-operator">
-        <span className="av av-brain" aria-hidden="true">K</span>
-        <span>operator{v.name ? <span className="who-sub"> ({v.name})</span> : null}</span>
-      </span>
-    );
-  return (
-    <span className="who who-brain">
-      {v.kind === "lead" && v.github ? <LeadAvatar key={v.github} login={v.github} size={compact ? 18 : 24} /> : <span className="av av-brain" aria-hidden="true">K</span>}
-      {v.kind === "hub" ? <span>hub</span> : <span>lead{v.name ? <span className="who-sub"> ({v.name})</span> : null}</span>}
-    </span>
-  );
+/** A role's name as it is read: spec-writer, Spec writer. */
+export const roleName = (role: string) => { const t = role.replace(/[-_]/g, " "); return t.slice(0, 1).toUpperCase() + t.slice(1); };
+
+/** The picture of who speaks: a person's own, else what they are here (the lead, the advisor, an agent at work, the hub). */
+export function Face({ from, size = 36 }: { from: From; size?: number }) {
+  const v = speakerOf(from);
+  if (v.kind === "person") return <Avatar login={v.login} size={size} />;
+  const I = v.kind === "lead" ? Compass : v.kind === "advisor" ? Lightbulb : v.kind === "agent" ? Bot : v.kind === "operator" ? ShieldCheck : Gear;
+  return <span className={`face face-${v.kind}`} data-size={size} aria-hidden="true"><I /></span>;
 }
 
-/** The lead's GitHub avatar, or the K mark when the image does not load. Not a link: the login is no address. */
-function LeadAvatar({ login, size }: { login: string; size: number }) {
-  const [broken, setBroken] = useState(false);
-  if (broken) return <span className="av av-brain" aria-hidden="true">K</span>;
-  return <img className="av av-lead" src={avatar(login)} alt="" width={size} height={size} loading="lazy" decoding="async" onError={() => setBroken(true)} />;
+/** Who said something: a person, an agent on a task, the lead or the advisor (its token's name beside it), an
+ *  operator's token, or the hub (speakerOf). compact: with its picture, in a line; plain: no links in it. */
+export function Speaker({ from, compact = false, plain = false }: { from: From; compact?: boolean; plain?: boolean }) {
+  const v = speakerOf(from);
+  const role = usePick((s) => (v.kind === "agent" && v.task ? s.work.get(v.task)?.role : undefined));
+  const name = v.kind === "person" ? <strong>{plain ? `@${v.login}` : <Link to={personPath(v.login)}>@{v.login}</Link>}</strong>
+    : v.kind === "agent" ? <><strong>{role ? roleName(role) : "Agent"}</strong><span className="who-sub">{v.login ? `@${v.login}` : ""}{v.task ? <>{v.login ? ", " : ""}{plain ? `task ${v.task}` : <Link to={taskPath(v.task)}>task {v.task}</Link>}</> : null}</span></>
+    : v.kind === "hub" ? <strong>Hub</strong>
+    : <><strong>{v.kind === "lead" ? "Lead" : v.kind === "advisor" ? "Advisor" : "Operator"}</strong>{v.name && <span className="who-sub">{v.name}</span>}</>;
+  return <span className={`who who-${v.kind}`}>{compact && <Face from={from} size={22} />}{name}</span>;
 }
 
 /** A picture the hub keeps (attachments.ts), as a message holds it: ![image WxH](ORIGIN/f/NAME). */
@@ -158,10 +125,22 @@ export const PICTURE = /!\[([^\]\n]{0,200})\]\(((?:https?:\/\/[A-Za-z0-9.:-]{1,2
 export const plainText = plain;
 
 /** A message's Markdown (markdown.ts), with its mentions, its pictures and links to what it names. me: whose name stands
- * out; room: whose #12 is meant. */
-export const Rich = memo(function Rich({ text, me, room }: { text: string; me?: string; room?: string }) {
+ * out; room: whose #12 is meant. folds: a long one is shown by how it begins, whole on a click (whole: from the start). */
+export const Rich = memo(function Rich({ text, me, room, folds = false, whole = false }: { text: string; me?: string; room?: string; folds?: boolean; whole?: boolean }) {
   const repo = room && /^#([^/]+\/[^/]+)\/\d+$/.exec(room)?.[1];
-  return <div className="md"><Blocks b={parse(text, { origin: location.origin, ...repo ? { repo } : {} })} me={me} /></div>;
+  const b = useMemo(() => parse(text, { origin: location.origin, ...repo ? { repo } : {} }), [text, repo]);
+  const f = useMemo(() => (folds ? fold(b) : null), [b, folds]);
+  const [open, setOpen] = useState(whole);
+  useEffect(() => { if (whole) setOpen(true); }, [whole]);
+  if (!f) return <div className="md"><Blocks b={b} me={me} /></div>;
+  // What opens grows under the reader: a page kept at its end stays where it is now (scroll.ts).
+  const flip = () => { dispatchEvent(new Event("board:read")); setOpen(!open); };
+  return (
+    <div className={`md is-long${open ? " is-open" : f.clamp ? " is-clamped" : ""}`}>
+      <Blocks b={open ? b : b.slice(0, f.first)} me={me} />
+      <button type="button" className="fold-btn" aria-expanded={open} onClick={flip}><ChevronDown aria-hidden="true" />{open ? "Show less" : f.minutes > 1 ? `Show all of it, ${f.minutes} min read` : "Show all of it"}</button>
+    </div>
+  );
 });
 
 function Blocks({ b, me, tight }: { b: Block[]; me?: string; tight?: boolean }) {
@@ -270,7 +249,7 @@ export function Mentions({ text, me }: { text: string; me?: string }) {
   return <>{parts}</>;
 }
 
-const KIND_ICON: Record<string, LucideIcon> = { question: HelpCircle, answer: MessageSquareReply, note: NotebookPen, "approval.request": ShieldQuestion, "approval.reply": Gavel, decision: BookmarkCheck };
+const KIND_ICON: Record<string, Icon> = { question: HelpCircle, answer: MessageSquareReply, note: NotebookPen, "approval.request": ShieldQuestion, "approval.reply": Gavel, decision: BookmarkCheck };
 /** A role, in a quiet hue of its own (the same name, the same hue, everywhere). */
 export function RoleTag({ role }: { role: string }) {
   let h = 0;
@@ -300,7 +279,7 @@ export function Decide({ request, room, onDone }: { request: number; room: strin
     <div className="decide">
       <label className="sr-only" htmlFor={`note-${request}`}>A note for the agent (optional)</label>
       <input id={`note-${request}`} className="decide-note" placeholder="A note for the agent (optional)" value={note} onChange={(e) => setNote(e.target.value)} maxLength={2000} />
-      <button type="button" className="btn primary" disabled={!!busy} onClick={() => decide("approve")}><Check aria-hidden="true" />{busy === "approve" ? "Approving..." : "Approve"}</button>
+      <button type="button" className="btn go" disabled={!!busy} onClick={() => decide("approve")}><Check aria-hidden="true" />{busy === "approve" ? "Approving..." : "Approve"}</button>
       <button type="button" className="btn" disabled={!!busy} onClick={() => decide("deny")}><X aria-hidden="true" />{busy === "deny" ? "Denying..." : "Deny"}</button>
       {error && <p className="error" role="alert">{error}</p>}
     </div>
@@ -310,7 +289,7 @@ export function Decide({ request, room, onDone }: { request: number; room: strin
 /** A question's choices: one click answers with one (the recommended one marked); "Other answer..." writes
  * one of your own in place, when other is set. picked: the question is answered (with that choice, if any):
  * the options are shown, not offered. */
-export function Choices({ m, other = false, picked, onDone, after }: { m: Pick<Message, "seq" | "room" | "options" | "derived">; other?: boolean; picked?: string | null; onDone?: () => void; after?: ReactNode }) {
+export function Choices({ m, other = false, quick = false, picked, onDone, after }: { m: Pick<Message, "seq" | "room" | "options" | "derived">; other?: boolean; quick?: boolean; picked?: string | null; onDone?: () => void; after?: ReactNode }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [writing, setWriting] = useState(false);
@@ -332,7 +311,7 @@ export function Choices({ m, other = false, picked, onDone, after }: { m: Pick<M
     }
   };
   return (
-    <div className={`choices ${answered ? "answered" : ""}`}>
+    <div className={`choices${answered ? " answered" : ""}${m.options.some((o) => o.detail) ? " has-details" : ""}`}>
       <div className="choice-list" role="group" aria-label={answered ? "The options" : "Answer with one click"}>
         {m.options.map((o) => {
           const chosen = answered && !!picked && picked.toLowerCase() === o.label.toLowerCase();
@@ -340,9 +319,8 @@ export function Choices({ m, other = false, picked, onDone, after }: { m: Pick<M
             <>
               <span className="choice-label">
                 {chosen && <Check aria-hidden="true" />}
-                {o.recommended && !chosen && <ThumbsUp aria-hidden="true" className="rec-icon" />}
                 {busy === o.label ? "Answering..." : o.label}
-                {o.recommended && <span className="tag rec">Recommended</span>}
+                {o.recommended && m.options!.some((x) => x.detail) && <span className="rec"><ThumbsUp aria-hidden="true" />Recommended</span>}
               </span>
               {o.detail && <span className="choice-detail">{o.detail}</span>}
             </>
@@ -353,9 +331,8 @@ export function Choices({ m, other = false, picked, onDone, after }: { m: Pick<M
             : <button key={o.label} type="button" className={cls} disabled={busy !== null} onClick={() => void send(o.label, { choice: o.label })}>{body}</button>;
         })}
       </div>
-      {(m.derived || (!answered && !m.options.some((o) => o.recommended))) && <p className="choice-hint">
-        {m.derived ? "Options read from the message." : ""}{m.derived && !m.options.some((o) => o.recommended) ? " " : ""}
-        {!m.options.some((o) => o.recommended) ? "The asker did not mark one as recommended." : ""}</p>}
+      {!quick && m.derived && <p className="choice-hint">
+        Options read from the message.</p>}
       {!answered && other && (writing ? (
         <form className="choice-other" onSubmit={(e) => { e.preventDefault(); if (text.trim()) void send("other", { text: text.trim() }); }}>
           <label className="sr-only" htmlFor={`other-${m.seq}`}>Your answer</label>
@@ -363,12 +340,12 @@ export function Choices({ m, other = false, picked, onDone, after }: { m: Pick<M
             onChange={(e) => setText(e.target.value)}
             onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && text.trim()) { e.preventDefault(); void send("other", { text: text.trim() }); } if (e.key === "Escape") setWriting(false); }} />
           <div className="choice-other-actions">
-            <button type="submit" className="btn small primary" disabled={busy !== null || !text.trim()}>{busy === "other" ? "Answering..." : "Answer"}</button>
+            <button type="submit" className="btn small go" disabled={busy !== null || !text.trim()}>{busy === "other" ? "Answering..." : "Answer"}</button>
             <button type="button" className="btn small" onClick={() => setWriting(false)}>Cancel</button>
           </div>
         </form>
       ) : (
-        <button type="button" className="btn small choice-more" disabled={busy !== null} onClick={() => setWriting(true)}>Other answer…</button>
+        <button type="button" className="btn choice-more" disabled={busy !== null} onClick={() => setWriting(true)}>Other answer…</button>
       ))}
       {after}
       {error && <p className="error" role="alert">{error}</p>}
@@ -376,128 +353,120 @@ export function Choices({ m, other = false, picked, onDone, after }: { m: Pick<M
   );
 }
 
-/** One message in a room, styled by its kind. In an item's room, about: the task it belongs to (role and number). */
-export function MessageItem({ m, anchor = true, decided, canDecide, replyTo, answer, onAnswer, status, about }: { m: Message; anchor?: boolean; decided?: Message; canDecide?: boolean; replyTo?: Message; answer?: Message; onAnswer?: (m: Message) => void; status?: ReactNode; about?: ReactNode }) {
+/** One message in a room, styled by its kind. In an item's room, about: the task it belongs to (role and number).
+ * more: it goes on from the one above it, by the same one a moment ago. whole: unfolded from the start. */
+export function MessageItem({ m, anchor = true, decided, canDecide, replyTo, answer, onAnswer, status, about, more = false, whole = false }: { m: Message; anchor?: boolean; decided?: Message; canDecide?: boolean; replyTo?: Message; answer?: Message; onAnswer?: (m: Message) => void; status?: ReactNode; about?: ReactNode; more?: boolean; whole?: boolean }) {
   const me = usePick((s) => s.session.user?.login);
   const kind = m.kind;
+  const I = KIND_ICON[kind];
   return (
-    <li className={`msg k-${kind.replace(".", "-")} ${m.from.kind === "agent" ? "from-agent" : ""} ${m.reply_to !== undefined ? "is-reply" : ""}`} id={anchor ? `m${m.seq}` : undefined}>
-      <div className="msg-head">
-        <Speaker from={m.from} />
-        {m.copy_of !== undefined && <a className="tag" href={`#m${m.copy_of}`}>Automatic copy of answer</a>}
-        {kind !== "message" && (() => { const I = KIND_ICON[kind]; return <span className={`kind kind-${kind.replace(".", "-")}`}>{I && <I aria-hidden="true" />}{KIND_LABEL[kind]}</span>; })()}
-        {kind === "approval.reply" && m.decision && <span className={`badge ${m.decision === "approve" ? "ok" : "no"}`}>{m.decision === "approve" ? "Approved" : "Denied"}</span>}
-        {kind === "answer" && m.choice && <span className="badge ok choice-badge" title="The option picked">Chose {m.choice}</span>}
-        {about}
-        <time className="msg-time" dateTime={new Date(m.ts).toISOString()} title={new Date(m.ts).toLocaleString()}><Clock3 aria-hidden="true" /><Ago ts={m.ts} /></time>
+    <li className={`msg k-${kind.replace(".", "-")}${more ? " is-more" : ""}`} id={anchor ? `m${m.seq}` : undefined}>
+      {!more && <Face from={m.from} />}
+      <div className="msg-in">
+        {!more && (
+          <header className="msg-head">
+            <Speaker from={m.from} />
+            <time dateTime={new Date(m.ts).toISOString()} title={new Date(m.ts).toLocaleString()}><Ago ts={m.ts} /></time>
+            {kind !== "message" && kind !== "answer" && kind !== "approval.reply" && <span className={`kind kind-${kind.replace(".", "-")}`}>{I && <I aria-hidden="true" />}{KIND_LABEL[kind]}</span>}
+            {kind === "approval.reply" && m.decision && <span className={`badge ${m.decision === "approve" ? "ok" : "no"}`}>{m.decision === "approve" ? "Approved" : "Denied"}</span>}
+            {kind === "answer" && m.choice && <span className="badge ok choice-badge" title="The option picked"><Check aria-hidden="true" />{m.choice}</span>}
+            {m.copy_of !== undefined && <a className="tag" href={`#m${m.copy_of}`}>Automatic copy of answer</a>}
+            {about}
+          </header>
+        )}
+        {replyTo && (
+          <a className="msg-reply" href={`#m${replyTo.seq}`} title="What this answers">
+            <CornerDownRight aria-hidden="true" /><span className="ellipsis"><Speaker from={replyTo.from} plain /> {plainText(replyTo.text).slice(0, 110)}</span>
+          </a>
+        )}
+        <div className="msg-text"><Rich text={m.text} me={me} room={m.room} folds whole={whole} /></div>
+        {m.options?.length && (answer || !anchor) ? <Choices m={m} picked={answer?.choice ?? null} />
+          : m.options?.length && onAnswer && me ? <Choices m={m} /> : null}
+        {kind === "question" && onAnswer && me && (
+          <button type="button" className="btn small msg-answer" onClick={() => onAnswer(m)}><Reply aria-hidden="true" />{m.options?.length ? "Answer in your words" : "Answer"}</button>
+        )}
+        {kind === "approval.request" && (
+          decided ? (
+            <p className="msg-foot">{decided.decision === "approve" ? "Approved" : "Denied"} by {decided.from.login ? `@${decided.from.login}` : decided.from.kind === "brain" || decided.from.kind === "lead" ? "the operator" : "someone"} <Ago ts={decided.ts} />.</p>
+          ) : canDecide ? (
+            <Decide request={m.seq} room={m.room} />
+          ) : (
+            <p className="msg-foot waiting-note">Waiting for a maintainer of the project or an operator to approve or deny.</p>
+          )
+        )}
+        {status}
       </div>
-      {replyTo && (
-        <a className="msg-reply" href={`#m${replyTo.seq}`}>
-          <CornerDownRight aria-hidden="true" />{plainText(replyTo.text).slice(0, 90)}{plainText(replyTo.text).length > 90 ? "…" : ""}
-        </a>
-      )}
-      <div className="msg-text"><Rich text={m.text} me={me} room={m.room} /></div>
-      {m.options?.length && (answer || !anchor) ? <Choices m={m} picked={answer?.choice ?? null} />
-        : m.options?.length && onAnswer && me ? <Choices m={m} /> : null}
-      {kind === "question" && onAnswer && me && (
-        <button type="button" className="btn small msg-answer" onClick={() => onAnswer(m)}><Reply aria-hidden="true" />{m.options?.length ? "Answer in your words" : "Answer"}</button>
-      )}
-      {kind === "approval.request" && (
-        decided ? (
-          <p className="msg-foot">{decided.decision === "approve" ? "Approved" : "Denied"} by {decided.from.login ? `@${decided.from.login}` : decided.from.kind === "brain" || decided.from.kind === "lead" ? "the operator" : "someone"} <Ago ts={decided.ts} />.</p>
-        ) : canDecide ? (
-          <Decide request={m.seq} room={m.room} />
-        ) : (
-          <p className="msg-foot waiting-note">Waiting for a maintainer of the project or an operator to approve or deny.</p>
-        )
-      )}
-      {status}
     </li>
   );
 }
 
-/** A task as a card on the board. */
-export function TaskCard({ c, children, compact = false }: { c: Card; children?: ReactNode; compact?: boolean }) {
-  const pulse = c.state === "assigned";
+/** One task in a line: who does it, as what, since when, and how it ended. */
+export function TaskLine({ c }: { c: Card }) {
+  const I = StateIcon[c.state] ?? StateIcon.open!;
+  const end = c.verdict === "approve" ? "approved" : c.verdict === "changes" ? "asks for changes" : stateName(c.state).toLowerCase();
   return (
-    <article className={`tcard col-${c.column}`}>
-      <div className="tcard-top">
-        <span className="tcard-ref"><span className={`st-dot st-${c.state}`} title={stateName(c.state)} />{(() => { const I = c.kind === "pr" ? KindIcon.pr : KindIcon.issue; return <I aria-hidden="true" className={`kind-ic k-${c.kind}`} />; })()}{c.repo.split("/")[1]}{num(c.number)}</span>
-        <RoleTag role={c.role} />
-        {c.handoffs > 0 && <span className="tag hand" title="Times an agent stopped and another continued">{c.handoffs} handoff{c.handoffs === 1 ? "" : "s"}</span>}
-        {c.stale_at ? <span className="tag stale" title="The pull request moved to a newer head after this was done for it">stale</span> : null}
-      </div>
-      <h3 className="tcard-title"><Link to={taskPath(c.id)}>{c.title}</Link></h3>
-      {!compact && (
-        <div className="tcard-foot">
-          {c.live ? (
-            <span className={`working ${pulse ? "live" : ""}`}>
-              {pulse && <span className="dot" aria-hidden="true" />}
-              <AgentMark agent={c.live.agent} model={c.live.model} />
-              {c.live.login ? <>@{c.live.login}</> : "an agent"}
-              {c.state === "waiting" && <span className="muted"> · waiting on a person</span>}
-            </span>
-          ) : c.contributors.length ? (
-            <span className="working">{c.agents.map((a) => <AgentMark key={a} agent={a} />)}{c.contributors.map((l) => "@" + l).join(", ")}</span>
-          ) : (
-            <span className="muted">{c.state === "open" ? "Waiting for a free agent" : stateName(c.state)}</span>
-          )}
-          {(c.usage.input_tokens + c.usage.output_tokens > 0) && <span className="muted mono meta"><Coins aria-hidden="true" />{tokens(c.usage.input_tokens + c.usage.output_tokens)} · {cost(c.usage.cost_usd)}</span>}
-        </div>
-      )}
-      {children}
-    </article>
+    <Link to={taskPath(c.id)} className={`tline st-${c.state}`} label={`Task ${c.id}, ${roleName(c.role)}: ${stateName(c.state)}`}>
+      <I aria-hidden="true" />
+      <strong>{roleName(c.role)}</strong>
+      <span className="ellipsis">{c.live ? <>{c.live.login ? `@${c.live.login}` : "an agent"}{c.state === "waiting" ? ", waits on a person" : ""}</> : c.state === "open" ? "waits for a free agent" : end}{c.stale_at ? ", for an older head" : ""}</span>
+      <time>{c.live ? since(c.live.since) : c.ended_at ? ago(c.ended_at) : ""}</time>
+    </Link>
   );
 }
 
-/** A long text folded to its first lines, whole on a click. */
-function Long({ text, room }: { text: string; room?: string }) {
-  const long = text.length > 420 || text.split("\n").length > 7;
-  const [open, setOpen] = useState(false);
-  return (
-    <>
-      <div className={`wait-text${long && !open ? " is-cut" : ""}`}><Rich text={text} room={room} /></div>
-      {long && <button type="button" className="link-btn wait-more" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? "Show less" : "Show all of it"}</button>}
-    </>
-  );
+/** What a question is about, in one line: its heading or first sentence, and the text without it where that is all it says. */
+function gist(text: string): { title: string; rest: string } {
+  const at = text.trimStart().search(/\n\s*\n|\n(?=#|[-*] |\d+\. )/), t = text.trimStart(), first = at < 0 ? t : t.slice(0, at), rest = at < 0 ? "" : t.slice(at).trim();
+  const line = plain(first).trim();
+  if (line.length <= 180) return { title: line, rest };
+  const stop = line.slice(0, 180).search(/[.?!](?=\s)(?!.*[.?!]\s)/);
+  return { title: stop > 20 ? line.slice(0, stop + 1) : `${line.slice(0, 170).trimEnd()}…`, rest: text };
 }
 
-/** Things waiting on the viewer: approvals they decide and questions that mention them. */
 const TO: Record<NonNullable<Waiting["to"]>, string> = { you: "for you", operators: "for the operators", maintainers: "for the maintainers" };
-/** One entry of "Needs you": decide an approval, answer a question (or pick a choice), or read a mention; dismiss takes it off the list. */
-export function WaitingItem({ w }: { w: Waiting }) {
+/** One entry of "Needs you": decide an approval, answer a question (or pick a choice), or read a mention; dismiss takes
+ * it off the list. short: its gist and the answers alone, beside a conversation. */
+export function WaitingItem({ w, short = false }: { w: Waiting; short?: boolean }) {
   const task = usePick((s) => (w.task !== null ? s.work.get(w.task) : undefined));
   const [error, setError] = useState("");
-  const where = task ? `${task.repo}${num(task.number)} · ${task.title}` : w.repo && w.number ? `${w.repo}#${w.number}` : roomTitle(w.room);
-  const label = w.kind === "approval" ? "Approval" : w.kind === "question" ? "Question" : "Mention";
+  const where = task ? `${task.repo.split("/")[1]}${num(task.number)}` : w.repo && w.number ? `${w.repo.split("/")[1]}#${w.number}` : roomTitle(w.room);
   const I = w.kind === "approval" ? ShieldQuestion : w.kind === "question" ? HelpCircle : AtSign;
   const drop = (later = false) => dismiss(w.request, later).catch((e) => setError(e instanceof HubError ? e.message : "Could not reach the hub"));
   // A question can be put aside for a day (it comes back while nobody answers it) or sent back to whoever asked
   // it, to decide; anything else is dismissed for good.
   const aside = w.kind === "question" ? "Send back to the asker: not yours to decide, or not needed; they decide what follows" : "Dismiss: take it off your list";
+  const { title, rest } = gist(w.text), at = `${roomPath(w.room)}#m${w.request}`;
+  const from = <p className="wait-from"><Speaker from={w.from} /> <span>in <Link to={at}>{where}</Link></span> <span>{ago(w.ts)}{w.to && w.to !== "you" ? `, ${TO[w.to]}` : ""}</span></p>;
+  if (short)
+    return (
+      <li className="wait is-short">
+        <h3><Link to={at}>{title}</Link></h3>
+        {from}
+        {w.kind === "approval" ? <Link className="btn small go" to="/needs">Decide</Link>
+          : w.options?.length ? <Choices m={{ seq: w.request, room: w.room, options: w.options.map(({ detail: _, ...o }) => o), derived: undefined }} quick />
+          : <Link className="btn small" to={at}>{w.kind === "question" ? "Answer" : "Open"}</Link>}
+      </li>
+    );
   return (
     <li className={`wait wait-${w.kind}`}>
-      <div className="wait-head">
-        <span className={`kind kind-${w.kind === "approval" ? "approval-request" : "question"}`}><I aria-hidden="true" />{label}{w.to ? ` ${TO[w.to]}` : ""}</span>
-        <Link to={`${roomPath(w.room)}#m${w.request}`} className="wait-where">{where}</Link>
-        <span className="muted">{ago(w.ts)}</span>
-        {w.kind === "question" && <button type="button" className="icon-btn wait-later" onClick={() => void drop(true)} aria-label="Later: put it aside for a day; it comes back while nobody answers it" title="Later: put it aside for a day; it comes back while nobody answers it"><Clock aria-hidden="true" /></button>}
-        <button type="button" className="icon-btn wait-dismiss" onClick={() => void drop()} aria-label={aside} title={aside}>{w.kind === "question" ? <Undo2 aria-hidden="true" /> : <EyeOff aria-hidden="true" />}</button>
+      <span className="wait-icon" aria-hidden="true"><I /></span>
+      <div className="wait-in">
+        <div className="wait-head">
+          <h2>{title}</h2>
+          <span className="wait-tools">
+            {w.kind === "question" && <button type="button" className="icon-btn wait-later" onClick={() => void drop(true)} aria-label="Later: put it aside for a day; it comes back while nobody answers it" title="Later: put it aside for a day; it comes back while nobody answers it"><Clock aria-hidden="true" /></button>}
+            <button type="button" className="icon-btn wait-dismiss" onClick={() => void drop()} aria-label={aside} title={aside}>{w.kind === "question" ? <Undo2 aria-hidden="true" /> : <EyeOff aria-hidden="true" />}</button>
+          </span>
+        </div>
+        {from}
+        {task && <p className="wait-task">{task.title}</p>}
+        {w.back !== undefined && <p className="wait-task">Back on your list: you put it aside for later {ago(w.back)}, and nobody has answered it since.</p>}
+        {rest && <Rich text={rest} room={w.room} folds />}
+        {w.kind === "approval" ? <Decide request={w.request} room={w.room} />
+          : w.options?.length ? <Choices m={{ seq: w.request, room: w.room, options: w.options, derived: w.derived }} other after={<Link className="btn quiet-btn" to={at}>Discuss in the room</Link>} />
+          : <p className="wait-actions"><Link className="btn go" to={at}>{w.kind === "question" ? "Answer in the room" : "Open the room"}</Link></p>}
+        {error && <p className="error" role="alert">{error}</p>}
       </div>
-      {w.back !== undefined && <p className="small muted wait-back">Back on your list: you put it aside for later {ago(w.back)}, and nobody has answered it since.</p>}
-      <div className="wait-body">
-        <Speaker from={w.from} compact />
-        <Long text={w.text} room={w.room} />
-      </div>
-      {w.kind === "approval" ? <Decide request={w.request} room={w.room} />
-        : (
-          <div className="wait-actions">
-            {w.options?.length
-              ? <Choices m={{ seq: w.request, room: w.room, options: w.options, derived: w.derived }} other after={<Link className="btn small" to={`${roomPath(w.room)}#m${w.request}`}>Open the room</Link>} />
-              : <Link className="btn small" to={`${roomPath(w.room)}#m${w.request}`}>{w.kind === "question" ? "Answer in the room" : "Open the room"}</Link>}
-          </div>
-        )}
-      {error && <p className="error" role="alert">{error}</p>}
     </li>
   );
 }

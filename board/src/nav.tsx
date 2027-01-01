@@ -1,15 +1,19 @@
-import { useEffect, useState } from "react";
-import { ChevronDown, Hash, House, Lock, LogIn, LogOut, Menu, Search, ShieldCheck, Wrench } from "lucide-react";
+import { useEffect, useState, useSyncExternalStore } from "react";
+import { ChevronDown, Hash, Lock, LogIn, LogOut, Menu, Moon, Search, ShieldCheck, Sun, Wrench } from "./icon-set";
 import { countUnit, navCounts } from "./attention";
 import { signInUrl, signOut, useHub, usePick } from "./hub";
 import { CONTROL_ROOM, roomFull, roomTitle } from "./format";
 import { NavIcon } from "./icons";
+import { NotifyBell } from "./bell";
+import { Logo } from "../../web/src/site/logo";
 import { projectPath, roomPath, usePath, type Route } from "./route";
+import { setTheme, theme, watchTheme } from "./theme";
 import { Avatar, Link } from "./ui";
 
-// The board's navigation. A signed-in person has three things in front: the lead, what waits on them and the nodes. All else
-// (every view, the projects, the rooms) is folded under More. Signed out there is no lead to talk to and nothing waits:
-// the public views stand in front. On a phone the same is a bar at the bottom of the screen, and More opens a sheet.
+// The board's navigation. In front stand what a person comes for: the room where they talk with the lead, what waits on
+// them, the work, and the nodes that do it. Then the rooms with something in them. All else is folded under More.
+// Signed out there is no lead to talk to and nothing waits: the public views stand in front. On a phone the same is a
+// bar at the bottom of the screen, and More opens a sheet.
 
 function usePref(key: string, initial: boolean): [boolean, (v: boolean) => void] {
   const [v, set] = useState(() => { const s = localStorage.getItem(key); return s === null ? initial : s === "1"; });
@@ -24,12 +28,12 @@ function useViews(): { front: Item[]; more: Item[] } {
   const c = navCounts(s, s.session.user?.login);
   const signedIn = !!s.session.user;
   const nodes: Item = { to: "/nodes", label: "Nodes", icon: NavIcon.nodes, views: ["nodes", "node"], count: s.agents.nodes || undefined };
-  const everything: Item = { to: signedIn ? "/everything" : "/", label: "Everything", icon: NavIcon.everything, views: signedIn ? ["everything"] : ["everything", "home"] };
+  const everything: Item = { to: signedIn ? "/everything" : "/", label: "Overview", icon: NavIcon.everything, views: signedIn ? ["everything"] : ["everything", "home"] };
   // Projects and rooms: counts of their own, not in the amber of "Needs you" (only what waits on the person is hot).
-  const tasks: Item = { to: "/tasks", label: "Tasks", icon: NavIcon.tasks, views: ["tasks", "task"], count: s.counts.doing || undefined };
+  const tasks: Item = { to: "/tasks", label: "Work", icon: NavIcon.tasks, views: ["tasks", "task"], count: s.counts.doing || undefined };
   const rest: Item[] = [
     { to: "/projects", label: "Projects", icon: NavIcon.projects, views: ["projects", "project"], count: s.projects.length || undefined },
-    { to: "/rooms", label: "Rooms", icon: NavIcon.rooms, views: ["rooms", "room"], count: c.rooms || undefined, unit: countUnit.rooms },
+    { to: "/rooms", label: "All rooms", icon: NavIcon.rooms, views: ["rooms", "room"], count: c.rooms || undefined, unit: countUnit.rooms },
     { to: "/people", label: "Agents & people", icon: NavIcon.people, views: ["people", "person"] },
     { to: "/roles", label: "Roles", icon: NavIcon.roles, views: ["roles", "role"] },
     // Findings for maintainers and operators; recommendations of retrospectives for operators.
@@ -40,13 +44,13 @@ function useViews(): { front: Item[]; more: Item[] } {
   if (!signedIn) return { front: [everything, tasks, nodes], more: rest };
   return {
     front: [
-      { to: "/", label: "Home", icon: House, views: ["home"] },
       // An operator talks with the lead in the control room, with the advisor and the other operators.
-      { to: "/lead", label: s.viewer.operator ? roomTitle(CONTROL_ROOM) : "The lead", icon: s.viewer.operator ? NavIcon.control : NavIcon.lead, views: ["lead"], room: s.viewer.operator ? CONTROL_ROOM : undefined, count: c.lead || undefined, unit: countUnit.unread },
+      { to: "/", label: s.viewer.operator ? roomTitle(CONTROL_ROOM) : "The lead", icon: s.viewer.operator ? NavIcon.control : NavIcon.lead, views: ["home", "lead"], room: s.viewer.operator ? CONTROL_ROOM : undefined, count: c.lead || undefined, unit: countUnit.unread },
       { to: "/needs", label: "Needs you", icon: NavIcon.waiting, views: ["waiting"], count: c.needs || undefined, hot: true, unit: countUnit.needs },
+      tasks,
       nodes,
     ],
-    more: [everything, tasks, ...rest],
+    more: [everything, ...rest],
   };
 }
 
@@ -65,39 +69,53 @@ function ItemLink({ n, route }: { n: Item; route: Route }) {
   );
 }
 
-/** What More holds: the other views, the projects with what is going on in each, the rooms with what is new. */
-function More({ items, route }: { items: Item[]; route: Route }) {
+/** The rooms with something lately: what is for one first. */
+function RecentRooms({ route, limit = 7 }: { route: Route; limit?: number }) {
   const s = useHub();
-  // Settled rooms (their work is over) stay out of the way.
-  const rooms = [...s.rooms.values()].filter((r) => r.last_ts && !r.settled && !r.room.startsWith("#lead/")).sort((a, b) => (b.last_ts ?? 0) - (a.last_ts ?? 0));
+  // Settled rooms (their work is over) stay out of the way, and so does the room that has a place of its own in front.
+  const rooms = [...s.rooms.values()].filter((r) => r.last_ts && !r.settled && !r.room.startsWith("#lead/") && r.room !== CONTROL_ROOM)
+    .sort((a, b) => Number((b.unread ?? 0) > 0) - Number((a.unread ?? 0) > 0) || (b.last_ts ?? 0) - (a.last_ts ?? 0));
+  if (!rooms.length) return null;
+  return (
+    <div className="side-group">
+      <p className="side-label">Rooms</p>
+      <ul className="side-rooms">
+        {rooms.slice(0, limit).map((r) => {
+          const n = r.unread ?? 0, fresh = (s.pulse.get(r.room) ?? 0) > Date.now() - 60_000, I = r.public ? Hash : Lock;
+          return (
+            <li key={r.room}>
+              <Link to={roomPath(r.room)} className={route.view === "room" && route.room === r.room ? "on" : undefined}>
+                <I aria-hidden="true" />
+                <span className="side-text ellipsis" title={roomFull(r.room, r.item)}>{r.item && r.task === null ? <><span className="muted">#{r.item.number}</span> {r.item.title || r.item.repo.split("/")[1]}</> : roomTitle(r.room)}</span>
+                {n > 0 ? <span className="count" title={countUnit.unread(n)}><span aria-hidden="true">{n > 98 ? "99+" : n}</span><span className="sr-only">, {countUnit.unread(n)}</span></span>
+                  : fresh ? <span className="dot live" title="Active now" /> : r.new ? <span className="dot new" title="New since you looked" /> : null}
+              </Link>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
+/** What More holds: the other views, and the projects with what is going on in each. */
+function More({ items, route }: { items: Item[]; route: Route }) {
   return (
     <>
       <ul>{items.map((n) => <li key={n.to}><ItemLink n={n} route={route} /></li>)}</ul>
       <SideProjects route={route} />
-      {rooms.length > 0 && (
-        <div className="side-group side-extra">
-          <p className="side-label">Recent rooms</p>
-          <ul className="side-rooms">
-            {rooms.slice(0, 6).map((r) => {
-              const n = r.unread ?? 0;
-              const fresh = (s.pulse.get(r.room) ?? 0) > Date.now() - 60_000;
-              const I = r.public ? Hash : Lock;
-              return (
-                <li key={r.room}>
-                  <Link to={roomPath(r.room)} className={route.view === "room" && route.room === r.room ? "on" : undefined}>
-                    <I aria-hidden="true" className="sm" />
-                    <span className="side-text ellipsis" title={roomFull(r.room, r.item)}>{r.item && r.task === null
-                      ? <>{r.item.repo.split("/")[1]}#{r.item.number}{r.item.title ? <span className="muted"> · {r.item.title}</span> : null}</>
-                      : roomTitle(r.room)}</span>
-                    {n > 0 ? <span className={`unread-n ${fresh ? "fresh" : ""}`} title={countUnit.unread(n)}><span aria-hidden="true">{n > 98 ? "99+" : n}</span><span className="sr-only">, {countUnit.unread(n)}</span></span> : fresh ? <span className="dot live" title="Active now" /> : r.new ? <span className="dot new" title="New since you looked" /> : null}
-                  </Link>
-                </li>
-              );
-            })}
-          </ul>
-        </div>
-      )}
     </>
+  );
+}
+
+/** The mark, and whether the board hears the hub. */
+function Brand() {
+  const status = usePick((s) => s.status), nodes = usePick((s) => s.agents.nodes);
+  return (
+    <div className="brand">
+      <Link to="/" label="Kinetic board, home"><Logo /></Link>
+      <span className={`conn ${status}`} title={location.host}>{status === "live" ? `${nodes} node${nodes === 1 ? "" : "s"}` : status === "offline" ? "reconnecting" : "connecting"}</span>
+    </div>
   );
 }
 
@@ -111,12 +129,12 @@ export function SideNav({ route }: { route: Route }) {
   const here = open ? undefined : more.find((n) => n.views.includes(route.view));
   return (
     <nav className="side" aria-label="Board">
-      <div className="side-group">
-        <ul>
-          {front.map((n) => <li key={n.to}><ItemLink n={n} route={route} /></li>)}
-          {here && <li><ItemLink n={here} route={route} /></li>}
-        </ul>
-      </div>
+      <Brand />
+      <ul>
+        {front.map((n) => <li key={n.to}><ItemLink n={n} route={route} /></li>)}
+        {here && <li><ItemLink n={here} route={route} /></li>}
+      </ul>
+      <RecentRooms route={route} />
       <div className="side-group">
         {signedIn && <button type="button" className="side-label side-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
           More <ChevronDown aria-hidden="true" className={open ? "" : "shut"} />
@@ -146,6 +164,8 @@ export function Tabs({ route }: { route: Route }) {
   return (
     <>
       {open && <div className="sheet side" role="dialog" aria-label="More">
+        <Brand />
+        <RecentRooms route={route} />
         <More items={more} route={route} />
         <div className="side-bottom"><Identity /></div>
       </div>}
@@ -190,7 +210,7 @@ function SideProjects({ route }: { route: Route }) {
   const showPaused = pausedOpen || (!!q && paused.length > 0);
   const total = s.projects.filter((p) => !off(p)).length;
   return (
-    <div className="side-group side-extra">
+    <div className="side-group">
       <button type="button" className="side-label side-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
         Projects <span className="muted">{total}</span>
         <ChevronDown aria-hidden="true" className={open ? "" : "shut"} />
@@ -224,29 +244,29 @@ function SideProjects({ route }: { route: Route }) {
   );
 }
 
+/** Dark or light, as the person chose or the system has it. */
+function ThemeButton() {
+  const now = useSyncExternalStore(watchTheme, theme), other = now === "dark" ? "light" : "dark";
+  return <button type="button" className="icon-btn" onClick={() => setTheme(other)} aria-label={`Switch to ${other}`} title={`Switch to ${other}`}>{now === "dark" ? <Sun aria-hidden="true" /> : <Moon aria-hidden="true" />}</button>;
+}
+
 function Identity() {
   const s = useHub();
-  const u = s.session.user;
-  if (!u)
-    return s.session.signIn ? (
-      <a className="identity signin" href={signInUrl()}>
-        <LogIn aria-hidden="true" />
-        <span><strong>Sign in with GitHub</strong><span className="cta-sub">to post, answer and decide</span></span>
-      </a>
-    ) : null;
-  const maintains = s.viewer.maintains.length;
+  const u = s.session.user, maintains = s.viewer.maintains.length;
   return (
     <div className="identity">
-      <Avatar login={u.login} size={28} />
-      <div className="identity-who">
-        <Link to={`/u/${u.login}`} className="identity-login">@{u.login}</Link>
-        <span className="identity-role">
-          {u.operator ? <span className="tag hand"><ShieldCheck aria-hidden="true" /> operator</span>
-            : maintains ? <span className="tag"><Wrench aria-hidden="true" /> maintains {maintains}</span>
-            : <span className="muted small">signed in</span>}
-        </span>
-      </div>
-      <button type="button" className="icon-btn" onClick={() => void signOut()} aria-label="Sign out" title="Sign out"><LogOut aria-hidden="true" /></button>
+      {u ? <>
+        <Avatar login={u.login} size={28} />
+        <div className="identity-who">
+          <Link to={`/u/${u.login}`}>@{u.login}</Link>
+          {u.operator ? <span><ShieldCheck aria-hidden="true" /> operator</span> : maintains ? <span><Wrench aria-hidden="true" /> maintains {maintains}</span> : null}
+        </div>
+      </> : s.session.signIn ? <a className="btn" href={signInUrl()}><LogIn aria-hidden="true" /> Sign in with GitHub</a> : null}
+      <span className="identity-tools">
+        <ThemeButton />
+        <NotifyBell />
+        {u && <button type="button" className="icon-btn" onClick={() => void signOut()} aria-label="Sign out" title="Sign out"><LogOut aria-hidden="true" /></button>}
+      </span>
     </div>
   );
 }

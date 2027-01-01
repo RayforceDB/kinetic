@@ -1,14 +1,14 @@
 import { TaskPrStatus } from "./prs";
-import * as L from "lucide-react";
+import * as L from "../icon-set";
 import { KindIcon, NavIcon } from "../icons";
 import { useEffect, useRef } from "react";
-import { ArrowDown, ExternalLink, Lock } from "lucide-react";
+import { ArrowDown, ExternalLink, Lock } from "../icon-set";
 import { onEvent, signInUrl, useHub, toMessage } from "../hub";
 import { useHubQuery } from "../query";
 import { ago, cost, span, tokens, modelShares, num } from "../format";
 import { roomPath, taskPath } from "../route";
 import type { Attempt, Outcome, TaskDetail } from "../types";
-import { AgentMark, Avatar, Decide, Empty, itemUrl, Link, Rich, Section, Speaker, StateBadge, useTick, RoleTag } from "../ui";
+import { AgentMark, Avatar, Decide, Empty, itemUrl, Link, Rich, Section, Speaker, StateBadge, useTick, RoleTag, roleName } from "../ui";
 import { Journal } from "../journal";
 import { Composer, Thread } from "./rooms";
 import { ActivityList } from "./items";
@@ -91,8 +91,8 @@ export function TaskView({ id }: { id: number }) {
       <div className="task-main">
         <div className="page-head">
           <div>
-            <p className="label accent">Task {t.id} · {t.repo}{num(t.number)} · {t.role}</p>
             <h1 className="task-title">{t.title}</h1>
+            <p className="lede">{roleName(t.role)}, task {t.id} on {t.number > 0 ? <Link to={roomPath(`#${t.repo.toLowerCase()}/${t.number}`)}>{t.repo.split("/")[1]}{num(t.number)}</Link> : t.repo}</p>
             <p className="head-links">
               <StateBadge state={card.state} />
               {t.number > 0 && <a href={itemUrl(t)} rel="noopener noreferrer">{t.kind === "pr" ? "Pull request" : "Issue"} on GitHub <ExternalLink aria-hidden="true" /></a>}

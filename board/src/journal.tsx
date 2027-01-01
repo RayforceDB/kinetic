@@ -1,4 +1,4 @@
-import { FileDiff, Terminal, Wrench } from "lucide-react";
+import { FileDiff, Terminal, Wrench } from "./icon-set";
 import type { JournalBatch } from "./types";
 import { AgentMark, Rich } from "./ui";
 

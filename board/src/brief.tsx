@@ -1,5 +1,5 @@
 
-import { ExternalLink } from "lucide-react";
+import { ExternalLink } from "./icon-set";
 import { useHubQuery } from "./query";
 import type { ContextEntry, TaskBrief, TaskDetail } from "./types";
 

@@ -1,6 +1,6 @@
-import * as L from "lucide-react";
+import * as L from "../icon-set";
 import { useEffect, useState } from "react";
-import { ExternalLink } from "lucide-react";
+import { ExternalLink } from "../icon-set";
 import { call, HubError, useHub } from "../hub";
 import { useHubQuery } from "../query";
 import { ago, cost, tokens } from "../format";

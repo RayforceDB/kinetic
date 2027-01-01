@@ -1,11 +1,11 @@
-import * as L from "lucide-react";
+import * as L from "../icon-set";
 import { useState } from "react";
 import { call, HubError, signInUrl, useHub } from "../hub";
 import { useHubQuery } from "../query";
 import { NavIcon } from "../icons";
-import { ago, cost, span, tokens, num } from "../format";
+import { ago, cost, span, tokens, num, since } from "../format";
 import { nodePath, personPath, projectPath, taskPath } from "../route";
-import { AgentMark, Avatar, Empty, Link, Section, useTick, RoleTag } from "../ui";
+import { AgentMark, Avatar, Empty, Link, Section, useTick, RoleTag, roleName } from "../ui";
 import { groupNodes, nodesByNeed, nodesLine, nodeState } from "../node-groups";
 import { HubUpdate } from "./hub-update";
 
@@ -126,7 +126,7 @@ function NodeRow({ n }: { n: NodeCard }) {
               {r.model ? <span className="muted small mono">{r.model}</span> : null}
               <span className="ellipsis">{r.title}</span>
               <RoleTag role={r.role} />
-              <span className="muted small">{span(r.since, Date.now())}</span>
+              <span className="muted small">{since(r.since)}</span>
             </li>
           ))}
         </ul>
@@ -140,27 +140,52 @@ function NodeRow({ n }: { n: NodeCard }) {
   );
 }
 
+/** What one agent of a node does now: which agent, as what, on what, for how long. */
+function Running({ r }: { r: NodeCard["running"][number] }) {
+  return (
+    <li>
+      <AgentMark agent={r.agent} model={r.model} />
+      <Link to={taskPath(r.task)} label={`${roleName(r.role)} on ${r.repo}${num(r.number)}: ${r.title}`}>
+        <strong>{roleName(r.role)}</strong> <span className="nrun-at">{r.repo.split("/")[1]}{num(r.number)}</span>
+        <span className="nrun-what">{r.title}</span>
+      </Link>
+      <time>{since(r.since)}</time>
+    </li>
+  );
+}
 const SHORT: Record<ReturnType<typeof nodeState>, string> = { working: "working", free: "free", paused: "takes no work", quota: "out of quota", held: "held", offline: "offline" };
-/** A node in a line or two: how it is, whose it is, and what it does now. All else is on its own page. */
+/** A node: how it is, whose it is, and who on it does what now. All else is on its own page. */
 export function NodeLine({ n }: { n: NodeCard }) {
-  const st = nodeState(n);
+  const st = nodeState(n), may = n.limit ?? n.agents;
   return (
     <li className={`nline st-${st}`}>
-      <span className="st-dot" aria-hidden="true" />
-      <Link to={nodePath(n.pin)} className="nline-name">{label(n)}</Link>
-      {n.login ? <span className="muted small ellipsis">@{n.login}</span> : null}
-      <span className="nline-st">{SHORT[st]}{st === "working" ? ` ${n.running.length}/${n.limit ?? n.agents}` : st === "paused" && n.reason ? `: ${n.reason}` : st === "offline" ? ` · ${ago(n.seen_at)}` : ""}</span>
-      {n.running.length > 0 && (
-        <span className="nline-work">
-          {n.running.map((r) => <Link key={`${r.task}-${r.attempt}`} to={taskPath(r.task)} label={`${r.role} on ${r.repo}${num(r.number)}: ${r.title}`}>{r.role} {r.repo.split("/")[1]}{num(r.number)} <span className="muted">{span(r.since, Date.now())}</span></Link>)}
-        </span>
-      )}
+      <div className="nline-head">
+        <span className="st-dot" aria-hidden="true" />
+        <Link to={nodePath(n.pin)} className="nline-name">{label(n)}</Link>
+        {n.login ? <span className="muted small ellipsis">@{n.login}</span> : null}
+        <span className="nline-st">{st === "working" ? `${n.running.length} of ${may}` : SHORT[st]}{st === "paused" && n.reason ? `: ${n.reason}` : st === "offline" ? `, seen ${ago(n.seen_at)}` : ""}</span>
+      </div>
+      {n.running.length > 0 && <ul className="nrun">{n.running.map((r) => <Running key={`${r.task}-${r.attempt}`} r={r} />)}</ul>}
       <UpdateBadge n={n} />
     </li>
   );
 }
 /** The nodes online, those with something to see to first. */
 export const NodeLines = ({ list }: { list: NodeCard[] }) => <ul className="nlines">{nodesByNeed(list).map((n) => <NodeLine key={n.pin} n={n} />)}</ul>;
+
+/** Beside a conversation: the nodes online and who does what on each. */
+export function NodesNow() {
+  useTick();
+  const signedIn = useHub().viewer.kind === "person";
+  const { data } = useHubQuery<{ nodes: NodeCard[]; operator: boolean }>("nodes.list", {}, { enabled: signedIn });
+  if (!data) return null;
+  const online = groupNodes(data.nodes, Date.now()).online, busy = online.reduce((n, x) => n + x.running.length, 0), may = online.reduce((n, x) => n + (x.limit ?? x.agents), 0);
+  return (
+    <Section title="Nodes" id="r-nodes" icon={NavIcon.nodes} action={<Link to="/nodes" className="more">{online.length ? `${busy} of ${may} working` : "All"}</Link>}>
+      {online.length ? <NodeLines list={online} /> : <p className="quiet">No node is connected now.</p>}
+    </Section>
+  );
+}
 
 type CleanNode = { pin: string; name: string | null; owner: string | null; hold: boolean; state: string; ready: boolean; why?: string; entries?: number; failed?: number; bytes?: number; truncated?: boolean; before?: { entries: number; bytes: number; truncated: boolean } };
 const CLEAN: Record<string, string> = { clean: "clean", leftovers: "leftovers", busy: "running tasks", unsent: "sending results", cleaning: "cleaning", shared: "not its own container", disabled: "turned off by its owner", disconnected: "offline", unsupported: "too old", unknown: "no answer" };
@@ -215,8 +240,7 @@ export function Nodes() {
     <div className="page wide">
       <div className="page-head">
         <div>
-          <p className="label accent">Nodes</p>
-          <h1>The computers running agents</h1>
+          <h1>Nodes</h1>
         </div>
       </div>
       {!s.ready ? <p className="quiet" aria-busy="true">Loading the nodes...</p> : !signedIn ? (

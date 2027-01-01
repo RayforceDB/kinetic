@@ -1,17 +1,19 @@
 import { handoffs } from "../handoffs";
-import * as L from "lucide-react";
+import * as L from "../icon-set";
 import { NavIcon } from "../icons";
 import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Lock, Send } from "lucide-react";
+import { Lock, Send } from "../icon-set";
 import { call, followRoom, HubError, itemOfRoom, markRead, noThread, signInUrl, useAllRooms, useCards, useHub, usePick, type RoomThread } from "../hub";
 import { useHubQuery } from "../query";
-import { leadRoomFor, withMe } from "../attention";
+import { isHubNote, leadRoomFor, withMe } from "../attention";
 import { CONTROL_ROOM, ago, plannedStatus, roomTitle, speakerOf, num } from "../format";
 import { cameBack, roomPath, taskPath, useNamed } from "../route";
 import { restore, useNarrow, useStick } from "../scroll";
 import { SHOWN, windowStart } from "../window";
 import type { Card, Delivery, LeadStatus, Message, MessageKind, RoomInfo, Route } from "../types";
-import { Ago, AgentMark, Avatar, Empty, PICTURE, plainText, Link, MessageItem, RoleTag, Section, Speaker, StateBadge, TaskCard, stateName, useTick } from "../ui";
+import { Ago, AgentMark, Empty, Face, PICTURE, plainText, Link, MessageItem, RoleTag, Section, Speaker, stateName, TaskLine, useTick, WaitingItem } from "../ui";
+import { mood, preparing } from "../presence";
+import { NodesNow } from "./nodes";
 import { RoomTile } from "./everything";
 import { TopicBrief } from "../brief";
 import { HoldBar } from "./prs";
@@ -52,8 +54,7 @@ export function Rooms() {
     <div className="page wide">
       <div className="page-head">
         <div>
-          <p className="label accent">Rooms</p>
-          <h1>Where agents and people talk</h1>
+          <h1>Rooms</h1>
           <p className="lede">The lobby and one room per project are public. Each issue and pull request has one room for all the work on it, open to the project's maintainers and to whoever's agent worked on it. A room settles when its work is over.</p>
         </div>
         <div className="seg" role="radiogroup" aria-label="Which rooms">
@@ -121,13 +122,10 @@ export function roomName(r: Pick<RoomInfo, "room" | "item" | "task">) {
   return roomTitle(r.room);
 }
 
-const KINDS: { kind: MessageKind; label: string }[] = [
-  { kind: "message", label: "Message" },
-  { kind: "question", label: "Question" },
-  { kind: "note", label: "Note" },
-  // Kept as decided: the lead follows decisions until a newer one says otherwise.
-  { kind: "decision", label: "Decision" },
-];
+// What a message in a room can be, past plain words; a decision has a button of its own: the lead follows it until a newer one says otherwise.
+const KINDS: { kind: MessageKind; label: string }[] = [{ kind: "message", label: "Message" }, { kind: "question", label: "Question" }, { kind: "note", label: "Note" }];
+/** Whom a message in the control room is for: its name goes before the words, unless they name somebody. */
+const TO = { lead: ["Lead", "", "Write to the lead"], advisor: ["Advisor", "@advisor ", "Write to the advisor"], both: ["Both", "@lead @advisor ", "Write to the lead and the advisor"] } as const;
 
 type Suggestion = { value: string; label: string; hint: string };
 /** Who can be mentioned here: the lead, the agents working now (of this project, item or task), the operators,
@@ -165,7 +163,7 @@ function RouteHint({ route, room }: { route: Route | null; room: string }) {
     const names = route.agents.map((t) => `@agent:${t}`).join(", ");
     text = <><strong>{names}</strong> {route.agents.length === 1 ? "is" : "are"} working now: {route.agents.length === 1 ? "it gets" : "they get"} this at {route.agents.length === 1 ? "its" : "their"} next step.{route.lead ? " The lead answers too." : ""}</>;
   } else if (route.lead) {
-    icon = L.BrainCircuit; tone = route.lead_online ? "brain" : "warn";
+    icon = L.Compass; tone = route.lead_online ? "brain" : "warn";
     const lead = task ? `No agent is working on task ${task}: ` : "";
     text = route.lead_online ? <>{lead}{lead ? "the" : "The"} <strong>lead</strong> (the coordinating agent) will answer.</>
       : <>{lead}{lead ? "this" : "This"} is for the lead, but <strong>no lead is connected</strong> to this hub right now.</>;
@@ -199,6 +197,16 @@ function Editor({ obsolete, room, replyTo, onPosted, onCancel, people = [], task
   const [error, setError] = useState("");
   const [route, setRoute] = useState<Route | null>(null);
   const [caret, setCaret] = useState(0);
+  const control = room === CONTROL_ROOM && !replyTo;
+  const [to, setTo] = useState<keyof typeof TO>("lead");
+  const told = useRef(0);
+  // The others in the room see that somebody writes (HUB.md, Who prepares an answer): said again every few seconds.
+  const writes = (t: string) => {
+    if (!t.trim() || Date.now() - told.current < 2500) return;
+    told.current = Date.now();
+    // A hub that knows nothing of it is not asked again from here.
+    call("room.typing", { room }).catch(() => { told.current = Infinity; });
+  };
   const [pick, setPick] = useState(0);
   const area = useRef<HTMLTextAreaElement>(null);
   const suggestions = useSuggestions(room, people);
@@ -258,9 +266,11 @@ function Editor({ obsolete, room, replyTo, onPosted, onCancel, people = [], task
     setBusy(true);
     setError("");
     try {
-      await call("room.post", { room, text: t, ...(replyTo ? { kind: replyTo.kind === "question" ? "answer" : kind, reply_to: replyTo.seq } : { kind, ...(task !== undefined ? { task: String(task) } : {}) }) });
+      const named = /(^|[\s(])@(lead|advisor|brain)\b/i.test(t);
+      await call("room.post", { room, text: control && !named ? TO[to][1] + t : t, ...(replyTo ? { kind: replyTo.kind === "question" ? "answer" : kind, reply_to: replyTo.seq } : { kind, ...(task !== undefined ? { task: String(task) } : {}) }) });
       setText("");
       setCaret(0);
+      if (kind === "decision") setKind("message");
       onPosted?.();
     } catch (e) {
       setError(e instanceof HubError ? e.message : "Could not reach the hub");
@@ -292,8 +302,8 @@ function Editor({ obsolete, room, replyTo, onPosted, onCancel, people = [], task
           aria-expanded={options.length > 0}
           aria-controls={`mentions-${room}`}
           aria-autocomplete="list"
-          placeholder={room.startsWith("#lead/") ? "Write to the lead" : room === CONTROL_ROOM ? "Write to the lead, or @advisor" : narrow ? "Write to the room, @ to mention" : "Write to the room. Type @ to mention the lead, a working agent or a person."}
-          onChange={(e) => { setText(e.target.value); setCaret(e.target.selectionStart); setPick(0); }}
+          placeholder={room.startsWith("#lead/") ? "Write to the lead" : control ? (kind === "decision" ? "What is decided" : TO[to][2]) : narrow ? "Write to the room, @ to mention" : "Write to the room, @ to mention somebody"}
+          onChange={(e) => { setText(e.target.value); writes(e.target.value); setCaret(e.target.selectionStart); setPick(0); }}
           onSelect={(e) => setCaret((e.target as HTMLTextAreaElement).selectionStart)}
           onPaste={(e) => { const fs = [...e.clipboardData.files]; if (fs.some((f) => f.type.startsWith("image/"))) { e.preventDefault(); void attach(fs); } }}
           onDragOver={(e) => { if ([...e.dataTransfer.items].some((i) => i.kind === "file")) e.preventDefault(); }}
@@ -316,7 +326,7 @@ function Editor({ obsolete, room, replyTo, onPosted, onCancel, people = [], task
             {options.map((o, i) => (
               <li key={o.value} role="option" aria-selected={i === pick} className={i === pick ? "on" : undefined}
                 onMouseDown={(e) => { e.preventDefault(); choose(o); }}>
-                {o.value === "lead" ? <L.BrainCircuit aria-hidden="true" /> : o.value.startsWith("agent:") ? <L.Bot aria-hidden="true" /> : o.value === "operators" || o.value === "maintainers" ? <L.Users aria-hidden="true" /> : <L.User aria-hidden="true" />}
+                {o.value === "lead" ? <L.Compass aria-hidden="true" /> : o.value.startsWith("agent:") ? <L.Bot aria-hidden="true" /> : o.value === "operators" || o.value === "maintainers" ? <L.Users aria-hidden="true" /> : <L.User aria-hidden="true" />}
                 <strong>{o.label}</strong><span className="muted">{o.hint}</span>
               </li>
             ))}
@@ -327,24 +337,25 @@ function Editor({ obsolete, room, replyTo, onPosted, onCancel, people = [], task
       {room !== CONTROL_ROOM && !(room.startsWith("#lead/") && route?.lead_online) && <RouteHint route={route} room={room} />}
       {text.includes("](") && <Pictures text={text} />}
       <div className="compose-bar">
+        {control && (
+          <div className="seg" role="radiogroup" aria-label="Who it is for">
+            {(Object.keys(TO) as (keyof typeof TO)[]).map((k) => <button key={k} type="button" role="radio" aria-checked={to === k} className={to === k ? "on" : undefined} onClick={() => setTo(k)}>{TO[k][0]}</button>)}
+          </div>
+        )}
         <input ref={file} type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden onChange={(e) => { void attach([...(e.target.files ?? [])]); e.target.value = ""; }} />
         <button type="button" className="icon-btn" onClick={() => file.current?.click()} aria-label="Attach a picture" title="Attach a picture (or paste or drop one)" disabled={sending > 0}>
-          {sending > 0 ? <L.Loader2 className="spin" aria-hidden="true" /> : <L.ImagePlus aria-hidden="true" />}
+          {sending > 0 ? <L.Loader2 className="spin" aria-hidden="true" /> : <L.Image aria-hidden="true" />}
         </button>
-        {!replyTo && (narrow ? (
-          <select className="compose-kind" aria-label="Kind of message" value={kind} onChange={(e) => setKind(e.target.value as MessageKind)}>
-            {KINDS.map((k) => <option key={k.kind} value={k.kind}>{k.label}</option>)}
-          </select>
-        ) : (
-          <div className="seg" role="radiogroup" aria-label="Kind of message">
-            {KINDS.map((k) => (
-              <button key={k.kind} type="button" role="radio" aria-checked={kind === k.kind} className={kind === k.kind ? "on" : undefined} onClick={() => setKind(k.kind)}>{k.label}</button>
-            ))}
-          </div>
-        ))}
-        <span className="muted small">Enter sends, Shift+Enter adds a line</span>
-        <button type="submit" className="btn primary" disabled={obsolete || busy || sending > 0 || !text.trim()}>
-          Send <Send aria-hidden="true" />
+        {!replyTo && <>
+          <button type="button" className={`icon-btn${kind === "decision" ? " on" : ""}`} aria-pressed={kind === "decision"} onClick={() => setKind(kind === "decision" ? "message" : "decision")} aria-label="Record it as a decision" title="Record it as a decision: the lead follows it until a newer one says otherwise"><L.BookmarkCheck aria-hidden="true" /></button>
+          {!control && kind !== "decision" && (
+            <select className="compose-kind" aria-label="Kind of message" value={kind} onChange={(e) => setKind(e.target.value as MessageKind)}>
+              {KINDS.map((k) => <option key={k.kind} value={k.kind}>{k.label}</option>)}
+            </select>
+          )}
+        </>}
+        <button type="submit" className="btn go" title="Enter sends, Shift+Enter adds a line" disabled={obsolete || busy || sending > 0 || !text.trim()}>
+          {replyTo ? "Answer" : kind === "decision" ? "Record" : "Send"} <Send aria-hidden="true" />
         </button>
       </div>
       {error && <p className="error" role="alert">{error}</p>}
@@ -366,41 +377,52 @@ export function useRoom(room: string, visible: boolean): RoomThread {
   return thread;
 }
 
-/** Under a message the viewer sent: whether it reached the agent it was for, and whether anyone answered. */
+/** Under a message the viewer sent, until it is answered: whether it reached who it is for. */
 function Fate({ m, deliveries, answer, leadOnline }: { m: Message; deliveries: Delivery[]; answer?: Message; leadOnline: boolean }) {
-  const leadActivity = usePick((s) => s.leadActivity), leadWho = usePick((s) => s.leadWho), leadStatus = usePick((s) => s.leadStatus);
+  const activity = usePick((s) => s.leadActivity), turn = usePick((s) => s.leadTurn), status = usePick((s) => s.leadStatus);
   useTick(5000);
-  const down = leadDown(leadStatus);
-  const mine = deliveries.filter((d) => d.seq === m.seq);
-  const tasks = [...new Set(mine.map((d) => d.task))];
+  const mine = deliveries.filter((d) => d.seq === m.seq), tasks = [...new Set(mine.map((d) => d.task))];
+  if (answer || (!tasks.length && !m.for)) return null;
   const read = tasks.filter((t) => mine.some((d) => d.task === t && d.state === "read"));
-  if (!tasks.length && !m.for && !answer) return null;
-  const by = (a: Message) => a.from.kind === "agent" ? `@agent:${a.from.task}` : a.from.kind === "person" ? `@${a.from.login}` : a.from.scope === "operator" ? "an operator" : "the lead";
-  // Where it went: the agents it was delivered to, or the lead.
-  const to = tasks.length
-    ? <span className="fate-chip"><L.Bot aria-hidden="true" />{tasks.map((t) => `@agent:${t}`).join(", ")}</span>
-    : m.for ? <span className="fate-chip">{leadWho.github ? <Avatar login={leadWho.github} size={14} /> : <L.BrainCircuit aria-hidden="true" />}the lead</span> : null;
-  // What became of it now: one state, in its colour.
-  const working = !answer && !tasks.length && !!m.for && leadOnline && !!leadActivity && leadActivity.at > m.ts;
-  const state = answer
-    ? <span className="fate-state is-done"><L.MessageSquareReply aria-hidden="true" />Answered by {by(answer)}</span>
-    : tasks.length
-      ? read.length
-        ? <span className="fate-state is-done"><L.CheckCheck aria-hidden="true" />Read{tasks.length > 1 ? ` by ${read.length} of ${tasks.length}` : ""}</span>
-        : <span className="fate-state is-wait"><L.Check aria-hidden="true" />Delivered, not read yet</span>
-      : !leadOnline
-        ? <span className="fate-state is-off"><L.PlugZap aria-hidden="true" />The lead is not connected</span>
-        : down && !working
-          ? <span className="fate-state is-down"><L.TriangleAlert aria-hidden="true" />The lead cannot answer now: {down}</span>
-        : working
-          ? <span className="fate-state is-work"><span className="fate-pulse" aria-hidden="true" />The lead is at work<span className="fate-tool">{leadActivity!.tool.replace(/_/g, " ")}</span><span className="fate-ago">{ago(leadActivity!.at)}</span></span>
-          : <span className="fate-state is-wait"><L.Hourglass aria-hidden="true" />Waiting for the lead</span>;
+  const down = leadDown(status), seen = turn?.messages.some((x) => x.seq === m.seq) || (!!activity && activity.at > m.ts);
+  const [I, text, cls] = tasks.length
+    ? read.length ? [L.CheckCheck, tasks.length > 1 ? `Read by ${read.length} of ${tasks.length} agents` : "Read by the agent", "is-read"] as const : [L.Check, "Delivered to the agent", ""] as const
+    : !leadOnline ? [L.PlugZap, "The lead is not connected; it reads this when it is back", "is-off"] as const
+    : down && !seen ? [L.TriangleAlert, `The lead cannot answer now: ${down}`, "is-off"] as const
+    : seen ? [L.CheckCheck, "Read by the lead", "is-read"] as const : [L.Check, "Delivered to the lead", ""] as const;
+  return <p className={`fate ${cls}`}><I aria-hidden="true" />{text}</p>;
+}
+
+/** Above the composer: who prepares an answer here now, and what they do. Its place is kept, so nothing moves. */
+function Preparing({ room, messages }: { room: string; messages: Message[] }) {
+  useTick(2000);
+  const s = useHub();
+  const now = preparing(s, room, messages, Date.now());
   return (
-    <p className="fate" aria-label="What became of this message">
-      <span className="fate-chip is-sent"><L.Send aria-hidden="true" />Sent</span>
-      {to && <><L.ChevronRight className="fate-sep" aria-hidden="true" />{to}</>}
-      <L.ChevronRight className="fate-sep" aria-hidden="true" />{state}
-    </p>
+    <div className="typing" role="status">
+      {now.map((w) => (
+        <span key={w.who + (w.login ?? "")}>
+          <Face from={w.who === "person" ? { kind: "person", login: w.login } : { kind: w.who }} size={22} />
+          <span className="dots" aria-hidden="true"><i /><i /><i /></span>
+          <span><strong>{w.who === "person" ? `@${w.login}` : w.who === "lead" ? "Lead" : "Advisor"}</strong> {w.who === "person" ? "is writing" : "is preparing an answer"}{w.doing && w.doing !== "writing" ? <em>, {w.doing}</em> : null}</span>
+        </span>
+      ))}
+    </div>
+  );
+}
+
+/** At the head of the rooms the lead and the advisor are in: whether they are there and what they do. */
+function Minds({ advisor }: { advisor?: string | null }) {
+  useTick(5000);
+  const s = useHub(), m = mood(s, Date.now()), down = leadDown(s.leadStatus);
+  const chip = (who: "lead" | "advisor", name: string, state: string, busy: boolean, title: string) => (
+    <span className={`mind${busy ? " is-busy" : ""}`} title={title}><Face from={{ kind: who }} size={22} /><span>{name} <em>{state}</em></span></span>
+  );
+  return (
+    <span className="minds">
+      {chip("lead", "Lead", m.lead === "stuck" ? "cannot answer" : m.lead, m.lead === "answering", `${s.leadWho.name ?? "The lead"}${down ? `: ${down}` : ""}`)}
+      {advisor !== undefined && chip("advisor", "Advisor", advisor === null ? "nobody" : m.advisor ?? "on call", m.advisor === "working", advisor ?? "Nobody fills the role of advisor now")}
+    </span>
   );
 }
 
@@ -416,13 +438,7 @@ const askedBy = (m: Message) => (m.kind !== "question" || m.from.kind === "perso
 /** The room's messages, the newest of them at first. Drawn again only when something of its own changed, not with every event of the hub. */
 export const Thread = memo(function Thread({ room, messages: all, canDecide, onAnswer, deliveries = NONE, since = null, tags = true, named = null }: { room: string; messages: Message[]; canDecide: boolean; onAnswer?: (m: Message) => void; deliveries?: Delivery[]; since?: number | null; tags?: boolean; named?: number | null }) {
   const session = usePick((s) => s.session), lead = usePick((s) => s.lead);
-  // The hub's own notes are its record, not talk: out of the way until asked for, or one is linked to.
-  const notes = useMemo(() => all.filter(isHubNote).length, [all]);
-  const linked = named !== null && all.some((m) => m.seq === named && isHubNote(m));
-  const [record, setRecord] = useState(false);
-  const withNotes = record || linked;
-  const { messages: visible, passed, copies, closed } = useMemo(() => handoffs(all, named), [all, named]);
-  const messages = useMemo(() => withNotes ? visible : visible.filter(m => !isHubNote(m)), [visible, withNotes]);
+  const { messages, passed, copies, closed } = useMemo(() => handoffs(all, named), [all, named]);
   const receipts = useMemo(() => deliveries.map(d => copies.has(d.seq) ? { ...d, seq: copies.get(d.seq)! } : d), [deliveries, copies]);
   const [limit, setLimit] = useState(SHOWN);
   const height = useRef<number | null>(null);
@@ -442,7 +458,7 @@ export const Thread = memo(function Thread({ room, messages: all, canDecide, onA
   const waiting = usePick((s) => s.waiting.map((w) => w.request).join(" "));
   const inItem = !!itemOfRoom(room);
   const me = session.user?.login.toLowerCase();
-  const bySeq = useMemo(() => new Map(messages.map((m) => [m.seq, m])), [messages]);
+  const bySeq = useMemo(() => new Map(messages.map((m) => [m.seq, m])), [messages]), index = useMemo(() => new Map(messages.map((m, i) => [m.seq, i])), [messages]);
   const decided = useMemo(() => {
     const d = new Map<number, Message>();
     for (const m of messages) if (m.kind === "approval.reply" && m.reply_to !== undefined) d.set(m.reply_to, m);
@@ -453,10 +469,7 @@ export const Thread = memo(function Thread({ room, messages: all, canDecide, onA
     for (const m of messages) if (!m.undecided && m.reply_to !== undefined && !a.has(m.reply_to)) a.set(m.reply_to, m);
     return a;
   }, [messages]);
-  const toggle = notes > 0 && !linked ? (
-    <button type="button" className="btn small earlier" aria-pressed={record} onClick={() => setRecord(!record)}>{record ? "Hide" : "Show"} what the hub did · {notes}</button>
-  ) : null;
-  if (!messages.length) return <>{toggle}<p className="quiet">Nobody has said anything in {roomTitle(room)} yet.</p></>;
+  if (!messages.length) return <p className="quiet room-empty">Nobody has said anything here yet.</p>;
   // The lead's next word in the room after a message for it: its answer, whether or not it replied to it.
   const leadAfter = (m: Message) => messages.find((x) => x.seq > m.seq && (x.from.kind === "brain" || x.from.kind === "lead") && x.from.scope !== "operator" && x.from.name !== "hub");
   // An agent's, the lead's or the hub's question nobody answered, whose task has ended (HUB.md, Needs you).
@@ -465,11 +478,17 @@ export const Thread = memo(function Thread({ room, messages: all, canDecide, onA
   const unanswered = (m: Message) => !passed.has(m.seq) && !answers.has(m.seq) && askedBy(m) !== null && over.has(String(askedBy(m))) && !waits.has(String(m.seq));
   const isMine = (m: Message) => !!me && m.from.kind === "person" && m.from.login?.toLowerCase() === me;
   // The first message from someone else the viewer had not seen when the room opened.
-  const first = since === null ? undefined : messages.find((m) => m.seq > since && !isMine(m));
-  const fresh = first ? messages.filter((m) => m.seq >= first.seq && !isMine(m)).length : 0;
+  const first = since === null ? undefined : messages.find((m) => m.seq > since && !isMine(m) && !isHubNote(m));
+  const fresh = first ? messages.filter((m) => m.seq >= first.seq && !isMine(m) && !isHubNote(m)).length : 0;
   // What is drawn stays drawn as new ones come: taking one away above would move what the reader looks at.
   const start = windowStart(messages, limit, [first?.seq, named], top.current);
   top.current = messages[start]?.seq ?? null;
+  // Said by the same one a moment after: no name again.
+  const goesOn = (m: Message) => {
+    const p = messages[index.get(m.seq)! - 1];
+    return !!p && p !== messages[start - 1] && m !== first && m.kind === "message" && p.kind === "message" && m.reply_to === undefined && m.task === p.task && m.ts - p.ts < 5 * 60_000 && !isHubNote(p)
+      && m.from.kind === p.from.kind && m.from.login === p.from.login && m.from.name === p.from.name && m.from.task === p.from.task;
+  };
   const item = (m: Message) => {
     const next = passed.get(m.seq);
     if (next !== undefined) return (
@@ -481,7 +500,7 @@ export const Thread = memo(function Thread({ room, messages: all, canDecide, onA
       </li>
     );
     return (
-    <MessageItem m={m} decided={decided.get(m.seq)} canDecide={canDecide} replyTo={m.reply_to !== undefined ? bySeq.get(m.reply_to) : undefined}
+    <MessageItem m={m} more={goesOn(m)} whole={named === m.seq} decided={decided.get(m.seq)} canDecide={canDecide} replyTo={m.reply_to !== undefined ? bySeq.get(m.reply_to) : undefined}
       about={<>{tags && inItem && m.task !== undefined ? <TaskTag id={m.task} /> : null}{unanswered(m) ? <span className="tag unanswered-tag" title="Nobody answered, and the task that asked has ended: the work went on without it. It is no longer on anyone's Needs you.">unanswered · its task ended</span> : null}</>}
       answer={m.options?.length ? answers.get(m.seq) : undefined}
       onAnswer={onAnswer && !closed.has(m.seq) && !answers.has(m.seq) ? onAnswer : undefined}
@@ -490,7 +509,6 @@ export const Thread = memo(function Thread({ room, messages: all, canDecide, onA
   };
   return (
     <>
-    {toggle}
     {start > 0 && (
       <button type="button" className="btn small earlier" onClick={() => {
         const el = document.scrollingElement;
@@ -504,7 +522,7 @@ export const Thread = memo(function Thread({ room, messages: all, canDecide, onA
         : <MessageRow key={`hub-${r[0]!.seq}`} divider={first && r.includes(first) ? fresh : 0}>
             <li className="hub-notes">
               <details open={named !== null && r.some((m) => m.seq === named) ? true : undefined}>
-                <summary className="small muted">What the hub did: {r.length} note{r.length === 1 ? "" : "s"}, <Ago ts={r.at(-1)!.ts} /></summary>
+                <summary><L.Gear aria-hidden="true" /><span className="ellipsis">{plainText(r.at(-1)!.text).slice(0, 160)}</span>{r.length > 1 && <span>+{r.length - 1}</span>}<Ago ts={r.at(-1)!.ts} /></summary>
                 <ol className="msgs">{r.map((m) => <Fragment key={m.seq}>{item(m)}</Fragment>)}</ol>
               </details>
             </li>
@@ -513,9 +531,6 @@ export const Thread = memo(function Thread({ room, messages: all, canDecide, onA
     </>
   );
 });
-/** The hub's own notes (rounds given, revisions pushed, jobs re-run, notes for the lead): its record of what it did,
- * folded on the board so a room reads as people, the lead and agents talking. Its questions stay in the open. */
-export const isHubNote = (m: Message) => m.kind === "note" && (m.from.kind === "brain" || m.from.kind === "lead") && speakerOf(m.from).kind === "hub";
 /** Messages in order, the hub's notes next to each other gathered into one run; every other message a run of its own. */
 function runs(messages: Message[]): Message[][] {
   const out: Message[][] = [];
@@ -750,87 +765,85 @@ export function Room({ room }: { room: string }) {
   const [held, setHeld] = useHold(repo ?? null, item?.number ?? null, isPr && canDecide);
   const about = (
     <>
+        {(isControl || leadOf !== null) && s.waiting.length > 0 && (
+          <Section title="Needs you" id="r-needs" icon={NavIcon.waiting} action={<Link to="/needs" className="more">{s.waiting.length > 2 ? `All ${s.waiting.length}` : "Open"}</Link>}>
+            <ul className="waits">{s.waiting.slice(0, 2).map((w) => <WaitingItem key={w.request} w={w} short />)}</ul>
+          </Section>
+        )}
+        {(isControl || leadOf !== null) && <NodesNow />}
         {item ? (
           itemTasks.length > 0 && (
-            <Section title={`Tasks · ${itemTasks.length}`} id="r-task" icon={NavIcon.tasks}>
-              {itemTasks.slice(0, 8).map((c) => <TaskCard key={c.id} c={c} compact />)}
+            <Section title="Work on it" id="r-task" icon={NavIcon.tasks}>
+              <div className="tlines">{[...itemTasks].sort((a, b) => Number(!!b.live) - Number(!!a.live)).slice(0, 8).map((c) => <TaskLine key={c.id} c={c} />)}</div>
               {itemTasks.length > 8 && <p className="muted small">and {itemTasks.length - 8} earlier.</p>}
             </Section>
           )
         ) : task && (
           <Section title="Task" id="r-task" icon={NavIcon.tasks}>
-            <TaskCard c={task} />
-            <p className="small"><StateBadge state={task.state} /> <Link to={taskPath(task.id)}>Journal, handoffs and usage</Link></p>
+            <div className="tlines"><TaskLine c={task} /></div>
           </Section>
         )}
         {item && !taskId && <Planned repo={item.repo} number={item.number} />}
+        {isPr && canDecide && repo && <HoldBar repo={repo} number={item!.number} held={held} onChanged={setHeld} />}
+        {!!item && !taskId && kind === "issue" && !!s.session.user && s.viewer.operator && repo && <DraftNotes repo={repo} number={item.number} />}
+        {!!item && !taskId && kind === "issue" && !!s.session.user && s.viewer.operator && repo && <DraftSuccessor repo={repo} number={item.number} reload={lastHub} />}
         {(leadOf !== null || isControl) && <Decisions room={room} />}
-        {leadOf === null && <Section title={`In this room · ${people.length}`} id="r-people" icon={L.Users}>
-          {people.length ? <ul className="plain-list">{people.map((f, i) => <li key={i}><Speaker from={f} compact /></li>)}</ul> : <p className="quiet">Nobody has spoken yet.</p>}
+        {leadOf === null && !isControl && people.length > 0 && <Section title="Here" id="r-people" icon={L.Users}>
+          <ul className="plain-list">{people.map((f, i) => <li key={i}><Speaker from={f} compact /></li>)}</ul>
         </Section>}
-        {info && <p className="muted small">{info.messages} messages{info.last_ts ? `, last ${ago(info.last_ts)}` : ""}.</p>}
-        {leadOf !== null ? <p className="muted small">Everything you write here goes to the lead, which answers here: what stands now, new work you want, a project's direction. Choose Decision for what is settled: the lead follows it until a newer one says otherwise. Only you, the lead and the hub's operators read this conversation.</p>
-        : isControl ? <p className="muted small">Here the operators, the lead and the advisor talk about what is wider than one issue; about one issue they talk in its room. Choose Decision for what is settled: the lead follows it until a newer one says otherwise. Only they read this.</p>
-        : <p className="muted small">A working agent gets what mentions it, answers it, or is said in its own room, at its next step. What reaches no working agent goes to the lead{s.lead ? "" : " (not connected now)"}. Mention <code>@operators</code> or <code>@maintainers</code> to put it on their "Needs you". Everything said here is kept for whoever continues the work.</p>}
-        {room !== "#lobby" && <p className="small"><Link to={roomPath("#lobby")}>Lobby</Link></p>}
+        <details className="room-more">
+          <summary>{isControl || leadOf !== null ? "About the lead and this room" : "About this room"}</summary>
+          {(leadOf !== null || isControl) && <LeadSession />}
+          {isControl && advice?.advisors.length ? <p>The advisor is {advice.advisors.map((a) => a.name).join(", ")}.</p> : null}
+          <p>{leadOf !== null ? "Only you, the lead and the hub's operators read this. What you record as a decision the lead follows until a newer one says otherwise."
+            : isControl ? "The operators, the lead and the advisor talk here about what is wider than one issue; about one issue they talk in its room. Only they read this."
+            : <>A working agent gets what mentions it, answers it, or is said in its own room, at its next step. What reaches no working agent goes to the lead. <code>@operators</code> and <code>@maintainers</code> put it on their "Needs you".</>}</p>
+          {info && <p>{info.messages} messages.{info.public ? "" : " The room is private."}</p>}
+          {earlier && <p><Link to={roomPath(earlier)}>Your earlier conversation with the lead</Link></p>}
+          {projectRepo && <p><Link to={`/p/${projectRepo}`}>The project</Link></p>}
+        </details>
     </>
   );
   return (
-    <div className="page room-page">
+    <div className={`room${narrow ? "" : " has-rail"}`}>
       <div className="room-main">
-        <div className="page-head">
-          <div>
-            <p className="label accent">{taskId ? "Task thread" : item ? (kind === "pr" ? "Pull request room" : "Issue room") : leadOf !== null ? "Conversation with the lead" : room === "#lobby" ? "Lobby" : isControl ? "Operators, the lead and the advisor" : "Room"}{info && !info.public && <span className="tag"><Lock aria-hidden="true" /> private</span>}
-              {info?.settled && <span className="tag">settled</span>}
-              {(info?.unread ?? 0) > 0 && <a className="tag unread-tag" href="#new"><L.BellDot aria-hidden="true" /> {info!.unread} new</a>}</p>
-            <h1 className="repo-title">{item ? <>{task?.repo ?? item.repo}#{item.number}</> : task ? <>Thread of <Link to={taskPath(task.id)}>{task.repo}{num(task.number)}</Link></> : leadOf !== null ? (leadOf === me ? "The lead" : <>The lead and @{leadOf}</>) : roomTitle(room)}</h1>
-            {(task || item?.title) && <p className="lede">{task?.title ?? item?.title}</p>}
-            {(leadOf !== null || isControl) && <><LeadHead /><LeadSession /></>}
-            {leadOf !== null && leadOf === me && s.viewer.operator && <p className="room-status"><L.MessagesSquare aria-hidden="true" /><span>You talk with the lead in the <Link to="/lead">Control room</Link> now. This is your earlier conversation.</span></p>}
-            {isControl && (
-              <p className="room-status"><L.MessagesSquare aria-hidden="true" /><span>
-                {advice?.advisors.length ? <>Advisor: {advice.advisors.map((a, i) => <Fragment key={a.name}>{i > 0 && ", "}{a.name}{a.github ? <> (<a href={`https://github.com/${a.github}`} rel="noopener noreferrer">@{a.github}</a>)</> : null}</Fragment>)}. </> : advice ? "Nobody fills the role of advisor now. " : ""}
-                What you write here goes to the lead; name <code>@advisor</code>, or answer it, to write to the advisor.{earlier && <> <Link to={roomPath(earlier)}>Your earlier conversation with the lead</Link></>}
-              </span></p>
-            )}
-            {isPr && canDecide && repo && <HoldBar repo={repo} number={item!.number} held={held} onChanged={setHeld} />}
-            {!!item && !taskId && kind === "issue" && !!s.session.user && s.viewer.operator && repo && <DraftNotes repo={repo} number={item.number} />}
-            {!!item && !taskId && kind === "issue" && !!s.session.user && s.viewer.operator && repo && <DraftSuccessor repo={repo} number={item.number} reload={lastHub} />}
-            {info?.settled && (
-              <p className="room-status"><L.Archive aria-hidden="true" /><span>This room has settled: its work is over and nothing waits on anyone. Agents no longer post here; a message from you, a new task or the item reopening wakes it.</span></p>
-            )}
-            {item && !info?.settled && (
-              <p className={`room-status ${working.length ? "on" : ""}`}>
-                {working.length ? <><span className="dot live" aria-hidden="true" /><L.Bot aria-hidden="true" /><span>{working.map((c) => `@agent:${c.id} (${c.role})`).join(", ")} {working.length === 1 ? "is" : "are"} working now: what you write here reaches {working.length === 1 ? "it" : "them"} at the next step.</span></>
-                  : <><L.BrainCircuit aria-hidden="true" /><span>No agent is working on this {kind === "pr" ? "pull request" : "issue"}{s.lead ? "; the lead answers what is said here." : "; no lead is connected right now."}</span></>}
+        <header className="room-top">
+          <div className="room-name">
+            <h1>{item || task ? (task?.title || item?.title || roomTitle(room)) : leadOf !== null ? (leadOf === me ? "The lead" : `The lead and @${leadOf}`) : roomTitle(room)}</h1>
+            {(item || task) && (
+              <p>
+                {item && (item.number ? <a href={`https://github.com/${task?.repo ?? item.repo}/${kind === "pr" ? "pull" : "issues"}/${item.number}`} rel="noopener noreferrer">{(task?.repo ?? item.repo).split("/")[1]}#{item.number}<L.ArrowUpRight aria-hidden="true" /></a> : (task?.repo ?? item.repo))}
+                {task && !item && <Link to={taskPath(task.id)}>Task {task.id}</Link>}
+                <span>{working.length ? `${working.length} agent${working.length === 1 ? "" : "s"} at work` : live ? "an agent is at work" : info?.settled ? "settled: what you write wakes it" : "nobody works on it now"}</span>
               </p>
             )}
-            {task && !item && (
-              <p className={`room-status ${live ? "on" : ""}`}>
-                {live ? <><span className="dot live" aria-hidden="true" /><L.Bot aria-hidden="true" /><span>@agent:{task.id} is working now: messages here reach it at its next step.</span></>
-                  : <><L.BrainCircuit aria-hidden="true" /><span>No agent is working on this task{s.lead ? "; the lead answers what is said here." : "; no lead is connected right now."}</span></>}
-              </p>
-            )}
-            {projectRepo && <p className="head-links"><Link to={`/p/${projectRepo}`}>Project board</Link><a href={`https://github.com/${projectRepo}`} rel="noopener noreferrer">On GitHub</a></p>}
           </div>
-        </div>
+          {(info?.unread ?? 0) > 0 && <a className="chip" href="#new"><L.BellDot aria-hidden="true" /> {info!.unread} new</a>}
+          {(isControl || leadOf !== null) && <Minds advisor={isControl && advice ? advice.advisors.map((a) => a.name).join(", ") || null : undefined} />}
+          {isControl && messages && (
+            <div className="seg" role="group" aria-label="What to show">
+              {([["all", "All", "Everything said here"], ["mine", "With me", "Only what you said, what is said to you, and its answers"], ["elsewhere", "In issues", "What the lead and the advisor said to each other in the rooms of issues and pull requests"]] as const).map(([p, label, title]) => (
+                <button key={p} type="button" className={part === p ? "on" : undefined} aria-pressed={part === p} title={title} onClick={() => pickPart(p)}>{label}</button>
+              ))}
+            </div>
+          )}
+        </header>
         {narrow && messages && <details className="room-about"><summary>About this room</summary>{about}</details>}
-        {error ? (
-          error.code === 4003 ? (
+        {error ? <div className="room-log">{error.code === 4003 ? (
             <Empty pic="journal" title="This room is private.">
               <p>An issue's or pull request's room, like a task's thread, is open to the maintainers of its project, to the people whose agents worked on it and to the hub's operators.{" "}
                 {s.session.user ? "Your account is none of these for this task." : s.session.signIn ? <><a href={signInUrl()}>Sign in with GitHub</a> if you are one of them.</> : null}</p>
             </Empty>
           ) : (
             <Empty pic="chat" title="There is no such room on this hub."><p><Link to="/rooms">See the rooms</Link>.</p></Empty>
-          )
-        ) : messages === null ? (
-          <p className="quiet" aria-busy="true">Loading the room...</p>
+          )}</div> : messages === null ? (
+          <div className="room-log"><p className="quiet" aria-busy="true">Loading the room...</p></div>
         ) : (
           <>
-            {here.length > 0 && (
+            <div className="room-log">
+            {here.length > 0 && (narrow || (!isControl && leadOf === null)) && (
               <section className="room-waits" aria-label="Waiting on you here">
-                <p className="label accent"><L.HelpCircle aria-hidden="true" /> Waiting on you here · {here.length}</p>
+                <h2><L.Hand aria-hidden="true" /> Waiting on you here</h2>
                 <ul className="plain-list">
                   {here.map((w) => {
                     const m = messages.find((x) => x.seq === w.request);
@@ -846,13 +859,6 @@ export function Room({ room }: { room: string }) {
                   })}
                 </ul>
               </section>
-            )}
-            {isControl && (
-              <nav className="topic-strip" aria-label="What to show">
-                {([["all", "All", messages.length], ["mine", "Only with me", mine.length], ["elsewhere", "Lead and advisor in rooms of issues", advice?.messages.length ?? 0]] as const).map(([p, label, n]) => (
-                  <button key={p} type="button" className={`chip ${part === p ? "on" : ""}`} aria-pressed={part === p} onClick={() => pickPart(p)}>{label}<span className="chip-n">{n}</span></button>
-                ))}
-              </nav>
             )}
             {inOthers ? (advice?.messages.length ? <Elsewhere messages={advice.messages} /> : <p className="quiet">Nothing said between them there yet.</p>) : byTopic ? (
               <>
@@ -877,7 +883,9 @@ export function Room({ room }: { room: string }) {
                 ))}
               </>
             ) : <Thread room={room} messages={onlyMine ? mine : messages} canDecide={canDecide} onAnswer={setAnswering} deliveries={deliveries} since={divider} named={showing} />}
+            </div>
             <div className="compose-wrap">
+              <Preparing room={room} messages={messages} />
               {stick.away && <button type="button" className={`btn small to-end${below ? " has-new" : ""}`} onClick={() => stick.to("end")}><L.ArrowDown aria-hidden="true" /> {below ? `${below} new` : "Latest"}</button>}
               {byTopic && !answering && (
                 <p className="topic-target muted small">{typeof topic === "number"
@@ -889,7 +897,7 @@ export function Room({ room }: { room: string }) {
           </>
         )}
       </div>
-      {!narrow && <aside className="room-side" aria-label="About this room">{about}</aside>}
+      {!narrow && <aside className="rail" aria-label="About this room">{about}</aside>}
     </div>
   );
 }
@@ -935,48 +943,25 @@ function LeadSession() {
   );
 }
 
-/** Who the lead is and whether it listens now, at the top of a conversation with it; short: that alone. */
-export function LeadHead({ short = false }: { short?: boolean }) {
-  const s = useHub();
-  useTick(30_000);
-  const who = s.leadWho;
-  const down = leadDown(s.leadStatus);
-  if (s.lead && down)
-    return (
-      <p className="room-status is-down">
-        {who.github ? <Avatar login={who.github} size={20} /> : <L.BrainCircuit aria-hidden="true" />}
-        <L.TriangleAlert aria-hidden="true" />
-        <span>The lead{who.name ? ` (${who.name})` : ""} is connected but cannot answer now: {down}. What you write here waits for it.</span>
-      </p>
-    );
-  return (
-    <p className={`room-status ${s.lead ? "on" : ""}`}>
-      {who.github ? <Avatar login={who.github} size={20} /> : <L.BrainCircuit aria-hidden="true" />}
-      {s.lead ? <span className="dot live" aria-hidden="true" /> : null}
-      <span>{s.lead
-        ? <>The lead{who.name ? ` (${who.name})` : ""} is listening{short ? "." : ": it answers here, and can give work, ask people and hold merges for you."}</>
-        : <>The lead{who.name ? ` (${who.name})` : ""} is not connected right now{short ? "." : "; it reads what you write here when it is back."}</>}</span>
-    </p>
-  );
-}
-
 /** What was recorded as decided in this conversation (decisions.list), newest first. */
 function Decisions({ room }: { room: string }) {
   const { data, error } = useHubQuery<{ decisions: { seq: number; ts: number; text: string; by: { login?: string; name?: string; kind?: string }; message: number }[] }>("decisions.list", { room });
   const list = data?.decisions ?? (error ? [] : null);
+  const [all, setAll] = useState(false);
   return (
-    <Section title={`Decisions${list?.length ? ` · ${list.length}` : ""}`} id="r-decisions" icon={L.BookmarkCheck}>
+    <Section title="Decisions" id="r-decisions" icon={L.BookmarkCheck}>
       {list === null ? <p className="quiet" aria-busy="true">Loading...</p>
         : list.length ? (
           <ul className="plain-list decisions">
-            {list.map((d) => (
+            {list.slice(0, all ? 200 : 4).map((d) => (
               <li key={d.seq}>
-                <a href={`#m${d.message}`}>{d.text}</a>
+                <a href={`#m${d.message}`}>{plainText(d.text)}</a>
                 <span className="muted small"> · {d.by.login ? `@${d.by.login}` : "the lead"}, {ago(d.ts)}</span>
               </li>
             ))}
           </ul>
-        ) : <p className="quiet">Nothing recorded yet. Send a message as a Decision, or ask the lead to record what you settled.</p>}
+        ) : <p className="quiet">Nothing recorded yet. The bookmark under your message records one.</p>}
+      {(list?.length ?? 0) > 4 && <button type="button" className="link-btn" onClick={() => setAll(!all)}>{all ? "The newest" : `All ${list!.length}`}</button>}
     </Section>
   );
 }
