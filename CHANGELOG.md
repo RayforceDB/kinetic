@@ -5,6 +5,11 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+## 1.13.28
+
+- **Project pull requests stay with their project (#489).** Switching projects no longer shows the previous project’s cards or ready count. Late replies cannot replace newer results, and a failed refresh clears stale counts.
+- **Kinetic PR readiness follows the split image checks (#502).** Pull requests into Kinetic main no longer wait for the retired combined image job. The suite and both individual image builds must succeed on the current head.
+
 ## 1.13.27
 
 - **The lead takes up a hub update by itself, and can be restarted from the hub (#499).**
