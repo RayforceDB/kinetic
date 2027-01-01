@@ -99,3 +99,11 @@ export function plannedStatus(p: { state: string; detail: string | null; waits_f
   }
   return p.waits_for.length ? `Waits for ${p.waits_for.map(r => r.replace(/^item:/, "")).join(", ")}` : "Ready: the hub gives it now";
 }
+
+/** A project's pull requests section title. Counts only from an answer that stands: after a failed read the query keeps its last
+ * data, and a count beside the error would be an old one. */
+export function prsTitle(prs: { ready_to_merge: boolean }[] | null | undefined, error: string): string {
+  if (error || !prs) return "Pull requests";
+  const ready = prs.filter((p) => p.ready_to_merge).length;
+  return `Pull requests · ${prs.length}${ready ? `, ${ready} ready` : ""}`;
+}

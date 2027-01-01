@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { ExternalLink } from "../icon-set";
 import { call, HubError, useHub } from "../hub";
 import { useHubQuery } from "../query";
-import { ago, cost, tokens } from "../format";
+import { ago, cost, prsTitle, tokens } from "../format";
 import { KindIcon } from "../icons";
 import { taskPath } from "../route";
 import type { Metrics, PrHold, PrStatus, Spread } from "../types";
@@ -113,9 +113,9 @@ export function PrStatusCard({ s, compact = false }: { s: PrStatus; compact?: bo
 /** The pull requests Kinetic has a part in, in one project, ready ones first. */
 export function ProjectPrsSection({ repo }: { repo: string }) {
   const { data, error } = useHubQuery<{ prs: PrStatus[] }>("project.prs", { repo });
-  const prs = data?.prs ?? null, ready = prs?.filter((p) => p.ready_to_merge).length ?? 0;
+  const prs = data?.prs ?? null;
   return (
-    <Section title={`Pull requests${prs ? ` · ${prs.length}${ready ? `, ${ready} ready` : ""}` : ""}`} id="p-prs" icon={KindIcon.pr}>
+    <Section title={prsTitle(prs, error)} id="p-prs" icon={KindIcon.pr}>
       {error ? <p className="quiet">{error}</p> : !prs ? <p className="quiet">Reading GitHub...</p> : prs.length ? (
         <div className="prcards">{prs.map((p) => <PrStatusCard key={p.number} s={p} />)}</div>
       ) : <p className="quiet">No open pull request Kinetic opened or works on.</p>}
