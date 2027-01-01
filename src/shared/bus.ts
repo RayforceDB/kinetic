@@ -347,7 +347,7 @@ export const FOR_BRAIN = LEAD_WIRE;
 
 // Methods each side may call, with their params.
 export type NodeToHub = {
-  auth: Auth; ready: Ready; subscribe: Subscribe; snapshot: Record<string, never>;
+  auth: Auth; ready: Ready; 'node.ping': Record<string, never>; subscribe: Subscribe; snapshot: Record<string, never>;
   'task.journal': TaskJournal; 'task.checkpoint': TaskCheckpoint; 'task.done': TaskDone; 'task.yield': TaskYield; 'task.fail': TaskFail; 'task.checked_out': {task:string;attempt:number};
   'room.post': RoomPost; 'room.read': RoomRead; 'task.usage': TaskUsage;
   'task.get': TaskGet; 'messages.by': MessagesBy;
@@ -423,7 +423,7 @@ const noArgs = (p: unknown): Record<string, never> | null => p === undefined || 
 
 // Validators for every method a hub accepts. Each returns the typed params or null.
 export const check = {
-  'hub.update.status': noArgs, 'hub.update': noArgs,
+  'node.ping': noArgs, 'hub.update.status': noArgs, 'hub.update': noArgs,
   auth: (p: unknown): Auth | null => isObj(p) && ((str(p.device, 256) && str(p.signature, 256)) || str(p.token, 256) || str(p.session, 256)) ? p as Auth : null,
   ready: (p: unknown): Ready | null => isObj(p) && nat(p.agents) && (p.agents as number) <= limits.agents
     && (p.projects === 'all' || (Array.isArray(p.projects) && p.projects.length <= 500 && p.projects.every(isRepo)))

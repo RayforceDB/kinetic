@@ -941,6 +941,9 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   if(p.kind!=='node')throw new Refused('denied',p.kind==='anonymous'?'Authenticate first':'Only nodes call this');
   const pin=p.pin!;
   switch(method){
+   case 'node.ping':
+    if(!check['node.ping'](params))throw new Refused('invalid','node.ping takes no arguments');
+    return {ok:true};
    case 'ready':{
     const r=check.ready(params);if(!r)throw new Refused('invalid','ready takes {agents, projects}');
     const {agents,projects,...detail}=r;
