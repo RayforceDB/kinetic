@@ -4,7 +4,7 @@ import {catalog,catalogRole,kindOf} from '../hub/catalog';
 import {verdictOf} from '../hub/coordinator';
 import {acceptanceSaid,evidenceSaid,findingsSaid,pathsSaid,recommendationsSaid} from '../hub/quality';
 import {scopeSaid} from '../hub/scope';
-import {buildPrompt} from './agent-run';
+import {buildPrompt,launchInput} from './agent-run';
 import {assignment} from './fixtures';
 import {AGENT_NAMES,harness} from './harness';
 
@@ -137,4 +137,42 @@ test('a read that gives a verdict is told once to wait for its checks within the
  // A writer on a pull request or continuing a draft has none either.
  expect(about(assignment({role:role('fix'),kind:'pr',number:9,mcp,room}))).toEqual([]);
  expect(about(assignment({role:role('fix'),draft:{revision:2},mcp,room}))).toEqual([]);
+});
+
+for(const name of ['requirements','requirements-review','measurement-review']){
+ const role={name,kind:'reads' as const,prompt:`Custom ${name} brief.`};
+ for(const delivery of ['file','hook'] as const)test(`internal ${name}: only current instructions and approved sources (${delivery})`,()=>{
+  const a=assignment({number:0,role,mcp,room:'#task/t1',instructions:'Inspect only approved.csv.',
+   context:[{kind:'message',ref:'message 1',title:'Previous decisions',text:'Old answer.'}],
+   attempt:2,journal:[{type:'assistant',agent:'codex'}]});
+  const {prompt,recovery}=launchInput(a,delivery);
+  expect(recovery).toBeNull();
+  for(const text of [role.prompt,a.instructions!,a.repo,a.title,a.ref,'read-only','sources they explicitly approve','instruction updates for this task',
+   'observable requirements','counterexamples','acceptance procedures','inputs, baselines','metric','threshold','unresolved decisions for the lead',
+   delivery==='file'?'.kinetic/inbox.md':'[Kinetic room message #'])expect(prompt).toContain(text);
+  for(const text of ['room_ask','room_post','rooms_list','room_read','@LOGIN','task_spawn','task_handoff','#lobby','## Rooms',
+   'Read anything','AGENTS.md','## Continuation','Old answer.',a.body!])expect(prompt).not.toContain(text);
+ });
+ test(`${name}: normal workflow outside internal reads`,()=>{
+  for(const a of [assignment({role,mcp}),assignment({role:{...role,kind:'writes'},number:0,mcp})]){
+   const p=buildPrompt(a);
+   for(const tool of ['room_read','room_ask','task_spawn'])expect(p).toContain(tool);
+  }
+ });
+}
+
+test('other internal reads retain their project workflow',()=>{
+ const p=buildPrompt(assignment({role:role('design'),number:0,mcp}));
+ for(const tool of ['room_read','room_ask','task_spawn'])expect(p).toContain(tool);
+});
+for(const name of ['requirements','requirements-review','measurement-review'])test(`${name} review target is one selected task only`,()=>{
+ const role={name,kind:'reads' as const,prompt:'Role.'};
+ const entry={kind:'task' as const,ref:'task 42',title:'Rules',text:'Approved rule text.'};
+ const input=assignment({number:0,role,mcp,instructions:'Review target: task 42',context:[entry]});
+ expect(buildPrompt({...input,instructions:'Replaced'})).not.toContain(entry.text);
+ expect(buildPrompt({...input,instructions:'Review target: task 420'})).not.toContain(entry.text);
+ expect(buildPrompt({...input,parent:'3'})).toContain('task_spawn');
+ expect(buildPrompt({...input,context:[entry,{...entry,ref:'task 43',text:'Stale text.'}]})).not.toContain('Stale text.');
+ expect(buildPrompt(input).includes(entry.text)).toBe(name!=='requirements');
+ expect(buildPrompt({...input,context:[entry,entry]})).not.toContain(entry.text);
 });
