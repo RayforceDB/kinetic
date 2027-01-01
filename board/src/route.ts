@@ -1,4 +1,4 @@
-import { root } from "./scroll";
+import { root } from "./scroller";
 import { useEffect, useState } from "react";
 
 // The board's views live at real paths on the hub (the hub serves index.html for each).

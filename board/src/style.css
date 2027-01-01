@@ -935,6 +935,10 @@ button.choice:disabled { opacity: 0.6; cursor: default; }
   .wait-tools .icon-btn { width: 38px; height: 38px; }
   .tabs > :last-child { margin: 0; }
   .section-head .search, .section-head input { flex: 1 1 150px; }
+  .chip { white-space: normal; flex-wrap: wrap; }
+  .node-running li { flex-wrap: wrap; }
+  .node-running .ellipsis { flex: 1 1 100%; order: 1; }
+  .node-head { flex-wrap: wrap; }
   .empty { flex-direction: column; align-items: flex-start; }
   .welcome { grid-template-columns: minmax(0, 1fr); }
   .tabs { position: fixed; inset: auto 0 0; z-index: 45; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); height: var(--tabs); padding-bottom: env(safe-area-inset-bottom); background: var(--side); border-top: 1px solid var(--line); }

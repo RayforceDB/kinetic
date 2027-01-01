@@ -1,10 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { root } from "./scroller";
 
 // Where the page stands. A room keeps to a place (its end, or one message) while what is above it still
 // loads, until the reader moves; a page left by a link is found again where it was on the way back.
 
-/** What scrolls: the page, or the conversation by itself where something stands beside it (style.css, .room.has-rail). */
-export const root = (): Element => document.querySelector(".room.has-rail > .room-main") ?? document.scrollingElement ?? document.documentElement;
 const gap = () => root().scrollHeight - root().scrollTop - root().clientHeight;
 /** What grows as more of it is drawn. */
 const flow = () => document.querySelector(".room-flow") ?? document.getElementById("main");

@@ -2,7 +2,8 @@ import { useEffect, useLayoutEffect, useRef, useSyncExternalStore, lazy, Suspens
 import { setBaseTitle } from "./notify";
 import { newerBuild, reload, watchBuild } from "./fresh";
 import { SideNav, Tabs } from "./nav";
-import { restore, root, useNarrow } from "./scroll";
+import { restore, useNarrow } from "./scroll";
+import { root } from "./scroller";
 import { useHub } from "./hub";
 import { cameBack, keepPlaces, parse, usePath, type Route } from "./route";
 import { Link } from "./ui";
