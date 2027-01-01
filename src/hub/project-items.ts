@@ -24,7 +24,7 @@ import {rayforceDev} from './squash';
 // itself, and GitHub sees nothing until the work is ready (design/room-first.md).
 // Labels ask for nothing since 1.5.0; labelsClean takes Kinetic's old ones away.
 
-export const kineticJobs=['Kinetic suite','Hub and node images build'];
+export const kineticJobs=['Kinetic suite','kinetic-hub builds','kinetic-node builds'];
 export const kineticMain=(repo:string,base:string|null)=>base==='main'&&leadMergeRepo(repo);
 
 export type Item={number:number,kind:'pr'|'issue',title:string,labels:string[],author:string|null,url:string,updated_at:string|null,draft:boolean,comments:number,state:'open'|'closed',created_at?:string|null};
@@ -195,7 +195,7 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
   const named:string[]|null=rsc?[...new Set<string>([...(Array.isArray(rsc.contexts)?rsc.contexts:[]),...(Array.isArray(rsc.checks)?rsc.checks.map((c:any)=>c?.context):[])].filter((n:unknown):n is string=>typeof n==='string'))]:null;
   const required=named&&named.length?named:null;
   // Keep GitHub's list (or null: every check, including on a credit parent). Evaluate
-  // the two jobs from raw runs instead; statuses still count toward generic blockers.
+  // the three jobs from raw runs instead; statuses still count toward generic blockers.
   const runs=checks.runs.filter((r,i)=>(!required||required.includes(r.name))&&(i>=raw.length||!jobs.includes(r.name)));
   const failing=new Set(runs.filter(r=>r.conclusion&&!['success','neutral','skipped'].includes(r.conclusion)).map(r=>r.name));
   const pending=new Set([...runs.filter(r=>!r.conclusion).map(r=>r.name),...(required??[]).filter(n=>!checks.runs.some(r=>r.name===n))]);
