@@ -29,6 +29,7 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
   update and then looks for new boards every hour. A hub without the installer
   has to name its board: set `KINETIC_HUB_BOARD` (HUB.md, The board on a server
   of its own).
+- **Status during startup (#515).** While a background node restores packages, `kinetic status` can show the installation phase and saved settings instead of reporting that Kinetic is already running. `status --json --check` keeps its normal JSON and pairing checks.
 
 ## 1.13.29
 
