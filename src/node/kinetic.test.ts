@@ -677,3 +677,41 @@ test('a node.db of a node before 1.10 that no node.rdb was made from: the node d
  }
  expect(existsSync(join(h,'.kinetic','node.rdb','CURRENT'))).toBe(false);
 });
+
+test('status sees the real settings while run owns the database restoring packages',async()=>{
+ const h=home('restore-status'),dir=pair(h),socket=join(h,'node.sock');
+ expect(cli(h,['limits','agents','3']).code).toBe(0);
+ writeFileSync(join(dir,'packages.txt'),'example\n');
+ // Keep restore in progress until the test stops the isolated node. Never connect to a hub.
+ writeFileSync(join(h,'kinetic-install'),'#!/bin/sh\nparent=$PPID\n: > "$HOME/restoring"\nwhile kill -0 "$parent" 2>/dev/null; do /bin/sleep 0.1; done\n',{mode:0o700});
+ const p=Bun.spawn([process.execPath,entry,'run'],{env:{HOME:h,PATH:h,KINETIC_SOCKET:socket,KINETIC_RAYFORCE_LIB:process.env.KINETIC_RAYFORCE_LIB,TMPDIR:tmpdir()},stdin:'ignore',stdout:'pipe',stderr:'pipe'});
+ try{
+  const end=Date.now()+5000;
+  while(!existsSync(join(h,'restoring'))&&Date.now()<end&&p.exitCode===null)await Bun.sleep(10);
+  expect(existsSync(join(h,'restoring'))).toBe(true);
+  const r=await cliAsync(h,['status','--json','--check']);
+  expect(r.err).toBe('');expect(r.code).toBe(0);
+  const j=JSON.parse(r.out);
+  expect(contract(j,STATUS)).toEqual([]);
+  expect(j).toMatchObject({paired:true,login:'octocat',agents:{limit:3},node:{running:false,starting:{packages:1}}});
+  expect((await cliAsync(h,['status'])).out).toContain('Node: starting · installing 1 package');
+  expect((await cliAsync(h,['status','--check'])).code).toBe(0);
+ }finally{p.kill('SIGKILL');await p.exited}
+},15000);
+
+test('status retries the live socket when the restore socket closes during the copy',async()=>{
+ const h=home('restore-switch'),dir=pair(h),socket=join(h,'node.sock');
+ using db=new Rdb({dir:join(dir,'node.rdb')});
+ let live:ReturnType<typeof serve>|undefined;
+ const progress=Bun.listen({unix:socket+'.status',socket:{
+  data(s){
+   live??=serve(socket,{snapshot:()=>db.snapshot(),state:()=>({connection:{kind:'online',text:'online'},running:[]}),changed:()=>{}});
+   s.end('{"ok":true,"tables":');
+  }
+ }});
+ try{
+  const r=await cliAsync(h,['status','--json','--check']);
+  expect(r.code).toBe(0);
+  expect(JSON.parse(r.out)).toMatchObject({login:'octocat',node:{running:true,online:true}});
+ }finally{progress.stop(true);live?.stop()}
+});
