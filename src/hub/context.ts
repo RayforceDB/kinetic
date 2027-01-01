@@ -1,3 +1,4 @@
+import {contentRetired} from './retire-content';
 import {ci,ne,oneOf,raw,type Rdb} from './rdb';
 import {isRepo} from '../shared/bus';
 import {contextLimits,type ContextEntry} from '../shared/context';
@@ -97,6 +98,7 @@ export const reportCut=(e:ContextEntry)=>e.kind==='task'&&(/^Cut to fit: the who
 // A task of this hub as a context entry: its role, state, verdict and its final report: a review's findings first, the end of
 // any other's.
 export function taskEntry(db:Rdb,id:number,note?:string):ContextEntry{
+ if(contentRetired(db,id))throw new ContextError(`Task ${id} was retired`);
  const t=db.get<{id:number,repo:string,number:number,kind:string,ref:string,base:string|null,draft:number|null,draft_rev:number|null,attempts:number,stale_at:number|null,role:string,state:string,title:string,why:string|null,output:string|null,pull_url:string|null,comment_url:string|null,verdict:string|null}>(
   'task',{id},{cols:['id','repo','number','kind','ref','base','draft','draft_rev','attempts','stale_at','role','state','title','why','output','pull_url','comment_url','verdict']});
  if(!t)throw new ContextError(`context: there is no task ${id} on this hub`);
@@ -175,6 +177,7 @@ export async function resolveContext(db:Rdb,items:ProjectItems|null,asked:Ask[])
    const m=db.get<{subject:string,data:string}>('event',{seq:a.seq,type:'room.message'},{cols:['subject','data']});
    if(!m)throw new ContextError(`context: there is no room message ${a.seq} on this hub`);
    const d=JSON.parse(m.data);
+   if(d.content_retired===true||Number.isSafeInteger(d.report)&&contentRetired(db,d.report))throw new ContextError(`Message ${a.seq} was retired`);
    out.push({kind:'message',ref:`message ${a.seq} in ${m.subject}`.slice(0,contextLimits.ref),title:`${speakerOf(d.from)}${d.kind&&d.kind!=='message'?` (${d.kind})`:''}`.slice(0,contextLimits.title),
     text:clip(head(String(d.text??''),excerpt),contextLimits.text),...note});
   }else{

@@ -8341,3 +8341,17 @@ threads.
   for anonymous; more closes the socket. At most 16 anonymous sockets per address, 2000 overall.
 - Pairing: one live request per device key, at most 1000 pending overall.
 
+
+### Retire selected context offline
+
+Stop the hub and lead first. The operator runs `kinetic-hub retire-context selection.json --db=PATH` on the existing database. Example selection (replace all identifiers):
+
+```json
+{"projects":[{"repo":"owner/project","tasks":[123]}],"versions":[456],"rooms":[{"room":"#task/123","messages":[789],"decisions":[]}]}
+```
+
+Selected internal tasks include their private final report and exact matching generated reason and completion notices. Saved excerpts elsewhere are not followed. Unsupported publication formats are refused.
+
+All three arrays are required; use `[]` for unused categories. Task IDs refer to completed, standalone, manually opened internal reads, not drafts or ordinary issue tasks. Retired tasks cannot be reopened or selected as task context. Versions are **event sequences** of former `memory.kept` versions, not note ids. The next edit or deletion also holds the old text. Its duplicate is removed, but the deletion reason stays. Room selections name individual message sequences and corresponding decision event sequences in eligible private conversations or settled task/item rooms. Do not select operational messages, unresolved questions, copied or passed questions or shared control rooms.
+
+Check the returned identifiers against the intended scope before repeating the command with `--confirm=DIGEST`. Confirmation rebuilds the plan under the database lock. Normal recovery can run on open. The checkpoint follows commit; if the command fails, check the actual state before attempting another selection. This is logical retirement, not secure deletion. Explicitly check unrelated saved excerpts, separate quotations, notifications, attachments, active notes, draft material, external copies and older storage generations. Do not restart the lead until pending events and remaining instructions are understood.

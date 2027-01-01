@@ -1,3 +1,4 @@
+import {contentRetired} from './retire-content';
 import {inTurns,loads} from './share';
 import {createHash,randomBytes} from 'node:crypto';
 import {ci,gt,ne,notNull,oneOf,type Rdb} from './rdb';
@@ -1216,6 +1217,7 @@ export function coordinator(store:Store,origin?:string){
    });
   },
   reopen(id:number){
+   if(contentRetired(db,id))throw new Refused("invalid","Retired work cannot be reopened");
    return store.write(emit=>{
     const t=task(id);
     if(!t)throw new Refused('not-found','No such task');
