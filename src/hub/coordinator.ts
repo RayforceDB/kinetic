@@ -370,9 +370,10 @@ function instructionsText(v:unknown):string{
 // for a task that reviews a draft revision, it applies drafts (ready drafts: older nodes would take
 // the revision's changes for the reviewer's own), and what the task must be told fits in an assignment to
 // it (coordinator.fits: by whether the node renders the scope itself, ready context). Work on a project as a whole
-// (number 0) goes to nodes that know it (ready project_work): an older one refuses the assignment.
-export const takes=(n:{chosen:'all'|string[],account:number|null,tools?:Tools|null,ready_agents?:readonly Offer[]|null,drafts?:boolean,context?:boolean,project_work?:boolean},t:{repo:string,number?:number,author_id:number|null,needs?:readonly string[]|null,run?:RunNeeds|null,reviews?:boolean,fits?:(context:boolean)=>boolean})=>
- (n.chosen==='all'||n.chosen.includes(t.repo.toLowerCase()))&&(n.account===null||n.account!==t.author_id)&&unmet(n.tools,t.needs).length===0&&runsNeeds(n.ready_agents,t.run)&&(!t.reviews||n.drafts===true)&&(t.number!==0||n.project_work===true)&&(!t.fits||t.fits(n.context===true));
+// (number 0) goes to nodes that know it (ready project_work): an older one refuses the assignment. A task placed on one
+// node (task_placement pin, as job.only) goes to that node alone, and only when it meets all of the rest too.
+export const takes=(n:{pin?:string,chosen:'all'|string[],account:number|null,tools?:Tools|null,ready_agents?:readonly Offer[]|null,drafts?:boolean,context?:boolean,project_work?:boolean},t:{repo:string,number?:number,author_id:number|null,needs?:readonly string[]|null,run?:RunNeeds|null,reviews?:boolean,fits?:(context:boolean)=>boolean,only?:string|null})=>
+ (t.only==null||n.pin===t.only)&&(n.chosen==='all'||n.chosen.includes(t.repo.toLowerCase()))&&(n.account===null||n.account!==t.author_id)&&unmet(n.tools,t.needs).length===0&&runsNeeds(n.ready_agents,t.run)&&(!t.reviews||n.drafts===true)&&(t.number!==0||n.project_work===true)&&(!t.fits||t.fits(n.context===true));
 // Review independence (HUB.md, Independence and evidence): of the nodes online that may take a review
 // of a draft revision, the writer's node only when no other is among them. writer: the pin of the node
 // whose attempt wrote the revision, or null.
@@ -728,11 +729,44 @@ export function coordinator(store:Store,origin?:string){
   const earlier=earlierRounds(db,kg.roundsBefore(id),assignmentLimit-frameBytes(assign));
   return earlier.length?{...assign,earlier}:assign;
  }
+ // Where a task may run (task_placement; HUB.md, Internal tasks): only, the one node's pin or null; exclusive, alone on its node.
+ function placementOf(id:number):{only:string|null,exclusive:boolean}{
+  const p=db.get<{pin:string|null,exclusive:number}>('task_placement',{task:id});
+  return {only:p?.pin||null,exclusive:p?.exclusive===1};
+ }
+ // The nodes running an attempt at an exclusive task: they take nothing else until it ends. Placement is looked up for
+ // the live attempts only (live: those to look at, by default all), never for every exclusive task there ever was.
+ function aloneNodes(live=db.find<{task:number,node:string}>('attempt',{outcome:null},{cols:['task','node']})):Set<string>{
+  const ids=[...new Set(live.map(a=>a.task))];
+  const alone=new Set(ids.length?db.find<{task:number}>('task_placement',{task:oneOf(ids),exclusive:1},{cols:['task']}).map(p=>p.task):[]);
+  return new Set(live.filter(a=>alone.has(a.task)).map(a=>a.node));
+ }
+ // A node the pump keeps for a waiting exclusive task (task -> pin; pump): it runs other work, so it is given nothing
+ // more until that work ends and the exclusive task starts there. Otherwise lower priority work would keep refilling a
+ // busy node and the exclusive task would never find one idle. One node per task, kept from one pass to the next so it
+ // only drains. In memory only: a restart ends every attempt anyway.
+ let reserved=new Map<number,string>();
+ // The nodes kept so now (pin -> task): only for a task still open and exclusive.
+ function drained():Map<string,number>{
+  const out=new Map<string,number>();
+  for(const [id,pin] of reserved)if(task(id)?.state==='open'&&placementOf(id).exclusive)out.set(pin,id);
+  return out;
+ }
+ // Whether placement lets this node take the task now, from the attempts as they stand: the last word before an attempt.
+ function placedOn(id:number,pin:string):boolean{
+  const {only,exclusive}=placementOf(id);
+  if(only!==null&&only!==pin)return false;
+  const live=db.find<{task:number,node:string}>('attempt',{node:pin,outcome:null},{cols:['task','node']});
+  if(exclusive&&live.length)return false;
+  if(aloneNodes(live).size)return false;
+  const keeps=drained().get(pin);
+  return keeps===undefined||keeps===id;
+ }
  function assignTo(id:number,n:{pin:string,account:number|null,login:string|null}):TaskAssign|null{
   const made=store.write(emit=>{
    const fresh=task(id)!;
-   // What it must be told does not fit (oversize): it stays open, with no attempt made of it.
-   if(fresh.state!=='open'||oversize(fresh,contextOf(nodeRow(n.pin)?.detail)))return null;
+   // What it must be told does not fit (oversize): it stays open, with no attempt made of it. Nor while placement refuses it.
+   if(fresh.state!=='open'||!placedOn(id,n.pin)||oversize(fresh,contextOf(nodeRow(n.pin)?.detail)))return null;
    const state=recoveryState(n.pin);
    if(!checkoutStatus(n.pin,state).limit)return null;
    const k=fresh.attempts+1,token='kta_'+randomBytes(24).toString('base64url');
@@ -930,7 +964,7 @@ export function coordinator(store:Store,origin?:string){
   if(!admits(t)||isPaused(db,t.repo)&&t.parent===null||db.exists('review_claim',{task:t.id}))return `task ${t.id} is not given to nodes now`;
   const r=role(t.role,t.repo);
   if(!r)return `role ${t.role} is not defined`;
-  if(!takes(n,{...t,needs:api.needs(t),run:api.runNeeds(t,r),reviews:true,fits:api.fits(t)}))return `the node does not meet task ${t.id}'s project, author, toolchains, model or size`;
+  if(!takes(n,{...t,needs:api.needs(t),run:api.runNeeds(t,r),reviews:true,fits:api.fits(t),only:placementOf(t.id).only}))return `the node does not meet task ${t.id}'s project, author, toolchains, model or size`;
   return null;
  }
  // A paused project's queued tasks wait until it is on again; subtasks serve live work, which finishes.
@@ -944,24 +978,41 @@ export function coordinator(store:Store,origin?:string){
  function dispatchNodes(){
   const busy=new Map<string,number>();
   for(const a of db.find<{node:string}>('attempt',{outcome:null},{cols:['node']}))busy.set(a.node,(busy.get(a.node)??0)+1);
+  // A node running an exclusive task has no free slot, whatever its agents. One kept for a waiting exclusive task
+  // (reserved) keeps its free slots for that task alone (kept; available).
+  const alone=aloneNodes(),held=drained();
   const all=db.find<{pin:string,account:number|null,login:string|null,agents:number,projects:string,seen_at:number,detail:string}>('node',{online:1,agents:gt(0),hold:0})
-   .map(n=>({...n,limit:Math.min(n.agents,(busy.get(n.pin)??0)+checkoutStatus(n.pin).limit),running:busy.get(n.pin)??0,chosen:JSON.parse(n.projects) as 'all'|string[],tools:toolsOf(n.detail),ready_agents:agentsOf(n.detail),drafts:draftsOf(n.detail),context:contextOf(n.detail),project_work:projectWorkOf(n.detail)}));
+   .map(n=>({...n,limit:alone.has(n.pin)?busy.get(n.pin)??0:Math.min(n.agents,(busy.get(n.pin)??0)+checkoutStatus(n.pin).limit),running:busy.get(n.pin)??0,chosen:JSON.parse(n.projects) as 'all'|string[],tools:toolsOf(n.detail),ready_agents:agentsOf(n.detail),drafts:draftsOf(n.detail),context:contextOf(n.detail),project_work:projectWorkOf(n.detail),kept:held.get(n.pin)}));
   api.claimSent(all);
   return all;
  }
- function available(nodes:ReturnType<typeof dispatchNodes>,job:Task&Parameters<typeof takes>[1],prior:Prior[]){
+ function available(nodes:ReturnType<typeof dispatchNodes>,job:Task&Parameters<typeof takes>[1]&{exclusive?:boolean},prior:Prior[]){
   // An account whose attempt failed or was handed back waits while someone else is eligible, even a busy one; one
   // that only stopped waits for nobody busy. Review independence (HUB.md, Independence and evidence): a review of a
   // draft revision is not run on the node that wrote it while any other eligible node is online, even a busy one.
   const {may,untried}=eligibility(nodes,job,api.reviewWriter(job),prior);
   // Free: a slot open, and for a task that needs a model tier or effort, an agent that runs it with room under
   // a limit of its own (ready agents_detail max); otherwise the node would hand it straight back.
-  const free=may.filter(n=>n.running<n.limit&&runsNeedsNow(n.ready_agents,job.run)),fresh=free.filter(untried);
+  // An exclusive task: only a node running nothing of Kinetic's (placement).
+  // A node kept for an exclusive task that waits: that task only.
+  const free=may.filter(n=>n.running<n.limit&&(n.kept===undefined||n.kept===job.id)&&(!job.exclusive||n.running===0)&&runsNeedsNow(n.ready_agents,job.run)),fresh=free.filter(untried);
   return fresh.length?fresh:free;
+ }
+ // An exclusive task no idle node takes (pump): the one node kept for it (reserved), among those that would take it but
+ // for the work they run. One, so the others go on working; the one kept before while it still qualifies, so it only
+ // drains; else the least busy, then the one waiting longest. Nothing is bypassed: held nodes are not among them, nor
+ // those that wait to retry it, whose account waits for another, or that lack what it requires.
+ function keep(nodes:ReturnType<typeof dispatchNodes>,job:Task&Parameters<typeof takes>[1],prior:Prior[]){
+  const {may,untried}=eligibility(nodes,job,api.reviewWriter(job),prior);
+  const busy=may.filter(n=>n.running>0&&(n.kept===undefined||n.kept===job.id)),fresh=busy.filter(untried),pool=fresh.length?fresh:busy;
+  pool.sort((a,b)=>a.running/a.agents-b.running/b.agents||a.seen_at-b.seen_at);
+  return pool.find(n=>n.kept===job.id)??pool[0]??null;
  }
 
  const api={
-  checkoutStatus,task,attempt,role,roleIn,contributors,draftContributors,
+  checkoutStatus,task,attempt,role,roleIn,contributors,draftContributors,placementOf,
+  // The nodes running an exclusive task, and those kept for one that waits (pin -> task): neither is free for other work.
+  aloneNodes:()=>aloneNodes(),drained,
   // The review a node is bound to (recovery_node), or null; and every bound node's key.
   recovery:(pin:string)=>db.get<Bound>('recovery_node',{pin})??null,
   boundPins:()=>new Set(db.find<{pin:string}>('recovery_node',{},{cols:['pin']}).map(r=>r.pin)),
@@ -1271,6 +1322,25 @@ export function coordinator(store:Store,origin?:string){
     return {task:String(id),requires,needs:api.needs({...t,requires:requiresJson(requires)})};
    });
   },
+  // Where a task that has not started may run (HUB.md, Internal tasks): pin, one registered node (held or offline, it
+  // waits for it); exclusive, alone on its node. Narrows who takes it and never widens it: every other condition of
+  // takes() and eligibility still holds. Private: a node's pin is never on the public record.
+  place(id:number,p:{pin?:string,exclusive?:boolean},by?:By){
+   if(p.pin!==undefined&&(typeof p.pin!=='string'||!p.pin||p.pin.length>256))throw new Refused('invalid','pin is a node\'s pin');
+   if(p.exclusive!==undefined&&typeof p.exclusive!=='boolean')throw new Refused('invalid','exclusive is true or false');
+   const exclusive=p.exclusive===true;
+   if(p.pin===undefined&&!exclusive)return null;
+   return store.write(emit=>{
+    const t=task(id);
+    if(!t)throw new Refused('not-found','No such task');
+    if(t.state!=='open'||t.attempts>0)throw new Refused('invalid',`Task ${id} has started; where it runs is set when it opens`);
+    // Registered: it said ready at least once, and was neither replaced by a reinstall nor forgotten.
+    if(p.pin!==undefined&&!db.exists('node',{pin:p.pin,replaced_by:null,forgotten_at:null}))throw new Refused('invalid',`No node ${p.pin} is registered on this hub`);
+    db.upsert('task_placement',{task:id,pin:p.pin??null,exclusive:exclusive?1:0});
+    emit('task.placed',String(id),{...p.pin!==undefined?{pin:p.pin}:{},exclusive,...by?{by}:{}},false);
+    return {task:String(id),...p.pin!==undefined?{pin:p.pin}:{},exclusive};
+   });
+  },
   dropPendingPriority:(repo:string,number:number,roleName?:string)=>db.delete('pending_priority',pendingOf(repo,number,roleName)),
   // Instructions for the task the item's next webhook opens with this role; replace earlier ones
   // (or, with append, add to them). Blank drops them.
@@ -1506,6 +1576,9 @@ export function coordinator(store:Store,origin?:string){
    const paused=pausedRepos(db),given=givenOnly(db);
    const open=db.find<Task>('task',{state:'open'},{order:[['priority','desc'],['id','asc']]}).filter(t=>projectAdmits(t,paused,given));
    const prior=api.prior(open),load=loads(db);
+   // The nodes kept for exclusive tasks once this pass is over (reserved): each task it reaches chooses again.
+   const keeps=new Map<number,string>(),seen=new Set<number>();
+   let stopped=false;
    // Highest priority first; within one, each slot goes to the project with the least running for its importance (share.ts).
    const queue=function*(){
     for(let i=0,j=0;i<open.length;i=j){
@@ -1514,13 +1587,20 @@ export function coordinator(store:Store,origin?:string){
     }
    };
    for(const t of queue()){
+    seen.add(t.id);
     const r=queueRole(t);
     if(!r)continue;
     const needs=parseRequires(t.requires)??parseRequires(r.requires)??[],run=api.runNeeds(t,r);
     // None also while what it must be told does not fit (oversize): it waits, and the others are given.
-    const job={...t,needs,run,reviews:reviewsDraft(t),fits:api.fits(t)};
+    const job={...t,needs,run,reviews:reviewsDraft(t),fits:api.fits(t),...placementOf(t.id)};
     const pool=available(nodes,job,prior.get(t.id)??[]);
-    if(!pool.length)continue;
+    if(!pool.length){
+     // Alone, it would wait for ever while lower priority work refills every busy node: one is kept for it.
+     const k=job.exclusive?keep(nodes,job,prior.get(t.id)??[]):null;
+     for(const x of nodes)if(x.kept===t.id&&x!==k)x.kept=undefined;
+     if(k){k.kept=t.id;keeps.set(t.id,k.pin)}
+     continue;
+    }
     // The least busy node first, then the one waiting longest; continuity first: the node whose agent did the
     // round before (participants.ts), when it is free: the writer of the latest revision, or who reviewed the draft.
     pool.sort((a,b)=>a.running/a.agents-b.running/b.agents||a.seen_at-b.seen_at);
@@ -1529,9 +1609,14 @@ export function coordinator(store:Store,origin?:string){
     const assign=assignTo(t.id,n);
     if(!assign)continue;
     n.running++;n.seen_at=store.now();claim(n.ready_agents,run);load.take(t.repo);
+    // Alone on it: nothing more goes to that node in this pass either, and a node kept for it is free again.
+    if(job.exclusive){n.limit=n.running;for(const x of nodes)if(x.kept===t.id)x.kept=undefined}
     out.push({pin:n.pin,assign});
-    if(!nodes.some(n=>n.running<n.limit))break;
+    if(!nodes.some(n=>n.running<n.limit)){stopped=true;break}
    }
+   // A task this pass did not reach, as every node was full, keeps its node.
+   if(stopped)for(const [id,pin] of reserved)if(!seen.has(id)&&open.some(t=>t.id===id)&&![...keeps.values()].includes(pin))keeps.set(id,pin);
+   reserved=keeps;
    return out;
   },
 
@@ -1763,7 +1848,7 @@ export function coordinator(store:Store,origin?:string){
     const n=run&&!db.exists('recovery_node',{pin:run.node})?nodeRow(run.node):null;
     if(n&&n.online&&n.pin!==a.node){
      const {limit}=checkoutStatus(n.pin),prior=api.prior([t0]).get(t0.id)??[];
-     const job={...t0,needs:api.needs(t0),run:api.runNeeds(t0),reviews:reviewsDraft(t0),fits:api.fits(t0)};
+     const job={...t0,needs:api.needs(t0),run:api.runNeeds(t0),reviews:reviewsDraft(t0),fits:api.fits(t0),...placementOf(t0.id)};
      if(limit===1&&projectAdmits(t0,pausedRepos(db),givenOnly(db))&&queueRole(t0)){
       // A recovery handoff must qualify for the same slot as queued work. Count the
       // sender's handoff too, just as the pump will once this attempt ends.
@@ -1771,7 +1856,7 @@ export function coordinator(store:Store,origin?:string){
       if(available(nodes,job,[...prior,{...a,outcome:'handoff'}]).some(x=>x.pin===n.pin))target=n;
      }else if(limit===Infinity&&db.count('attempt',{node:n.pin,outcome:null})<n.agents){
       const waits=prior.some(x=>x.node===n.pin&&x.retry_at!=null);
-      if(!waits&&takes({chosen:JSON.parse(n.projects),account:n.account,tools:toolsOf(n.detail),ready_agents:agentsOf(n.detail),drafts:draftsOf(n.detail),context:contextOf(n.detail),project_work:projectWorkOf(n.detail)},job))target=n;
+      if(!waits&&placedOn(t0.id,n.pin)&&takes({pin:n.pin,chosen:JSON.parse(n.projects),account:n.account,tools:toolsOf(n.detail),ready_agents:agentsOf(n.detail),drafts:draftsOf(n.detail),context:contextOf(n.detail),project_work:projectWorkOf(n.detail)},job))target=n;
      }
     }
    }

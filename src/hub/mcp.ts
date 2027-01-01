@@ -282,7 +282,8 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
    }
   }
   const children=db.find<{id:number,role:string,title:string,state:string}>('task',{parent:n},{order:'id',cols:['id','role','title','state']});
-  return {...t,omitted:leftOut(t),requires:parseRequires(t.requires),needs:coord.needs(t),run:coord.runNeeds(t),patch:t.patch.length>200_000?t.patch.slice(0,200_000)+'\n… (truncated)':t.patch,attempts,children,contributors:coord.contributors(n).map(c=>c.login),
+  const placed=coord.placementOf(n);
+  return {...t,omitted:leftOut(t),requires:parseRequires(t.requires),needs:coord.needs(t),run:coord.runNeeds(t),...placed.only!==null||placed.exclusive?{placement:{pin:placed.only,exclusive:placed.exclusive}}:{},patch:t.patch.length>200_000?t.patch.slice(0,200_000)+'\n… (truncated)':t.patch,attempts,children,contributors:coord.contributors(n).map(c=>c.login),
    ...withJournal?{journal:coord.context(n)}:{}};
  }
 
@@ -1036,15 +1037,19 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     audit('action.item_create',`${made.repo}#${made.number}`,{repo:made.repo,number:made.number,kind:'issue',title},c);
     return made;
    }},
-  'task_open':{description:'Open an internal task: work on a project as a whole that has no issue, for a role that reads (design, review, verify, audit or your own reading role). Nothing goes to GitHub, its result included. It has its own id, title, instructions and room: an agent on one internal task sees neither the conversation nor the instructions or report of another, so give independent looks at one question as separate tasks, and refer in one to another (context) only when it should read it. ref: the exact commit (or a branch or tag, resolved now) it reads; default the head of the default branch. The title is seen by anyone who sees the project on the hub; instructions, room and report are private. Each call opens another task. When it is done the hub tells you, and task_get gives its report (output) for good; steer it with task_instruct, task_prioritize and task_cancel. A change to the code needs an issue: item_give.',
+  'task_open':{description:'Open an internal task: work on a project as a whole that has no issue, for a role that reads (design, review, verify, audit or your own reading role). Nothing goes to GitHub, its result included. It has its own id, title, instructions and room: an agent on one internal task sees neither the conversation nor the instructions or report of another, so give independent looks at one question as separate tasks, and refer in one to another (context) only when it should read it. ref: the exact commit (or a branch or tag, resolved now) it reads; default the head of the default branch. The title is seen by anyone who sees the project on the hub; instructions, room and report are private. Each call opens another task. When it is done the hub tells you, and task_get gives its report (output) for good; steer it with task_instruct, task_prioritize and task_cancel. A change to the code needs an issue: item_give. pin and exclusive, for a measurement that must be comparable: they only narrow who takes it, never widen it, and stay for its retries.',
    inputSchema:obj({repo:S,role:S,title:{type:'string',maxLength:256},instructions:{type:'string',description:'The whole task: what to look at, what to answer, when it is done. '+instructionsHelp},
-    why:{type:'string',maxLength:whyLimit,description:'Why this work is given (required from the lead)'},ref:{type:'string',description:'Commit, branch or tag'},context:contextSchema,requires:requiresSchema,priority:I},['repo','role','title','instructions']),
+    why:{type:'string',maxLength:whyLimit,description:'Why this work is given (required from the lead)'},ref:{type:'string',description:'Commit, branch or tag'},context:contextSchema,requires:requiresSchema,priority:I,
+    pin:{type:'string',description:'Only this registered node (nodes_list pin) takes it, and only when it would take it anyway (online, not held, the project chosen, requires met, a free slot); otherwise it waits. Not a package requirement: leave requires for toolchains.'},
+    exclusive:{type:'boolean',description:'It runs on a node with no other Kinetic task running, and that node is given nothing else until it ends. It says nothing of other programs on that host.'}},['repo','role','title','instructions']),
    run:async(a,c)=>{
     const repo=repoArg(a.repo),role=String(a.role??''),title=typeof a.title==='string'?a.title.trim():'';
     if(!title||title.length>256)throw new ToolError('title is 1 to 256 characters');
     if(role===RETRO||role==='triage')throw new ToolError(`${role} is about one item: it is not a role for work on a project as a whole`);
     if(a.ref!==undefined&&typeof a.ref!=='string')throw new ToolError('ref is a commit, a branch or a tag');
     if(a.priority!==undefined&&(!Number.isSafeInteger(a.priority)||Math.abs(a.priority)>1_000_000))throw new ToolError('priority is a whole number');
+    if(a.pin!==undefined&&(typeof a.pin!=='string'||!a.pin.trim()))throw new ToolError('pin is a registered node\'s pin (nodes_list)');
+    if(a.exclusive!==undefined&&typeof a.exclusive!=='boolean')throw new ToolError('exclusive is true or false');
     const why=whyArg(a.why,c),text=instructionsArg(a.instructions),needs=a.requires===undefined?undefined:requiresArg(a.requires);
     if(!coord.role(role,repo))throw new ToolError(`No role ${role}`);
     const context=a.context===undefined?undefined:await contextOf(a.context);
@@ -1055,6 +1060,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
      coord.instruct(t.id,text,{by:by(c)});
      if(why!==undefined)coord.explain(t.id,why,by(c));
      if(needs)coord.require(t.id,needs,by(c));
+     if(a.pin!==undefined||a.exclusive!==undefined)coord.place(t.id,{...a.pin!==undefined?{pin:(a.pin as string).trim()}:{},...a.exclusive!==undefined?{exclusive:a.exclusive as boolean}:{}},by(c));
      if(a.priority!==undefined)coord.prioritize(t.id,a.priority);
      return t;
     });
