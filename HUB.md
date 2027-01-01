@@ -2686,7 +2686,7 @@ claude mcp add --transport http kinetic https://kinetic.example.org/mcp \
 | `project_items {repo, state?, kind?, live?}`, `item_get {repo, number}` | A project's issues and pull requests, and one item whole (see The lead) |
 | `item_give {repo, number, role, why?, priority?, requires?, instructions?, context?, scope?, note?, trivial?, approved?, refresh_revision?}`, `item_withdraw {repo, number, role?}`, `item_comment {repo, number, text}` | Give an item to agents on the hub (`why` required from the lead; see [Instructions and context](#instructions-and-context)), withdraw it (cancel its live tasks), comment on it through the App |
 | `item_create {repo, title, body}` | Open an issue in an active project through the App; refused when an open one has the same title. It starts no work: give it |
-| `task_open {repo, role, title, instructions, why?, ref?, context?, requires?, priority?}` | Open an internal task, without an issue and with nothing on GitHub ([Internal tasks](#internal-tasks)) |
+| `task_open {repo, role, title, instructions, why?, ref?, context?, requires?, priority?, pin?, exclusive?}` | Open an internal task, without an issue and with nothing on GitHub ([Internal tasks](#internal-tasks)) |
 | `labels_cleanup {repo, apply?}` | Take Kinetic's labels from before 1.5 off a repository; a dry run unless `apply` ([Labels from before 1.5](#labels-from-before-15)) |
 | `draft_status {repo, number}`, `draft_publish {repo, number, why, supersedes?}`, `draft_round {repo, number, from, threads?, role?, why}` | An issue's draft, publishing it once it is ready (see Drafts; `supersedes` names Kinetic's own open pull requests a consolidation replaces: they stop counting as the issue's pull request and close after it opens, with a link, but one that moved since or cannot be checked stays open: the answer lists it in `not_closed {number, error, left?}`, next to `superseded`, and the lead is told), and a fix round from its pull request's reviews or failed checks (see [Reviews and checks](#reviews-and-checks-on-a-drafts-pull-request)) |
 | `item_merge {repo, number, method?, sha?, title?, message?, force?}`, `item_close {repo, number, comment?}`, `item_reopen {repo, number}`, `item_review {repo, number, event, body?}`, `item_labels {repo, number, add?, remove?}`, `item_update_branch {repo, number}` | Merge, close, reopen, review, label and update items through the App (see The lead) |
@@ -7579,6 +7579,34 @@ title, instructions and room (`#task/ID`):
   `#lead/follow-ups/OWNER/REPO`, which only the lead and the operators read.
 - It is given work: it also goes to agents where the project works only on
   what is given. Only nodes that say `project_work: true` take it.
+- **Where it runs, for a measurement.** `pin` names one registered node
+  (`nodes_list`; not one replaced or forgotten): only it takes the task.
+  `exclusive: true` gives the task a node with no other Kinetic attempt
+  running, and that node gets nothing else until the attempt ends. Use them
+  instead of made-up `requires` entries. They narrow and never widen. The node
+  must still take the task as it takes any other: online, not held, the
+  project chosen, `requires` met, a free slot, and the account rules for
+  retries. Otherwise the task waits, and the lead hears no node is eligible.
+  Both are set when the task opens and kept in `task_placement`, so retries,
+  handoffs and restarts keep them; `task_get` shows them as `placement`. The
+  pin goes only on a private `task.placed` event. `exclusive` covers Kinetic's
+  own tasks. It does not quiet the host: other programs on it still run.
+- **An exclusive task that waits.** With no idle node that takes it, the hub
+  keeps one busy node that would (held nodes, retries, `requires` and the
+  account rules count as always) and gives it nothing else until its running
+  work ends and the task starts there; the other nodes work on. Only one per
+  task, so higher priority never empties the fleet. Capacity counts the kept
+  node, and one running an exclusive task, as having no free slot, counts an
+  exclusive task takeable only on a node running nothing, and notes why it
+  waits. The keeping is in the hub's memory; a restart chooses again.
+- **Limits of exclusive.** It is as the hub sees attempts. A node whose
+  connection drops loses its attempts (the task goes back to the queue) and is
+  free again when it reconnects, though an agent of the lost attempt may still
+  run there a while: a lost attempt's result that reaches the hub late may have
+  overlapped other work and is no reliable measurement. Subtasks an exclusive
+  task opens have no placement and never run on its node while it runs; where
+  no other node takes them they wait until it ends, so a measurement should not
+  wait on its own subtasks.
 
 ### Audits
 

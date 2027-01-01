@@ -120,6 +120,8 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
   const running=new Map<string,number>();
   for(const a of db.find<{node:string}>('attempt',{outcome:null},{cols:['node']}))running.set(a.node,(running.get(a.node)??0)+1);
   const pins=coord.boundPins();
+  // A node running an exclusive task, or kept for one that waits (coordinator, reserved), is free for nothing else.
+  const alone=coord.aloneNodes(),kept=coord.drained();
   const list=db.find<Omit<NodeRow,'running'>>('node',{online:1},{order:'pin',cols:['pin','account','login','agents','projects','hold','detail','seen_at']})
    .map((x):NodeRow=>({...x,running:running.get(x.pin)??0}))
    .map(n=>{
@@ -127,7 +129,7 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
     // A node bound to one interrupted review (coordinator, recovery) is free for nothing else: notes below say how it stands.
     const bound=pins.has(n.pin);
     const {limit,checkout}=coord.checkoutStatus(n.pin);
-    const free=n.hold||bound?0:Math.min(limit,Math.max(0,n.agents-n.running));
+    const free=n.hold||bound||alone.has(n.pin)||kept.has(n.pin)?0:Math.min(limit,Math.max(0,n.agents-n.running));
     const ready_agents=(Array.isArray(detail.agents_detail)?detail.agents_detail:[]) as AgentDetail[];
     const version=typeof detail.version==='string'?detail.version:null,update=detail.update as {state?:unknown}|undefined;
     return {...n,bound,checkout,chosen:JSON.parse(n.projects) as 'all'|string[],free,name:typeof detail.name==='string'?detail.name:null,tools:toolsOf(n.detail),drafts:draftsOf(n.detail),context:contextOf(n.detail),project_work:projectWorkOf(n.detail),
@@ -169,11 +171,16 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
   // And the model tier and effort each runs with at least (its own or its role's): only a node with a ready agent that runs them takes it.
   const runs=new Map(open.map(t=>[t.id,coord.runNeeds(t)]));
   const fits=new Map(open.map(t=>[t.id,coord.fits(t)]));
-  const jobOf=(t:Task,fit:Fits|undefined=fits.get(t.id))=>({...t,needs:needs.get(t.id),run:runs.get(t.id),reviews:reviewsDraft(t),fits:fit});
+  // A task placed on one node (task_placement) is that node's alone; an exclusive one goes only to a node running nothing.
+  const placed=new Map(open.map(t=>[t.id,coord.placementOf(t.id)]));
+  const jobOf=(t:Task,fit:Fits|undefined=fits.get(t.id))=>({...t,needs:needs.get(t.id),run:runs.get(t.id),reviews:reviewsDraft(t),fits:fit,only:placed.get(t.id)!.only});
   const can=(n:typeof online[number],t:Task,fit:Fits|undefined=fits.get(t.id))=>takes(n,jobOf(t,fit));
   // Who may take each task, busy nodes too, as the pump decides it.
   const offering=online.filter(n=>!n.hold&&!n.bound&&n.agents>0),prior=coord.prior(open);
-  const who=new Map(open.map(t=>[t.id,eligibility(offering,jobOf(t),coord.reviewWriter(t),prior.get(t.id)??[])]));
+  const who=new Map(open.map(t=>{
+   const e=eligibility(offering,jobOf(t),coord.reviewWriter(t),prior.get(t.id)??[]),idle=(n:{running:number})=>n.running===0;
+   return [t.id,placed.get(t.id)!.exclusive?{...e,candidates:e.candidates.filter(idle),may:e.may.filter(idle)}:e];
+  }));
   const takeable=open.filter(t=>hasRole(t)&&who.get(t.id)!.may.some(n=>n.free>0&&runsNeedsNow(n.agents_detail,runs.get(t.id))));
   // Each requirement open tasks have: how many need it, how many of those a free node could take now,
   // and how many nodes online (not held) and free have it. A note says when none free has it.
@@ -219,6 +226,12 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
    if(db.exists('attempt',{task:b.task,node:n.pin,outcome:null}))continue;
    const why=n.agents-n.running<=0?'it has no free agent':coord.recoveryRefusal(n,b);
    if(why)notes.push(`node ${n.name??n.pin} is bound to ${b.role} task ${b.task} at revision ${b.revision} and takes no other work; it does not take it: ${why}`);
+  }
+  // An exclusive task that waits for a node to run nothing else: the one kept for it, if any, drains for it.
+  const keeps=new Map([...coord.drained()].map(([pin,id])=>[id,pin]));
+  for(const t of open)if(placed.get(t.id)!.exclusive&&hasRole(t)&&!takeableIds.has(t.id)){
+   const pin=keeps.get(t.id),n=pin?online.find(n=>n.pin===pin):undefined;
+   notes.push(`${t.role} of ${t.repo}${t.number?`#${t.number}`:''} (task ${t.id}) is exclusive and waits for a node running no other Kinetic task${n?`: node ${n.name??n.pin} takes nothing else until its ${n.running} running end${n.running===1?'s':''}`:''}`);
   }
   // Work a free node could take, had its account not failed it or handed it back: it waits for a busy one that did not.
   const waiting=open.filter(t=>hasRole(t)&&!takeableIds.has(t.id)&&who.get(t.id)!.candidates.some(n=>n.free>0)).length;

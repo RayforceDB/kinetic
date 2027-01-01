@@ -34,7 +34,7 @@ function payload(data:string){
 
 // Exact task.* subjects only. In particular a numeric subject in another namespace may
 // name a completely different record. Never search text for task IDs or follow links.
-const receipts=new Set(['task.assigned','task.started','task.usage','task.given','task.prioritized','task.required',
+const receipts=new Set(['task.assigned','task.started','task.usage','task.given','task.prioritized','task.required','task.placed',
  'task.waiting','task.resumed','task.published','task.stale','task.earlier','task.acceptance','task.scope_given']);
 const remove=new Map<string,string[]>([
  ['task.instructed',['instructions','added']],['task.why',['why']],['task.handoff',['note']],

@@ -77,6 +77,10 @@ export const TABLES:Record<string,TableSpec>={
  // review_id, completed_at: the review attached when it was completed (null until then). recovered: 1 when the claim
  // reopened a cancelled task that never ran.
  review_claim:{name:'review_claim',key:['task'],cols:[{name:'task',type:'int',notNull:true},{name:'repo',type:'text',notNull:true},{name:'number',type:'int',notNull:true},{name:'role',type:'text',notNull:true},{name:'head',type:'text',notNull:true},{name:'token',type:'text',notNull:true},{name:'login',type:'text',notNull:true},{name:'at',type:'int',notNull:true},{name:'recovered',type:'int',notNull:true,default:0},{name:'review_id',type:'int',notNull:false},{name:'completed_at',type:'int',notNull:false}]},
+ // Where an internal task (task_open) may run, beyond what takes() asks of any node (HUB.md, Internal tasks): pin, the one
+ // registered node that may take it, or null for any; exclusive 1: an attempt at it runs only on a node with no other live
+ // Kinetic attempt, and that node takes no other while it runs. Set when the task opens; its retries and a restart keep it.
+ task_placement:{name:'task_placement',key:['task'],cols:[{name:'task',type:'int',notNull:true},{name:'pin',type:'text',notNull:false},{name:'exclusive',type:'int',notNull:true}]},
  // A node bound to one interrupted review of a draft revision (coordinator.ts, recovery; HUB.md, A node for one interrupted
  // review): the first ready of its key that said recover. The pump gives it that task only, never another, for as long as
  // the key is paired; at is when it was bound.

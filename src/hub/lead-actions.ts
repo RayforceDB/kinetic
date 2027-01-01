@@ -411,7 +411,7 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
   for(const t of live)if(t.state==='open'){
    // The lead claimed it (review-claim.ts): it waits for the lead's review_complete, nothing for a node.
    if(claimed.has(t.id))continue;
-   const needs=coord.needs(t),run=coord.runNeeds(t),able={...t,needs,run,reviews:reviewsDraft(t)},job={...able,fits:coord.fits(t)};
+   const needs=coord.needs(t),run=coord.runNeeds(t),able={...t,needs,run,reviews:reviewsDraft(t),only:coord.placementOf(t.id).only},job={...able,fits:coord.fits(t)};
    const role=!!coord.role(t.role,t.repo);
    // What it must be told fits in no assignment (coordinator.ts, oversize): the lead's to shorten, whatever nodes are online.
    // Keyed on the sizes too, so each distinct problem is an episode of its own.
@@ -451,7 +451,7 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
      head:t.ref,revision:t.draft_rev});
     continue;
    }
-   add({repo:t.repo,number:t.number,task:t.id,role:t.role,reason:'no-eligible-node',detail:`Task ${t.id} (${t.role}) needs ${needs.join(', ')||'a compatible agent'}`,
+   add({repo:t.repo,number:t.number,task:t.id,role:t.role,reason:'no-eligible-node',detail:`Task ${t.id} (${t.role}) needs ${needs.join(', ')||'a compatible agent'}${able.only?` on node ${able.only} (its pin), which does not take it now`:''}`,
     head:t.kind==='pr'?t.ref:null,revision:t.draft_rev});
   }
   // A replacement or later work answers a refusal, except while a planned step still waits for it (blocks):
