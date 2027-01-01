@@ -5,6 +5,15 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+## 1.14.1
+
+- **Reading the hub's update status no longer uses up GitHub's hourly limit (#517).**
+  Each read could ask GitHub for the newest release every 20 seconds, so a
+  client that read it in a loop left the hub without news of releases for up
+  to an hour. Now it asks at most every two minutes. The Hub update block on
+  the Nodes page follows the status by itself (board 1.0.1).
+- **One answer per handoff in room threads (#518).** When a question is passed on, expand the original for context and answer the forwarded question. New automatic copies of your answer remain in the record without appearing as another reply.
+
 ## 1.14.0
 
 - **An open board no longer needs a reload by hand (#509).**
