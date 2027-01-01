@@ -18,7 +18,9 @@ async function world(){
   open:(a:object={})=>h.tool(lead,'task_open',{repo,role:'design',title:'Design the engine anew',instructions:'Design it from nothing.',why:'boss asked for it',...a}),
   async node(login:string,id:number){const c=await h.connect(h.pairNode({login,id}));await c.request('ready',{agents:1,projects:'all',drafts:true,context:true,project_work:true,agents_detail:[{name:'claude',state:'ready'}]});return c},
   done:(c:any,a:any,output:string)=>c.request('task.done',{task:a.task,attempt:a.attempt,output,patch:''}),
-  notes:()=>h.db.find<{data:string}>('event',{type:'room.message',subject:`#lead/follow-ups/${repo}`},{order:'seq',cols:['data']}).map(e=>JSON.parse(e.data))};
+  // An idle scan can post a no-eligible-node action here before the nodes connect.
+  completions:()=>h.db.find<{data:string}>('event',{type:'room.message',subject:`#lead/follow-ups/${repo}`},{order:'seq',cols:['data']}).map(e=>JSON.parse(e.data))
+   .filter(n=>/^@lead Task \d+ \(design\) you opened .* is done:/.test(n.text))};
  return w;
 }
 
@@ -47,10 +49,15 @@ test('two internal tasks on one commit do not see each other; the reports are th
   const report='The engine in three parts.\n\nFINDING: high src/a.c:1 — A 17th column is dropped\n`./a 17` prints 16 columns';
   await w.done(ca,ta,report);
   await w.done(b,tb,'What is there now.');
-  for(let i=0;i<300&&w.notes().length<2;i++)await Bun.sleep(10);
-  expect(w.notes().map(n=>n.for)).toEqual(['brain','brain']);
-  expect(w.notes()[0].text).toContain(`Task ${ta.task} (design)`);
-  expect(w.notes()[0].text).not.toContain('three parts');
+  for(let i=0;i<300&&w.completions().length<2;i++)await Bun.sleep(10);
+  const notes=w.completions();
+  expect(notes).toHaveLength(2);
+  for(const id of [ta.task,tb.task]){
+   const note=notes.find(n=>n.text.startsWith(`@lead Task ${id} (design)`));
+   expect(note?.for).toBe('brain');
+   expect(note.text).not.toContain('three parts');
+   expect(note.text).not.toContain('What is there now.');
+  }
   expect(await w.h.tool(w.lead,'findings_list',{repo,state:'all'})).toEqual({findings:[]});
   await w.restart();
   expect(await w.h.tool(w.lead,'task_get',{id:ta.task})).toMatchObject({state:'done',output:report,ref:w.old,origin:'lead',why:'boss asked for it'});
@@ -83,8 +90,10 @@ test('a rule that follows a role on an issue follows no internal task',async()=>
   await w.h.tool(w.op,'rule_define',{name:'after-design',project:repo,on:['task.done:design'],roles:[{role:'review'}]});
   await w.open();
   const c=await w.node('alice',7);
-  await w.done(c,await c.next('task.assign'),'Done.');
-  for(let i=0;i<300&&!w.notes().length;i++)await Bun.sleep(10);
+  const assignment=await c.next('task.assign');
+  await w.done(c,assignment,'Done.');
+  for(let i=0;i<300&&!w.completions().length;i++)await Bun.sleep(10);
+  expect(w.completions()[0]?.text).toContain(`Task ${assignment.task} (design)`);
   await Bun.sleep(100);
   expect(w.h.db.count('task',{})).toBe(1);
  }finally{await w.h.stop()}
