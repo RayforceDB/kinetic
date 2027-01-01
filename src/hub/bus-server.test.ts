@@ -43,6 +43,9 @@ test('tokens authenticate operators; anonymous clients see only public events an
   expect(op.seen('event').some((e:any)=>e.type==='role.defined')).toBe(true);
   // Live: a task opens; anonymous sees the public event, the operator also sees the private assignment.
   const n=h.pairNode();const node=await h.connect(n);
+  await expect(anon.request('node.ping',{})).rejects.toMatchObject({code:codes.denied});
+  await expect(node.request('node.ping',{extra:true})).rejects.toMatchObject({code:codes.params});
+  expect(await node.request('node.ping',{})).toEqual({ok:true});
   await node.request('ready',{agents:1,projects:'all'});
   const id=open(h);
   const assign=await node.next('task.assign');

@@ -156,7 +156,13 @@ exist. Nothing polls.
 
 ### Liveness
 
-The only timer is at the transport level. The hub pings each socket, and a
+Nodes allow 60 s for the handshake. Once authenticated they send a
+`node.ping` request with no arguments every 30 s when none is outstanding.
+The reply is `{ok:true}`; even an older hub's unknown-method reply or another
+correlated RPC response proves a round trip. After two missed intervals
+the node reconnects without waiting for a close event.
+
+The hub pings each socket, and a
 socket that misses two pings is closed. A closed socket is the event
 `node.lost`, and every attempt of that node is released at once
 (`reason:'lost'`). A node that comes back starts fresh.
@@ -950,6 +956,6 @@ live goes through the bus.
 
 ## Housekeeping
 
-Nothing runs on a clock apart from the transport ping. Retention runs after
+Nothing runs on a clock apart from connection checks. Retention runs after
 an event: when a task is published or abandoned, its journal and patch are
 compacted after 30 days.

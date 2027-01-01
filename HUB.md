@@ -1557,7 +1557,13 @@ Python, C and C++, make, CMake, Ninja, Meson, Rust, Go, Node.js, Java, Zig and
 uv, so requirements matter mostly for older nodes and for packages agents
 added (README.md, What is in the node image).
 
-**Losing an agent.** The only timer for it is the transport ping: every 20 s
+**Losing an agent.** Nodes allow 60 s for the handshake. Once authenticated they send a
+`node.ping` request with no arguments every 30 s when none is outstanding.
+The reply is `{ok:true}`; even an older hub's unknown-method reply or another
+correlated RPC response proves a round trip. After two missed intervals
+the node reconnects without waiting for a close event.
+
+Every 20 s
 the hub pings each socket and closes one that missed two. A closed socket is
 `node.lost`, and each of its attempts is released at once (`reason: lost`);
 at start the hub releases everything nodes held. On `yield`, `fail` or

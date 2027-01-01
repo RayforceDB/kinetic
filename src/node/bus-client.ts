@@ -19,7 +19,7 @@ export type BusOptions={
  latest?:(version:string)=>void,
  update?:(u:NodeUpdate)=>void,
  onState?:(s:BusState)=>void,log?:(line:string)=>void,
- WebSocket?:typeof WebSocket,random?:()=>number,base?:number,cap?:number,
+ WebSocket?:typeof WebSocket,random?:()=>number,base?:number,cap?:number,probeMs?:number,
 };
 // Answers that mean sending again cannot help: the attempt is over, or the message is wrong.
 const FINAL=new Set<number>([codes.stale,codes.denied,codes.params,codes.invalid,codes.method]);
@@ -77,6 +77,7 @@ export function busClient(o:BusOptions){
    if(id.startsWith('o')){
     const n=Number(id.slice(1));
     if(!authed||m.id!==`o${n}`||!inflight.delete(n))return;
+    responses++;
     const result=m.result;
     const accepted=!('error' in m)&&typeof result==='object'&&result!==null&&!Array.isArray(result)
      &&'ok' in result&&Object.hasOwn(result,'ok')&&result.ok===true;
@@ -84,7 +85,7 @@ export function busClient(o:BusOptions){
     if(!m.error||FINAL.has(m.error.code)){if(m.error)log(`hub refused outbox ${n}: ${m.error.message}`);o.outbox.ack(n);settle()}
     return;
    }
-   const done=waiting.get(id);waiting.delete(id);done?.(m as never);return;
+   const done=waiting.get(id);if(done)responses++;waiting.delete(id);done?.(m as never);return;
   }
   const id='id' in m?(m as {id:number|string}).id:undefined;
   const answer=(r:unknown)=>{if(id!==undefined)send(r)};
@@ -160,6 +161,8 @@ export function busClient(o:BusOptions){
   }
   if(id!==undefined)answer(fail(id,codes.method,`unknown method ${m.method}`));
  }
+ let responses=0;
+ let watch:ReturnType<typeof setInterval>|undefined;
  function connect(){
   if(stopped)return;
   timer=undefined;
@@ -167,7 +170,31 @@ export function busClient(o:BusOptions){
   try{socket=new WS(o.url)}catch(e){log(`cannot connect: ${(e as Error).message}`);return retry()}
   interrupt();ws=socket;authed=false;inflight.clear();lastReady='';
   socket.onmessage=e=>{if(ws===socket)onMessage(typeof e.data==='string'?e.data:Buffer.from(e.data as ArrayBuffer).toString())};
-  socket.onclose=()=>{if(ws!==socket)return;ws=null;authed=false;interrupt();inflight.clear();waiting.clear();if(state.kind==='online')set({kind:'offline',text:'Offline · reconnecting'});retry()};
+  // A proxy can answer transport pings after losing its upstream. Require a
+  // round trip to the hub itself. Even an old hub's method error proves life.
+  let missed=0,pending='',before=responses;
+  function lost(){
+   if(ws!==socket)return;
+   clearInterval(watch);ws=null;authed=false;interrupt();inflight.clear();waiting.clear();
+   if(state.kind==='online')set({kind:'offline',text:'Offline · reconnecting'});
+   retry();
+  }
+  socket.onclose=lost;
+  watch=setInterval(()=>{
+   if(ws!==socket)return;
+   // A correlated outbox or ready reply also proves a round trip, not a push.
+   if(pending&&responses!==before){waiting.delete(pending);pending=''}
+   if(!authed||pending){
+    if(++missed<2)return;
+    log(authed?'Hub probe timed out':'Bus handshake timed out');
+    lost();
+    try{socket.terminate()}catch{try{socket.close()}catch{}}
+    return;
+   }
+   pending='r'+(++seq);missed=0;before=responses;
+   waiting.set(pending,()=>{pending='' });
+   try{send(request(pending,'node.ping',{}))}catch{} // deadline still applies
+  },o.probeMs??30_000);
   socket.onerror=()=>{};
  }
  // Full jitter, never sooner than half a second.
@@ -189,7 +216,7 @@ export function busClient(o:BusOptions){
    return new Promise<boolean>(r=>{let t:ReturnType<typeof setTimeout>;const f=()=>{clearTimeout(t);drainers.delete(f);r(true)};t=setTimeout(()=>{drainers.delete(f);r(false)},ms);drainers.add(f)});
   },
   /** Closes for good. Whatever is left in the outbox goes out on the next start. */
-  stop(){stopped=true;interrupt();off();clearTimeout(timer);const s=ws;ws=null;authed=false;try{s?.close(1000,'node stopping')}catch{}},
+  stop(){stopped=true;clearInterval(watch);interrupt();off();clearTimeout(timer);const s=ws;ws=null;authed=false;try{s?.close(1000,'node stopping')}catch{}},
  };
 }
 export type BusClient=ReturnType<typeof busClient>;
