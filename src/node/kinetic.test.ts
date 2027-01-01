@@ -607,6 +607,47 @@ test('while the node starts (installing packages), status says so instead of not
  clearStarting(path);
 });
 
+for(const [held,editable] of [[true,true],[false,true],[true,false]])test(`dashboard (editable=${editable}) waits for the socket ${held?'while run holds node.rdb':'without taking the writer lock before run'}`,async()=>{
+ const {markStarting,clearStarting,startingPath}=await import('./starting');
+ const h=home(!editable?'watch-only':held?'held':'early'),socket=join(h,'node.sock'),path=startingPath(socket),dir=join(h,'.kinetic','node.rdb');
+ markStarting({phase:'installing 3 packages'},path);
+ let db=held?new Rdb({dir}):null;
+ const p=Bun.spawn([process.execPath,entry,'dashboard'],{env:{HOME:h,PATH:h,KINETIC_SOCKET:socket,KINETIC_RAYFORCE_LIB:process.env.KINETIC_RAYFORCE_LIB,TMPDIR:tmpdir()},stdin:'pipe',stdout:'pipe',stderr:'pipe'});
+ const timeout=setTimeout(()=>p.kill('SIGKILL'),8000);
+ let server:ReturnType<typeof serve>|undefined;
+ try{
+  const progress=new TextDecoder().decode((await p.stderr.getReader().read()).value);
+  expect(progress).toContain('Kinetic is starting: installing 3 packages');
+  if(!held)expect(existsSync(dir)).toBe(false);
+  const owner=db??=new Rdb({dir});
+  if(held)for(const args of [['start'],['run'],['reset','--yes']])expect(cli(h,args).err).toContain('already running');
+  writeSettings(owner,{paused:true});
+  const zero={input_tokens:0,output_tokens:0};
+  let copied=false,resumed=false;
+  server=serve(socket,{
+   state:()=>({hub:'https://hub',connection:{kind:'online',text:'Online'},settings:{agents:1,paused:true},running:[],activity:[],agents:[],
+    scope:{mode:'all'},limits:{hours:null,inside:true,today:0,cap:null},contribution:{today:0,week:0,total:0},usage:{today:zero,total:zero}}),
+   snapshot:!editable?undefined:()=>{copied=true;return owner.snapshot()},apply:ops=>owner.applyOps(ops),
+   changed:()=>{resumed=owner.get('node_settings',{},{cols:['paused']})?.paused===0},
+  });
+  clearStarting(path);
+  // P must resume from the node's paused snapshot and apply the change before notifying it.
+  const reader=p.stdout.getReader();let output='';
+  async function until(text:string){
+   while(!output.includes(text)){const r=await reader.read();if(r.done)break;output+=new TextDecoder().decode(r.value)}
+   expect(output.includes(text),`dashboard did not display ${text}`).toBe(true);
+  }
+  await until('Online');expect(copied).toBe(editable);
+  p.stdin.write('p');await p.stdin.flush();
+  await until(editable?'Resumed':'Read-only');expect(resumed).toBe(editable);
+  p.stdin.write('q');await p.stdin.flush();
+  expect(await p.exited).toBe(0);
+ }finally{
+  clearTimeout(timeout);if(p.exitCode===null)p.kill('SIGKILL');await p.exited;
+  server?.stop();db?.close();clearStarting(path);
+ }
+},10000);
+
 test('kinetic run says why it stops and keeps it in ~/.kinetic/exits.log; status shows the last stop',async()=>{
  const h=home('exits');
  const p=Bun.spawn([process.execPath,entry,'run'],{env:{...process.env,HOME:h,KINETIC_HUB:'',KINETIC_SOCKET:join(h,'node.sock')},stdout:'pipe',stderr:'pipe',stdin:'ignore'});
