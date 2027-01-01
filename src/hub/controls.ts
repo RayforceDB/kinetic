@@ -118,7 +118,7 @@ export function controls(store:Store,coord:Coordinator,o:ControlOptions){
  function leadView(){
   const l=link?.lead?.()??null,started=newestOf('lead.started'),asked=newestOf('lead.restart');
   return {lead:l?.name??started?.data.lead as string??null,online:!!l,can_restart:!!l?.restarts,
-   started_at:started?.data.at as number??null,hub:started?.data.hub as string??null,
+   ...started?.data.standalone===true?{standalone:true,resumed:started.data.resumed}:{},started_at:started?.data.at as number??null,hub:started?.data.hub as string??null,
    restart:asked&&(!started||started.seq<asked.seq)?{asked_at:asked.ts,now:asked.data.now===true,by:nameOf(asked.data.by)}:null};
  }
 
@@ -282,7 +282,7 @@ export function controls(store:Store,coord:Coordinator,o:ControlOptions){
   /** The lead's own word that it opened a session (the caller checked it is the lead); told again after each reconnect. */
   leadStarted(name:string,s:LeadStarted){
    const at=Math.min(s.at,store.now()),was=newestOf('lead.started');
-   if(was?.data.at!==at||was.data.lead!==name)store.write(emit=>emit('lead.started','lead',{lead:name,at,...s.hub?{hub:s.hub}:{}},false));
+   if(was?.data.at!==at||was.data.lead!==name)store.write(emit=>emit('lead.started','lead',{lead:name,at,...s.standalone?{standalone:true,resumed:s.resumed}:{},...s.hub?{hub:s.hub}:{}},false));
   },
   /** The lead's session closed and opened again, with the tools and playbook the hub has now; what it was in the middle of
    *  is not lost. now: its turn is cut, not waited for. */

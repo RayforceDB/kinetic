@@ -236,7 +236,7 @@ export type Event = { seq: number; ts: number; type: string; subject: string; da
 export type MessageKind = 'message' | 'question' | 'answer' | 'note' | 'approval.request' | 'approval.reply' | 'decision';
 /** Which task cards a board view asks for (work.list): live ones, those ended in the last week, a project's, an item's, or by id. */
 /** The lead opened a session (lead.started): when, and the hub's version whose tools it got. */
-export type LeadStarted = { at: number; hub?: string };
+export type LeadStarted = { at: number; hub?: string; standalone?: true; resumed?: boolean };
 /** Whether the lead can think now, as its kit sees it (lead.status): unavailable when its model's provider fails
  * (a limit, a key, an outage), with why in a few words and when it is tried again. Never what the provider said:
  * it may name an account or part of a key; a field the kit adds beyond these is dropped (bus-server.ts). */
@@ -510,7 +510,7 @@ export const check = {
   'advisor.list': (p: unknown): Record<string, never> | null => p === undefined || p === null || (isObj(p) && !Object.keys(p).length) ? {} : null,
   'needs.list': (p: unknown): Record<string, never> | null => p === undefined || p === null || (isObj(p) && !Object.keys(p).length) ? {} : null,
   'lead.view': noArgs,
-  'lead.started': (p: unknown): LeadStarted | null => isObj(p) && nat(p.at) && (p.hub === undefined || str(p.hub, 64)) ? p as LeadStarted : null,
+  'lead.started': (p: unknown): LeadStarted | null => isObj(p) && nat(p.at) && (p.hub === undefined || str(p.hub, 64)) && (p.standalone === undefined ? p.resumed === undefined : p.standalone === true && typeof p.resumed === "boolean") ? p as LeadStarted : null,
   'lead.restart': (p: unknown): { now?: boolean } | null => isObj(p) && Object.keys(p).every(k => k === 'now') && (p.now === undefined || typeof p.now === 'boolean') ? p as { now?: boolean } : null,
   'lead.status': (p: unknown): LeadStatus | null => isObj(p) && (p.state === 'ok' || p.state === 'unavailable')
     && (p.reason === undefined || (typeof p.reason === 'string' && p.reason.length <= 64))

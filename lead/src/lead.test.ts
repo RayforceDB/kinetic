@@ -1,3 +1,6 @@
+import {existsSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {expect,test} from 'bun:test';
 import {farewell,pending,turnText,worth,type HubEvent} from './digest';
 import {feed,hubVersion,playbook} from './hub';
@@ -186,7 +189,7 @@ test('with a real hub: a restart reaches the lead once, and the hub shows when i
  const h=await startHub({operators:['boss']}),token=createToken(h.db,'claude',Date.now(),'lead'),advisor=createToken(h.db,'morsel',Date.now(),'advisor');
  const boss=await h.board(h.signIn('boss',5)),view=()=>h.tool(advisor,'lead_status') as Promise<any>;
  let starts=0,f!:ReturnType<typeof feed>,held:Promise<void>|null=null,go=()=>{};
- const l=lead({load:()=>({}),save:()=>{},status:()=>{},batchMs:20,questionMs:1,system:()=>playbook(h.url,token),version:()=>hubVersion(h.url,token),
+ const l=lead({load:()=>({standalone:true}),save:()=>{},status:()=>{},batchMs:20,questionMs:1,system:()=>playbook(h.url,token,fetch,true),version:()=>hubVersion(h.url,token,fetch,true),
   started:s=>{void f.request('lead.started',s).catch(()=>{})},
   start:()=>{starts++;return {close(){},async turn(){await held;return {outcome:'done',session:'s',context:1,calls:[],text:''}}}}});
  try{
@@ -195,7 +198,7 @@ test('with a real hub: a restart reaches the lead once, and the hub shows when i
   f=feed({url:h.url,token,since:l.since,event:l.event,caught:s=>{l.caught(s);l.online()},base:10});
   await until(async()=>(await view()).started_at);
   const first=await view();
-  expect(first).toMatchObject({lead:'claude',online:true,can_restart:true,restart:null});expect(first.hub).toMatch(/^\d+\./);
+  expect(first).toMatchObject({standalone:true,resumed:false,lead:'claude',online:true,can_restart:true,restart:null});expect(first.hub).toMatch(/^\d+\./);
   await expect(h.tool(advisor,'lead_restart')).rejects.toThrow('why is required');
   await expect(h.tool(token,'lead_restart',{now:true,why:'x'})).rejects.toThrow('the turn you call this from');
   // In a turn: asked twice, by the advisor and a person, it is done once.
@@ -241,4 +244,75 @@ test('with a real hub: a question to @lead is a turn, its answer reaches the roo
   await Bun.sleep(60);expect(turns).toHaveLength(2);
   await b.stop();
  }finally{await h.stop()}
+});
+
+test('fresh and normal change playbook offline, never carry sessions across or reset the cursor',()=>{
+ const dir=mkdtempSync(join(tmpdir(),'kinetic-lead-')),file=join(dir,'state.json');
+ const run=(command:string)=>Bun.spawnSync([process.execPath,join(import.meta.dir,'kinetic-lead.ts'),command],{env:{KINETIC_LEAD_STATE:dir}}).exitCode;
+ try{
+  expect(run('fresh')).not.toBe(0);expect(existsSync(file)).toBeFalse();
+  for(const bad of ['{','null','{}','{"seq":-1}','{"seq":1.5}','{"seq":"7"}','{"seq":7,"again":0}','{"seq":7,"session":42}','{"seq":7,"context":null}','{"seq":7,"standalone":"yes"}']){
+   writeFileSync(file,bad);expect(run('fresh')).not.toBe(0);expect(readFileSync(file,'utf8')).toBe(bad);
+  }
+  writeFileSync(file,JSON.stringify({seq:7,again:true,session:'old',context:900}));
+  expect(run('fresh')).toBe(0);
+  const clean=JSON.parse(readFileSync(file,'utf8'));
+  expect(clean).toEqual({seq:7,again:true,standalone:true});
+  writeFileSync(file,JSON.stringify({...clean,session:'new',context:50}));
+  expect(run('normal')).toBe(0);
+  expect(JSON.parse(readFileSync(file,'utf8'))).toEqual({seq:7,again:true});
+ }finally{rmSync(dir,{recursive:true,force:true})}
+});
+
+test('standalone greetings require confirmation before starting; the SDK uses the same header',async()=>{
+ const header='X-Kinetic-Playbook',sent:(string|null)[]=[];
+ let confirmed=false;
+ const f=(async(_:unknown,init:RequestInit)=>{
+  sent.push(new Headers(init.headers).get(header));
+  return Response.json({result:{instructions:'guide',serverInfo:{version:'1',...confirmed?{playbook:'standalone'}:{}}}});
+ }) as typeof fetch;
+ const system=()=>playbook(base.url,base.token,f,true);
+ expect(await playbook(base.url,base.token,f)).toBe('guide');
+ await expect(system()).rejects.toThrow('standalone');
+ const w=loop(()=>({}),{system,retryMs:60_000},{seq:4,standalone:true});
+ w.l.event(ask(5));await until(()=>sent.length===3);
+ expect(w.starts).toHaveLength(0);expect(w.disk.state.seq).toBe(4);expect(w.l.waiting()).toBe(1);
+ await w.l.stop();
+ confirmed=true;
+ expect(await system()).toBe('guide');
+ expect(await hubVersion(base.url,base.token,f,true)).toBe('1');
+ expect(sent).toEqual([null,'standalone','standalone','standalone','standalone']);
+ for(const standalone of [true,false]){
+  const sdk=scripted([]);
+  claude({...base,standalone,query:sdk.query},{system:'guide'}).close();
+  expect(sdk.options[0].mcpServers.kinetic.headers).toEqual({Authorization:'Bearer secret',...standalone?{[header]:'standalone'}:{}});
+ }
+});
+
+test('standalone replays from zero and resumes its own conversation on restart',async()=>{
+ const w=loop(()=>({}),{},{seq:0,again:true,standalone:true});
+ expect(w.l.since()).toBe(0);
+ w.l.event(ask(1));await until(()=>w.disk.state.seq===1);
+ expect(w.starts[0].resume).toBeUndefined();
+ expect(w.turns[0]).toMatch(/standalone[\s\S]*cut short[\s\S]*#1/);
+ expect(w.turns[0]).not.toMatch(/recall|lead_actions|decisions/);
+ await w.l.stop();
+ expect(w.disk.state).toMatchObject({standalone:true,again:false,session:'s1'});
+ const x=loop(()=>({}),{},w.disk.state);
+ x.l.event(ask(2));await until(()=>x.disk.state.seq===2);
+ expect(x.starts[0].resume).toBe('s1');
+ expect(x.disk.state.standalone).toBeTrue();
+ await x.l.stop();
+});
+
+test('standalone refuses queued work after a reconnect until confirmation returns',async()=>{
+ let supported=true,refused=0;
+ const w=loop(()=>({}),{version:async()=>{if(!supported){refused++;throw Error('standalone unavailable')}return 'v1'}},{seq:6,standalone:true});
+ try{
+  w.l.event(ask(7));await until(()=>w.disk.state.seq===7);
+  supported=false;w.l.online();w.l.event(ask(8));await until(()=>refused>0);
+  await Bun.sleep(35);
+  expect(w.turns.length).toBe(1);expect(w.disk.state.seq).toBe(7);
+  supported=true;await until(()=>w.disk.state.seq===8);expect(w.turns.length).toBe(2);
+ }finally{await w.l.stop()}
 });

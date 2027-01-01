@@ -66,7 +66,7 @@ import {reviewClaims} from './review-claim';
 const versions=['2025-06-18','2025-03-26','2024-11-05'];
 const bodyLimit=1024*1024,maxWaitS=600;
 // kind brain: a token, the lead's or an operator's (scope says which).
-type Caller={kind:'brain',name:string,scope:TokenScope,tokenHash:string,plan?:Plan}|{kind:'agent',attempt:Attempt};
+type Caller={kind:'brain',name:string,standalone?:boolean,scope:TokenScope,tokenHash:string,plan?:Plan}|{kind:'agent',attempt:Attempt};
 type Tool={description:string,inputSchema:Record<string,unknown>,run:(args:Record<string,any>,c:Caller)=>unknown|Promise<unknown>};
 const obj=(properties:Record<string,unknown>,required:string[]=[])=>({type:'object',properties,required,additionalProperties:false});
 const S={type:'string'},I={type:'integer'},B={type:'boolean'};
@@ -400,7 +400,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
   'forget':{description:'Take away a note that is wrong or over, with why.',inputSchema:obj({id:I,why:{type:'string',maxLength:whyLimit}},['id','why']),
    run:(a,c)=>memoryArg().forget(findingId(a.id),String(a.why??''),by(c)!)},
   'guide':{description:'The lead\'s playbook: the role catalog and when to use each role, roles versus instructions, drafts and the ready gate (triage first, one writer per item, one result per role per revision, rounds, evidence in reviews, overlaps), why for every task, filling free agents from the real backlog, asking people. The same as the instructions MCP gives on connecting.',
-   inputSchema:obj({}),run:(_,c)=>({guide:advises(c)?playbook():leadPlaybook(),roles:catalogLines()})},
+   inputSchema:obj({}),run:(_,c)=>({guide:advises(c)||c.kind==='brain'&&c.standalone?playbook():leadPlaybook(),roles:catalogLines()})},
   'waiting_list':{description:'Approval requests waiting on a person: what the agent asked, on which task.',inputSchema:obj({}),run:()=>rooms.waiting()},
   'role_define':{description:'Create or replace a role: a name and the prompt agents get for tasks with it. A role is a lasting way of working, never one task: the hub ships a catalog ('+catalog.map(r=>r.name).join(', ')+'; guide), and what one task needs goes in its instructions (item_give instructions, task_instruct), which complement the role. The catalog\'s roles are built in hub-wide (their prompt is the catalog\'s; requires, model and effort may be set with it); a project role of the same name adds to one for that project. Look at the roles there are first: a copy of one under another name is refused. why, from the lead and the advisor, says what lasting need it serves. With project (OWNER/NAME), the role is that project\'s only. Where a hub-wide role has that name, prompt is only what the project adds: its tasks get the hub-wide prompt, then that, and lines copied from the hub-wide prompt are dropped.'+agentsSay,
    inputSchema:obj({name:S,prompt:S,project:{type:'string',description:'A registered project, OWNER/NAME; omit for a hub-wide role'},requires:{...requiresSchema,description:'What its tasks need on a node by default (a task\'s own requires wins); omit to keep, [] to clear. '+requiresSchema.description},
@@ -1435,12 +1435,13 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
   if(m.id===undefined)return null;   // notifications, such as notifications/initialized
   const tools=c.kind!=='brain'?agentTools:c.scope==='advisor'?advisorTools:c.scope==='lead'?leadTools:brainTools;
   const reads=c.kind==='brain'&&!advises(c);
+  const standalone=reads&&c.standalone;
   switch(m.method){
    case 'initialize':{
     const asked=m.params?.protocolVersion;
     return ok({protocolVersion:versions.includes(asked)?asked:versions[0],capabilities:{tools:{listChanged:false},...reads?{resources:{listChanged:false}}:{}},
-     serverInfo:{name:'kinetic-hub',version:pkg.version},
-     instructions:reads?leadPlaybook()+'\n\nWhat the tools do: run a Kinetic hub: read its event log (items.* for every issue and pull request of its projects, result.* for the pull requests Kinetic opened), tasks and rooms; read and give items to agents, comment on them, merge, close, reopen, review and label them, bring pull requests up to date, define a small set of reusable roles (hub-wide or per project) and give each task its own private instructions with the work they refer to (item_give instructions and context, task_instruct), prioritise, cancel and reopen tasks; say why you give work (item_give why). An issue\'s work stays inside Kinetic as a draft: writers revise it, rules review each revision, and the hub publishes it once every required review approved it (draft_hold keeps one back; draft_publish is for drafts the hub does not publish); answer agents in rooms (each issue or pull request has one room, #owner/repo/N; a room settles when its work is over); ask a person with ask when you need a decision or an answer (a plain message is never an escalation); see what agents are free for and the real backlog they could take (capacity, backlog, nodes_list, node_get; hub.underused, hub.idle and hub.low on the bus topic capacity); what only the lead takes further, even with an empty backlog (lead_actions, and hub.reconcile on topic capacity when agents are free with nothing to take).'
+     serverInfo:{name:'kinetic-hub',version:pkg.version,...standalone?{playbook:'standalone'}:{}},
+     instructions:reads?(standalone?playbook():leadPlaybook())+'\n\nWhat the tools do: run a Kinetic hub: read its event log (items.* for every issue and pull request of its projects, result.* for the pull requests Kinetic opened), tasks and rooms; read and give items to agents, comment on them, merge, close, reopen, review and label them, bring pull requests up to date, define a small set of reusable roles (hub-wide or per project) and give each task its own private instructions with the work they refer to (item_give instructions and context, task_instruct), prioritise, cancel and reopen tasks; say why you give work (item_give why). An issue\'s work stays inside Kinetic as a draft: writers revise it, rules review each revision, and the hub publishes it once every required review approved it (draft_hold keeps one back; draft_publish is for drafts the hub does not publish); answer agents in rooms (each issue or pull request has one room, #owner/repo/N; a room settles when its work is over); ask a person with ask when you need a decision or an answer (a plain message is never an escalation); see what agents are free for and the real backlog they could take (capacity, backlog, nodes_list, node_get; hub.underused, hub.idle and hub.low on the bus topic capacity); what only the lead takes further, even with an empty backlog (lead_actions, and hub.reconcile on topic capacity when agents are free with nothing to take).'
       :c.kind==='brain'?advisorPlaybook
       :`You are the agent on Kinetic task ${c.attempt.task}; your task's room is ${roomOfTask(db,c.attempt.task)}. Use rooms to ask and answer, room_ask with who to ask a person (your task waits on the answer), task_note for whoever continues, ${coord.task(c.attempt.task)?.draft!=null?'migration_notes for what the first commit of your draft would tell users to migrate, ':''}approval_request before risky steps, task_spawn and task_await to split work, task_handoff to pass it on.`});
    }
@@ -1454,7 +1455,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
      let value=await tool.run(m.params?.arguments??{},c);
      // What the lead noted about the item it looks at or acts on, by title.
      const page=m.params.name==='task_get'&&m.params.arguments?.report_from!==undefined;
-     const at=!page&&c.kind==='brain'&&options.memory&&value&&typeof value==='object'?itemIn(m.params.name,m.params.arguments):null,notes=at?options.memory!.about(at.repo,at.number):[];
+     const at=!standalone&&!page&&c.kind==='brain'&&options.memory&&value&&typeof value==='object'?itemIn(m.params.name,m.params.arguments):null,notes=at?options.memory!.about(at.repo,at.number):[];
      if(notes.length&&!Array.isArray(value))value={...value as object,your_notes:notes};
      // What the lead cannot read whole comes as the part that fits, and says so first (fit.ts). Never its playbook, which
      // it was given when it connected, nor a patch's page, which is exact and small enough.
@@ -1488,7 +1489,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
   let caller:Caller|null=null;
   if(bearer){
    const name=tokenName(db,bearer);
-   if(name){const scope=tokenScope(db,name);caller={kind:'brain',name,scope,tokenHash:hashToken(bearer)}}
+   if(name){const scope=tokenScope(db,name);caller={kind:'brain',name,scope,tokenHash:hashToken(bearer),...scope==='lead'&&req.headers.get('x-kinetic-playbook')==='standalone'?{standalone:true}:{}}}
    else{const a=coord.attemptByToken(bearer);if(a)caller={kind:'agent',attempt:a}}
   }
   if(!caller)return plain(401,{error:'unauthorized'},{'www-authenticate':'Bearer realm="kinetic-hub"'});

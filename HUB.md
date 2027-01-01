@@ -3026,6 +3026,34 @@ One lead at a time: before `act`, revoke the token of the lead before it. An
 observing one also counts as a lead online on the hub, so observe on a test
 hub, not beside a lead at work.
 
+### Start a conversation without automatic history
+
+A restart normally resumes the same conversation. To change workstreams, let
+pending turns finish first. Upgrade both hub and lead and use the existing
+state volume. With the new image version set in `.env`:
+
+```
+docker compose pull lead
+docker compose stop lead
+docker compose run --rm lead fresh
+docker compose run --rm lead check
+docker compose up -d lead
+```
+
+Run the switch only with the lead stopped. `fresh` drops the saved conversation
+reference and context count, not the event cursor. It requires existing valid
+state. The standalone playbook omits recent decisions, saved notes and automatic
+item note titles. The lead requires hub acknowledgement before starting a turn.
+`lead_status` reports `standalone: true` and `resumed: false` on a fresh open.
+These flags describe the lead client’s start, not what the model has read.
+Ordinary restarts in this mode resume the new conversation. Repeat the sequence
+with `normal` instead of `fresh` to start another conversation in normal mode.
+
+This is not erasure or an access restriction. Unprocessed events, including an
+interrupted batch, still arrive. Explicit reads, action summaries, role prompts
+and repository files may contain earlier work. Check pending work, both role
+scopes and the intended task context before requesting an independent opinion.
+
 ### Restarting the lead
 
 A session has the tools and the playbook the hub had when it was opened. When

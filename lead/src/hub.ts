@@ -61,21 +61,24 @@ export function feed(o:FeedOptions):Feed{
  return {request:call,online:()=>live,stop(){stopped=true;clearTimeout(timer);ws?.close()}};
 }
 
-async function greeting(url:string,token:string,f:typeof fetch):Promise<any>{
+export const playbookHeaders=(standalone=false):Record<string,string>=>standalone?{'X-Kinetic-Playbook':'standalone'}:{};
+async function greeting(url:string,token:string,f:typeof fetch,standalone:boolean):Promise<any>{
  const r=await f(new URL('/mcp',url),{method:'POST',signal:AbortSignal.timeout(30_000),
-  headers:{authorization:`Bearer ${token}`,'content-type':'application/json',accept:'application/json, text/event-stream'},
+  headers:{...playbookHeaders(standalone),authorization:`Bearer ${token}`,'content-type':'application/json',accept:'application/json, text/event-stream'},
   body:JSON.stringify({jsonrpc:'2.0',id:1,method:'initialize',params:{protocolVersion:'2025-06-18',capabilities:{},clientInfo:{name:'kinetic-lead',version:'1'}}})});
  if(!r.ok)throw Error(`the hub answered ${r.status} on /mcp`);
- return (await r.json() as any)?.result;
+ const result=(await r.json() as any)?.result;
+ if(standalone&&result?.serverInfo?.playbook!=='standalone')throw Error('the hub did not confirm the standalone playbook on /mcp');
+ return result;
 }
 /** The hub's version. */
-export async function hubVersion(url:string,token:string,f:typeof fetch=fetch):Promise<string|undefined>{
- const v=(await greeting(url,token,f))?.serverInfo?.version;
+export async function hubVersion(url:string,token:string,f:typeof fetch=fetch,standalone=false):Promise<string|undefined>{
+ const v=(await greeting(url,token,f,standalone))?.serverInfo?.version;
  return typeof v==='string'?v:undefined;
 }
 /** What the hub tells a lead when it connects over MCP: whole, since a client may cut a server's instructions short. */
-export async function playbook(url:string,token:string,f:typeof fetch=fetch):Promise<string>{
- const text=(await greeting(url,token,f))?.instructions;
+export async function playbook(url:string,token:string,f:typeof fetch=fetch,standalone=false):Promise<string>{
+ const text=(await greeting(url,token,f,standalone))?.instructions;
  if(typeof text!=='string'||!text)throw Error('the hub gave no instructions on /mcp');
  return text;
 }

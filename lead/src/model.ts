@@ -1,3 +1,4 @@
+import {playbookHeaders} from './hub';
 import type {CanUseTool,Options,Query,SDKMessage,SDKUserMessage} from '@anthropic-ai/claude-agent-sdk';
 
 // Claude Code through the Agent SDK, on the subscription Claude Code is signed in with on this machine. One process and one
@@ -10,7 +11,7 @@ export type Turn=TurnEnd&{session?:string,context:number,calls:string[],text:str
 export type Start={system:string,resume?:string};
 export type Model={turn:(text:string)=>Promise<Turn>,close:()=>void};
 export type ModelOptions={query:(p:{prompt:AsyncIterable<SDKUserMessage>,options?:Options})=>Query,url:string,token:string,mode:Mode,cwd:string,
- model?:string,maxTurns?:number,env?:Record<string,string|undefined>,refused?:(tool:string,input:unknown)=>void};
+ standalone?:boolean,model?:string,maxTurns?:number,env?:Record<string,string|undefined>,refused?:(tool:string,input:unknown)=>void};
 
 export const server='kinetic',prefix=`mcp__${server}__`;
 // What only reads. An observing lead may call these alone, so a tool the hub adds later is refused until it is listed here.
@@ -51,7 +52,7 @@ export function claude(o:ModelOptions,start:Start):Model{
  const q=o.query({prompt:input(),options:{
   systemPrompt:start.system,tools:[],settingSources:[],strictMcpConfig:true,cwd:o.cwd,env:subscriptionEnv(o.env??process.env),
   // Not on a command line, where others on the machine could read the token.
-  mcpServers:{[server]:{type:'http',url:new URL('/mcp',o.url).href,headers:{Authorization:`Bearer ${o.token}`}}},mcpServersDelivery:'initialize',
+  mcpServers:{[server]:{type:'http',url:new URL('/mcp',o.url).href,headers:{...playbookHeaders(o.standalone),Authorization:`Bearer ${o.token}`}}},mcpServersDelivery:'initialize',
   permissionMode:'default',canUseTool:gate(o.mode,o.refused),maxTurns:o.maxTurns??80,
   ...o.model?{model:o.model}:{},...start.resume?{resume:start.resume}:{},
  }}),messages=q[Symbol.asyncIterator]() as AsyncIterator<SDKMessage>;
