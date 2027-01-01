@@ -5,6 +5,16 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+## 1.16.1
+
+- **Register an experiment loop's hypothesis on a running hub (#541).**
+  On a hub whose database had been checkpointed, `loop_register` of a round 0
+  hypothesis, and `task_open` with a hypothesis `loop`, failed with "No loop
+  KEY: register its hypothesis first" and recorded nothing; `loop_settle`
+  answered the loop as it stood before the settlement. Each now records the
+  round and answers the loop with it. Nothing to migrate: no loop was recorded
+  by the failed calls.
+
 ## 1.16.0
 
 - **Hide stale pull request counts after a failed refresh (#489).** If the project board cannot refresh the list, the heading now drops the total and ready counts until a successful read brings the cards back.
