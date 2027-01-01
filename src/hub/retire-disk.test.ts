@@ -89,3 +89,17 @@ test('failure after writing a message projection rolls back on disk',()=>fixture
  });
  expect(usingDb(path,snapshot)).toEqual(before);
 }));
+
+test('offline context-index lists scoped event identities without payloads',()=>fixture((path,dir)=>{
+ usingDb(path,db=>{for(const id of [3,4])db.insert('task',{id,repo:'org/project',kind:'issue',role:'design',number:0,title:'private',ref:'abc',origin:'lead',state:'done',attempts:1,created_at:1,ended_at:4,body:'private'})});
+ const file=join(dir,'scope.json');
+ const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>!k.startsWith('KINETIC_HUB_')));
+ const args=[process.execPath,join(import.meta.dir,'kinetic-hub.ts'),'context-index',file,`--db=${path}`];
+ const run=()=>Bun.spawnSync(args,{env,stdin:'ignore',stdout:'pipe',stderr:'pipe'});
+ writeFileSync(file,JSON.stringify({notes:[2],rooms:[room],tasks:[4]}));
+ const r=run();expect(r.exitCode).toBe(0);
+ expect(JSON.parse(r.stdout.toString())).toEqual({notes:[{seq:7,type:'memory.kept',note:2},{seq:8,type:'memory.forgotten',note:2}],rooms:[1,2,3,4].map(seq=>({seq,type:seq===4?'decision.recorded':'room.message',room})),tasks:[{id:4,repo:"org/project",number:0,parent:null,draft:null,origin:"lead",state:"done"}]});
+ for(const notes of [[],[0],['1']]){
+  writeFileSync(file,JSON.stringify({notes,rooms:[],tasks:[]}));expect(run().exitCode).not.toBe(0);
+ }
+}));
