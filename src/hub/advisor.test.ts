@@ -1,3 +1,4 @@
+import {handoffs} from '../../board/src/handoffs';
 import {expect,test} from 'bun:test';
 import {createToken,tokenScope} from './tokens';
 import {fakeGitHub,give,startHub} from './testing';
@@ -106,6 +107,10 @@ test('what the lead asks a person comes to the advisor first: it answers, or put
   expect(await open()).toEqual([]);
   await boss.request('room.post',{room,kind:'answer',reply_to:put,choice:'Drop it'});
   expect(answers(two)).toMatchObject([{from:{kind:'person',login:'boss'},choice:'Drop it'}]);
+  const history=await h.tool(lead,"room_read",{room}) as any[];
+  const actual=history.find(m=>m.reply_to===put);
+  expect(actual.from.login).toBe("boss");
+  expect(history.find(m=>m.reply_to===two)).toMatchObject({copy_of:actual.seq});
   expect(await needs()).toEqual([]);
   await expect(h.tool(advisor,'ask_person',{question:two,text:'Again?'})).rejects.toThrow('answered');
   // It asks nothing of its own.
@@ -251,6 +256,15 @@ test('what is said in the control room reaches whom it is for; what they said in
   expect(heard).toEqual([expect.objectContaining({room:own,text:'@advisor The nodes are clean: may I begin?'})]);
   await h.tool(advisor,'room_post',{room:own,kind:'answer',reply_to:heard[0].question,text:'Yes.'});
   expect(await wanted()).toEqual([]);
+  // One decision in #control, with the original wording and both receipts retained.
+  const original=(await h.tool(lead,'ask',{who:'advisor',room:own,text:'Publish?',options:['Yes','No']}) as any).question;
+  const forwarded=(await h.tool(advisor,'ask_person',{question:original,who:'boss',text:'Open the proposal?',options:['Open','Wait']}) as any).question;
+  await board.request('room.post',{room:own,kind:'answer',reply_to:forwarded,choice:'Open'});
+  const thread=(await board.request('room.read',{room:own}) as any).messages.filter((m:any)=>m.seq>=original);
+  const shown=handoffs(thread,null);
+  expect(shown.passed.get(original)).toBe(forwarded);
+  expect(shown.messages.map(m=>m.text)).toEqual(['Publish?','Open the proposal?','Open']);
+  expect(thread.at(-1)).toMatchObject({reply_to:original,copy_of:thread[2].seq});
   // Who fills the role, and what the two said elsewhere.
   const list=await board.request('advisor.list',{}) as any;
   expect(list.advisors).toEqual([{name:'morsel',github:'robot-ray'}]);
@@ -272,4 +286,30 @@ test('the board has the control room at once, also while nobody spoke in it and 
   expect(await rooms('boss',5)).toContain('#control');
   expect(await rooms('reader',9)).not.toContain('#control');
  }finally{await h.stop()}
+});
+
+test('board folds only linked handoffs; history windows and links retain the answer',()=>{
+ const base={room:'#control',ts:1,mentions:[],from:{kind:'person' as const,login:'p'},text:'Same'};
+ const pair=[{...base,seq:1,kind:'question' as const},{...base,seq:2,kind:'question' as const,passes:1}];
+ const answer={...base,seq:3,kind:'answer' as const,reply_to:2};
+ const copy={...answer,seq:4,reply_to:1,copy_of:3};
+ const all=[...pair,answer,copy,{...answer,seq:5}];
+ expect(handoffs(all,null).passed.get(1)).toBe(2);
+ expect(handoffs(all,null).messages.map(m=>m.seq)).toEqual([1,2,3,5]);
+ expect(handoffs(all,4).messages).toEqual(all);
+ expect(handoffs([copy],null).messages).toEqual([copy]);
+});
+
+test('a repeated pass supersedes only the same audience and copies still carry receipts',()=>{
+ const m={room:'#control',ts:1,mentions:['boss'],from:{kind:'advisor' as const},text:'Ask',kind:'question' as const,passes:1};
+ const asks=[{...m,seq:2},{...m,seq:3},{...m,seq:4,mentions:['other']}];
+ const pending=handoffs(asks,null);
+ expect(pending.passed.get(2)).toBe(3);
+ expect(pending.passed.has(3)).toBe(false);
+ const answer={...m,passes:undefined,seq:5,kind:'answer' as const,reply_to:2};
+ const finished=handoffs([...asks,answer,{...answer,seq:6,reply_to:1,copy_of:5}],null);
+ expect(finished.copies.get(6)).toBe(5);
+ expect(finished.closed.has(3)).toBe(true);
+ expect(finished.closed.has(4)).toBe(true);
+ expect(handoffs([...asks,{...answer,reply_to:1,undecided:true}],null).closed.size).toBe(0);
 });

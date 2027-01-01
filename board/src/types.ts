@@ -49,7 +49,7 @@ export type Activity = {
 };
 /** kind "brain" is the lead (or an operator's token, or the hub itself: name "hub") on the wire in 1.2; "lead" is accepted too.
  *  A token's newer messages say which it was (scope) and, for a lead token with one, its GitHub login when it posted (github). */
-export type From = { kind: "agent" | "person" | "lead" | "brain"; login?: string; task?: number; name?: string; scope?: "lead" | "operator"; github?: string };
+export type From = { kind: "agent" | "person" | "advisor" | "lead" | "brain"; login?: string; task?: number; name?: string; scope?: "lead" | "operator"; github?: string };
 export type MessageKind = "message" | "question" | "answer" | "note" | "approval.request" | "approval.reply" | "decision";
 export type Message = {
   seq: number;
@@ -59,6 +59,9 @@ export type Message = {
   kind: MessageKind;
   text: string;
   mentions: string[];
+  passes?: number;
+  copy_of?: number;
+  undecided?: boolean;
   reply_to?: number;
   decision?: "approve" | "deny";
   /** The lead is the one to answer it (nobody working got it); "brain" on the wire in 1.2. */

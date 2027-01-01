@@ -47,7 +47,7 @@ export type Reader={kind:'anonymous'}|Speaker;
 // question offers to pick from; derived: the hub read them from the text (an agent on an older node
 // wrote them out in prose). choice: the option an answer picks, by its label.
 export type Message={seq:number,ts:number,room:string,from:Record<string,unknown>,kind:MessageKind,text:string,mentions:string[],reply_to?:number,decision?:'approve'|'deny',for?:typeof LEAD_WIRE,task?:number,
- options?:Choice[],derived?:true,choice?:string,lead_until?:number,first?:'advisor',passes?:number,about?:'rounds'|'refresh'|'disposition',undecided?:true};
+ options?:Choice[],derived?:true,choice?:string,lead_until?:number,first?:'advisor',passes?:number,copy_of?:number,about?:'rounds'|'refresh'|'disposition',undecided?:true};
 // undecided: a reply to a question of the hub's about a draft, or to one the lead put to a person, by somebody who
 // does not decide it: it is said in the room, and decides nothing.
 // about: what a question of the hub's about a draft asks (drafts.ts). lead_until: a question an agent or the hub puts to @operators or @maintainers is the lead's first, until then
@@ -323,6 +323,7 @@ const saidBy=(d:any)=>typeof d.report==='number'&&d.from?.name==='hub'?{kind:'ag
 export const toMessage=(e:HubEvent):Message=>{
  const own=e.data.derived===true?undefined:toChoices(e.data.options),derived=own?undefined:derivedOptions(e.data.kind,e.data.text,e.data.mentions,e.data.from);
  return {seq:e.seq,ts:e.ts,room:e.subject,from:saidBy(e.data),kind:e.data.kind??'message',text:e.data.text,mentions:e.data.mentions??[],
+ ...typeof e.data.copy_of==='number'?{copy_of:e.data.copy_of}:{},
  ...e.data.reply_to!==undefined?{reply_to:e.data.reply_to}:{},...e.data.decision?{decision:e.data.decision}:{},...isLeadKind(e.data.for)?{for:LEAD_WIRE}:{},
  ...typeof e.data.task==='number'?{task:e.data.task}:{},...own?{options:own}:derived?{options:derived,derived:true as const}:{},
  ...typeof e.data.choice==='string'?{choice:e.data.choice}:{},...typeof e.data.lead_until==='number'?{lead_until:e.data.lead_until}:{},...e.data.first==='advisor'?{first:'advisor' as const}:{},...typeof e.data.passes==='number'?{passes:e.data.passes}:{},...e.data.about==='rounds'||e.data.about==='refresh'||e.data.about==='disposition'?{about:e.data.about}:{},...e.data.undecided===true?{undecided:true as const}:{}};
@@ -678,7 +679,7 @@ export function rooms(store:Store,onApproval?:(task:number,request:number,decisi
   const choice=typeof e.data.choice==='string'&&q.options?findChoice(q.options,e.data.choice)?.label:undefined,task=taskOfMessage(q);
   // One that picks none of a draft's three decisions leaves the question open there too.
   const none=q.about==='disposition'&&!dispositionSaid(choice,e.data.text);
-  const copy=store.write(emit=>emit('room.message',q.room,{from:e.data.from,kind:'answer',text:e.data.text,mentions:[],reply_to:q.seq,...choice!==undefined?{choice}:{},...task!==null&&itemOf(q.room)?{task}:{},...none?{undecided:true}:{}},room(q.room)?.public===1));
+  const copy=store.write(emit=>emit('room.message',q.room,{from:e.data.from,kind:'answer',text:e.data.text,mentions:[],copy_of:e.data.copy_of??e.seq,reply_to:q.seq,...choice!==undefined?{choice}:{},...task!==null&&itemOf(q.room)?{task}:{},...none?{undecided:true}:{}},room(q.room)?.public===1));
   if(copies.size>10000)copies.clear();
   copies.set(copy.seq,copy);
  });

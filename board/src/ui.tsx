@@ -377,13 +377,14 @@ export function Choices({ m, other = false, picked, onDone, after }: { m: Pick<M
 }
 
 /** One message in a room, styled by its kind. In an item's room, about: the task it belongs to (role and number). */
-export function MessageItem({ m, decided, canDecide, replyTo, answer, onAnswer, status, about }: { m: Message; decided?: Message; canDecide?: boolean; replyTo?: Message; answer?: Message; onAnswer?: (m: Message) => void; status?: ReactNode; about?: ReactNode }) {
+export function MessageItem({ m, anchor = true, decided, canDecide, replyTo, answer, onAnswer, status, about }: { m: Message; anchor?: boolean; decided?: Message; canDecide?: boolean; replyTo?: Message; answer?: Message; onAnswer?: (m: Message) => void; status?: ReactNode; about?: ReactNode }) {
   const me = usePick((s) => s.session.user?.login);
   const kind = m.kind;
   return (
-    <li className={`msg k-${kind.replace(".", "-")} ${m.from.kind === "agent" ? "from-agent" : ""} ${m.reply_to !== undefined ? "is-reply" : ""}`} id={`m${m.seq}`}>
+    <li className={`msg k-${kind.replace(".", "-")} ${m.from.kind === "agent" ? "from-agent" : ""} ${m.reply_to !== undefined ? "is-reply" : ""}`} id={anchor ? `m${m.seq}` : undefined}>
       <div className="msg-head">
         <Speaker from={m.from} />
+        {m.copy_of !== undefined && <a className="tag" href={`#m${m.copy_of}`}>Automatic copy of answer</a>}
         {kind !== "message" && (() => { const I = KIND_ICON[kind]; return <span className={`kind kind-${kind.replace(".", "-")}`}>{I && <I aria-hidden="true" />}{KIND_LABEL[kind]}</span>; })()}
         {kind === "approval.reply" && m.decision && <span className={`badge ${m.decision === "approve" ? "ok" : "no"}`}>{m.decision === "approve" ? "Approved" : "Denied"}</span>}
         {kind === "answer" && m.choice && <span className="badge ok choice-badge" title="The option picked">Chose {m.choice}</span>}
@@ -396,7 +397,7 @@ export function MessageItem({ m, decided, canDecide, replyTo, answer, onAnswer, 
         </a>
       )}
       <div className="msg-text"><Rich text={m.text} me={me} room={m.room} /></div>
-      {m.options?.length && answer ? <Choices m={m} picked={answer.choice ?? null} />
+      {m.options?.length && (answer || !anchor) ? <Choices m={m} picked={answer?.choice ?? null} />
         : m.options?.length && onAnswer && me ? <Choices m={m} /> : null}
       {kind === "question" && onAnswer && me && (
         <button type="button" className="btn small msg-answer" onClick={() => onAnswer(m)}><Reply aria-hidden="true" />{m.options?.length ? "Answer in your words" : "Answer"}</button>
