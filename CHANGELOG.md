@@ -5,6 +5,31 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+## 1.14.0
+
+- **An open board no longer needs a reload by hand (#509).**
+  After a hub update it kept running its old script, and even a reload could
+  get the old one from the browser's cache for five minutes. Now it loads the
+  new version by itself when nobody is in the middle of something, at the same
+  place on the page; a line offers it where something typed would be lost. An
+  unsent message in a room is kept over that, and while another page is open.
+  After a sleep or a change of network the board checks its connection,
+  replaces a dead one and catches up. Reload the board once more by hand
+  after this update.
+- **Board drafts and reconnection (#509).** A tab keeps separate drafts for each signed-in user and defers automatic refresh if saving fails. A dropped connection during sign-in retries instead of leaving the board signed out.
+- **Open the dashboard while the node starts (#511).** After `kinetic up`, running `kinetic` waits for the control socket instead of competing with the node for its database. A node that provides only a live view opens read-only.
+- **The board is an application of its own, and its views stay current by
+  themselves (#513).** Settings, the backlog, metrics, pull requests, findings,
+  the lead's memory and other views read their data once and showed it until a
+  reload. Now the hub tells an open board which of the answers on its screen
+  have changed, and it reads just those again. The board also left the hub's
+  binary for a container and releases of its own (`kinetic-board`): the hub
+  still serves it at the same address with the same sign-in, and a new board
+  no longer restarts the hub. An installed hub gets the container with this
+  update and then looks for new boards every hour. A hub without the installer
+  has to name its board: set `KINETIC_HUB_BOARD` (HUB.md, The board on a server
+  of its own).
+
 ## 1.13.29
 
 - **Running nodes recover from a silent connection (#507).** A node could stay

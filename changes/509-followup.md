@@ -1,1 +1,0 @@
-- **Board drafts and reconnection (#509).** A tab keeps separate drafts for each signed-in user and defers automatic refresh if saving fails. A dropped connection during sign-in retries instead of leaving the board signed out.
