@@ -7539,6 +7539,13 @@ FINDING: medium src/io.ts:88 — read() ignores a short read
 
 ### Internal tasks
 
+For the custom read-only names `requirements`, `requirements-review` and
+`measurement-review`, updated nodes use a focused internal prompt instead of
+project workflow and prior attempts. Supply permitted sources in the brief.
+For reviews put `Review target: task 42` on its own line in the current instructions (replace 42) and attach the matching task as `context`; other
+context selections are omitted. On retry the node omits previous patches and journals. Subtasks use normal prompts. These are instructions, not access controls.
+The names are not preinstalled roles. This does not change numbered work.
+
 Work does not have to start from GitHub. `task_open` (lead and operator
 tokens) opens a task on a project as a whole (`number: 0`), with its own id,
 title, instructions and room (`#task/ID`):
