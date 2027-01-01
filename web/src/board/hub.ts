@@ -164,6 +164,24 @@ export class HubError extends Error {
   }
 }
 
+const aliveMs = 5000; // how long a connection may take to answer before it is taken for lost
+let heard = 0; // when the hub last said anything
+let retry: ReturnType<typeof setTimeout> | null = null;
+let lost: (() => void) | null = null; // ends the connection of now, as its close would
+/** Whether the board is connected; and how many answers it waits for. */
+export const connected = () => state.status === "live";
+export const pendingCalls = () => pending.size;
+/** Is anybody there? After a sleep or a change of network a dead connection looks open for minutes. now: somebody came back to the page, so a wait for the next try ends. */
+export function probe(now = false, ms = aliveMs) {
+  if (retry && !now) return;
+  if (retry) { clearTimeout(retry); retry = null; backoff = 500; void open(); return; }
+  const socket = ws, asked = Date.now();
+  if (!socket) return;
+  // Any answer will do: a hub that knows no ping refuses it, and is there.
+  if (socket.readyState === WebSocket.OPEN) call("ping").catch(() => {});
+  setTimeout(() => { if (ws === socket && heard < asked) lost?.(); }, ms);
+}
+
 export function call<T = any>(method: string, params: unknown = {}): Promise<T> {
   return new Promise((resolve, reject) => {
     if (!ws || ws.readyState !== WebSocket.OPEN) return reject(new HubError(0, "Not connected to the hub"));
@@ -691,7 +709,7 @@ export function followRoom(room: string, had: RoomThread, show: (t: RoomThread) 
 
 async function session(): Promise<Session> {
   try {
-    const r = await fetch("/auth/session", { credentials: "same-origin", cache: "no-store" });
+    const r = await fetch("/auth/session", { credentials: "same-origin", cache: "no-store", signal: AbortSignal.timeout(10_000) });
     if (r.ok) return (await r.json()) as Session;
   } catch {
     /* the board still works signed out */
@@ -785,6 +803,7 @@ async function open() {
   const socket = new WebSocket(`${proto}//${location.host}/bus/v1`);
   ws = socket;
   socket.onmessage = async (msg) => {
+    heard = Date.now();
     let m: any;
     try {
       m = JSON.parse(String(msg.data));
@@ -858,24 +877,34 @@ async function open() {
       set({ error: (e as Error).message });
     }
   };
-  socket.onclose = () => {
+  const ended = () => {
     if (ws !== socket) return;
+    ws = null;
     for (const p of pending.values()) p.reject(new HubError(0, "Connection closed"));
     pending.clear();
     set({ status: "offline" });
-    setTimeout(open, backoff);
+    retry = setTimeout(() => { retry = null; void open(); }, backoff);
     backoff = Math.min(backoff * 2, 15000);
   };
+  socket.onclose = ended;
+  // Not waited for: the close of a dead connection comes only after minutes.
+  lost = () => { try { socket.close(); } catch { /* already */ } ended(); };
 }
 
 export function start() {
   void open();
 }
 
+/** What this tab keeps of the person is dropped with the session. */
+function forgetOnSignOut() {
+  try { for (const k of Object.keys(sessionStorage)) if (k.startsWith("kinetic.board.draft ")) sessionStorage.removeItem(k); } catch { /* private mode */ }
+}
+
 /** Signs out: the hub ends the session and closes this board's connection, which reconnects signed out. */
 export async function signOut() {
   const csrf = state.session.user?.csrf;
   if (!csrf) return;
+  forgetOnSignOut();
   await fetch("/auth/logout", { method: "POST", credentials: "same-origin", headers: { "x-kinetic-csrf": csrf } });
   location.reload();
 }

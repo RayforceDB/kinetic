@@ -159,6 +159,9 @@ function boardAsset(path:string,type:string){
  return a;
 }
 
+let build:Promise<string>|undefined;
+const boardBuild=()=>build??=Bun.file(boardFiles['/build.json']![0]).json().then(b=>String(b.build));
+
 function rateLimiter(now:()=>number){
  const windows=new Map<string,{start:number,count:number}>();
  return (key:string,limit:number):number=>{
@@ -329,8 +332,11 @@ export function createHub(options:Options){
   const file=boardFiles[path]??(isBoardRoute(path)?[boardIndex,'text/html; charset=utf-8'] as [string,string]:null);
   if(file){
    if(req.method!=='GET'&&req.method!=='HEAD')return plain(405);
-   // The page itself is never cached: a new hub version brings a new board at once.
-   const cache=file[1].startsWith('text/html')||path==='/sw.js'?'no-cache':'public, max-age=300';
+   // The page itself is never cached: a new hub version brings a new board at once. Its script and style are asked for by
+   // build: that one's are kept for good, another's (a page loaded while the hub was updated) are not kept.
+   const asked=path==='/app.js'||path==='/style.css'?new URL(req.url).searchParams.get('v'):null;
+   const cache=file[1].startsWith('text/html')||path==='/sw.js'||path==='/build.json'?'no-cache'
+    :path==='/app.js'||path==='/style.css'?asked!==null&&asked===await boardBuild()?'public, max-age=31536000, immutable':'no-cache':'public, max-age=300';
    // Compressed here, whatever proxy is in front (a proxy that does not compress sent the board's
    // 470 KB of script whole), and with an ETag, so a board loaded before is not sent again (304).
    const a=await boardAsset(file[0],file[1]);

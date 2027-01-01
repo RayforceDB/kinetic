@@ -13,6 +13,7 @@ import { Ago, AgentMark, Avatar, Empty, PICTURE, plainText, Link, MessageItem, R
 import { RoomTile } from "./everything";
 import { TopicBrief } from "../brief";
 import { HoldBar } from "./prs";
+import { draftOf, keepDraft } from "../fresh";
 import { DraftNotes } from "./draft-notes";
 import { DraftSuccessor } from "./draft-successor";
 import type { PrHold } from "../types";
@@ -184,8 +185,11 @@ function RouteHint({ route, room }: { route: Route | null; room: string }) {
 /** The composer: people post as themselves; @mentions reach agents and people. */
 export function Composer({ room, replyTo, onPosted, onCancel, people = [], task }: { room: string; replyTo?: Message | null; onPosted?: () => void; onCancel?: () => void; people?: string[]; task?: number }) {
   const { session, lead } = useHub();
-  const [text, setText] = useState("");
-  const [kind, setKind] = useState<MessageKind>("message");
+  // An answer is written under what it answers, which a reload closes: only what stands by itself is kept.
+  const where = replyTo ? null : `${room} ${task ?? ""}`;
+  const [text, setText] = useState(() => (where ? draftOf(where).text : ""));
+  const [kind, setKind] = useState<MessageKind>(() => ((where && draftOf(where).kind) as MessageKind) || "message");
+  useEffect(() => { if (where) keepDraft(where, text, kind); }, [where, text, kind]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [route, setRoute] = useState<Route | null>(null);
@@ -260,7 +264,7 @@ export function Composer({ room, replyTo, onPosted, onCancel, people = [], task 
     }
   };
   return (
-    <form className="compose" onSubmit={(e) => { e.preventDefault(); void send(); }}>
+    <form className="compose" data-busy={sending || busy ? "" : undefined} onSubmit={(e) => { e.preventDefault(); void send(); }}>
       {replyTo && (
         <p className="compose-reply">
           <L.Reply aria-hidden="true" /> Answering: {plainText(replyTo.text).slice(0, 100)}{plainText(replyTo.text).length > 100 ? "…" : ""}
@@ -272,6 +276,7 @@ export function Composer({ room, replyTo, onPosted, onCancel, people = [], task 
         <textarea
           id={`compose-${room}`}
           ref={area}
+          data-kept={where ? "" : undefined}
           autoFocus={!!replyTo}
           value={text}
           rows={narrow ? 1 : 2}

@@ -230,11 +230,19 @@ test('the board is served at / and its routes with a strict content security pol
   expect(csp).toContain("img-src 'self' data: https://avatars.githubusercontent.com;");
   expect(csp).toContain("frame-ancestors 'none'");
   expect(r.headers.get('x-content-type-options')).toBe('nosniff');
-  expect(r.headers.get('cache-control')).toBe(type==='text/html'?'no-cache':'public, max-age=300');
+  expect(r.headers.get('cache-control')).toBe('no-cache');
   const body=await r.text();
   expect(body.length).toBeGreaterThan(500);
   if(type==='text/html'){expect(body).toContain('<div id="root">');expect(body).not.toMatch(/<script(?![^>]*\bsrc=)/)}
  }
+ // The page names its script and style by build: that build's are kept for good, and an open page asks which is the newest.
+ const {build}=await (await send('/build.json')).json() as {build:string},page=await (await send('/')).text();
+ for(const f of ['/app.js','/style.css']){
+  expect(page).toContain(`"${f}?v=${build}"`);
+  expect((await send(`${f}?v=${build}`)).headers.get('cache-control')).toContain('immutable');
+  expect((await send(`${f}?v=older`)).headers.get('cache-control')).toBe('no-cache');
+ }
+ expect((await send('/build.json')).headers.get('cache-control')).toBe('no-cache');
  const img=await send('/img/icon-chat-240.webp');
  expect(img.status).toBe(200);
  expect(img.headers.get('content-type')).toBe('image/webp');

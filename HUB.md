@@ -2422,6 +2422,21 @@ from events, so it never needs a reload (what waits on you changes also with
 time: it asks for that again when due, and every five minutes). It is part of the `kinetic-hub` binary,
 built from `web/src/board` into `board/`.
 
+### An open board stays current
+
+`build.json` names the board's build, and the page asks for its script and
+style by it (`/app.js?v=BUILD`), so a browser may keep them for good. An open
+page compares the build with its own when it connects, when somebody comes back
+to it and every ten minutes, and loads a newer one by itself: at once in the
+background, otherwise after ten quiet seconds. It returns to the same message
+or place. An unsent message in a room is kept in the tab; where anything else
+is typed, it waits and offers the new version in a line at the top.
+
+While somebody looks, the page asks the hub every 30 seconds whether the
+connection is alive (`ping`), and at once when it comes back to the front or
+online. Without an answer in five seconds it connects anew and gets what it
+missed.
+
 ### Signing in
 
 With `KINETIC_HUB_GITHUB_CLIENT_ID` and `KINETIC_HUB_GITHUB_CLIENT_SECRET`
