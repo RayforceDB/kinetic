@@ -427,7 +427,7 @@ test('a lead\'s self-merge sends no merge request while GitHub\'s REST and Graph
  const repo='RayforceDB/kinetic',gh=fakeGitHub(),sha='a'.repeat(40);
  gh.addRepo(9,{id:100,full_name:repo});
  gh.items.get(repo)!.push({number:1,title:'Fix',labels:[],user:{id:3,login:'morsel-ray'},pr:{head:sha,base:'main',mergeableState:'clean'}});
- gh.checkRuns.set(sha,['Kinetic suite','Hub and node images build'].map(name=>({name,status:'completed',conclusion:'success'})));
+ gh.checkRuns.set(sha,['Kinetic suite','kinetic-hub builds','kinetic-node builds'].map(name=>({name,status:'completed',conclusion:'success'})));
  const h=await startHub({fake:gh,operators:['boss'],catalog:true,rules:true,prStatus:{delayMs:0}});
  try{
   await h.hub.start();
@@ -816,13 +816,13 @@ test('ordinary review changes wait for the item gate and can resume after releas
  }finally{await h.stop()}
 });
 
-test('the linked lead in Kinetic may self-merge into main, pinned and live-ready with both jobs successful',async()=>{
+test('the linked lead in Kinetic may self-merge into main, pinned and live-ready with all three jobs successful',async()=>{
  const repo='RayforceDB/kinetic',gh=fakeGitHub(),sha='a'.repeat(40),target={repo,number:1};
- const suite={name:'Kinetic suite',status:'completed',conclusion:'success'},images={...suite,name:'Hub and node images build'};
- gh.addRepo(9,{id:100,full_name:repo,required:[suite.name]}); // The images job matters even if not required by GitHub.
+ const suite={name:'Kinetic suite',status:'completed',conclusion:'success'},hub={...suite,name:'kinetic-hub builds'},node={...suite,name:'kinetic-node builds'};
+ gh.addRepo(9,{id:100,full_name:repo,required:[suite.name]}); // Both image jobs matter even if not required by GitHub.
  const item={...target,title:'Fix',labels:[],user:{id:3,login:'Morsel-Ray'},body:'',pr:{head:sha,base:'main',mergeableState:'clean'}};
  gh.items.get(repo)!.push(item,{number:2,title:'Dependency',labels:[],user,pr:{head:'b'.repeat(40)}});
- gh.checkRuns.set(sha,[suite,images]);
+ gh.checkRuns.set(sha,[suite,hub,node]);
  let badPage='',badCount:unknown;
  const fetch=gh.fetch;
  gh.fetch=(async(input:string,init?:RequestInit)=>{
@@ -876,15 +876,15 @@ test('the linked lead in Kinetic may self-merge into main, pinned and live-ready
   await h.tool(op,'pr_hold',{...target,why:'wait'});
   await expect(merge()).rejects.toThrow('held');
   await h.tool(op,'pr_release',target);
-  for(const job of [suite,images]){
-   const other=job===suite?images:suite;
+  for(const job of [suite,hub,node]){
+   const others=[suite,hub,node].filter(r=>r!==job);
    gh.statuses.set(sha,[{context:job.name,state:'success'}]);
    for(const runs of [[],[job,{...job,status:'queued',conclusion:null}],[{...job,head_sha:undefined}],[{...job,head_sha:'b'.repeat(40)}],[{...job,status:'in_progress',conclusion:null}],...['failure','skipped','neutral'].map(conclusion=>[{...job,conclusion}])]){
-    gh.checkRuns.set(sha,[other,...runs]);
+    gh.checkRuns.set(sha,[...others,...runs]);
     await expect(merge()).rejects.toThrow(job.name);
    }
   }
-  gh.statuses.clear();gh.checkRuns.set(sha,[suite,images]);
+  gh.statuses.clear();gh.checkRuns.set(sha,[suite,hub,node]);
   for(const page of ['check-runs','status'])for(const count of [undefined,'2',-1,1,101]){
    badPage=page;badCount=count;
    await expect(merge()).rejects.toThrow();

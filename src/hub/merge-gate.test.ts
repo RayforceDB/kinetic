@@ -415,9 +415,9 @@ test('#3014: the lead holds a pull request until its checks pass; when they do a
  }finally{await h.stop()}
 });
 
-test('#161: Kinetic main waits for both jobs on each head, in notifications and ordinary merges',async()=>{
+test('#161: Kinetic main waits for all three jobs on each head, in notifications and ordinary merges',async()=>{
  const gh=fakeGitHub(),repo='RAYforceDB/Kinetic',target={repo,number:1},required:string[]=[];
- const suite={name:'Kinetic suite',status:'completed',conclusion:'success'},images={...suite,name:'Hub and node images build'};
+ const suite={name:'Kinetic suite',status:'completed',conclusion:'success'},hub={...suite,name:'kinetic-hub builds'},node={...suite,name:'kinetic-node builds'};
  const pr={head:A,base:'main',mergeableState:'clean'};
  gh.addRepo(9,{id:100,full_name:repo,required});
  gh.items.get(repo)!.push({number:1,title:'Fix',labels:[],user,pr});
@@ -447,29 +447,30 @@ test('#161: Kinetic main waits for both jobs on each head, in notifications and 
   pr.base='Main';expect((await status()).ready_to_merge).toBe(true);pr.base='main';
   pr.head='';await blocked(suite.name);pr.head=A;
   await blocked(suite.name);await notify();
-  gh.checkRuns.set(A,[suite]);gh.statuses.set(A,[{context:images.name,state:'success'}]);
-  await blocked(images.name);await notify();
-  gh.checkRuns.set(A,[suite,images]);await notify();await notify();
-  pr.head=B;gh.checkRuns.set(B,[suite,images].map(r=>({...r,head_sha:A})));
-  await blocked(images.name);await notify();
-  gh.checkRuns.set(B,[suite,images]);await notify();
+  gh.checkRuns.set(A,[suite,node,{...suite,name:'Hub and node images build'}]);await blocked(hub.name);
+  gh.checkRuns.set(A,[suite,hub]);gh.statuses.set(A,[{context:node.name,state:'success'}]);
+  await blocked(node.name);await notify();
+  gh.checkRuns.set(A,[suite,hub,node]);await notify();await notify();
+  pr.head=B;gh.checkRuns.set(B,[suite,hub,node].map(r=>({...r,head_sha:A})));
+  await blocked(node.name);await notify();
+  gh.checkRuns.set(B,[suite,hub,node]);await notify();
   expect(events(h,'pr.status').map(e=>[e.head,e.ready_to_merge,e.added,e.removed])).toEqual([
    [A,false,['checks-pending'],[]],[A,true,[],['checks-pending']],[B,false,['checks-pending'],[]],[B,true,[],['checks-pending']]
   ]);
-  for(const page of ['check-runs','status']){badPage=page;await blocked(images.name)}
+  for(const page of ['check-runs','status']){badPage=page;await blocked(node.name)}
   badPage='';
-  const running={...images,status:'in_progress',conclusion:null};
-  for(const runs of [[running,images],[images,running],[{...running,conclusion:'success'}],[{...images,head_sha:undefined}]]){
-   gh.checkRuns.set(B,[suite,...runs]);await blocked(images.name);
+  const running={...node,status:'in_progress',conclusion:null};
+  for(const runs of [[running,node],[node,running],[{...running,conclusion:'success'}],[{...node,head_sha:undefined}]]){
+   gh.checkRuns.set(B,[suite,hub,...runs]);await blocked(node.name);
   }
   for(const conclusion of ['cancelled','failure','skipped','neutral']){
-   gh.checkRuns.set(B,[suite,{...images,conclusion},images]);await blocked(images.name,'failing');
+   gh.checkRuns.set(B,[suite,hub,{...node,conclusion},node]);await blocked(node.name,'failing');
   }
   const lint={...suite,name:'lint',conclusion:'failure'};
-  gh.checkRuns.set(B,[suite,images,lint]);await blocked('lint','failing');
-  required.push('lint');gh.checkRuns.set(B,[suite,images]);await blocked('lint');
-  required[0]=suite.name;gh.checkRuns.set(B,[suite]);await blocked(images.name);
-  gh.checkRuns.set(B,[suite,images,lint]);expect((await status()).ready_to_merge).toBe(true);
+  gh.checkRuns.set(B,[suite,hub,node,lint]);await blocked('lint','failing');
+  required.push('lint');gh.checkRuns.set(B,[suite,hub,node]);await blocked('lint');
+  required[0]=suite.name;gh.checkRuns.set(B,[suite,hub]);await blocked(node.name);
+  gh.checkRuns.set(B,[suite,hub,node,lint]);expect((await status()).ready_to_merge).toBe(true);
   expect(await merge()).toMatchObject({merged:true});expect(puts).toEqual([B]);
  }finally{await h.stop()}
 });

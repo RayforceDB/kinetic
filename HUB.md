@@ -5931,8 +5931,8 @@ That switch grants no rights over its own pull requests. A lead may never
 approve or close a pull request opened by its linked GitHub login (`token_github`).
 Only `lead_merges_own_prs: on` allows that lead to merge its own pull requests,
 and only in `RayforceDB/kinetic` into `main`, with the exact 40-character head `sha`, no force, a fresh
-`ready_to_merge` verdict and completed successful check runs for both
-`Kinetic suite` and `Hub and node images build` at that head. Missing, incomplete or pending runs do not count.
+`ready_to_merge` verdict and completed successful check runs for
+`Kinetic suite`, `kinetic-hub builds` and `kinetic-node builds` at that head. Missing, incomplete or pending runs do not count.
 The hub rechecks that the pull request is clean and mergeable, the token is still
 linked and authorized and the merge is not held before submission. This does not
 turn on automatic merging. Issues, comments and `COMMENT` reviews are not
