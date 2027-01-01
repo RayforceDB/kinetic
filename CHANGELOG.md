@@ -5,6 +5,28 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+## 1.16.0
+
+- **Hide stale pull request counts after a failed refresh (#489).** If the project board cannot refresh the list, the heading now drops the total and ready counts until a successful read brings the cards back.
+- **A conversation on the board scrolls in its own column (#534).** Its bar
+  stood beyond the rail, beside the rail's own. Names no longer run over the
+  text of a folded topic, a report's preview begins with its words rather than
+  its `CLAIM` lines, a room with nothing but the hub's notes says so, and
+  ended tasks whose content was retired are left out of Work. In board 1.1.2.
+- **Run an internal measurement on a particular node, or alone (#535).**
+  `task_open` now accepts `pin` and `exclusive`. Holds and eligibility still
+  apply. Exclusivity covers Kinetic tasks, not other programs on the host.
+  A waiting exclusive task keeps one busy node that would take it, so lower
+  priority work does not refill it for ever; capacity counts that node, and one
+  running an exclusive task, as not free.
+- **Keep an experiment on its baseline and within a trial budget (#536).**
+  The lead can open an internal task and record its round in one operation,
+  track outcomes and rejected approaches, and check predecessor reports.
+  A changed report stops the loop. Confirming or refuting a candidate requires
+  separate GitHub accounts across all attempts. The lead decides what to run.
+  When a round's task ends, the lead alone is told which round waits to be
+  settled and how, once, also after a restart; `lead_actions` lists what is left.
+
 ## 1.15.0
 
 - **A room shows who prepares an answer (#531).** Before, a message to the lead

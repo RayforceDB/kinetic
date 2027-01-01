@@ -1,1 +1,0 @@
-- **Hide stale pull request counts after a failed refresh (#489).** If the project board cannot refresh the list, the heading now drops the total and ready counts until a successful read brings the cards back.
