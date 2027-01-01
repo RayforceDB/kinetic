@@ -1,7 +1,8 @@
 import * as L from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ExternalLink } from "lucide-react";
 import { call, callWhenLive, HubError, onEvent, useHub } from "../hub";
+import { loadProjectPrs, projectView, type ProjectResult } from "../project-prs";
 import { ago, cost, tokens } from "../format";
 import { KindIcon } from "../icons";
 import { taskPath } from "../route";
@@ -126,11 +127,11 @@ export function PrStatusCard({ s, compact = false }: { s: PrStatus; compact?: bo
 
 /** The pull requests Kinetic has a part in, in one project, ready ones first. */
 export function ProjectPrsSection({ repo }: { repo: string }) {
-  const [prs, setPrs] = useState<PrStatus[] | null>(null);
-  const [error, setError] = useState("");
-  const load = () => { callWhenLive<{ prs: PrStatus[] }>("project.prs", { repo }).then((d) => { setPrs(d.prs); setError(""); }, (e) => setError(errorText(e))); };
+  const [result, setResult] = useState<ProjectResult | null>(null);
+  const serial = useRef(0);
+  const load = () => loadProjectPrs(repo, serial, () => callWhenLive("project.prs", { repo }), errorText, setResult);
   useReload(load, repo, [repo]);
-  const ready = prs?.filter((p) => p.ready_to_merge).length ?? 0;
+  const { prs, ready, error } = projectView(repo, result);
   return (
     <Section title={`Pull requests${prs ? ` · ${prs.length}${ready ? `, ${ready} ready` : ""}` : ""}`} id="p-prs" icon={KindIcon.pr}>
       {error ? <p className="quiet">{error}</p> : !prs ? <p className="quiet">Reading GitHub...</p> : prs.length ? (
