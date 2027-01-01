@@ -1,5 +1,5 @@
 import {test,expect} from 'bun:test';
-import {EARLIER_MS,groupNodes} from '../../web/src/board/node-groups';
+import {EARLIER_MS,groupNodes} from '../../board/src/node-groups';
 
 // The board's Nodes view and person page: a person's offline nodes, once they have one online and
 // these have not been seen for an hour, fold under "N earlier nodes"; replaced and forgotten ones go apart.

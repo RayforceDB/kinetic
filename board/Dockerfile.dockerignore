@@ -1,0 +1,9 @@
+*
+!board/
+board/node_modules
+board/dist
+!web/src/site/logo.tsx
+!web/src/site/brand.ts
+!web/src/site/brands.ts
+!web/src/site/base.ts
+!src/shared/role-adds.ts

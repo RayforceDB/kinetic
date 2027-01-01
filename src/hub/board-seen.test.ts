@@ -1,5 +1,5 @@
 import {afterAll,beforeAll,expect,mock,test} from 'bun:test';
-import type {RoomInfo} from '../../web/src/board/types';
+import type {RoomInfo} from '../../board/src/types';
 import {fakeGitHub,startHub,testHubs,trackTimers,type StartedHub} from './testing';
 
 // How far a person read a room, on every board they have open (room.seen): the board's own code (hub.ts, once for each
@@ -49,7 +49,7 @@ async function stop(){
 async function tabHub():Promise<Hub>{
  const every=globalThis.setInterval;
  Object.assign(globalThis,{setInterval(fn:()=>void,ms:number){const timer=every(fn,ms);refreshes.push(timer);return timer}});
- try{return await import(`../../web/src/board/hub?tab=${++ids}`)}finally{globalThis.setInterval=every}
+ try{return await import(`../../board/src/hub?tab=${++ids}`)}finally{globalThis.setInterval=every}
 }
 /** Opens the board in another tab. */
 async function open(dropFirst=false,failFetch=false):Promise<Tab>{

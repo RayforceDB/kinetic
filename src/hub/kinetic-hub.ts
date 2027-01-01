@@ -165,7 +165,7 @@ async function serve(config:NonNullable<ReturnType<typeof resolve>['config']>,ra
  let handle:ReturnType<typeof createHub>;
  try{
   const github=config.github&&{clientId:config.github.clientId,clientSecret:config.github.clientSecret,policy:{minAgeDays:config.github.minAgeDays,allow:config.github.allow}};
-  handle=createHub({db,updates:config.updaterDir?{dir:config.updaterDir}:undefined,origin:config.origin,verifier,trustProxy:config.trustProxy,github,operators:config.operators,githubApp,webhookSecret:config.webhookSecret,log,
+  handle=createHub({db,updates:config.updaterDir?{dir:config.updaterDir}:undefined,board:config.board,origin:config.origin,verifier,trustProxy:config.trustProxy,github,operators:config.operators,githubApp,webhookSecret:config.webhookSecret,log,
    drafts:{rounds:config.draftRounds,then:config.draftRoundsThen},projects:{default:config.projectsDefault},retro:config.retro,autofill:config.autofill,idle:{leadWaitMs:config.leadWaitMs,fillWaitMs:config.fillWaitMs},autopublish:config.autopublish,...config.releaseCheck?{releases:{}}:{}});
  }catch(e){
   db.close();

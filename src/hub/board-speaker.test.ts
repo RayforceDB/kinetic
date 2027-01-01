@@ -1,7 +1,7 @@
 import {test,expect} from 'bun:test';
-import {speakerOf} from '../../web/src/board/format';
+import {speakerOf} from '../../board/src/format';
 
-// Who the board shows a message is from (web/src/board/ui.tsx, Speaker): the lead's GitHub avatar only on
+// Who the board shows a message is from (board/src/ui.tsx, Speaker): the lead's GitHub avatar only on
 // a lead token's message that recorded a login; operators, hub notes and older messages as they are.
 
 test('a lead token\'s message with a login shows its avatar beside "lead (name)"; without one, the K mark',()=>{

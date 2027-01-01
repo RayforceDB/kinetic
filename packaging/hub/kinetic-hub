@@ -17,6 +17,10 @@
 # updates (a systemd timer, hourly) stay within the running major version; `kinetic-hub update`
 # goes to the newest release. The board's "Update this hub" and the brain's hub_update tool write
 # data/update/request, which a systemd path unit turns into an update.
+#
+# The board is a container of its own with releases of its own (kinetic-board). Each look for a new hub also
+# looks for a new board of the same major version (.env, KINETIC_BOARD_VERSION pins one) and replaces only its
+# container: the hub, its nodes and its lead go on. One that does not start gives way to the board before it.
 set -eu
 umask 022
 
@@ -63,16 +67,17 @@ latest_release() {
     printf '%s\n' "$v"
 }
 
-container() { compose ps -q hub 2>/dev/null | head -n 1; }
+container() { compose ps -q "${1:-hub}" 2>/dev/null | head -n 1; }
 health() {
-    c=$(container)
+    c=$(container "${1:-hub}")
     [ -n "$c" ] || { echo stopped; return; }
     docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$c" 2>/dev/null || echo unknown
 }
+# wait_healthy [SERVICE]
 wait_healthy() {
     waited=0
     while [ "$waited" -lt "$health_wait" ]; do
-        case "$(health)" in
+        case "$(health "${1:-hub}")" in
             healthy) return 0 ;;
             unhealthy|exited|dead|stopped) [ "$waited" -ge 20 ] && return 1 ;;
         esac
@@ -156,6 +161,36 @@ prepare_drain() {
     status updating "$current" "$latest" "Updating from $current to $latest"
 }
 
+# The board of now, when its image is newer than the one that runs. Nothing here fails the hub's own update.
+update_board() {
+    grep -q '^  board:' "$dir/docker-compose.yml" || return 0
+    tag=$(env_get KINETIC_BOARD_VERSION)
+    ref="ghcr.io/rayforcedb/kinetic-board:${tag:-1}"
+    was=
+    c=$(container board)
+    [ -z "$c" ] || was=$(docker inspect -f '{{.Image}}' "$c" 2>/dev/null) || was=
+    compose pull --quiet board >/dev/null 2>&1 || return 0
+    new=$(docker image inspect -f '{{.Id}}' "$ref" 2>/dev/null) || return 0
+    [ "$new" != "$was" ] || return 0
+    if [ "$1" = auto ] && [ -n "$was" ] && [ "$(env_get KINETIC_BOARD_SKIP)" = "$new" ]; then
+        docker tag "$was" "$ref" || true
+        return 0
+    fi
+    compose up -d --no-deps board >/dev/null 2>&1 || true
+    if wait_healthy board; then
+        [ -z "$(env_get KINETIC_BOARD_SKIP)" ] || env_set KINETIC_BOARD_SKIP ''
+        [ -z "$was" ] || docker image rm "$was" >/dev/null 2>&1 || true
+        say 'The board is updated'
+        return 0
+    fi
+    say 'The new board did not start'
+    [ -n "$was" ] || return 0
+    docker tag "$was" "$ref" || return 0
+    env_set KINETIC_BOARD_SKIP "$new"
+    compose up -d --no-deps board >/dev/null 2>&1 || true
+    say 'Back to the board before it; kinetic-hub update tries again'
+}
+
 # update MODE: manual (kinetic-hub update, or a request from the board) or auto (the timer).
 update() {
     mode=$1
@@ -167,16 +202,19 @@ update() {
     fi
     if ! newer "$latest" "$current"; then
         status idle "$current" '' "Up to date: $current is the newest release"
+        update_board "$mode" || true
         [ "$mode" = auto ] || say "Up to date: $current is the newest release."
         return 0
     fi
     if [ "$mode" = auto ]; then
         if [ "${latest%%.*}" != "${current%%.*}" ]; then
             status idle "$current" "$latest" "$latest is a new major version: kinetic-hub update installs it"
+            update_board auto || true
             return 0
         fi
         if [ "$(env_get KINETIC_HUB_SKIP)" = "$latest" ]; then
             status idle "$current" "$latest" "$latest did not start here and was rolled back; kinetic-hub update tries again"
+            update_board auto || true
             return 0
         fi
     fi
@@ -194,7 +232,7 @@ update() {
     # Pull while the old hub keeps serving. Right after a release its image may still be building.
     # The new compose file is read with this install's directory and .env (domain, port, profiles).
     if ! pulled=$(cd "$dir" && KINETIC_HUB_VERSION=$latest docker compose --project-directory "$dir" \
-            -f "$work/bundle/docker-compose.yml" pull --quiet hub 2>&1); then
+            -f "$work/bundle/docker-compose.yml" pull --quiet hub board 2>&1); then
         # Right after a release its image may still be building; anything else is said as it is.
         if docker manifest inspect "ghcr.io/rayforcedb/kinetic-hub:$latest" >/dev/null 2>&1; then
             status failed "$current" "$latest" "Could not pull the image for $latest: $(printf '%s' "$pulled" | tail -n 3 | cut -c1-300)"
@@ -242,6 +280,7 @@ update() {
             rm -f "$dir/data/hub.db" "$dir/data/hub.db-wal" "$dir/data/hub.db-shm"
             find "$dir/data/backups" -maxdepth 1 -type f -name '*.db' -exec rm -f {} + 2>/dev/null || true
         fi
+        update_board "$mode" || true
         return 0
     fi
 
@@ -307,6 +346,7 @@ case "$command" in
             [ -r "$dir/.env" ] || fail "cannot read $dir/.env: run sudo kinetic-hub status (installs before 1.3 made it private)"
         current=$(env_get KINETIC_HUB_VERSION)
         say "Kinetic hub $current in $dir: $(health)"
+        ! grep -q '^  board:' "$dir/docker-compose.yml" || say "Board: $(health board)"
         domain=$(env_get KINETIC_HUB_DOMAIN)
         [ -z "$domain" ] || say "Address: https://$domain"
         if latest=$(latest_release); then

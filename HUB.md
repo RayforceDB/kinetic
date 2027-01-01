@@ -165,6 +165,15 @@ see [Updates](#updates).
    built from the Rayforce release `rayforce.json` pins; the hub finds it in
    `/usr/local/lib/kinetic` (or where `KINETIC_RAYFORCE_LIB` says).
 
+   The board, which the hub serves from a directory:
+
+   ```sh
+   curl -fsSLO "$base/kinetic-board.tar.gz"
+   sha256sum --check --ignore-missing SHA256SUMS
+   sudo install -d -m 755 /usr/local/share/kinetic-board
+   sudo tar -xzf kinetic-board.tar.gz -C /usr/local/share/kinetic-board
+   ```
+
    Releases also carry signed build provenance:
    `gh attestation verify kinetic-hub-linux-$arch --repo RayforceDB/kinetic`.
 
@@ -182,6 +191,7 @@ see [Updates](#updates).
 
    ```sh
    sudo -u kinetic-hub kinetic-hub init
+   echo KINETIC_HUB_BOARD=/usr/local/share/kinetic-board | sudo tee -a /etc/kinetic-hub/hub.env
    sudo -u kinetic-hub kinetic-hub check --config=/etc/kinetic-hub/hub.env
    ```
 
@@ -247,6 +257,7 @@ silently.
 | `KINETIC_HUB_GITHUB_ALLOW` | | Comma-separated logins: only these may pair nodes |
 | `KINETIC_HUB_GITHUB_CLIENT_SECRET` | | The app's client secret: people sign in to [the board](#the-board) with GitHub. Without it the board is read-only |
 | `KINETIC_HUB_GITHUB_CLIENT_SECRET_FILE` | | Or a file holding it (for Docker secrets) |
+| `KINETIC_HUB_BOARD` | | Where the board's pages come from: the address of its server (`http://board:8080`, set by the compose file) or the directory of a built one. Without it the hub serves no board ([The board on a server of its own](#the-board-on-a-server-of-its-own)) |
 | `KINETIC_HUB_OPERATORS` | | Comma-separated GitHub logins of the hub's operators: on the board they read every thread and journal and decide every approval |
 | `KINETIC_HUB_GITHUB_APP_ID`, `KINETIC_HUB_GITHUB_APP_KEY` | | Numeric App ID and private key path: project registry, intake and publishing |
 | `KINETIC_HUB_GITHUB_WEBHOOK_SECRET` | | The app's webhook secret (16 to 256 characters). Without it `/github/webhook` answers 503 and the hub does not hear of pushes, reviews, checks or closed items |
@@ -371,7 +382,9 @@ backups), which 1.10 imported into `hub.rdb`. To go back by hand, stop the hub, 
 - systemd binary: repeat step 1 of [the quick start](#quick-start-systemd),
   then `sudo systemctl restart kinetic-hub`.
 - your own Docker Compose: set the new version and
-  `docker compose pull && docker compose up -d`.
+  `docker compose pull && docker compose up -d`. From 1.14 it needs the
+  service `board` and the hub's `KINETIC_HUB_BOARD`, as in
+  `packaging/hub/docker-compose.yml`.
 
 **From a hub before 1.0.** Its database is migrated in place to the event
 log and the tables kept beside it. Finished work carries over as tasks with their
@@ -2419,13 +2432,50 @@ are, the counts the navigation shows, the live rooms and what waits on you.
 Each view then asks for what it shows: its task cards (`work.list`), every
 room (`rooms.list`), a room's messages (`room.read`), and keeps them current
 from events, so it never needs a reload (what waits on you changes also with
-time: it asks for that again when due, and every five minutes). It is part of the `kinetic-hub` binary,
-built from `web/src/board` into `board/`.
+time: it asks for that again when due, and every five minutes).
+
+### Live answers
+
+What is not in the events, a view reads as an answer of the hub: a project's
+settings, backlog, metrics and pull requests, nodes, roles, findings, the
+lead's memory, a task's page. These stay current too. The board names the reads
+it has on its screen (bus `watch {reads: [{id, method, params}]}`, in place of
+what it named before), and the hub says which of them may have another answer
+(`stale {ids}`); the board asks for those again, and sees what it may see. It is
+told within a third of a second for most, and at most every 20 seconds for a
+backlog and every 10 minutes for metrics, which cost the hub more. A view
+opened again shows what it had at once and asks anew; a page in the background
+asks when somebody looks. `src/hub/live.ts` has the table of reads and the
+events that touch them, and a test holds the board's reads against it.
+
+### The board on a server of its own
+
+The board (`board/`) is an application with its own version
+(`board/package.json`), releases (tags `board-vX.Y.Z`) and image,
+`ghcr.io/rayforcedb/kinetic-board`: its built files behind a small static
+server, with no state, settings or secrets. People reach it through the hub, so
+address, sign-in and bus are one origin: what no route of the hub takes, the hub
+fetches from `KINETIC_HUB_BOARD` and hands out under its own headers, a content
+security policy among them. It tells the board's server nothing about who asks.
+While that server is away the hub answers 503 for pages and works on; open
+boards do not notice.
+
+- With the installer the compose file has it as the service `board`. The
+  updater looks for a newer one each time it looks for a hub, and replaces that
+  container alone. One that does not start within three minutes gives way to
+  the one before, until `sudo kinetic-hub update` tries again. Hubs follow the
+  tag `1`: every board of that major version works with the hubs of its time
+  and later ones. `KINETIC_BOARD_VERSION=1.2.3` in `.env` pins one.
+- Without Docker, `KINETIC_HUB_BOARD` is the directory a release's
+  `kinetic-board.tar.gz` was unpacked in. Replace its files at any time; open
+  boards load the new ones by themselves.
+- While working on it: `cd board && bun install && KINETIC_HUB=https://hub.example.org bun run dev`
+  serves the sources against a running hub, signed out.
 
 ### An open board stays current
 
-`build.json` names the board's build, and the page asks for its script and
-style by it (`/app.js?v=BUILD`), so a browser may keep them for good. An open
+`build.json` names the board's build; its scripts and styles are named by their
+content, so a browser keeps them for good. An open
 page compares the build with its own when it connects, when somebody comes back
 to it and every ten minutes, and loads a newer one by itself: at once in the
 background, otherwise after ten quiet seconds. It returns to the same message

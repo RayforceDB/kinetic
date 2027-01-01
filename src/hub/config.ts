@@ -11,7 +11,7 @@ import {checkOrigin} from './origin';
 export const settings=['config','db','origin','listen','tls-cert','tls-key','trust-proxy',
  'github-client-id','github-min-age-days','github-allow','github-app-id','github-app-key','github-webhook-secret',
  'github-client-secret','github-client-secret-file','operators',
- 'operator-verifier','operator-verifier-file','release-check','updater-dir','draft-rounds','draft-rounds-then','projects-default','retro','autofill','autopublish','lead-wait','fill-wait'] as const;
+ 'operator-verifier','operator-verifier-file','release-check','updater-dir','board','draft-rounds','draft-rounds-then','projects-default','retro','autofill','autopublish','lead-wait','fill-wait'] as const;
 export type Setting=(typeof settings)[number];
 export const envName=(s:string)=>'KINETIC_HUB_'+s.toUpperCase().replace(/-/g,'_');
 const bySetting=new Map(settings.map(s=>[envName(s),s]));
@@ -111,6 +111,7 @@ export type HubConfig={
  verifierFile?:string,
  releaseCheck:boolean,                    // ask GitHub for the newest Kinetic release, which nodes update to
  updaterDir?:string,                      // the host updater's directory (updater.ts); a Docker install sets it
+ board?:string,                           // the board's server (http address) or a built board's directory (pages.ts)
  draftRounds:number,                      // writer rounds a draft gets past its first revision (drafts.ts)
  draftRoundsThen:'ask'|'design',          // what follows once they are spent: people are asked, or the approach changes by itself
  projectsDefault:'active'|'paused',       // whether a repository the GitHub App newly reaches starts active or paused (registry.ts)
@@ -186,6 +187,8 @@ export function resolve(raw:Raw,read:(path:string)=>string=p=>readFileSync(p,'ut
  if(!truthy.has(releaseCheck)&&!falsy.has(releaseCheck))errors.push(`${label(raw,'release-check')} must be true or false.`);
  const updaterDir=has('updater-dir')?get('updater-dir')!:undefined;
  if(updaterDir!==undefined&&!updaterDir.startsWith('/'))errors.push(`${label(raw,'updater-dir')} must be an absolute path.`);
+ const board=has('board')?get('board')!.trim():undefined;
+ if(board!==undefined&&!/^https?:\/\/[A-Za-z0-9.\[\]:_-]+\/?$/.test(board)&&!board.startsWith('/'))errors.push(`${label(raw,'board')} must be the address of the board's server, such as http://board:8080, or the absolute path of a built board.`);
  const rounds=get('draft-rounds')||'1';
  if(!/^\d{1,3}$/.test(rounds))errors.push(`${label(raw,'draft-rounds')} must be a whole number of writer rounds (default 1).`);
  const roundsThen=(get('draft-rounds-then')||'design').toLowerCase();
@@ -203,7 +206,7 @@ export function resolve(raw:Raw,read:(path:string)=>string=p=>readFileSync(p,'ut
  const autopublish=(get('autopublish')||'on').toLowerCase();
  if(!truthy.has(autopublish)&&!falsy.has(autopublish))errors.push(`${label(raw,'autopublish')} must be on or off: whether the hub publishes a draft by itself once every required review approved it (default on).`);
  if(errors.length)return {config:null,errors};
- return {errors,config:{retro:truthy.has(retro),autofill:truthy.has(autofill),leadWaitMs:Number(leadWait)*60_000,fillWaitMs:Number(fillWait)*60_000,autopublish:truthy.has(autopublish),projectsDefault:projectsDefault as 'active'|'paused',updaterDir,db,origin,hostname:listen![1]!.replace(/^\[|\]$/g,''),port:Number(listen![2]),
+ return {errors,config:{retro:truthy.has(retro),autofill:truthy.has(autofill),leadWaitMs:Number(leadWait)*60_000,fillWaitMs:Number(fillWait)*60_000,autopublish:truthy.has(autopublish),projectsDefault:projectsDefault as 'active'|'paused',updaterDir,board,db,origin,hostname:listen![1]!.replace(/^\[|\]$/g,''),port:Number(listen![2]),
   tls:has('tls-cert')?{cert:get('tls-cert')!,key:get('tls-key')!}:undefined,
   trustProxy:truthy.has(proxy),github,operators,githubApp,webhookSecret,verifier,verifierFile,releaseCheck:releaseCheck===''||truthy.has(releaseCheck),draftRounds:Number(rounds),draftRoundsThen:roundsThen as 'ask'|'design'}};
 }

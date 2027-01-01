@@ -1,5 +1,5 @@
 import {expect,test} from 'bun:test';
-import type {RoomInfo} from '../../web/src/board/types';
+import type {RoomInfo} from '../../board/src/types';
 import {fakeGitHub,startHub} from './testing';
 
 // A person's first look leaves everything read (board.ts, roomList), also in the rooms they may read only later, when GitHub

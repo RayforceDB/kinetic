@@ -1,5 +1,5 @@
 import {test,expect} from 'bun:test';
-import {existsSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
+import {mkdirSync,existsSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import pkg from '../../package.json';
@@ -25,7 +25,8 @@ test('serves from an env file, takes commands and backs up while it runs',async(
  const dir=mkdtempSync(join(tmpdir(),'kinetic-hub-'));
  try{
   const config=join(dir,'hub.env');
-  writeFileSync(config,`KINETIC_HUB_ORIGIN=https://hub.example.org\nKINETIC_HUB_DB=${join(dir,'hub.db')}\nKINETIC_HUB_LISTEN=127.0.0.1:0\nKINETIC_HUB_OPERATOR_VERIFIER=${verifier}\n`);
+  writeFileSync(config,`KINETIC_HUB_ORIGIN=https://hub.example.org\nKINETIC_HUB_DB=${join(dir,'hub.db')}\nKINETIC_HUB_LISTEN=127.0.0.1:0\nKINETIC_HUB_OPERATOR_VERIFIER=${verifier}\nKINETIC_HUB_BOARD=${join(dir,'board')}\n`);
+  mkdirSync(join(dir,'board'));writeFileSync(join(dir,'board','index.html'),'<html></html>');
   const child=Bun.spawn([process.execPath,entry,`--config=${config}`],{env:clean,stdin:'ignore',stdout:'pipe',stderr:'pipe'});
   try{
    const reader=child.stderr.getReader();let text='';

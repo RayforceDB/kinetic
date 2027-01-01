@@ -197,7 +197,7 @@ test('a task that requires toolchains goes only to a node that has them, and cap
   // The board's Nodes view (and nodes_list) shows them too.
   const card=(await h.tool(op,'nodes_list')).nodes.find((n:any)=>n.pin===P.pin);
   expect(card).toMatchObject({tools:{python3:'3.13.5',uv:'0.13.15'},provides:['python','uv']});
-  expect(require('node:fs').readFileSync(require('node:path').join(import.meta.dir,'../../board/app.js'),'utf8')).toContain('Toolchains');
+  expect(require('node:fs').readFileSync(require('node:path').join(import.meta.dir,'../../board/src/views/nodes.tsx'),'utf8')).toContain('Toolchains');
   // A Debian package an agent added: the C node has it, and is busy.
   await h.tool(op,'task_instruct',{task:String(t3),requires:['pkg:libpq-dev']});
   expect((await h.tool(op,'capacity')).queue.notes).toEqual(['1 open task needs pkg:libpq-dev; no free node has it']);

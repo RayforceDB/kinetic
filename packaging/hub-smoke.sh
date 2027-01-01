@@ -1,6 +1,6 @@
 #!/bin/sh
 # Starts a compiled kinetic-hub binary on a scratch database and checks that
-# it serves health, the embedded board, web sign-in, the REST API, the bus, MCP,
+# it serves health, a board's directory, web sign-in, the REST API, the bus, MCP,
 # GitHub webhooks, its operator commands and backups.
 # Usage: sh packaging/hub-smoke.sh path/to/kinetic-hub [expected-version]
 set -eu
@@ -20,6 +20,11 @@ if [ "$#" -gt 1 ]; then
     [ "$("$binary" --version)" = "$2" ] || { printf 'Expected version %s\n' "$2" >&2; exit 1; }
 fi
 
+# A built board, as little of it as this needs (the board's own checks: .github/workflows/board.yml).
+mkdir -p "$work/board/assets"
+printf '<div id="root"></div>\n' > "$work/board/index.html"
+printf '{"build":"smoke"}\n' > "$work/board/build.json"
+printf 'let a;\n' > "$work/board/assets/index-a.js"
 cat > "$work/hub.env" <<ENV
 KINETIC_HUB_ORIGIN=https://hub.example.org
 KINETIC_HUB_DB=$work/hub.db
@@ -27,12 +32,13 @@ KINETIC_HUB_LISTEN=127.0.0.1:0
 KINETIC_HUB_OPERATOR_VERIFIER=$(printf '%064d' 0)
 KINETIC_HUB_GITHUB_WEBHOOK_SECRET=smoke-test-webhook-secret
 KINETIC_HUB_RELEASE_CHECK=false
+KINETIC_HUB_BOARD=$work/board
 ENV
 chmod 600 "$work/hub.env"
 "$binary" check --offline --config="$work/hub.env" > "$work/check.log"
 grep -q '^Configuration is valid' "$work/check.log"
 
-# Run from an empty directory: the board must come from the binary itself.
+# Run from a directory of its own: nothing may come from a checkout.
 (cd "$work" && exec "$binary" --config="$work/hub.env" > "$work/out.log" 2> "$work/err.log") &
 pid=$!
 url=
@@ -51,15 +57,11 @@ curl -fsS "$url" | grep -q '<div id="root">'
 curl -fsS "${url}t/1" | grep -q '<div id="root">'
 curl -fsS -D "$work/headers" -o /dev/null "${url}p/octo/project"
 grep -qi "^content-security-policy: default-src 'none';.*connect-src 'self' wss://hub.example.org;" "$work/headers"
-curl -fsS "${url}app.js" > /dev/null
-curl -fsS "${url}style.css" > /dev/null
+curl -fsS -D "$work/headers" -o /dev/null "${url}assets/index-a.js"
+grep -qi '^cache-control: .*immutable' "$work/headers"
 # Web sign-in is off without a client secret; the board then is read-only.
 curl -fsS "${url}auth/session" | grep -qx '{"signIn":false,"user":null}'
 [ "$(curl -s -o /dev/null -w '%{http_code}' "${url}auth/github")" = 404 ]
-# Any illustration the board embeds: the names change with the artwork.
-image=$(cd "$(dirname "$0")/../board/img" && ls *.webp | head -n 1)
-curl -fsS -o "$work/hero.webp" "${url}img/$image"
-head -c 12 "$work/hero.webp" | grep -q WEBP
 KINETIC_HUB_LISTEN=127.0.0.1:$port "$binary" health --config="$work/hub.env"
 
 # REST: stats and public rooms.

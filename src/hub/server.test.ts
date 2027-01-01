@@ -215,43 +215,12 @@ test('the GitHub App options are required together and a bad key fails clearly',
  }finally{rmSync(dir,{recursive:true,force:true})}
 });
 
-test('the board is served at / and its routes with a strict content security policy',async()=>{
+test('what no route of the hub takes is the board\'s, and only to read',async()=>{
  const {send}=setup();
- for(const [path,type] of [['/','text/html'],['/t/12','text/html'],['/p/octo/project','text/html'],['/r/task/3','text/html'],['/waiting','text/html'],['/app.js','text/javascript'],['/style.css','text/css']]){
-  const r=await send(path);
-  expect(r.status).toBe(200);
-  expect(r.headers.get('content-type')).toStartWith(type!);
-  const csp=r.headers.get('content-security-policy')!;
-  expect(csp).toContain("default-src 'none'");
-  expect(csp).toContain("script-src 'self';");
-  expect(csp).toContain("style-src 'self';");
-  // The bus on this origin and nothing else.
-  expect(csp).toContain("connect-src 'self' wss://kinetic.example.test;");
-  expect(csp).toContain("img-src 'self' data: https://avatars.githubusercontent.com;");
-  expect(csp).toContain("frame-ancestors 'none'");
-  expect(r.headers.get('x-content-type-options')).toBe('nosniff');
-  expect(r.headers.get('cache-control')).toBe('no-cache');
-  const body=await r.text();
-  expect(body.length).toBeGreaterThan(500);
-  if(type==='text/html'){expect(body).toContain('<div id="root">');expect(body).not.toMatch(/<script(?![^>]*\bsrc=)/)}
- }
- // The page names its script and style by build: that build's are kept for good, and an open page asks which is the newest.
- const {build}=await (await send('/build.json')).json() as {build:string},page=await (await send('/')).text();
- for(const f of ['/app.js','/style.css']){
-  expect(page).toContain(`"${f}?v=${build}"`);
-  expect((await send(`${f}?v=${build}`)).headers.get('cache-control')).toContain('immutable');
-  expect((await send(`${f}?v=older`)).headers.get('cache-control')).toBe('no-cache');
- }
- expect((await send('/build.json')).headers.get('cache-control')).toBe('no-cache');
- const img=await send('/img/icon-chat-240.webp');
- expect(img.status).toBe(200);
- expect(img.headers.get('content-type')).toBe('image/webp');
- expect((await img.arrayBuffer()).byteLength).toBeGreaterThan(5000);
- expect((await send('/',{method:'POST'})).status).toBe(405);
- // The marketing site is not here any more: it lives on its own site.
- for(const gone of ['/img/hero-1536.webp','/site/app.js','/img/missing.webp','/t/x','/elsewhere'])expect((await send(gone)).status).toBe(404);
- expect((await send('/img/../index.html')).status).not.toBe(500);
- // The API, the bus, health and pairing are where they were.
+ // This hub has no board: it says so, and everything of its own works.
+ expect(await (await send('/')).text()).toContain('KINETIC_HUB_BOARD');
+ expect((await send('/t/12')).status).toBe(404);
+ expect((await send('/',{method:'POST'})).status).toBe(404);
  expect((await send('/api/v1/stats')).status).toBe(200);
  expect((await send('/bus/v1')).status).toBe(426);
  expect((await send('/healthz')).status).toBe(200);

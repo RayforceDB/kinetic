@@ -1,0 +1,109 @@
+name: Board release
+# The board has releases of its own, board-v1.2.3 (board/package.json): only its image is published, and hubs replace
+# only its container (packaging/hub/kinetic-hub). No GitHub release is made: the newest of those is always Kinetic's own.
+on:
+  push:
+    tags: ['board-v*.*.*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Board tag whose image to publish again, such as board-v1.2.3
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: board-release
+  cancel-in-progress: false
+jobs:
+  image:
+    name: Publish kinetic-board
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write           # push to ghcr.io
+      id-token: write           # sign provenance
+      attestations: write       # store provenance
+      artifact-metadata: write  # link the image to its attestation
+    env:
+      IMAGE: ghcr.io/rayforcedb/kinetic-board
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ env.TAG }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.4
+      - name: Tag matches board/package.json
+        id: version
+        run: |
+          version=$(bun -e 'console.log((await Bun.file("board/package.json").json()).version)')
+          [ "board-v$version" = "$TAG" ] || { echo "Tag $TAG does not match board/package.json $version"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "minor=${version%.*}" >> "$GITHUB_OUTPUT"
+          echo "major=${version%%.*}" >> "$GITHUB_OUTPUT"
+      - name: Typecheck
+        run: cd board && bun install --frozen-lockfile --ignore-scripts && bun run typecheck
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: arm64
+          image: mirror.gcr.io/tonistiigi/binfmt:latest   # Docker Hub refuses the runners' pulls
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Build for the smoke test
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: board/Dockerfile
+          platforms: linux/amd64
+          load: true
+          provenance: false
+          tags: kinetic-board:smoke
+      - name: Smoke test
+        run: sh board/smoke.sh kinetic-board:smoke
+      # MAJOR is what hubs follow: a board of the same major version works with every hub of its time and after.
+      - name: Build and push
+        id: push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: board/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          provenance: false
+          tags: |
+            ${{ env.IMAGE }}:${{ steps.version.outputs.version }}
+            ${{ env.IMAGE }}:${{ steps.version.outputs.minor }}
+            ${{ env.IMAGE }}:${{ steps.version.outputs.major }}
+            ${{ env.IMAGE }}:latest
+          labels: |
+            org.opencontainers.image.title=kinetic-board
+            org.opencontainers.image.description=Kinetic board, the web page of a Kinetic hub
+            org.opencontainers.image.source=https://github.com/RayforceDB/kinetic
+            org.opencontainers.image.version=${{ steps.version.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.licenses=MIT
+          annotations: |
+            index:org.opencontainers.image.description=Kinetic board, the web page of a Kinetic hub
+            index:org.opencontainers.image.source=https://github.com/RayforceDB/kinetic
+            index:org.opencontainers.image.licenses=MIT
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+      # Hubs pull it with no sign-in.
+      - name: Anyone can pull it
+        run: |
+          docker logout ghcr.io
+          docker rmi kinetic-board:smoke
+          docker pull --platform linux/amd64 "$IMAGE@${{ steps.push.outputs.digest }}"
+          sh board/smoke.sh "$IMAGE@${{ steps.push.outputs.digest }}"

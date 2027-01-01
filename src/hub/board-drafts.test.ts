@@ -1,5 +1,5 @@
 import {expect,test} from 'bun:test';
-import {draftKey,draftOf,keepDraft} from '../../web/src/board/drafts';
+import {draftKey,draftOf,keepDraft} from '../../board/src/drafts';
 
 test('draft keys separate writers, rooms and tasks; storage failure leaves the editor unsaved',()=>{
  const old=Object.getOwnPropertyDescriptor(globalThis,'sessionStorage');

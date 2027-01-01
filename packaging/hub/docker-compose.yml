@@ -4,6 +4,8 @@
 #   KINETIC_HUB_VERSION   the hub image's tag: 1.2.3 (the installer and the updater pin one)
 #   KINETIC_HUB_PORT      where the hub listens on this machine's loopback (default 8080), for your
 #                         own reverse proxy or for checks
+#   KINETIC_BOARD_VERSION the board image's tag (default 1: the newest board of that major version, which
+#                         the updater looks for apart from the hub's releases)
 #   COMPOSE_PROFILES      caddy: Caddy terminates TLS with automatic certificates on ports 80 and 443.
 #                         Empty: bring your own proxy to 127.0.0.1:KINETIC_HUB_PORT.
 #   ./config/hub.env      written by: kinetic-hub init
@@ -21,11 +23,19 @@ services:
       KINETIC_HUB_TRUST_PROXY: "true"
       # The host updater (kinetic-hub update) and the hub meet in data/update.
       KINETIC_HUB_UPDATER_DIR: /var/lib/kinetic-hub/update
+      # The hub hands out the board's pages from here, on its own origin.
+      KINETIC_HUB_BOARD: http://board:8080
     volumes:
       - ./config:/etc/kinetic-hub
       - ./data:/var/lib/kinetic-hub
     ports:
       - "127.0.0.1:${KINETIC_HUB_PORT:-8080}:8080"
+  # The board's files. It keeps nothing and is reached only by the hub: it may be replaced at any time.
+  board:
+    image: ghcr.io/rayforcedb/kinetic-board:${KINETIC_BOARD_VERSION:-1}
+    restart: unless-stopped
+    read_only: true
+    tmpfs: [/tmp, /data, /config]
   caddy:
     image: caddy:2
     profiles: [caddy]

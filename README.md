@@ -462,7 +462,8 @@ bun run typecheck
 bun run test
 sh packaging/build.sh          # the kinetic wrapper, the node image's sources and hub binaries into packaging/dist
 KINETIC_SOURCE=$PWD sh packaging/node/kinetic   # run the node from this checkout
-(cd web && bun install --frozen-lockfile --ignore-scripts && bun run build)   # board/ and docs/
+(cd board && bun install --frozen-lockfile --ignore-scripts && bun run build) # board/dist, the hub's board
+(cd web && bun install --frozen-lockfile --ignore-scripts && bun run build)   # docs/, the project site
 ```
 
 | Path | Contents |
@@ -470,12 +471,15 @@ KINETIC_SOURCE=$PWD sh packaging/node/kinetic   # run the node from this checkou
 | `src/node/` | The node, run in its container: pairing, bus client, outbox, agent runner, dashboard |
 | `src/hub/` | Event log, coordinator, bus, rooms, MCP, GitHub App and publishing, pairing, web sign-in and permissions, REST API, operator CLIs |
 | `src/shared/` | The bus protocol: message types and validators used by both sides |
-| `web/` | Sources of the board (`web/src/board`, built into `board/` and embedded in the hub) and the project site (`web/src/site`, built into `docs/` for GitHub Pages) |
-| `board/`, `docs/` | The built board and site, committed; CI checks they match `web/` |
+| `board/` | The board, an application of its own: sources, its image and version. Released with `board-vX.Y.Z` tags |
+| `web/` | Sources of the project site, built into `docs/` for GitHub Pages |
+| `docs/` | The built site, committed; CI checks it matches `web/` |
 | `packaging/` | Release build, installer and wrapper tests, the node's container and wrapper (`packaging/node/`), hub service files (`packaging/hub/`) |
 
 Releases are cut by pushing a `vX.Y.Z` tag that matches `package.json`. CI
-builds, attests and publishes them. See [CHANGELOG.md](CHANGELOG.md).
+builds, attests and publishes them. See [CHANGELOG.md](CHANGELOG.md). A
+`board-vX.Y.Z` tag that matches `board/package.json` publishes the board's image
+alone; hubs take it within the hour and go on running.
 
 ### Release notes
 

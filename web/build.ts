@@ -1,10 +1,6 @@
-// Builds the two web apps:
-//   src/board/      -> ../board  the board, the hub's own app (embedded in kinetic-hub; same-origin bus and API)
-//   src/site/       -> ../docs   the project site on GitHub Pages (public API on the hub's origin)
-// Each gets index.html, app.js, style.css and img/. The board's content security
-// policy comes from the hub as a header; the site carries its own in a meta tag.
-// Output is generated and committed; CI fails if rebuilding changes it.
-import { createHash } from "node:crypto";
+// Builds the project site on GitHub Pages: src/site/ -> ../docs (public API on the hub's origin), index.html, app.js,
+// style.css and img/. It carries its content security policy in a meta tag. The output is generated and committed; CI
+// fails if rebuilding changes it. The hub's board is an application of its own: ../board.
 import { copyFile, mkdir, readdir, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -27,8 +23,6 @@ interface Target {
   out: string;
   /** Remote URLs the bundled script may contain, as host prefixes (React ships a few in strings). */
   scriptHosts: string[];
-  /** Illustrations to copy from src/site/img (default: all of them). */
-  images?: string[];
   /** Avatar images and the API base. */
   site: {
     apiBase: string;
@@ -51,15 +45,6 @@ const siteHosts = [
 ];
 
 const targets: Target[] = [
-  {
-    name: "board",
-    src: join(root, "src", "board"),
-    out: join(root, "..", "board"),
-    scriptHosts: [...siteHosts, "https://avatars.githubusercontent.com/", "https://kinetic.rayforcedb.com"],
-    // The robots of the empty states; src/hub/board-files.ts embeds exactly these.
-    images: ["icon-badge", "icon-chat", "icon-container", "icon-dial", "icon-hand", "icon-journal"].flatMap((n) => [`${n}-240.webp`, `${n}-480.webp`]).concat("rooms-600.webp"),
-    site: { apiBase: "/api/v1", connect: "'self'" },
-  },
   {
     name: "docs",
     src: join(root, "src", "site"),
@@ -104,28 +89,8 @@ async function build(t: Target) {
   ];
   await Bun.write(join(t.out, "style.css"), (await readFile(join(t.out, "style.css"), "utf8")) + faces.join(""));
 
-  // The board as an app (a phone's Home Screen, an installed one): its manifest, icons and service worker (sw.ts: Web Push).
-  const appFiles: string[] = [];
-  if (t.name === "board") {
-    const sw = await Bun.build({ entrypoints: [join(t.src, "sw.ts")], outdir: t.out, naming: "sw.js", target: "browser", format: "iife", minify: true, sourcemap: "none" });
-    check(sw, "board service worker");
-    await copyFile(join(t.src, "manifest.webmanifest"), join(t.out, "manifest.webmanifest"));
-    for (const f of ["icon-180.png", "icon-192.png", "icon-512.png"]) await copyFile(join(t.src, "icons", f), join(t.out, f));
-    appFiles.push("sw.js", "manifest.webmanifest", "icon-180.png", "icon-192.png", "icon-512.png");
-  }
   const csp = (html: string) => html.replaceAll("%CONNECT_SRC%", t.site.connect);
-  let index = csp(await readFile(join(t.src, "index.html"), "utf8"));
-  if (t.name === "board") {
-    // Which board this is, from what it is made of: in the addresses of its script and style, which a browser may so keep for
-    // good, and in build.json, which an open page compares with its own (fresh.ts).
-    const h = createHash("sha256").update(index);
-    for (const f of ["app.js", "style.css"]) h.update(await readFile(join(t.out, f)));
-    const build = h.digest("hex").slice(0, 16);
-    index = index.replace('"/app.js"', `"/app.js?v=${build}"`).replace('"/style.css"', `"/style.css?v=${build}"`);
-    if (index.split(`?v=${build}`).length !== 3) throw Error("board/index.html does not name its script and style");
-    await Bun.write(join(t.out, "build.json"), `${JSON.stringify({ build })}\n`);
-    appFiles.push("build.json");
-  }
+  const index = csp(await readFile(join(t.src, "index.html"), "utf8"));
   await Bun.write(join(t.out, "index.html"), index);
   const pages = ["index.html"];
   const extras: string[] = [];
@@ -142,7 +107,7 @@ async function build(t: Target) {
   await rm(join(t.out, "img"), { recursive: true, force: true });
   await mkdir(join(t.out, "img"), { recursive: true });
   const imgSrc = join(root, "src", "site", "img");
-  for (const f of t.images ?? (await readdir(imgSrc)).sort()) {
+  for (const f of (await readdir(imgSrc)).sort()) {
     if (!/^[a-z0-9-]+\.webp$/.test(f)) throw Error(`unexpected image ${f}`);
     await copyFile(join(imgSrc, f), join(t.out, "img", f));
     images.push(`img/${f}`);
@@ -175,7 +140,7 @@ async function build(t: Target) {
   const found = problems.filter(Boolean);
   if (found.length) throw Error(`${t.name}:\n${found.join("\n")}`);
 
-  for (const f of [...pages, ...extras, ...appFiles, "app.js", "style.css", ...images]) {
+  for (const f of [...pages, ...extras, "app.js", "style.css", ...images]) {
     console.log(`${t.name}/${f.padEnd(20)} ${(Bun.file(join(t.out, f)).size / 1024).toFixed(1)} KiB`);
   }
 }

@@ -1,7 +1,7 @@
 import {expect,test} from 'bun:test';
-import {inline,parse,plain} from '../../web/src/board/markdown';
+import {inline,parse,plain} from '../../board/src/markdown';
 
-// How the board reads a message (web/src/board/markdown.ts).
+// How the board reads a message (board/src/markdown.ts).
 const T=(s:string):any=>({t:'text',s}),P=(...c:any[]):any=>({t:'p',c});
 
 test('what agents write in rooms: emphasis, lists, a table, code, a heading, a quote',()=>{

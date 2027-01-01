@@ -56,10 +56,22 @@ if [ "\$1 \$2" = 'compose --project-directory' ]; then
     [ -f "\$3/.env" ] || { echo "no .env in \$3" >&2; exit 1; }
     a=\$1; shift 5; set -- "\$a" "\$@"
 fi
+# The board's container: board-running is the image it runs, board-tag what its tag names here, board-new what the
+# registry has; images in board-bad never get healthy.
+case "\$*" in
+    'compose pull --quiet board') cp "$fx/board-new" "$fx/board-tag"; exit 0 ;;
+    'compose ps -q board') [ -s "$fx/board-running" ] && echo bid; exit 0 ;;
+    'compose up -d --no-deps board') cp "$fx/board-tag" "$fx/board-running"; exit 0 ;;
+    'inspect -f {{.Image}} bid') cat "$fx/board-running"; exit 0 ;;
+    'inspect -f '*' bid') if grep -qx "\$(cat "$fx/board-running")" "$fx/board-bad"; then echo unhealthy; else echo healthy; fi; exit 0 ;;
+    'image inspect -f {{.Id}} ghcr.io/rayforcedb/kinetic-board:1') cat "$fx/board-tag"; exit 0 ;;
+    'tag '*) printf '%s\n' "\$2" > "$fx/board-tag"; exit 0 ;;
+esac
 case "\$1 \$2" in
     'compose pull') [ ! -e "$fx/pull-fail" ] ;;
     'compose ps') [ -s "$fx/running" ] && echo cid; true ;;
     'compose up') v=\${KINETIC_HUB_VERSION:-\$(version)}; printf '%s\n' "\$v" > "$fx/running"
+        [ -s "$fx/board-running" ] || cp "$fx/board-tag" "$fx/board-running"
         if grep -qx "\$v" "$fx/bad" 2>/dev/null; then printf 'rdb written by %s\n' "\$v" > data/hub.rdb/CURRENT; fi ;;
     'compose stop') : > "$fx/running" ;;
     'compose exec') shift 2; [ "\$1" = -T ] && shift; [ "\$1 \$2 \$3" = 'hub kinetic-hub backup' ] || exit 1
@@ -87,7 +99,8 @@ if [ -f "$hub/data/update/drain" ] && [ ! -f "$fx/backup-started" ]; then
 fi
 STUB
 chmod 755 "$stubs"/*
-: > "$fx/bad"
+: > "$fx/bad"; : > "$fx/board-bad"; : > "$fx/board-running"
+echo sha256:one > "$fx/board-new"; echo sha256:one > "$fx/board-tag"
 
 run() {
     PATH="$stubs:$PATH" KINETIC_HUB_RELEASES=https://fake/releases KINETIC_HUB_BIN="$fx/bin/kinetic-hub" \
@@ -121,6 +134,38 @@ check [ ! -e "$hub/data/hub.db" ]
 check [ ! -e "$hub/data/hub.db-wal" ]
 check [ ! -e "$hub/data/hub.db-shm" ]
 check [ ! -e "$hub/data/backups/before-1.10.0-20261218T012045Z.db" ]
+
+# The board: its first container came with the release that has one; a newer image replaces it alone.
+board_is() { check [ "$(cat "$fx/board-running")" = "$1" ]; }
+board_is sha256:one
+: > "$fx/docker.log"
+run update --service > "$fx/out"
+if grep -F -- '--no-deps board' "$fx/docker.log"; then echo 'the same board was started again' >&2; exit 1; fi
+echo sha256:two > "$fx/board-new"
+run update --service > "$fx/out"
+board_is sha256:two
+contains 'image rm sha256:one' "$fx/docker.log"
+if grep -E 'compose (up -d --remove|stop)' "$fx/docker.log"; then echo 'a new board restarted the hub' >&2; exit 1; fi
+# One that does not start: back to the one before, and left alone until someone asks.
+echo sha256:three > "$fx/board-new"; echo sha256:three > "$fx/board-bad"
+run update --service > "$fx/out"
+board_is sha256:two
+env_is KINETIC_BOARD_SKIP sha256:three
+: > "$fx/docker.log"
+run update --service > "$fx/out"
+board_is sha256:two
+check [ "$(cat "$fx/board-tag")" = sha256:two ]
+if grep -F -- '--no-deps board' "$fx/docker.log"; then echo 'a board that failed was tried again by itself' >&2; exit 1; fi
+: > "$fx/board-bad"
+run update > "$fx/out"
+board_is sha256:three
+env_is KINETIC_BOARD_SKIP ''
+# No automatic updates: no automatic board.
+run update off > "$fx/out"
+echo sha256:four > "$fx/board-new"
+run update --service > "$fx/out"
+board_is sha256:three
+run update auto > "$fx/out"
 
 # Same target each time. Failed backup leaves the host and running hub untouched.
 release 1.1.2; latest 1.1.2

@@ -1,4 +1,4 @@
-import {plannedStatus} from "../../web/src/board/format";
+import {plannedStatus} from "../../board/src/format";
 import {test,expect} from 'bun:test';
 import {graph} from './graph';
 import {codes} from '../shared/bus';

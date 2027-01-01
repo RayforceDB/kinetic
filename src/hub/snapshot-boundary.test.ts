@@ -3,7 +3,7 @@ import {fakeGitHub,startHub,type BusClient} from './testing';
 
 // Where a board's snapshot ends and its subscribe begins (bus-server.ts, snapshot) when GitHub is slow to say what the
 // person may see: what happens during that wait is in the snapshot or replayed after its seq, never in both or neither.
-// Raw sockets only: importing the board's own module (web/src/board/hub.ts) here would share its state with other tests.
+// Raw sockets only: importing the board's own module (board/src/hub.ts) here would share its state with other tests.
 
 const repo='octo/project',project=`#${repo}`,item=`#${repo}/6`;
 type Ev={seq:number,type:string,subject:string,data:any};

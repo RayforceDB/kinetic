@@ -9,7 +9,7 @@ export const BUS_PATH = '/bus/v1';
 // Signed by a node to prove its key: "kinetic.bus.v1\n" + the hub's nonce.
 export const authMessage = (nonce: string) => `${PROTOCOL}\n${nonce}`;
 // Bounds a message must respect; the hub closes a socket that sends more.
-export const limits = Object.freeze({ frame: 4 * 1024 * 1024, entries: 200, patch: 2 * 1024 * 1024, output: 256 * 1024, prompt: 32 * 1024, agents: 32, instructions: 16 * 1024 });
+export const limits = Object.freeze({ frame: 4 * 1024 * 1024, entries: 200, patch: 2 * 1024 * 1024, output: 256 * 1024, prompt: 32 * 1024, agents: 32, instructions: 16 * 1024, watches: 64 });
 
 // Legacy nodes require empty node.resources params but ignore extra envelope fields.
 // A hub opts into each extended field per request; absence means exactly four fields.
@@ -228,6 +228,8 @@ export type TaskAssign = {
   reviews?: { room: string; seq: number; task: string }[];
 };
 export type TaskCancel = { task: string; attempt: number; reason: string };
+// A read a board shows now: id is the board's own name for it, method and params are what it asked with.
+export type Watched = { id: number; method: string; params?: Record<string, unknown> };
 export type Subscribe = { topics: string[]; since?: number };
 export type Event = { seq: number; ts: number; type: string; subject: string; data: unknown };
 // decision: a decision a person or the lead recorded (rooms.ts); it is kept, and the lead reads them in its playbook.
@@ -347,7 +349,7 @@ export const FOR_BRAIN = LEAD_WIRE;
 
 // Methods each side may call, with their params.
 export type NodeToHub = {
-  auth: Auth; ready: Ready; 'node.ping': Record<string, never>; subscribe: Subscribe; snapshot: Record<string, never>;
+  auth: Auth; ready: Ready; 'node.ping': Record<string, never>; subscribe: Subscribe; watch: { reads: Watched[] }; snapshot: Record<string, never>;
   'task.journal': TaskJournal; 'task.checkpoint': TaskCheckpoint; 'task.done': TaskDone; 'task.yield': TaskYield; 'task.fail': TaskFail; 'task.checked_out': {task:string;attempt:number};
   'room.post': RoomPost; 'room.read': RoomRead; 'task.usage': TaskUsage;
   'task.get': TaskGet; 'messages.by': MessagesBy;
@@ -442,6 +444,8 @@ export const check = {
   'nodes.clean': (p: unknown): NodesClean | null => p === undefined || p === null ? {} : isObj(p) && Object.keys(p).every(k => k === 'pins' || k === 'apply') && (p.apply === undefined || typeof p.apply === 'boolean')
     && (p.pins === undefined || (Array.isArray(p.pins) && p.pins.length > 0 && p.pins.length <= 100 && p.pins.every(x => typeof x === 'string' && /^[0-9a-f]{64}$/.test(x)))) ? p as NodesClean : null,
   'node.hold': (p: unknown): NodeHold | null => isObj(p) && typeof p.pin === 'string' && /^[0-9a-f]{64}$/.test(p.pin) && typeof p.hold === 'boolean' ? p as NodeHold : null,
+  watch: (p: unknown): { reads: Watched[] } | null => isObj(p) && Array.isArray(p.reads) && p.reads.length <= limits.watches
+    && p.reads.every(r => isObj(r) && nat(r.id) && str(r.method, 64) && (r.params === undefined || isObj(r.params))) ? p as { reads: Watched[] } : null,
   subscribe: (p: unknown): Subscribe | null => isObj(p) && Array.isArray(p.topics) && p.topics.length <= 16 && p.topics.every(t => str(t, 64))
     && (p.since === undefined || nat(p.since)) ? p as Subscribe : null,
   'task.journal': (p: unknown): TaskJournal | null => isObj(p) && task(p) && nat(p.n) && Array.isArray(p.entries)

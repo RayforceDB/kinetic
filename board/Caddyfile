@@ -1,0 +1,33 @@
+# The board's files, as src/hub/pages.ts serves them from a directory. The hub adds the security headers.
+{
+	admin off
+	auto_https off
+	persist_config off
+}
+:8080 {
+	root * /srv
+	header -Server
+	# Named by their content: kept for good. The page, its worker and the word on the build: never.
+	@named path /assets/*
+	@pictures path *.png *.webp *.svg
+	@fresh not path /assets/* *.png *.webp *.svg
+	# A path with no file is a view of the board: its page, which routes in the browser. A missing file is missing.
+	@view {
+		not file
+		not path *.js *.css *.json *.webmanifest *.png *.webp *.svg *.woff2
+	}
+	rewrite @view /index.html
+	@there file
+	handle @there {
+		header @named Cache-Control "public, max-age=31536000, immutable"
+		header @pictures Cache-Control "public, max-age=300"
+		header @fresh Cache-Control "no-cache"
+		header Vary Accept-Encoding
+		file_server {
+			precompressed br gzip
+		}
+	}
+	handle {
+		respond 404
+	}
+}

@@ -29,6 +29,7 @@ import type {Memory} from './memory';
 import {nodeCleaning} from './node-clean';
 import {CONTROL_ROOM,itemOf,itemRoom,mentionsIn,taskOf} from './rooms';
 import {nodes as nodeViews} from './nodes';
+import {createLive} from './live';
 
 // The bus (ARCHITECTURE.md, Bus): JSON-RPC 2.0 over one WebSocket per client.
 // Nodes prove their paired key, operators and the lead bring a token, anyone
@@ -111,6 +112,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
  };
 
  const queries=nodeRequests(nodes,send);
+ const live=createLive<Socket>((ws,ids)=>{send(ws,notify('stale',{ids}))},id=>db.get<{repo:string,number:number}>('task',{id},{cols:['repo','number']})??null);
  const assigned=(assign:TaskAssign)=>{try{options.onAssigned?.(assign)}catch(e){log({level:'error',job:'assigned',error:String((e as Error)?.message??e).slice(0,500)})}};
 
  function pump(){
@@ -193,6 +195,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   :p.kind==='token'?{kind:'lead',name:p.name!,key:'t:'+p.name}:null;
 
  store.listen(e=>{
+  live.heard(e);
   for(const ws of sockets){
    const p=ws.data;
    if(!p.topics||p.feed||!matches(p.topics,p,e))continue;
@@ -447,6 +450,13 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   if(method==='ping')return {};
   if(method==='auth')return authenticate(ws,params);
   if(method==='subscribe')return subscribe(ws,params);
+  // The reads a board has on its screen (live.ts): it hears when one may have another answer (stale).
+  if(method==='watch'){
+   const r=check.watch(params);
+   if(!r)throw new Refused('invalid',`watch takes {reads: [{id, method, params?}]}, at most ${limits.watches}`);
+   if(p.kind==='node')throw new Refused('denied','A node shows nothing');
+   return {unknown:live.watch(ws,r.reads)};
+  }
   if(method==='snapshot')return snapshot(p);
   // Web Push (push.ts): a signed-in person's browser subscribes, and hears what is for them with no board open.
   if(method==='push.key'||method==='push.subscribe'||method==='push.unsubscribe'){
@@ -1017,6 +1027,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   pong(ws){ws.data.missed=0},
   close(ws){
    queries.drop(ws);
+   live.drop(ws);
    sockets.delete(ws);
    const p=ws.data;
    if(p.feed)ended(p,p.feed);
@@ -1044,6 +1055,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
 
  // An issue or pull request of a project changed: open boards reload that project's list.
  function itemsChanged(repo:string){
+  live.heard({type:'project.items',subject:repo,data:{repo}});
   for(const ws of sockets)if(ws.data.kind!=='node'&&ws.data.topics)send(ws,notify('project.items',{repo}));
  }
 
@@ -1080,6 +1092,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
    if(activityTimer){clearTimeout(activityTimer);activityTimer=null}
    clearInterval(timer);
    stopped=true;cancelWake?.();cancelWake=null;wakeAt=null;
+   live.stop();
    for(const ws of sockets){queries.drop(ws);ws.close(1001,'shutdown')}
   },
  };

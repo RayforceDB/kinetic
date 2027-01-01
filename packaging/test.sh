@@ -24,7 +24,7 @@ lacks() { if grep -F -- "$1" "$2" >/dev/null; then printf 'Did not expect: %s\ni
 # ---------- build.sh ----------
 fixture_repo="$fixture_dir/repo with spaces"
 build_tools="$fixture_dir/build-tools"
-mkdir -p "$fixture_repo/packaging/node" "$fixture_repo/src/node" "$fixture_repo/src/shared" "$fixture_repo/src/hub" "$build_tools"
+mkdir -p "$fixture_repo/packaging/node" "$fixture_repo/src/node" "$fixture_repo/src/shared" "$fixture_repo/src/hub" "$fixture_repo/board" "$build_tools"
 cp "$packaging_dir/build.sh" "$fixture_repo/packaging/"
 cp "$packaging_dir/node/kinetic" "$packaging_dir/node/Dockerfile" "$fixture_repo/packaging/node/"
 mkdir -p "$fixture_repo/packaging/hub"
@@ -39,6 +39,11 @@ printf '%s\n' 'console.log("fixture");' > "$fixture_repo/src/hub/kinetic-hub.ts"
 cat > "$build_tools/bun" <<'STUB'
 #!/bin/sh
 set -eu
+# The board, built in its directory.
+case "$PWD $*" in
+    */board' install --frozen-lockfile --ignore-scripts') exit 0 ;;
+    */board' run build') mkdir -p dist/assets; echo page > dist/index.html; echo script > dist/assets/index-a.js; exit 0 ;;
+esac
 [ "$#" -eq 7 ]
 [ "$1 $2 $3 $4" = 'build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig' ]
 [ "${7##*/}" = kinetic-hub.ts ]
@@ -54,10 +59,13 @@ STUB
 chmod +x "$build_tools/bun"
 PATH="$build_tools:$PATH" env -u KINETIC_RAYFORCE_LIBS sh "$fixture_repo/packaging/build.sh" > /dev/null
 release_dir="$fixture_repo/packaging/dist"
-check [ "$(wc -l < "$release_dir/SHA256SUMS" | tr -d '[:space:]')" = 6 ]
-for asset in kinetic kinetic-node.tar.gz install.sh kinetic-hub-docker.tar.gz kinetic-hub-linux-x64 kinetic-hub-linux-arm64; do
+check [ "$(wc -l < "$release_dir/SHA256SUMS" | tr -d '[:space:]')" = 7 ]
+for asset in kinetic kinetic-node.tar.gz install.sh kinetic-hub-docker.tar.gz kinetic-board.tar.gz kinetic-hub-linux-x64 kinetic-hub-linux-arm64; do
     grep -q "  $asset\$" "$release_dir/SHA256SUMS"
 done
+gzip -dc "$release_dir/kinetic-board.tar.gz" | tar -tf - > "$fixture_dir/board.txt"
+has ./index.html "$fixture_dir/board.txt"
+has ./assets/index-a.js "$fixture_dir/board.txt"
 check [ "$("$release_dir/kinetic-hub-linux-x64")" = kinetic-hub-linux-x64 ]
 check [ "$(sh "$release_dir/kinetic" version)" = "$version" ]
 gzip -dc "$release_dir/kinetic-node.tar.gz" | tar -tf - > "$fixture_dir/context.txt"

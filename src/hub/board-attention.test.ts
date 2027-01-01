@@ -1,6 +1,6 @@
 import {afterAll,beforeAll,expect,mock,test} from 'bun:test';
-import {countUnit,navCounts,needsYou,tabTitle,withMe} from '../../web/src/board/attention';
-import type {Message,RoomInfo,Viewer,Waiting} from '../../web/src/board/types';
+import {countUnit,navCounts,needsYou,tabTitle,withMe} from '../../board/src/attention';
+import type {Message,RoomInfo,Viewer,Waiting} from '../../board/src/types';
 
 // The board's tab (its title, the dot on its icon) and the installed app's badge count "Needs you" only;
 // rooms with unread messages and the lead's unread replies are counted in the navigation, neutrally.
@@ -74,7 +74,7 @@ type Thread={messages:Message[]|null;whole:number|null;error:unknown};
 let hub:{start:()=>void;currentState:()=>Board;noThread:Thread;followRoom:(room:string,had:Thread,show:(t:Thread)=>void)=>{look:(visible:boolean)=>void;stop:()=>void};markRead:(room:string,seq:number)=>void;dismiss:(seq:number)=>Promise<void>;useAllRooms:()=>boolean};
 let notify:{setBaseTitle:(t:string)=>void};
 let effects=false; // whether a hook called by hand runs its effect
-const board=(m:string)=>import(`../../web/src/board/${m}`);
+const board=(m:string)=>import(`../../board/src/${m}`);
 beforeAll(async()=>{
  for(const [k,v] of Object.entries(fakes)){saved.set(k,Object.getOwnPropertyDescriptor(globalThis,k));Object.defineProperty(globalThis,k,{value:v,configurable:true,writable:true});}
  // The board's modules use React's hooks only in components, which this test does not render; the root has no React.

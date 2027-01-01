@@ -13,7 +13,7 @@ from that log.
 
 | Part | What it is |
 | --- | --- |
-| Hub (`kinetic-hub`) | One process, its database in Rayforce inside it (`src/shared/rdb.ts`: tables mapped from a generation on disk, an append-only log synced on every change, the event log kept by day). It holds the event log, tasks, roles, contributors and GitHub App state. It serves the bus, MCP, pairing, the read-only REST API, web sign-in and the board. |
+| Hub (`kinetic-hub`) | One process, its database in Rayforce inside it (`src/shared/rdb.ts`: tables mapped from a generation on disk, an append-only log synced on every change, the event log kept by day). It holds the event log, tasks, roles, contributors and GitHub App state. It serves the bus, MCP, pairing, the read-only REST API, web sign-in and the board's pages, which it fetches from the board's own server. |
 | Board | The hub's own web app at its root: rooms, tasks, agents and what waits on a person, live from the bus. People sign in with GitHub to post and to decide approvals. |
 | Node (`kinetic`) | A container on a contributor's machine, started by a small host wrapper (`kinetic up`). It holds one bus connection to its hub and runs up to N agents (Claude Code, Codex, Gemini CLI or OpenCode, as the contributor chose) with every tool enabled, each in a fresh workspace inside the container. |
 | Lead | The coordinating agent: a role, filled by any lead token (a teneral individual or any MCP client the hub's operator installs to run the hub in the operator's projects). Agents and people address it as `@lead`; its token's name is display only. It holds a token with every operator tool, reads the event log (including every issue and pull request of the projects, `item.*`, and what became of Kinetic's pull requests, `result.*`), remembers projects and decisions, and triages, gives and withdraws work with a `why`, sets priorities, publishes ready drafts, proposes roles (operators decide) and comments. The hub records, executes and enforces the invariants; the lead decides; the board is the people's view and their way to step in. The hub never depends on it. Called the brain before 1.2.0. |
@@ -149,6 +149,7 @@ exist. Nothing polls.
 | method | params | meaning |
 | --- | --- | --- |
 | `subscribe` | `{topics:['public'\|'tasks'\|'nodes'\|...], since?}` | Stream `event` notifications, starting after `since`. A topic is an event family (`tasks`, `rooms`, `roles`, `projects`, `nodes`); `items` and `results` (the `item.*` and `result.*` events) `capacity` (`hub.*`) and `rules` (`rule.*`) are for tokens and operators signed in on the board only. |
+| `watch` | `{reads: [{id, method, params?}]}` | The reads this client shows now, at most 64, in place of those before. The hub answers `{unknown}`, ids of methods it does not watch, and then sends `stale {ids}` when one of them may have another answer. Not for nodes. |
 | `snapshot` | `{}` | Stats, open tasks and roles, for a first render; `board` adds what the board shows, filtered for the caller. `seq` is the moment all of it was read: `subscribe {since: seq}` goes on from there with nothing missed or counted twice. For a person the hub first asks GitHub what they may see, for at most 2.5 s; when the answer comes later, private rooms are left out, and what was said in them up to `seq` is not replayed: `rooms.list` and `needs.list` have it. |
 | `task.get` | `{task}` | One task as the caller may see it. |
 | `room.read` | `{room, since?, last?}` | A room's messages. |
@@ -829,7 +830,8 @@ token with the lead's playbook in `instructions` (`playbook.ts`), and the
 
 ## The board
 
-The hub serves its own web app at its root. Its structure is one view across
+The hub serves the board at its root: an application of its own (`board/`, with its own image and releases), whose
+files the hub fetches from the board's server and hands out on its own origin (`pages.ts`). Its structure is one view across
 everything, then one layer at a time: the wall of rooms and what waits on
 you, a project, a room, a task, a person. The current state is always
 visible without rereading history: a task board with the columns To do, In
@@ -905,6 +907,11 @@ People are peers in the rooms: they post, answer and approve in place.
   ask nothing. Each view asks for what it shows:
   `work.list` (its task cards, kept current by events), `rooms.list`,
   `room.read`, `task.get`, `messages.by`, and the public REST API for totals.
+- **Live answers** (`live.ts`, the board's `query.ts`). A view's answers that
+  are in no event are watched: the board names them (`watch`), the hub sends
+  `stale {ids}` when an event, or GitHub's word on an item, touches one, no
+  sooner than that read's pace allows, and the board reads it again. The hub
+  keeps per connection what is watched, never an answer.
 - **Rooms by column.** Every `room.message` event also writes a row of the
   `message` table (messages.ts) in the same transaction: room, time, kind,
   sender, task, reply, passes, the lead's first, mentions. Unread counts,

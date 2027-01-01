@@ -2,7 +2,7 @@ import {afterAll,beforeAll,expect,mock} from 'bun:test';
 import {mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import type {RoomInfo,Viewer,Waiting} from '../../web/src/board/types';
+import type {RoomInfo,Viewer,Waiting} from '../../board/src/types';
 import {fakeGitHub,startHub,type BusClient,type StartedHub,type Test} from './testing';
 
 // In parts, beside each other: late-permission-1.test.ts and on (testing.ts, part).
@@ -41,7 +41,7 @@ beforeAll(()=>{
 });
 afterAll(()=>{for(const [k,d] of saved){if(d)Object.defineProperty(globalThis,k,d);else delete (globalThis as Record<string,unknown>)[k]}if(scratch)rmSync(scratch,{recursive:true,force:true})});
 // The board's notify.ts for one tab: a copy that imports that tab's hub.ts, so each tab has its own (a module is loaded once).
-const web=new URL('../../web/src/board/',import.meta.url).pathname;
+const web=new URL('../../board/src/',import.meta.url).pathname;
 let scratch='';
 async function notifier(hub:string,n:number){
  scratch||=mkdtempSync(join(tmpdir(),'late-notify-'));

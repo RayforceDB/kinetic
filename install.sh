@@ -97,10 +97,12 @@ if [ "${1:-}" = --hub ]; then
     [ -n "$port" ] || port=8080
     printf '%s' "$port" | grep -Eq '^[0-9]+$' || fail "Not a port: $port"
     auto=$(get KINETIC_HUB_AUTO_UPDATE)
+    board=$(get KINETIC_BOARD_VERSION)
     {
         printf '# Kinetic hub, written by install.sh --hub. kinetic-hub update changes KINETIC_HUB_VERSION.\n'
         printf 'KINETIC_HUB_DOMAIN=%s\nKINETIC_HUB_VERSION=%s\nKINETIC_HUB_PORT=%s\nCOMPOSE_PROFILES=%s\nKINETIC_HUB_AUTO_UPDATE=%s\n' \
             "$domain" "$version" "$port" "$profiles" "${auto:-true}"
+        [ -z "$board" ] || printf 'KINETIC_BOARD_VERSION=%s\n' "$board"
     } > "$env_file.new"
     chmod 644 "$env_file.new"  # no secrets: kinetic-hub status reads it without sudo
     mv -f "$env_file.new" "$env_file"
@@ -112,7 +114,7 @@ if [ "${1:-}" = --hub ]; then
     chmod 755 /usr/local/bin/.kinetic-hub.new
     mv -f /usr/local/bin/.kinetic-hub.new /usr/local/bin/kinetic-hub
     compose() { (cd "$hub_dir" && docker compose "$@"); }
-    compose pull --quiet || fail "Could not pull the hub image for $version."
+    compose pull --quiet || fail "Could not pull the images for $version."
 
     if [ ! -f "$hub_dir/config/hub.env" ]; then
         printf '\n%s\n' 'Now the GitHub App (HUB.md, "Register the GitHub App"): its private key, App ID, Client ID and client secret.'

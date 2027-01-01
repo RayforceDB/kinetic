@@ -20,7 +20,7 @@ import {controls as makeControls} from './controls';
 import {projectSwitch} from './projects';
 import {pullRounds} from './pull-rounds';
 import type {ProjectsDefault} from './registry';
-import {boardFiles,boardIndex,isBoardRoute} from './board-files';
+import {boardPages} from './pages';
 import {access as makeAccess} from './access';
 import {board as makeBoard} from './board';
 import {pushes as makePushes} from './push';
@@ -33,8 +33,6 @@ import {githubEvents} from './github-events';
 import {publisher} from './publish';
 import {mcp as makeMcp} from './mcp';
 import {backfill as backfillMessages} from './messages';
-import {createHash} from 'node:crypto';
-import {brotliCompressSync,constants as zlibConstants,gzipSync} from 'node:zlib';
 import {attachments,AttachmentError,fileLimit} from './attachments';
 import {capacity as makeCapacity} from './capacity';
 import {answers as makeAnswers} from './answers';
@@ -71,6 +69,8 @@ export type Options={
  push?:{fetch?:typeof fetch,allowed?:(endpoint:string)=>boolean},
  // Hub updates for the board and MCP: a control, or the host updater's directory (updater.ts).
  updates?:UpdateControl|{dir:string},
+ // Where the board's pages come from: the address of its server, or a built board's directory (pages.ts; KINETIC_HUB_BOARD).
+ board?:string,
  db:Rdb,
  origin:string,           // public https origin, for example https://kinetic.example.org
  verifier:string,         // SHA-256 hex of the operator's random 64-hex password
@@ -138,29 +138,6 @@ const limits:Record<string,number>={'/api':240,'/pair/request':5,'/pair/status':
  '/auth/github':20,'/auth/github/callback':20,'/auth/session':240,'/auth/logout':20,'/files':30,'/f':600,board:600,other:60};
 // The largest request body: a picture sent to /files (attachments.ts, fileLimit); every route limits its own below it.
 export const bodyLimit=12*1024*1024;
-// The board's policy: its own script, style and images, GitHub avatars, and the bus on this origin.
-export const boardCsp=(origin:string)=>`default-src 'none'; font-src data:; script-src 'self'; worker-src 'self'; manifest-src 'self'; style-src 'self'; connect-src 'self' ${origin.replace(/^https:/,'wss:')}; img-src 'self' data: https://avatars.githubusercontent.com; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`;
-
-// A board file as it is served: whole, and compressed once (brotli and gzip) for text, with an ETag of
-// its content. Read on first use and kept: the files are the hub's own and never change while it runs.
-const assets=new Map<string,Promise<{raw:Uint8Array,br:Uint8Array|null,gzip:Uint8Array|null,etag:string}>>();
-function boardAsset(path:string,type:string){
- let a=assets.get(path);
- if(!a){
-  a=(async()=>{
-   const raw=new Uint8Array(await Bun.file(path).arrayBuffer());
-   const text=/^(text\/|application\/json)/.test(type)&&raw.length>1024;
-   const br=text?new Uint8Array(brotliCompressSync(raw,{params:{[zlibConstants.BROTLI_PARAM_QUALITY]:11}})):null;
-   const gzip=text?new Uint8Array(gzipSync(raw,{level:9})):null;
-   return {raw,br,gzip,etag:`"${createHash('sha256').update(raw).digest('base64url').slice(0,27)}"`};
-  })();
-  assets.set(path,a);
- }
- return a;
-}
-
-let build:Promise<string>|undefined;
-const boardBuild=()=>build??=Bun.file(boardFiles['/build.json']![0]).json().then(b=>String(b.build));
 
 function rateLimiter(now:()=>number){
  const windows=new Map<string,{start:number,count:number}>();
@@ -295,9 +272,7 @@ export function createHub(options:Options){
  const rest=api(options.db);
  const limited=rateLimiter(now);
  const plain=(status:number,headers:Record<string,string>={})=>new Response(null,{status,headers:{'cache-control':'no-store',...headers}});
- // The board's script and style, compressed as the hub starts rather than on the first page asked for.
- for(const f of ['/app.js','/style.css','/index.html'])if(boardFiles[f])void boardAsset(boardFiles[f]![0],boardFiles[f]![1]);
- const boardHeaders={'X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','Content-Security-Policy':boardCsp(origin)};
+ const pages=boardPages({...options.board?{from:options.board}:{},origin,log});
 
  async function route(req:Request,path:string,address:string,server?:Server<Peer>):Promise<Response|undefined>{
   if(path==='/healthz')return req.method==='GET'?Response.json({ok:true},{headers:{'cache-control':'no-store'}}):plain(405);
@@ -329,23 +304,6 @@ export function createHub(options:Options){
    return new Response('path' in f.file?Bun.file(f.file.path):f.file.bytes,{headers:{'Content-Type':f.mime,'Cache-Control':'public, max-age=31536000, immutable',
     'X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; sandbox",'Content-Disposition':'inline','Cross-Origin-Resource-Policy':'same-site'}});
   }
-  const file=boardFiles[path]??(isBoardRoute(path)?[boardIndex,'text/html; charset=utf-8'] as [string,string]:null);
-  if(file){
-   if(req.method!=='GET'&&req.method!=='HEAD')return plain(405);
-   // The page itself is never cached: a new hub version brings a new board at once. Its script and style are asked for by
-   // build: that one's are kept for good, another's (a page loaded while the hub was updated) are not kept.
-   const asked=path==='/app.js'||path==='/style.css'?new URL(req.url).searchParams.get('v'):null;
-   const cache=file[1].startsWith('text/html')||path==='/sw.js'||path==='/build.json'?'no-cache'
-    :path==='/app.js'||path==='/style.css'?asked!==null&&asked===await boardBuild()?'public, max-age=31536000, immutable':'no-cache':'public, max-age=300';
-   // Compressed here, whatever proxy is in front (a proxy that does not compress sent the board's
-   // 470 KB of script whole), and with an ETag, so a board loaded before is not sent again (304).
-   const a=await boardAsset(file[0],file[1]);
-   const headers={...boardHeaders,'Cache-Control':cache,'Content-Type':file[1],ETag:a.etag,Vary:'Accept-Encoding'};
-   if(req.headers.get('if-none-match')?.split(',').map(x=>x.trim()).includes(a.etag))return new Response(null,{status:304,headers});
-   const accept=req.headers.get('accept-encoding')??'';
-   const body=a.br&&/\bbr\b/.test(accept)?{bytes:a.br,enc:'br'}:a.gzip&&/\bgzip\b/.test(accept)?{bytes:a.gzip,enc:'gzip'}:null;
-   return body?new Response(body.bytes,{headers:{...headers,'Content-Encoding':body.enc}}):new Response(a.raw,{headers});
-  }
   const target=new URL(path+new URL(req.url).search,origin);
   const forwarded=new Request(target.href,{method:req.method,headers:req.headers,body:req.method==='GET'||req.method==='HEAD'?null:req.body,signal:req.signal});
   if(path==='/pair'){
@@ -353,7 +311,8 @@ export function createHub(options:Options){
    return pair(forwarded,true);
   }
   if(path==='/pair/request'||path==='/pair/status')return signIn?signIn(forwarded):pair(forwarded,false);
-  return plain(404);
+  // Anything else a browser asks for is the board's (pages.ts).
+  return req.method==='GET'||req.method==='HEAD'?pages.serve(req,path):plain(404);
  }
 
  const handle=async(req:Request,address:string|null,server?:Server<Peer>):Promise<Response|undefined>=>{
@@ -366,7 +325,7 @@ export function createHub(options:Options){
    if(hops?.length)client=hops.at(-1)!;
   }
   let response:Response|undefined;
-  const bucket=path.startsWith('/api/')?'/api':path.startsWith('/f/')?'/f':path in limits?path:path in boardFiles||isBoardRoute(path)?'board':'other';
+  const bucket=path.startsWith('/api/')?'/api':path.startsWith('/f/')?'/f':path in limits?path:req.method==='GET'||req.method==='HEAD'?'board':'other';
   const wait=limited(`${client} ${bucket}`,limits[bucket]!);
   if(wait)response=plain(429,{'retry-after':String(wait)});
   else{

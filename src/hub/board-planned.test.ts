@@ -1,5 +1,5 @@
 import {expect, test} from 'bun:test';
-import {plannedStatus} from '../../web/src/board/format';
+import {plannedStatus} from '../../board/src/format';
 
 test('refused plans without visible detail have a complete status',()=>{
  for(const detail of [null,'','  ']){

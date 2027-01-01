@@ -5,7 +5,8 @@ set -eu
 #   kinetic                 the host wrapper (POSIX sh) that runs the node in a container
 #   kinetic-node.tar.gz     what the wrapper builds the kinetic-node image from
 #   install.sh              the installer, which kinetic update runs from the release it updates to
-#   kinetic-hub-linux-*     the hub, compiled; it embeds the board from board/
+#   kinetic-hub-linux-*     the hub, compiled
+#   kinetic-board.tar.gz    the board built, for a hub run from the binary (KINETIC_HUB_BOARD=DIRECTORY)
 #   kinetic-hub-docker.tar.gz  what install.sh --hub and the hub's updater install: the compose file,
 #                           the Caddyfile, the host command kinetic-hub and its systemd units
 #   SHA256SUMS
@@ -63,6 +64,11 @@ cp "$packaging_dir"/hub/systemd/kinetic-hub-update.* "$hub_bundle/systemd/"
 (cd "$hub_bundle" && tar -cf - docker-compose.yml Caddyfile kinetic-hub systemd | gzip -n -9) > "$build_dir/kinetic-hub-docker.tar.gz"
 rm -rf "$hub_bundle"
 (cd "$build_dir" && checksum kinetic-hub-docker.tar.gz) >> "$build_dir/SHA256SUMS"
+
+# The board, as its image has it (board/Dockerfile).
+(cd "$root/board" && bun install --frozen-lockfile --ignore-scripts >/dev/null && bun run build >/dev/null)
+(cd "$root/board/dist" && tar -cf - . | gzip -n -9) > "$build_dir/kinetic-board.tar.gz"
+(cd "$build_dir" && checksum kinetic-board.tar.gz) >> "$build_dir/SHA256SUMS"
 
 # The hub runs on Linux servers.
 for target in linux-x64-baseline linux-arm64; do
