@@ -538,6 +538,27 @@ that fell due meanwhile go together. The event log otherwise, tasks,
 attempts, credits, usage, room messages, device keys and projects are never
 pruned: they are the public record of who did what.
 
+### Early journal compaction
+
+An operator can make an exception to the 30-day wait for selected completed
+tasks. Stop the hub first. Use the same database and version throughout:
+
+```
+kinetic-hub compact-journals owner/repo 101,103 --db=PATH
+kinetic-hub compact-journals owner/repo 101,103 --db=PATH --confirm=DIGEST
+kinetic-hub compact-journals owner/repo 101,103 --db=PATH
+```
+
+Check the repository, exact task numbers, batch count and entry count in the
+preview before using its digest. Normal database recovery may run on open. The whole selection must qualify. Reopened,
+unfinished, non-closed draft and unpublished tasks without a matching report are refused.
+The last preview should show zero batches to change. If interrupted or a
+checkpoint fails, preview again: the change may already be durable.
+
+This is irreversible logical removal of journal entries in the active database.
+It does not erase reports, patches, other events, older storage generations,
+backups or copies already delivered. It does not revoke access credentials.
+
 ### GitHub's request limit
 
 GitHub allows an installation of the App some thousand requests an hour. The
