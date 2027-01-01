@@ -1,3 +1,4 @@
+import {contextIndex} from './context-index';
 import {retire} from './retire';
 import {clearJournals,previewJournalClear} from "./journal-clear";
 import {existsSync,readFileSync} from 'node:fs';
@@ -19,6 +20,7 @@ const usage=`Usage: kinetic-hub [serve] [--config=FILE] [--option=VALUE ...]
        kinetic-hub backup DIR [--config=FILE | --db=PATH]
        kinetic-hub compact-journals OWNER/REPO TASK[,TASK...] [--confirm=DIGEST] --db=PATH
        kinetic-hub retire-context FILE [--confirm=DIGEST] --db=PATH
+       kinetic-hub context-index FILE --db=PATH
        kinetic-hub health [--config=FILE]
        kinetic-hub role list | role show NAME | role set NAME --prompt-file=FILE [--model=fast|standard|strong|none] [--effort=low|medium|high|xhigh|max|none] | role rm NAME  (each with --project=OWNER/NAME for a project's role)
        kinetic-hub rule list | rule show NAME | rule set NAME --file=RULE.json | rule rm NAME | rule on|off NAME  (each with --project=OWNER/NAME for a project's rule)
@@ -87,9 +89,9 @@ export async function main(argv:string[]):Promise<number>{
  const spaced=['--prompt-file','--file','--model','--effort',...command==='token'?['--github']:[]];
  const joined=args.flatMap((a,i)=>spaced.includes(a)&&args[i+1]!==undefined?[`${a}=${args[i+1]}`]:spaced.includes(args[i-1]!)?[]:[a]);
  const {flags,rest,errors}=parseFlags(joined);
- const extra=({serve:[],init:['force'],check:['offline'],backup:[],'retire-context':['confirm'],'compact-journals':['confirm'],health:[],role:['prompt-file','project','model','effort'],rule:['file','project'],note:['title','text-file','project','why'],token:['lead','brain','advisor','github','clear'],labels:['apply']} as Record<string,string[]>)[command]??(adminCommands.includes(command)?[]:undefined);
+ const extra=({serve:[],init:['force'],check:['offline'],backup:[],'context-index':[],'retire-context':['confirm'],'compact-journals':['confirm'],health:[],role:['prompt-file','project','model','effort'],rule:['file','project'],note:['title','text-file','project','why'],token:['lead','brain','advisor','github','clear'],labels:['apply']} as Record<string,string[]>)[command]??(adminCommands.includes(command)?[]:undefined);
  if(!extra){say(`Unknown command ${command}.\n\n${usage}`);return 2}
- if(!adminCommands.includes(command)&&rest.length!==(command==='backup'||command==='retire-context'?1:command==='compact-journals'?2:0)){say(usage);return 2}
+ if(!adminCommands.includes(command)&&rest.length!==(command==='backup'||command==='context-index'||command==='retire-context'?1:command==='compact-journals'?2:0)){say(usage);return 2}
  const env={...process.env};
  if(command==='init'){
   if(errors.length){say(errors.join('\n'));return 2}
@@ -103,18 +105,19 @@ export async function main(argv:string[]):Promise<number>{
  const raw=gather(flags,env,undefined,extra);
  if(command==='check')return check(raw,[...errors,...raw.errors],{offline:flags.has('offline'),out:line=>console.log(line)});
  if(errors.length||raw.errors.length){say([...errors,...raw.errors].join('\n'));return 2}
- if(command==='retire-context'){
+ if(command==='retire-context'||command==='context-index'){
   const path=flags.get('db'),confirm=flags.get('confirm');
   if(!path||!hasGeneration(dataPaths(path).dir)||confirm!==undefined&&!/^[0-9a-f]{64}$/.test(confirm))return 2;
   try{
    const s=JSON.parse(readFileSync(rest[0]!,'utf8'));
    const db=openDatabase(path);
    try{
+    if(command==='context-index'){console.log(JSON.stringify(contextIndex(db,s)));return 0}
     const receipt=retire(db,s,confirm);
     if(confirm)db.checkpoint();
     console.log(JSON.stringify(confirm?{retired:receipt}:{preview:receipt}));return 0;
    }finally{db.close()}
-  }catch{say('Retirement refused or incomplete. Check the stopped hub, selection and eligibility before retrying.');return 1}
+  }catch{say(command==='context-index'?'Index unavailable. Check the stopped hub and scope file.':'Retirement refused or incomplete. Check the stopped hub, selection and eligibility before retrying.');return 1}
  }
  if(command==='compact-journals'){
   const path=raw.values.get('db'),ids=rest[1]!,confirm=flags.get('confirm');
