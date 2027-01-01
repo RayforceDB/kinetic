@@ -5,6 +5,14 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+## 1.13.29
+
+- **Running nodes recover from a silent connection (#507).** A node could stay
+  online locally after its connection to the hub stopped passing messages.
+  Updated nodes now check for a reply every 30 seconds and reconnect after
+  two missed intervals. Already disconnected nodes need a local restart
+  to reconnect before they can receive this update.
+
 ## 1.13.28
 
 - **Project pull requests stay with their project (#489).** Switching projects no longer shows the previous project’s cards or ready count. Late replies cannot replace newer results, and a failed refresh clears stale counts.
