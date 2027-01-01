@@ -7696,6 +7696,23 @@ cancels, publishes and adopts nothing, and it changes no policy.
   missing reports included), and `reconciled` says they add up to what was
   registered within the budget. A terminal loop takes no more rounds; use
   another key.
+- **When a round ends, the lead is told.** When a round's task is done,
+  fails (abandoned) or is cancelled or superseded, the hub writes one
+  `loop.round_ended` under `loop:KEY`: the loop, round, kind, task, the task's
+  state and attempt, the outcome it must settle as where that is not the
+  lead's (`failed`, `cancelled`, `report_missing`) or else the outcomes to
+  choose from, and the `loop_settle` call to make. It is private like the
+  rest of the ledger, in the lead's bus topic `lead`, and it wakes the lead's
+  program. It is written once per round, task, attempt and state: a task run
+  again and ended again unsettled is told again, a settled round never. A round
+  registered (`loop_register`) after its task was done is told as it registers
+  (its answer's `told`). At start the hub tells each round whose task ended
+  untold (it stopped before telling), so nothing is told twice across
+  restarts. `lead_actions` gives the lead, not an operator, `loops`: every
+  round that waits for `loop_settle` because its task ended, with the
+  `told` it was told in, so a new session finds what is left to settle. The
+  hub opens, gives and settles nothing for the next round: that stays the
+  lead's.
 - **Stale evidence stops the loop.** A settled report, or a prior a round
   rested on (a hypothesis's predecessor too), that no longer holds makes the
   loop `evidence_stale`: it ran again (another attempt, even with the same

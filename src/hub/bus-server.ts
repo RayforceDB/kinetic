@@ -89,7 +89,9 @@ const nodeTopics=new Set([...anonymousTopics,'nodes','self']);
 // Pipeline rules, defined, removed and fired (rules.ts): topic rules.
 const leadTopics=['items','results','capacity','rules','lead'];
 const allTopics=new Set([...nodeTopics,...leadTopics,'all']);
-const topicOf:Record<string,string>={task:'tasks',node:'nodes',room:'rooms',role:'roles',project:'projects',item:'items',result:'results',pr:'items',draft:'items',hub:'capacity',backlog:'capacity',rule:'rules'};
+const topicOf:Record<string,string>={task:'tasks',node:'nodes',room:'rooms',role:'roles',project:'projects',item:'items',result:'results',pr:'items',draft:'items',hub:'capacity',backlog:'capacity',rule:'rules',
+ // The experiment ledger (loops.ts), with the lead's other own events: only a lead token is given them (visible).
+ loop:'lead'};
 // Roles and their prompts are not secret: their events reach every client that subscribes to roles.
 const roleEvents=new Set(['role.defined','role.removed']);
 // What a task's maintainers and contributors alone see of it, beside its room.

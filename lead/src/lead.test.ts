@@ -29,6 +29,16 @@ test('a batch says each notice once: the newest listing, no blocker that is over
  expect(pending([l(1),ev(2,'hub.actionable'),l(3),ev(4,'hub.actionable'),ev(5,'hub.action_end',{id:2}),ev(6,'hub.reconcile'),ev(7,'hub.reconcile')]).map(e=>e.seq)).toEqual([3,4,7]);
 });
 
+test('a loop round whose task ended is the lead\'s soon, unless its settlement is in the same batch; the ledger\'s records are not news',()=>{
+ const ended=(seq:number,round:number,key='speed')=>ev(seq,'loop.round_ended',{key,round,task:10+round},`loop:${key}`);
+ const settled=(seq:number,round:number,key='speed')=>ev(seq,'loop.settled',{key,round},`loop:${key}`);
+ expect(worth(ended(1,0))).toBe('soon');
+ expect(worth(settled(1,0))).toBe('kept');
+ expect(worth(ev(1,'loop.registered',{key:'speed',round:0},'loop:speed'))).toBeNull();
+ // Settled later in the batch: over. Another round, another loop, or a wake after the settlement (the task ran again): said.
+ expect(pending([ended(1,0),ended(2,0,'other'),settled(3,0),ended(4,1),ended(5,0)]).map(e=>e.seq)).toEqual([2,4,5]);
+});
+
 test('a turn is bounded and says what it leaves out',()=>{
  const long=turnText(Array.from({length:40},(_,i)=>ask(i+10,'y'.repeat(9000))));
  expect(long.length).toBeLessThan(65_000);
