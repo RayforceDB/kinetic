@@ -245,3 +245,27 @@ test('the lead gets the part of an answer its client can show, and what is missi
   expect(seen.length).toBe(16);
  }finally{await h.stop()}
 });
+
+test('standalone lead omits automatic history, without changing ordinary clients or explicit reads',async()=>{
+ const {h,lead}=await world();
+ try{
+  h.hub.coord.open({repo,kind:'issue',number:10,ref:'a'.repeat(40),role:'fix',title:'I10',origin:'hub'} as any);
+  await h.tool(lead,'remember',{repo,title:'SentinelNote',text:'SentinelBody',about:['#10']});
+  h.hub.store.write(emit=>emit('decision.recorded','#control',{text:'SentinelDecision',by:{kind:'lead'},message:1},false));
+  const call=async(method:string,params={},clean=true)=>{
+   const response=await fetch(h.url+'/mcp',{method:'POST',headers:{authorization:`Bearer ${lead}`,'content-type':'application/json',...clean?{'X-Kinetic-Playbook':'standalone'}:{}},body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})});
+   const result=(await response.json() as any).result;
+   expect(result).toBeDefined();expect(result.isError).not.toBe(true);return result;
+  };
+  const hello=await call('initialize');
+  expect(hello.serverInfo.playbook).toBe('standalone');
+  expect(hello.instructions).not.toContain('Sentinel');
+  expect(JSON.stringify(await call('tools/call',{name:'guide'}))).not.toContain('Sentinel');
+  const read={name:'room_read',arguments:{room:`#${repo}/10`}};
+  expect(JSON.stringify(await call('tools/call',read))).not.toContain('Sentinel');
+  expect(JSON.stringify(await call('tools/call',read,false))).toContain('SentinelNote');
+  expect(JSON.stringify(await call('tools/call',{name:'recall',arguments:{query:'SentinelNote'}}))).toContain('SentinelNote');
+  const regular=await call('initialize',{},false);
+  expect(regular.instructions).toContain('SentinelDecision');expect(regular.instructions).toContain('SentinelBody');
+ }finally{await h.stop()}
+});

@@ -3,12 +3,12 @@ import type {Model,Start,Turn} from './model';
 
 // The loop: the hub's events, gathered into one turn at a time. What was dealt with is a sequence number on disk, written only
 // once its turn ended, so a stop at any moment loses no event: the next start is told them again.
-export type State={seq?:number,session?:string,context?:number,again?:boolean};
+export type State={seq?:number,session?:string,context?:number,again?:boolean,standalone?:true};
 export type LeadOptions={start:(s:Start)=>Model,system:()=>Promise<string>,
  // The hub's version: another one than the session was opened with may have other tools and another playbook.
  version?:()=>Promise<string|undefined>,
  // A session was opened, and when: the hub shows it, and knows by it that a restart asked for is done.
- started?:(s:{at:number,hub?:string})=>void,load:()=>State,save:(s:State)=>void,
+ started?:(s:{at:number,hub?:string,standalone?:true,resumed?:boolean})=>void,load:()=>State,save:(s:State)=>void,
  status:(s:{state:'ok'|'unavailable',reason?:string,retry_at?:number|null})=>void,
  log?:(line:Record<string,unknown>)=>void,
  batchMs?:number,      // how long events that nobody waits on are gathered (a minute)
@@ -24,7 +24,7 @@ export function lead(o:LeadOptions){
  let model:Model|null=null,running:Promise<void>|null=null,stopped=false,failures=0,blocked=0,down=false;
  // opened: the hub's version the session was opened with. look: the hub was away since. reopen: a restart was asked for.
  // ready: do so with no event to deal with too, so that it is done when it is said to be. since: what started told. cut: ends the turn under way.
- let opened:string|undefined,look=false,reopen=false,ready=false,since:{at:number,hub?:string}|null=null,cut:(()=>void)|null=null;
+ let opened:string|undefined,look=false,reopen=false,ready=false,since:{at:number,hub?:string,standalone?:true,resumed?:boolean}|null=null,cut:(()=>void)|null=null;
  const save=(s:Partial<State>)=>{state={...state,...s};o.save(state)};
  function plan(){
   clearTimeout(timer);
@@ -51,21 +51,22 @@ export function lead(o:LeadOptions){
   blocked=until&&until>now()?until+5000:now()+wait;due=Math.min(due,blocked);
  }
  /** A session open that has what the hub has now; false when stopped meanwhile. */
+ function version(){return state.standalone?o.version?.():o.version?.().catch(()=>undefined)}
  async function session():Promise<boolean>{
   if(model&&look){
    // Not told: the session goes on, and it is asked again before the next turn.
-   const v=await o.version?.().catch(()=>undefined);
+   const v=await version();
    if(stopped)return false;
    if(v!==undefined){look=false;if(v!==opened){log({level:'info',reopened:`the hub went from ${opened??'an unknown version'} to ${v}`});drop()}}
   }
   if(reopen)drop();
   if(model)return true;
   look=false;
-  const [system,v]=await Promise.all([o.system(),o.version?.().catch(()=>undefined)]);
+  const [system,v]=await Promise.all([o.system(),version()]);
   if(stopped)return false;
   opened=v;reopen=false;
   model=o.start({system,...state.session?{resume:state.session}:{}});
-  since={at:now(),...v!==undefined?{hub:v}:{}};o.started?.(since);
+  since={at:now(),...state.standalone?{standalone:true as const,resumed:!!state.session}:{},...v!==undefined?{hub:v}:{}};o.started?.(since);
   return true;
  }
  async function run(){
@@ -81,7 +82,7 @@ export function lead(o:LeadOptions){
   if(!await session())return;
   const again=!!state.again;
   save({again:true});
-  const t=await turn(model!,turnText(events,{fresh,again}));
+  const t=await turn(model!,turnText(events,{fresh,again,standalone:state.standalone}));
   if(stopped)return;
   // Its events are still in the queue: the new session is told them, and that they were begun.
   if(!t){log({level:'warn',turn:'restarted',events:events.length});drop();due=now();return}
@@ -131,7 +132,7 @@ export function lead(o:LeadOptions){
   caught(seq:number){told=Math.max(told,seq);if(!queue.length&&!running)save({seq:told})},
   /** The hub is back, and knows nothing of what was said before. */
   online(){look=ready=true;if(since)o.started?.(since);plan();if(down)o.status({state:'unavailable',retry_at:blocked})},
-  since:()=>told||undefined,
+  since:()=>told||state.seq,
   waiting:()=>queue.length,
   async stop(){stopped=true;clearTimeout(timer);drop();await running},
  };
