@@ -165,10 +165,13 @@ test('an operator who looks at the hub\'s updates sees a release that came out s
  const h=await startHub({operators:['boss'],updates});
  try{
   await r.check();
-  now+=60_000;
+  now+=3*60_000;
   const boss=await h.board(h.signIn('boss',1)),brain=createToken(h.db,'brain',Date.now(),'brain');
   expect(await boss.request('hub.update.status',{})).toMatchObject({running:'1.0.3',target:'1.0.4'});
   expect(await h.tool(brain,'hub_update_status')).toMatchObject({target:'1.0.4'});
   expect(gh.asked.length).toBe(2);
+  // Read in a loop for an hour: half of what GitHub allows.
+  for(let s=0;s<3600;s+=20){now+=20_000;await r.look()}
+  expect(gh.asked.length).toBeLessThanOrEqual(32);
  }finally{r.stop();await h.stop();rmSync(dir,{recursive:true,force:true})}
 });

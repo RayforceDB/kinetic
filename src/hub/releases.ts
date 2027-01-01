@@ -25,7 +25,8 @@ export async function nodeImagePublished(version:string,f:typeof fetch=fetch):Pr
  if(!r.ok)throw Error(`the image registry answered ${r.status}`);
  return true;
 }
-const lookMs=20_000;
+// Without a token GitHub answers 60 requests an hour to an address, and the host updater is on the same one.
+const lookMs=2*60_000;
 export type ReleaseOptions={
  current:string,
  // null: do not ask GitHub, the hub's own version is the latest.

@@ -19,7 +19,8 @@ test('every read a view of the board shows is one the hub tells about',()=>{
  // Through a helper of its own (learn.tsx).
  for(const {text} of files)for(const m of text.matchAll(/useList<\w+>\("([a-z.]+)"/g))reads.add(m[1]!);
  expect(reads.size).toBeGreaterThan(18);
- expect([...reads].filter(r=>!canWatch(r))).toEqual([]);
+ // The host updater's status comes from a file, without an event: its view asks by itself (poll).
+ expect([...reads].filter(r=>!canWatch(r))).toEqual(['hub.update.status']);
  expect([...reads].filter(r=>!['contributors','roles.list'].includes(r)&&!(r in check))).toEqual([]);
 });
 test('no view reads once and stays as it was',()=>{

@@ -83,12 +83,14 @@ export function keepCurrent() {
 }
 
 /** A read of the hub, current while the view is there. params: plain values only. keep: show the last answer while another one is read.
- * ask: what to ask with where that follows the time; params still name the read. */
-export function useHubQuery<T>(method: string, params: Record<string, unknown> = {}, { enabled = true, keep = false, ask }: { enabled?: boolean; keep?: boolean; ask?: () => Record<string, unknown> } = {}) {
+ * ask: what to ask with where that follows the time; params still name the read.
+ * poll: for what the hub cannot tell a change of: how soon to ask again, in ms, while the page is in sight. */
+export function useHubQuery<T>(method: string, params: Record<string, unknown> = {}, { enabled = true, keep = false, ask, poll }: { enabled?: boolean; keep?: boolean; ask?: () => Record<string, unknown>; poll?: (data: T | undefined) => number } = {}) {
   const key: Key = ["hub", method, params];
   const q = useQuery<unknown, HubError>({
     queryKey: key, queryKeyHashFn: (k) => JSON.stringify(k), queryFn: () => read<unknown>(key, ask?.() ?? params), enabled,
     ...(keep ? { placeholderData: keepPreviousData } : {}),
+    ...(poll ? { refetchInterval: (q: { state: { data: unknown } }) => poll(q.state.data as T | undefined) } : {}),
   }, queries);
   const data = enabled ? (q.data as T | undefined) ?? null : null;
   return {
