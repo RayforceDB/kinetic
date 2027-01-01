@@ -707,14 +707,14 @@ export function followRoom(room: string, had: RoomThread, show: (t: RoomThread) 
   };
 }
 
-async function session(): Promise<Session> {
+async function session(): Promise<Session | null> {
   try {
     const r = await fetch("/auth/session", { credentials: "same-origin", cache: "no-store", signal: AbortSignal.timeout(10_000) });
     if (r.ok) return (await r.json()) as Session;
   } catch {
-    /* the board still works signed out */
+    /* No response is not a change of identity. */
   }
-  return { signIn: false, user: null };
+  return null;
 }
 
 /** Rooms as a viewer sees them: signed out, read and new by this browser's own cursors. */
@@ -795,8 +795,15 @@ function load(s: Snapshot, asked: number) {
   for (const r of b.rooms) deadlines(r);
 }
 
+function reconnect() {
+  set({ status: "offline" });
+  retry = setTimeout(() => { retry = null; void open(); }, backoff);
+  backoff = Math.min(backoff * 2, 15000);
+}
+
 async function open() {
   const fetched = await session();
+  if (!fetched) return reconnect();
   const sess = sessionRefused ? { ...fetched, user: null } : fetched;
   set({ session: sess });
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
@@ -841,7 +848,9 @@ async function open() {
       if (sess.user) {
         try {
           await call("auth", { session: sess.user.csrf });
-        } catch {
+        } catch (e) {
+          // A transport failure during a reconnect is not a session refusal.
+          if (!(e instanceof HubError) || (e.code !== 4003 && e.code !== 4001)) return;
           // The session ended or is not good here: the hub closes the socket, and the next one is signed out.
           sessionRefused = true;
           set({ session: { ...sess, user: null } });
@@ -882,9 +891,7 @@ async function open() {
     ws = null;
     for (const p of pending.values()) p.reject(new HubError(0, "Connection closed"));
     pending.clear();
-    set({ status: "offline" });
-    retry = setTimeout(() => { retry = null; void open(); }, backoff);
-    backoff = Math.min(backoff * 2, 15000);
+    reconnect();
   };
   socket.onclose = ended;
   // Not waited for: the close of a dead connection comes only after minutes.

@@ -13,7 +13,7 @@ import { Ago, AgentMark, Avatar, Empty, PICTURE, plainText, Link, MessageItem, R
 import { RoomTile } from "./everything";
 import { TopicBrief } from "../brief";
 import { HoldBar } from "./prs";
-import { draftOf, keepDraft } from "../fresh";
+import { draftKey, draftOf, keepDraft } from "../drafts";
 import { DraftNotes } from "./draft-notes";
 import { DraftSuccessor } from "./draft-successor";
 import type { PrHold } from "../types";
@@ -183,13 +183,20 @@ function RouteHint({ route, room }: { route: Route | null; room: string }) {
 }
 
 /** The composer: people post as themselves; @mentions reach agents and people. */
-export function Composer({ room, replyTo, onPosted, onCancel, people = [], task }: { room: string; replyTo?: Message | null; onPosted?: () => void; onCancel?: () => void; people?: string[]; task?: number }) {
+type ComposerProps = { room: string; replyTo?: Message | null; onPosted?: () => void; onCancel?: () => void; people?: string[]; task?: number };
+export function Composer(props: ComposerProps) {
+  const { session } = useHub();
+  const key = session.user ? draftKey(session.user.id, props.room, props.task) : null;
+  return <Editor {...props} key={JSON.stringify([key, props.replyTo?.seq])} where={props.replyTo ? null : key} />;
+}
+function Editor({ room, replyTo, onPosted, onCancel, people = [], task, where }: ComposerProps & { where: string | null }) {
   const { session, lead } = useHub();
   // An answer is written under what it answers, which a reload closes: only what stands by itself is kept.
-  const where = replyTo ? null : `${room} ${task ?? ""}`;
+
   const [text, setText] = useState(() => (where ? draftOf(where).text : ""));
   const [kind, setKind] = useState<MessageKind>(() => ((where && draftOf(where).kind) as MessageKind) || "message");
-  useEffect(() => { if (where) keepDraft(where, text, kind); }, [where, text, kind]);
+  const [saved, setSaved] = useState(false);
+  useLayoutEffect(() => { setSaved(!!where && keepDraft(where, text, kind)); }, [where, text, kind]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [route, setRoute] = useState<Route | null>(null);
@@ -276,7 +283,8 @@ export function Composer({ room, replyTo, onPosted, onCancel, people = [], task 
         <textarea
           id={`compose-${room}`}
           ref={area}
-          data-kept={where ? "" : undefined}
+          data-kept={saved ? "" : undefined}
+          data-unsaved={!saved && text ? "" : undefined}
           autoFocus={!!replyTo}
           value={text}
           rows={narrow ? 1 : 2}

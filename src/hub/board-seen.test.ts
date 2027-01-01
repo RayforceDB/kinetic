@@ -52,16 +52,20 @@ async function tabHub():Promise<Hub>{
  try{return await import(`../../web/src/board/hub?tab=${++ids}`)}finally{globalThis.setInterval=every}
 }
 /** Opens the board in another tab. */
-async function open():Promise<Tab>{
+async function open(dropFirst=false,failFetch=false):Promise<Tab>{
  const t:Tab={hub:await tabHub(),ws:null,kept:null,calls:[]};
  tabs.push(t);
  put('location',{protocol:'http:',host:new URL(h.url).host,pathname:'/',search:''});
- put('fetch',async()=>Response.json({signIn:true,user:{login:'maint',csrf}}));
+ put('fetch',async()=>{
+  if(failFetch){failFetch=false;return new Response(null,{status:503})}
+  return Response.json({signIn:true,user:{login:'maint',id:601,csrf}});
+ });
  put('WebSocket',class extends Socket{
   constructor(url:string){super(url,{headers:{origin:h.origin,cookie}} as unknown as string[]);t.ws=this}
   override send(raw:string){
    const {method}=JSON.parse(raw);
    t.calls.push(method);
+   if(dropFirst){dropFirst=false;this.close();return}
    if(method==='room.seen'&&t.kept)t.kept.push(raw);else super.send(raw);
   }
  });
@@ -205,4 +209,14 @@ test('only open tabs can schedule a refresh in another hub test',async()=>{
   expect(await tick()).toEqual([]);
   expect(first.live()).toEqual([]);
  }finally{first.clear();first.restore()}
+});
+
+test('a lost session fetch and first connection do not sign out a returning tab',async()=>{
+ const {say}=await world();
+ try{
+  const t=await open(true,true);
+  expect(t.calls.filter(m=>m==='auth')).toHaveLength(2);
+  await got(lobby,await say(lobby,"@maint after reconnect"));
+  expect(has(t,lobby).unread).toBe(1);
+ }finally{await stop()}
 });

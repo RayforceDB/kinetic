@@ -1,3 +1,4 @@
+import { keep, kept } from "./drafts";
 import { connected, pendingCalls, probe } from "./hub";
 import { restore } from "./scroll";
 
@@ -22,9 +23,6 @@ const watchers = new Set<() => void>();
 export const newerBuild = () => wanted;
 export function watchBuild(fn: () => void) { watchers.add(fn); return () => { watchers.delete(fn); }; }
 
-function keep(key: string, v: string | null) { try { if (v === null) sessionStorage.removeItem(key); else sessionStorage.setItem(key, v); } catch { /* private mode */ } }
-function kept(key: string) { try { return sessionStorage.getItem(key); } catch { return null; } }
-
 /** Loads the page anew where the reader is: a room by the message in sight (its end by itself), another page by its height. */
 export function reload() {
   const top = scrollY, end = document.documentElement.scrollHeight - top - innerHeight <= 80;
@@ -48,11 +46,11 @@ export function keepFresh() {
   try { const p = place && JSON.parse(place); if (p && p.path === location.pathname && p.top > 0) whenDrawn(() => restore(p.top)); } catch { /* not ours */ }
 
   const moment = (): Moment => ({
-    hidden: document.hidden, quiet: Date.now() - last, busy: pendingCalls() > 0 || !!document.querySelector("[data-busy]"),
+    hidden: document.hidden, quiet: Date.now() - last, busy: pendingCalls() > 0 || !!document.querySelector("[data-busy], [data-unsaved]"),
     // The composer keeps its own text over a reload (data-kept); anything else typed would be lost.
     typed: [...typed].some((e) => e.isConnected && e.value !== "" && e.dataset.kept === undefined),
   });
-  const take = () => { if (wanted && kept(TRIED) !== wanted && connected() && mayReload(moment())) { keep(TRIED, wanted); reload(); } };
+  const take = () => { if (wanted && kept(TRIED) !== wanted && connected() && mayReload(moment())) { if (keep(TRIED, wanted)) reload(); } };
   const look = async () => {
     looked = Date.now();
     const own = mine();
@@ -84,10 +82,3 @@ export function keepFresh() {
   let was = false;
   setInterval(() => { const now = connected(); if (now && !was) void look(); was = now; }, 1000);
 }
-
-const DRAFT = "kinetic.board.draft ";
-/** What was written and not sent, by where it goes: kept for this tab over a reload and while another page is open. */
-export function draftOf(where: string): { text: string; kind?: string } {
-  try { const d = JSON.parse(kept(DRAFT + where) ?? ""); return typeof d?.text === "string" ? d : { text: "" }; } catch { return { text: "" }; }
-}
-export const keepDraft = (where: string, text: string, kind: string) => keep(DRAFT + where, text ? JSON.stringify({ text, kind }) : null);
