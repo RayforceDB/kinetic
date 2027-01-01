@@ -3,7 +3,7 @@ import {contentRetired} from './retire-content';
 import {parseContext} from './coordinator';
 import {reportDigest,reportPointer} from './context';
 import type {ContextEntry} from '../shared/context';
-import type {Emit,Store} from './store';
+import type {Emit,HubEvent,Store} from './store';
 
 // The experiment ledger (HUB.md, Experiment loops): the lead keeps a named loop of internal tasks, a hypothesis, a bounded
 // number of trials and an independent validation of a candidate, as private events. It assigns, publishes and adopts
@@ -17,12 +17,20 @@ import type {Emit,Store} from './store';
 // loop.registered  subject loop:KEY, data {key, round, kind, task, repo, pin, max_trials, prior, why, by}
 // loop.settled     subject loop:KEY, data {key, round, kind, task, outcome, reason, task_state, attempt, attempt_outcome,
 //                                          sha256, stale_prior?, independent?, by}
+// loop.round_ended subject loop:KEY, data {key, round, kind, task, task_state, attempt, outcome, outcomes, because, next}:
+//                  the lead's wake (loopWakes): the round's task ended (done, failed, cancelled) and the round waits for
+//                  loop_settle. Once per round, task, attempt and state; never for a settled round. Not a record: the
+//                  ledger's state is the fold of the two above alone.
 //
-// Both are private (public 0): lead tokens alone are given them (bus-server.ts, mcp.ts), never a board or a node, and no
+// All three are private (public 0): lead tokens alone are given them (bus-server.ts, mcp.ts), never a board or a node, and no
 // REST or board view reads them. The state is the fold of these events, read here, so there is no table to migrate.
 
 export class LoopError extends Error{}
 export const LOOP_TYPES=['loop.registered','loop.settled'];
+/** The lead's wake for a round whose task ended unsettled: no part of the ledger's state (LOOP_TYPES). */
+export const ROUND_ENDED='loop.round_ended';
+/** A task's end, as the coordinator records it: what may leave a loop's round waiting to be settled. */
+const TASK_ENDS=new Set(['task.done','task.abandoned','task.cancelled','task.superseded']);
 export const KINDS=['hypothesis','trial','validation'] as const;
 export type Kind=typeof KINDS[number];
 /** What the lead may say a round came to, by kind, when its task is done. An ended task's outcome is its state's. */
@@ -206,6 +214,18 @@ export function loopLedger(store:Store){
  const all=()=>keptEvents(db,'loop.ledger',LOOP_TYPES,r=>r);
  const roundsOf=(key:string)=>fold(all().by.get(`loop:${key}`)??[]);
  const task=(id:number)=>db.get<TaskRow>('task',{id},{cols:taskCols});
+ // Which loop a task is a round of, and the wakes told so far: kept in memory, read on from the last event (kept-events.ts).
+ const tasks=()=>keptEvents(db,'loop.tasks',['loop.registered'],r=>{const d=JSON.parse(r.data);return {task:d.task as number,key:d.key as string}});
+ // Kept lists grow by append; a rewrite or rollback replaces the list.
+ let seen:ReturnType<typeof tasks>['all']|undefined,indexed=0;
+ const keys=new Map<number,string>();
+ function keyFor(id:number){
+  const rows=tasks().all;
+  if(rows!==seen){seen=rows;indexed=0;keys.clear()}
+  while(indexed<rows.length){const r=rows[indexed++]!;keys.set(r.task,r.key)}
+  return keys.get(id);
+ }
+ const notices=()=>keptEvents(db,'loop.notices',[ROUND_ENDED],r=>({seq:r.seq,...JSON.parse(r.data)}) as Due&{seq:number});
  /** Why a report pointer does not hold now, or null: the task done at that attempt with that report, not retired. */
  // full: also the retirement marker, a scan of the log; retiring clears the report, so the digest alone shows it too.
  function staleness(p:Pointer,full=true):string|null{
@@ -305,6 +325,29 @@ export function loopLedger(store:Store){
   emit('loop.registered',`loop:${q.key}`,{key:q.key,round:q.round,kind:q.kind,task:t.id,repo:head?.repo??t.repo,pin:q.pin,max_trials:head?.max_trials??q.max,
    prior:q.prior?{...priorRound!==undefined?{round:priorRound}:{},...q.prior}:null,why:q.why,by},false);
  }
+ /**
+  * The round of a loop that waits for loop_settle because its task ended (done, failed or cancelled), or null. Only the
+  * newest round is ever unsettled. outcome: the one it must settle as (its task failed, was cancelled or left no report);
+  * otherwise null, and outcomes are the lead's to choose from.
+  */
+ function due(key:string,rounds:readonly Round[]):Due|null{
+  const r=rounds.at(-1);
+  if(!r||r.settled)return null;
+  const t=task(r.task);
+  if(!t||LIVE.has(t.state))return null;
+  const outcome=ENDED[t.state]??(t.output==null||contentRetired(db,t.id)?NO_REPORT:null);
+  return {key,round:r.round,kind:r.kind,task:r.task,task_state:t.state,attempt:t.attempts,outcome,outcomes:outcome?[outcome]:[...OUTCOMES[r.kind]]};
+ }
+ const toldOf=(d:Due)=>notices().by.get(`loop:${d.key}`)?.find(n=>n.round===d.round&&n.task===d.task&&n.attempt===d.attempt&&n.task_state===d.task_state)??null;
+ /** The lead's wake for a round whose task ended, once per round, task, attempt and state: nothing when it is settled or told. */
+ function tell(emit:Emit,key:string,because:'ended'|'registered'|'sweep',rounds=roundsOf(key)):HubEvent|null{
+  const d=due(key,rounds);
+  if(!d||toldOf(d))return null;
+  const how=d.outcome?`outcome "${d.outcome}" (its task is ${d.task_state}: not yours to choose)`:`outcome ${d.outcomes.map(o=>`"${o}"`).join('|')}`;
+  return emit(ROUND_ENDED,`loop:${key}`,{...d,because,
+   next:`Round ${d.round} (${d.kind}) of loop ${key} waits to be settled: read task ${d.task} (task_get), then loop_settle {key: "${key}", round: ${d.round}, task: ${d.task}, ${how}, reason}. `+
+    'Where its evidence went stale (loop_get), a done round settles only as inconclusive (a hypothesis: rejected). Nothing was opened for a next round: that stays yours.'},false);
+ }
  // What task_open answers of the loop: where it stands, not every round.
  const brief=(key:string,round:number,replayed:boolean)=>{
   const v=view(key,roundsOf(key),false);
@@ -322,7 +365,9 @@ export function loopLedger(store:Store){
     const t=taskFits(id,q);
     priorHolds(q);
     record(emit,q,t,ok.priorRound,rounds[0],by);
-    return {replayed:false,round:q.round,...view(q.key)};
+    // Registered after its task was done: it ended before the ledger knew of it, so no end will wake the lead for it.
+    const told=tell(emit,q.key,'registered');
+    return {replayed:false,round:q.round,...view(q.key),...told?{told:told.seq}:{}};
    });
   },
   /**
@@ -413,6 +458,26 @@ export function loopLedger(store:Store){
    });
   },
   get:(key:unknown)=>view(keyArg(key)),
+  /** The rounds that wait for loop_settle because their task ended, each with the wake that told it (told, or null). */
+  pending(){
+   const out:(Due&{told:number|null})[]=[];
+   for(const [subject,rows] of all().by){
+    const d=due(subject.slice('loop:'.length),fold(rows));
+    if(d)out.push({...d,told:toldOf(d)?.seq??null});
+   }
+   return out;
+  },
+  /** From the post-commit listener: unrelated tasks need no write. */
+  ended(id:number){
+   const key=keyFor(id);
+   return key===undefined?null:store.write(emit=>tell(emit,key,'ended'));
+  },
+  /** In a write: wakes the lead for every round that ended unsettled untold (at start: an end the hub stopped before telling). */
+  sweep(emit:Emit){
+   const told:HubEvent[]=[];
+   for(const [subject,rows] of all().by){const e=tell(emit,subject.slice('loop:'.length),'sweep',fold(rows));if(e)told.push(e)}
+   return told;
+  },
   list(){
    const keys=new Map<string,number>();
    for(const e of all().all)keys.set(e.subject.slice('loop:'.length),e.seq);
@@ -424,6 +489,22 @@ export function loopLedger(store:Store){
  };
 }
 export type LoopLedger=ReturnType<typeof loopLedger>;
+export type Due={key:string,round:number,kind:Kind,task:number,task_state:string,attempt:number,outcome:string|null,outcomes:string[]};
+
+/**
+ * The lead's continuation of its loops (HUB.md, Experiment loops: when a round ends): when a round's task ends, one private
+ * loop.round_ended tells the lead the loop, round and task, how it ended and how to settle it. At start, an end the hub
+ * stopped before telling is told. Each ended attempt is told once, a settled round never. It opens, gives and settles
+ * nothing. Per task end it reads the loops' own events, kept in memory (kept-events.ts), never the whole log.
+ */
+export function loopWakes(store:Store,log:(line:Record<string,unknown>)=>void=()=>{}){
+ const ledger=loopLedger(store);
+ // After the task's end commits, in a write of its own: a wake that fails never undoes the end, and the next start tells it.
+ const safely=(f:()=>unknown)=>{try{f()}catch(error){log({level:'warn',job:'loop-wakes',error:String((error as Error)?.message??error).slice(0,300)})}};
+ safely(()=>store.write(emit=>ledger.sweep(emit)));
+ const off=store.listen(e=>{if(TASK_ENDS.has(e.type)&&/^\d+$/.test(e.subject))safely(()=>ledger.ended(Number(e.subject)))});
+ return {stop:off};
+}
 
 /** Events only a lead token is given: an operator's token reads the rest of the log, not these (bus-server.ts, mcp.ts). */
 export const leadsAlone=(type:string)=>type.startsWith('loop.');

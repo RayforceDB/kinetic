@@ -86,14 +86,21 @@ test('the lead keeps a loop on real internal tasks; operators and the advisor ca
    await expect(h.tool(t,'loop_register',{key:'x',round:0,kind:'hypothesis',task:hyp.task,repo,pin:w.pin,max_trials:1,why:'w'})).rejects.toThrow('Unknown tool');
   }
   // Private events, with no word of any report; neither the board nor the node is sent one.
-  const events=h.db.find<{seq:number,type:string,public:number,data:string}>('event',{},{order:'seq'}).filter(e=>e.type.startsWith('loop.'));
+  const all=h.db.find<{seq:number,type:string,public:number,data:string}>('event',{},{order:'seq'}).filter(e=>e.type.startsWith('loop.'));
+  const events=all.filter(e=>e.type!=='loop.round_ended');
   expect(events).toHaveLength(8);
-  expect(events.every(e=>e.public===0)).toBe(true);
-  expect(JSON.stringify(events)+JSON.stringify(end)).not.toContain('PRIVATE');
-  // The lead's bus hears all eight; by then the others were sent whatever they were to get of them.
+  expect(all.every(e=>e.public===0)).toBe(true);
+  expect(JSON.stringify(all)+JSON.stringify(end)).not.toContain('PRIVATE');
+  // Each round's task that ended woke the lead once: done (the lead's outcome to give) or cancelled (its own), with how to settle.
+  const wakes=all.filter(e=>e.type==='loop.round_ended').map(e=>JSON.parse(e.data));
+  expect(wakes.map(d=>[d.round,d.task,d.task_state,d.outcome,d.because])).toEqual([[0,Number(hyp.task),'done',null,'ended'],[1,Number(trial.task),'done',null,'ended'],
+   [2,Number(v1.task),'cancelled','cancelled','ended'],[3,Number(v2.task),'done',null,'ended']]);
+  expect(wakes[1]).toMatchObject({key:'join-speed',kind:'trial',attempt:1,outcomes:['rejected','inconclusive','correctness_stop','candidate']});
+  expect(wakes[1].next).toContain(`loop_settle {key: "join-speed", round: 1, task: ${trial.task}`);
+  // The lead's bus hears all twelve; by then the others were sent whatever they were to get of them.
   const loopsOf=(c:any)=>c.seen('event').filter((e:any)=>String(e.type).startsWith('loop.'));
-  for(let i=0;i<200&&loopsOf(leadBus).length<8;i++)await Bun.sleep(10);
-  expect(loopsOf(leadBus)).toHaveLength(8);
+  for(let i=0;i<200&&loopsOf(leadBus).length<12;i++)await Bun.sleep(10);
+  expect(loopsOf(leadBus)).toHaveLength(12);
   expect(operator.seen('event').length).toBeGreaterThan(0);
   for(const c of [board,watcher,operator])expect(loopsOf(c)).toEqual([]);
   // The log read through MCP: the lead's has them, an operator's not, and a page of nothing else goes on past them.
@@ -175,5 +182,32 @@ test('independence as nodes record it: the same GitHub account on another device
   // Another account: it may refute.
   const other=await validate(4,'bob',8);
   expect(await loop('loop_settle',{round:4,task:other,outcome:'refuted',reason:'slower here'})).toMatchObject({status:'refuted',totals:{reconciled:true,validations:{inconclusive:2,refuted:1}}});
+ }finally{await w.h.stop()}
+},30000);
+
+test('a round whose task ended reaches the lead on its own topics and in lead_actions until settled; an operator gets neither',async()=>{
+ const w=await world(),{h,lead}=w;
+ try{
+  // Subscribed as the lead's program is (lead/src/hub.ts topics), and an operator's token to the same.
+  const topics=['rooms','items','results','capacity','projects','lead'];
+  const leadBus=await h.connect(lead);await leadBus.request('subscribe',{topics});
+  const operator=await h.connect(w.op);await operator.request('subscribe',{topics});
+  const hyp=await w.open('Is the cache cold?');
+  await h.tool(lead,'loop_register',{key:'cache',round:0,kind:'hypothesis',task:hyp.task,repo,pin:w.pin,max_trials:1,why:'find it'});
+  expect((await h.tool(lead,'lead_actions',{})).loops).toEqual([]);
+  await w.run('alice',7,'PRIVATE: cold after deploys.');
+  const wakesOf=(c:any)=>c.seen('event').filter((e:any)=>e.type==='loop.round_ended');
+  for(let i=0;i<200&&!wakesOf(leadBus).length;i++)await Bun.sleep(10);
+  expect(wakesOf(leadBus)).toEqual([expect.objectContaining({subject:'loop:cache',data:expect.objectContaining({key:'cache',round:0,task:Number(hyp.task),task_state:'done',outcome:null})})]);
+  const pending=(await h.tool(lead,'lead_actions',{})).loops;
+  expect(pending).toEqual([expect.objectContaining({key:'cache',round:0,task:Number(hyp.task),told:wakesOf(leadBus)[0].seq})]);
+  // The operator: no wake on the bus, no loops in lead_actions, nothing in events_since.
+  expect(await h.tool(w.op,'lead_actions',{})).not.toHaveProperty('loops');
+  expect(wakesOf(operator)).toEqual([]);
+  expect(await h.tool(w.op,'events_since',{since:0,types:['loop.round_ended']})).toEqual([]);
+  // Settled: gone from lead_actions, and no second wake.
+  await h.tool(lead,'loop_settle',{key:'cache',round:0,task:hyp.task,outcome:'stated',reason:'plausible'});
+  expect((await h.tool(lead,'lead_actions',{})).loops).toEqual([]);
+  expect(h.db.count('event',{type:'loop.round_ended'})).toBe(1);
  }finally{await w.h.stop()}
 },30000);

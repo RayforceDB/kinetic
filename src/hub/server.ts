@@ -45,6 +45,7 @@ import {projectItems} from './project-items';
 import {prStatus,type Later} from './prs';
 import {metrics as makeMetrics} from './metrics';
 import {retention} from './retention';
+import {loopWakes} from './loops';
 import {sameCause} from './same-cause';
 import {drafts as makeDrafts,defaultRounds,type RoundsThen} from './drafts';
 import {repairOutcomes} from './outcome-repair';
@@ -228,6 +229,8 @@ export function createHub(options:Options){
  const peerNotes=makePeers(store,rooms,log);
  // Unresolved lead decisions and blockers (lead-actions.ts); capacity reconciles them when the queue drains.
  const actions=leadActions(store,coord,work,log,options.leadActions);
+ // A loop's round whose task ended, told to the lead alone until it is settled (loops.ts, loopWakes).
+ const loopWake=loopWakes(store,log);
  const capacity=makeCapacity(store,coord,()=>release.latest(),{backlog:work,autofill:filler,lead:()=>bus.leadListens(),nudges:nudger,actions});
  const boardData=makeBoard(store,rooms,acl,{rules:pipeline,capacity});
  // Web Push: what is for a person, to their browsers, with no board open (push.ts).
@@ -357,7 +360,7 @@ export function createHub(options:Options){
    if(!shutdown.signal.aborted)githubRounds.recheckAll();
   },
   async stop(){
-   stopDrain?.();peerNotes.stop();bus.stop();push.stop();actions.stop();idleWatch.stop();answered.stop();nudger.stop();behind.stop();gateKeeper.stop();auditor.stop();stopRetention();release.stop();publish.stop();prs.stop();githubRounds.stop();shutdown.abort();
+   stopDrain?.();peerNotes.stop();bus.stop();push.stop();actions.stop();loopWake.stop();idleWatch.stop();answered.stop();nudger.stop();behind.stop();gateKeeper.stop();auditor.stop();stopRetention();release.stop();publish.stop();prs.stop();githubRounds.stop();shutdown.abort();
    await publish.idle().catch(()=>{});
   },
  });

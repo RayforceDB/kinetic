@@ -93,6 +93,7 @@ Event types (the `data` field is JSON):
 | `task.scope_given` | task id | `{scope}` (private): `item_give` named a scope for a live task, also the one it had: its own from then on, whatever `scope_from` says. The latest scope given to a draft's writers, by `seq` of this or of a `task.context` it was given with, is what the next one carries |
 | `loop.registered` | `loop:KEY` | `{key, round, kind:'hypothesis'\|'trial'\|'validation', task, repo, pin, max_trials, prior:{round?, task, attempt, sha256}\|null, why, by}` (private, lead tokens only): the lead recorded an internal task as a round of an experiment loop (`loop_register`; HUB.md, Experiment loops) |
 | `loop.settled` | `loop:KEY` | `{key, round, kind, task, outcome, reason, task_state, attempt, attempt_outcome, sha256\|null, stale_prior?, independent?, by}` (private, lead tokens only): the round settled on its task's actual state and the digest of its report, never the report itself (`loop_settle`) |
+| `loop.round_ended` | `loop:KEY` | `{key, round, kind, task, task_state, attempt, outcome\|null, outcomes, because:'ended'\|'registered'\|'sweep', next}` (private, lead tokens only, bus topic `lead`): a round's task ended unsettled; once per round, task, attempt and state, never for a settled round (`loops.ts` `loopWakes`). No part of the ledger's state |
 
 ## Bus: `wss://HUB/bus/v1`
 
@@ -830,7 +831,8 @@ token with the lead's playbook in `instructions` (`playbook.ts`), and the
   opened with `task_open`'s `loop` is checked against the loop before anything
   is opened, and recorded in the same write as its task. `loop_register` only
   records a task already opened and limits nothing. Its `loop.*` events are
-  left out of what operator tokens read (`events_since`, the bus).
+  left out of what operator tokens read (`events_since`, the bus), and
+  `lead_actions`'s `loops` (the rounds waiting to be settled) is the lead's alone.
 - A task's attempt token sees only the agent's room tools (see Rooms).
 - Any MCP client (teneral, Claude Code, Codex) can steer a hub with these.
   Tool names are snake_case (`^[a-zA-Z0-9_-]{1,64}$`, what model APIs
