@@ -61,9 +61,14 @@ function remoteDb(tables:NonNullable<Awaited<ReturnType<typeof snapshot>>>){
  db.onCommit=ops=>{chain=chain.then(async()=>{const r=await apply(socketPath(),ops);if(!r?.ok)console.error(`The running node did not take the change: ${r?.text??'it did not answer'}`)})};
  return {db,flush:()=>chain};
 }
+const statusPath=()=>socketPath()+'.status';
+async function commandSnapshot(){
+ // During package restore only status may read a copy. Do not expose a watch or accept edits yet.
+ return await snapshot(socketPath())??(cmd==='status'?await snapshot(statusPath()):null);
+}
 async function openNodeDb(owns:boolean){
  if(!owns){
-  const tables=await snapshot(socketPath());
+  const tables=await commandSnapshot();
   if(tables)return remoteDb(tables);
  }
  const at=join(dir,'node.rdb'),legacy=join(dir,'node.db');
@@ -71,7 +76,16 @@ async function openNodeDb(owns:boolean){
  if(existsSync(join(at,'IMPORTING'))||!existsSync(join(at,'CURRENT'))&&existsSync(legacy))
   throw Error(`${legacy} is the database of a node before 1.10, not imported: run kinetic update 1.10.2 and start the node once, which imports it, then kinetic update`);
  let db:Rdb;
- try{db=new Rdb({dir:at})}catch(e){if(/in use/.test(String((e as Error)?.message)))throw Error('running');throw e}
+ try{db=new Rdb({dir:at})}catch(e){
+  if(!/in use/.test(String((e as Error)?.message)))throw e;
+  // The restore socket can close mid-copy as the node switches to the live socket.
+  if(cmd==='status')for(const ms of [10,40,100,200]){
+   await Bun.sleep(ms);
+   const tables=await commandSnapshot();
+   if(tables)return remoteDb(tables);
+  }
+  throw Error('running');
+ }
  return {db,flush:async()=>{}};
 }
 const usage=()=>['Usage: kinetic [command]','',...COMMANDS.map(([c,d])=>`  ${c.padEnd(10)} ${d}`)].join('\n');
@@ -429,7 +443,13 @@ async function headless(db:Rdb,origin:string){
   markStarting({phase:'starting the node'});
   const off=listen(a=>log(`${a.kind.padEnd(10)} ${a.text}`));
   // A new container starts from the image: the packages agents added come back before work does.
-  await restorePackages(dir,{log,installing:p=>markStarting({phase:`installing ${p.length} package${p.length===1?'':'s'} agents added before`,packages:p.length})});
+  let progress:ReturnType<typeof serve>|undefined;
+  try{
+   await restorePackages(dir,{log,installing:p=>{
+    progress=serve(statusPath(),{state:()=>null,changed:()=>{},snapshot:()=>db.snapshot()});
+    markStarting({phase:`installing ${p.length} package${p.length===1?'':'s'} agents added before`,packages:p.length});
+   }});
+  }finally{progress?.stop()}
   markStarting({phase:'connecting'});
   const n=startNode({...nodeOptions(db,origin),log});
   // The control socket answers from here: kinetic status and the dashboard see the node itself.
