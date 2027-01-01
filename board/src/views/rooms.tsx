@@ -1,3 +1,4 @@
+import { handoffs } from "../handoffs";
 import * as L from "lucide-react";
 import { NavIcon } from "../icons";
 import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -180,13 +181,13 @@ function RouteHint({ route, room }: { route: Route | null; room: string }) {
 }
 
 /** The composer: people post as themselves; @mentions reach agents and people. */
-type ComposerProps = { room: string; replyTo?: Message | null; onPosted?: () => void; onCancel?: () => void; people?: string[]; task?: number };
+type ComposerProps = { obsolete?: boolean; room: string; replyTo?: Message | null; onPosted?: () => void; onCancel?: () => void; people?: string[]; task?: number };
 export function Composer(props: ComposerProps) {
   const { session } = useHub();
   const key = session.user ? draftKey(session.user.id, props.room, props.task) : null;
   return <Editor {...props} key={JSON.stringify([key, props.replyTo?.seq])} where={props.replyTo ? null : key} />;
 }
-function Editor({ room, replyTo, onPosted, onCancel, people = [], task, where }: ComposerProps & { where: string | null }) {
+function Editor({ obsolete, room, replyTo, onPosted, onCancel, people = [], task, where }: ComposerProps & { where: string | null }) {
   const { session, lead } = useHub();
   // An answer is written under what it answers, which a reload closes: only what stands by itself is kept.
 
@@ -253,7 +254,7 @@ function Editor({ room, replyTo, onPosted, onCancel, people = [], task, where }:
   };
   const send = async () => {
     const t = text.trim();
-    if (!t || busy || sending) return;
+    if (obsolete || !t || busy || sending) return;
     setBusy(true);
     setError("");
     try {
@@ -269,6 +270,7 @@ function Editor({ room, replyTo, onPosted, onCancel, people = [], task, where }:
   };
   return (
     <form className="compose" data-busy={sending || busy ? "" : undefined} onSubmit={(e) => { e.preventDefault(); void send(); }}>
+      {obsolete && <p role="alert">This question was passed on or answered. Copy any text you want to keep before cancelling.</p>}
       {replyTo && (
         <p className="compose-reply">
           <L.Reply aria-hidden="true" /> Answering: {plainText(replyTo.text).slice(0, 100)}{plainText(replyTo.text).length > 100 ? "…" : ""}
@@ -341,7 +343,7 @@ function Editor({ room, replyTo, onPosted, onCancel, people = [], task, where }:
           </div>
         ))}
         <span className="muted small">Enter sends, Shift+Enter adds a line</span>
-        <button type="submit" className="btn primary" disabled={busy || sending > 0 || !text.trim()}>
+        <button type="submit" className="btn primary" disabled={obsolete || busy || sending > 0 || !text.trim()}>
           Send <Send aria-hidden="true" />
         </button>
       </div>
@@ -419,7 +421,9 @@ export const Thread = memo(function Thread({ room, messages: all, canDecide, onA
   const linked = named !== null && all.some((m) => m.seq === named && isHubNote(m));
   const [record, setRecord] = useState(false);
   const withNotes = record || linked;
-  const messages = useMemo(() => (withNotes ? all : all.filter((m) => !isHubNote(m))), [all, withNotes]);
+  const { messages: visible, passed, copies, closed } = useMemo(() => handoffs(all, named), [all, named]);
+  const messages = useMemo(() => withNotes ? visible : visible.filter(m => !isHubNote(m)), [visible, withNotes]);
+  const receipts = useMemo(() => deliveries.map(d => copies.has(d.seq) ? { ...d, seq: copies.get(d.seq)! } : d), [deliveries, copies]);
   const [limit, setLimit] = useState(SHOWN);
   const height = useRef<number | null>(null);
   const top = useRef<number | null>(null);
@@ -458,7 +462,7 @@ export const Thread = memo(function Thread({ room, messages: all, canDecide, onA
   // An agent's, the lead's or the hub's question nobody answered, whose task has ended (HUB.md, Needs you).
   // One that still waits on the viewer (nothing else goes on on its item) is not over.
   const over = new Set(ended.split(" ")), waits = new Set(waiting.split(" "));
-  const unanswered = (m: Message) => !answers.has(m.seq) && askedBy(m) !== null && over.has(String(askedBy(m))) && !waits.has(String(m.seq));
+  const unanswered = (m: Message) => !passed.has(m.seq) && !answers.has(m.seq) && askedBy(m) !== null && over.has(String(askedBy(m))) && !waits.has(String(m.seq));
   const isMine = (m: Message) => !!me && m.from.kind === "person" && m.from.login?.toLowerCase() === me;
   // The first message from someone else the viewer had not seen when the room opened.
   const first = since === null ? undefined : messages.find((m) => m.seq > since && !isMine(m));
@@ -466,13 +470,24 @@ export const Thread = memo(function Thread({ room, messages: all, canDecide, onA
   // What is drawn stays drawn as new ones come: taking one away above would move what the reader looks at.
   const start = windowStart(messages, limit, [first?.seq, named], top.current);
   top.current = messages[start]?.seq ?? null;
-  const item = (m: Message) => (
+  const item = (m: Message) => {
+    const next = passed.get(m.seq);
+    if (next !== undefined) return (
+      <li className="msg" id={`m${m.seq}`}>
+        <details open={named === m.seq ? true : undefined}>
+          <summary className="small muted">Original question · <a href={`#m${next}`}>Passed on by {bySeq.get(next)?.from.kind === "advisor" ? "advisor" : "lead"}</a></summary>
+          <ol className="msgs"><MessageItem m={m} anchor={false} /></ol>
+        </details>
+      </li>
+    );
+    return (
     <MessageItem m={m} decided={decided.get(m.seq)} canDecide={canDecide} replyTo={m.reply_to !== undefined ? bySeq.get(m.reply_to) : undefined}
       about={<>{tags && inItem && m.task !== undefined ? <TaskTag id={m.task} /> : null}{unanswered(m) ? <span className="tag unanswered-tag" title="Nobody answered, and the task that asked has ended: the work went on without it. It is no longer on anyone's Needs you.">unanswered · its task ended</span> : null}</>}
       answer={m.options?.length ? answers.get(m.seq) : undefined}
-      onAnswer={onAnswer && !answers.has(m.seq) ? onAnswer : undefined}
-      status={isMine(m) ? <Fate m={m} deliveries={deliveries} answer={answers.get(m.seq) ?? (m.for ? leadAfter(m) : undefined)} leadOnline={lead} /> : undefined} />
-  );
+      onAnswer={onAnswer && !closed.has(m.seq) && !answers.has(m.seq) ? onAnswer : undefined}
+      status={isMine(m) ? <Fate m={m} deliveries={m.copy_of === undefined ? receipts : deliveries} answer={answers.get(m.seq) ?? (m.for ? leadAfter(m) : undefined)} leadOnline={lead} /> : undefined} />
+    );
+  };
   return (
     <>
     {toggle}
@@ -642,6 +657,11 @@ export function Room({ room }: { room: string }) {
   const visible = useVisible();
   const { messages, deliveries, since, whole, error } = useRoom(room, visible);
   const [answering, setAnswering] = useState<Message | null>(null);
+  const obsolete = useMemo(() => {
+    if (!answering || !messages) return false;
+    const { passed, closed } = handoffs(messages, null);
+    return passed.has(answering.seq) || closed.has(answering.seq);
+  }, [answering, messages]);
   const [topic, setTopic] = useState<TopicKey>("all");
   const [folds, setFolds] = useState<Map<number | "general", boolean>>(new Map());
   const info = s.rooms.get(room);
@@ -864,7 +884,7 @@ export function Room({ room }: { room: string }) {
                   ? <>Posting in the topic of task {topic}{isLive(s.work.get(topic)) ? ": its agent gets it at its next step." : "."}</>
                   : <>Posting in General. Pick a topic above to write to one task's agent.</>}</p>
               )}
-              <Composer key={`${answering?.seq ?? 0} ${topic}`} room={room} replyTo={answering} people={logins} task={postTask} onPosted={() => { setAnswering(null); if (inOthers) pickPart("all"); stick.to("end"); }} onCancel={() => setAnswering(null)} />
+              <Composer key={`${answering?.seq ?? 0} ${topic}`} room={room} obsolete={obsolete} replyTo={answering} people={logins} task={postTask} onPosted={() => { setAnswering(null); if (inOthers) pickPart("all"); stick.to("end"); }} onCancel={() => setAnswering(null)} />
             </div>
           </>
         )}

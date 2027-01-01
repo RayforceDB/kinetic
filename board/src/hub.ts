@@ -428,6 +428,9 @@ function apply(e: HubEvent) {
 /** A room.message event as a message. */
 export function toMessage(e: HubEvent): Message {
   return { seq: e.seq, ts: e.ts, room: e.subject, from: e.data.from, kind: e.data.kind ?? "message", text: e.data.text, mentions: e.data.mentions ?? [],
+    ...(typeof e.data.passes === "number" ? { passes: e.data.passes } : {}),
+    ...(typeof e.data.copy_of === "number" ? { copy_of: e.data.copy_of } : {}),
+    ...(e.data.undecided === true ? { undecided: true } : {}),
     ...(e.data.reply_to !== undefined ? { reply_to: e.data.reply_to } : {}), ...(e.data.decision ? { decision: e.data.decision } : {}), ...(e.data.for === "brain" || e.data.for === "lead" ? { for: "lead" as const } : {}),
     ...(typeof e.data.task === "number" ? { task: e.data.task } : {}), ...choicesOf(e.data.options, e.data.derived === true),
     ...(typeof e.data.choice === "string" ? { choice: e.data.choice } : {}) };
