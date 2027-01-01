@@ -231,14 +231,17 @@ test('handoff to a named agent, and to the queue, carries journal, patch and thr
  }finally{await h.stop()}
 });
 
-test('a brain-scoped token has every operator tool but those for tokens; events say which token acted',async()=>{
+test('a brain-scoped token has every operator tool but those for tokens, and the experiment ledger; events say which token acted',async()=>{
  const h=await startHub();
  try{
   const brain=createToken(h.db,'morsel',Date.now(),'brain'),op=h.token('op');
   const names=async(t:string)=>(await h.mcp(t,'tools/list')).result.tools.map((t:{name:string})=>t.name).sort();
   const access=['token_create','token_github','token_revoke'];
   expect(await names(op)).toEqual(expect.arrayContaining(access));
-  expect(await names(brain)).toEqual((await names(op)).filter((n:string)=>!access.includes(n)));
+  // The experiment ledger (loops.ts) is the lead's alone: an operator's token does not have it.
+  const loops=['loop_get','loop_list','loop_register','loop_settle'];
+  expect((await names(op)).filter((n:string)=>loops.includes(n))).toEqual([]);
+  expect(await names(brain)).toEqual([...(await names(op)).filter((n:string)=>!access.includes(n)),...loops].sort());
   for(const n of ['mute','unmute','project_items','item_get','item_give','item_withdraw','item_comment','item_merge','item_close','item_reopen','item_review','item_labels','item_update_branch'])expect(await names(brain)).toContain(n);
   await expect(h.tool(brain,'token_create',{name:'helper',scope:'lead'})).rejects.toThrow('Unknown tool');
   expect(await h.tool(brain,'mute',{who:'spammer'})).toEqual({muted:'spammer'});

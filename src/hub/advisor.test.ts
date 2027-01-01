@@ -40,7 +40,7 @@ test('it acts as the lead does, but its word in a room decides nothing: it recor
   const names=async(t:string)=>(await h.mcp(t,'tools/list')).result.tools.map((x:any)=>x.name) as string[];
   const mine=await names(advisor),leads=await names(lead);
   // What the lead has and it has not: people's own conversations with the lead, the lead's linked account, access.
-  expect(leads.filter(n=>!mine.includes(n)).sort()).toEqual(['ask','events_since','lead_actions','review_claim','review_complete']);
+  expect(leads.filter(n=>!mine.includes(n)).sort()).toEqual(['ask','events_since','lead_actions','loop_get','loop_list','loop_register','loop_settle','review_claim','review_complete']);
   expect(mine.filter(n=>!leads.includes(n)).sort()).toEqual(['advice_wanted','ask_person']);
   expect(mine.filter(n=>n.startsWith('token_'))).toEqual([]);
   await h.tool(advisor,'item_give',{repo,number:6,role:'triage',why:'The lead is away.'});

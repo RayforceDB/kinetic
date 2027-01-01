@@ -91,6 +91,8 @@ Event types (the `data` field is JSON):
 | `action.item_comment` / `action.item_merge` / `action.item_queue` / `action.item_close` / `action.item_reopen` / `action.item_review` / `action.item_labels` / `action.item_update_branch` / `action.labels_cleanup` | `OWNER/REPO#N` (`OWNER/REPO` for `labels_cleanup`) | what a token asked of GitHub, with `by {token, scope}` (private) |
 | `task.context` | task id | `{context: [{kind, ref, title, text, url?, note?}], scope?, selected, from?, scope_from?, reopened?, by?}` (private): the work a task's instructions refer to, and its given scope, as it opens or when `task_instruct`/`item_give` change it, or as it is reopened (`reopened`, just before `task.reopened`) where the scope it carries changed; `selected`: the lead or a person chose the context (also `[]`), so a draft's later automatic rounds carry it (absent on events before it was kept); `from`: the replaced issue writer whose selection or scope the new task keeps; `scope_from`, as it opens or is reopened: the writer the scope was given to, when this task only carries it (an event with `by` repeats the scope without it) |
 | `task.scope_given` | task id | `{scope}` (private): `item_give` named a scope for a live task, also the one it had: its own from then on, whatever `scope_from` says. The latest scope given to a draft's writers, by `seq` of this or of a `task.context` it was given with, is what the next one carries |
+| `loop.registered` | `loop:KEY` | `{key, round, kind:'hypothesis'\|'trial'\|'validation', task, repo, pin, max_trials, prior:{round?, task, attempt, sha256}\|null, why, by}` (private, lead tokens only): the lead recorded an internal task as a round of an experiment loop (`loop_register`; HUB.md, Experiment loops) |
+| `loop.settled` | `loop:KEY` | `{key, round, kind, task, outcome, reason, task_state, attempt, attempt_outcome, sha256\|null, stale_prior?, independent?, by}` (private, lead tokens only): the round settled on its task's actual state and the digest of its report, never the report itself (`loop_settle`) |
 
 ## Bus: `wss://HUB/bus/v1`
 
@@ -823,6 +825,12 @@ token with the lead's playbook in `instructions` (`playbook.ts`), and the
   forced, unfinished checks; deletes Kinetic's merged branch),
   `item_close`, `item_reopen`, `item_review`, `item_labels`,
   `item_update_branch`, tokens and mutes.
+- Lead tokens only: the experiment ledger (`loops.ts`), `loop_register`,
+  `loop_settle`, `loop_get` and `loop_list`, and `task_open`'s `loop`. A round
+  opened with `task_open`'s `loop` is checked against the loop before anything
+  is opened, and recorded in the same write as its task. `loop_register` only
+  records a task already opened and limits nothing. Its `loop.*` events are
+  left out of what operator tokens read (`events_since`, the bus).
 - A task's attempt token sees only the agent's room tools (see Rooms).
 - Any MCP client (teneral, Claude Code, Codex) can steer a hub with these.
   Tool names are snake_case (`^[a-zA-Z0-9_-]{1,64}$`, what model APIs
