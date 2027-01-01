@@ -54,16 +54,17 @@ const COMMANDS:[string,string][]=[
 // that runs holds it. A command beside it works on a copy the node hands over (control.ts, snapshot)
 // and hands each change back (apply); without a running node the command opens the database itself.
 let flush:()=>Promise<void>=async()=>{};
-async function openNodeDb(owns:boolean):Promise<{db:Rdb,flush:()=>Promise<void>,remote:boolean}>{
+function remoteDb(tables:NonNullable<Awaited<ReturnType<typeof snapshot>>>){
+ const db=new Rdb();
+ for(const [t,rows] of Object.entries(tables))if(t in NODE_TABLES)db.load(t,rows);
+ let chain=Promise.resolve();
+ db.onCommit=ops=>{chain=chain.then(async()=>{const r=await apply(socketPath(),ops);if(!r?.ok)console.error(`The running node did not take the change: ${r?.text??'it did not answer'}`)})};
+ return {db,flush:()=>chain};
+}
+async function openNodeDb(owns:boolean){
  if(!owns){
   const tables=await snapshot(socketPath());
-  if(tables){
-   const db=new Rdb();
-   for(const [t,rows] of Object.entries(tables))if(t in NODE_TABLES)db.load(t,rows);
-   let chain=Promise.resolve();
-   db.onCommit=ops=>{chain=chain.then(async()=>{const r=await apply(socketPath(),ops);if(!r?.ok)console.error(`The running node did not take the change: ${r?.text??'it did not answer'}`)})};
-   return {db,flush:()=>chain,remote:true};
-  }
+  if(tables)return remoteDb(tables);
  }
  const at=join(dir,'node.rdb'),legacy=join(dir,'node.db');
  // A node before 1.10 kept node.db (SQLite), which 1.10.x imported; this version does not, so it leaves it be.
@@ -71,7 +72,7 @@ async function openNodeDb(owns:boolean):Promise<{db:Rdb,flush:()=>Promise<void>,
   throw Error(`${legacy} is the database of a node before 1.10, not imported: run kinetic update 1.10.2 and start the node once, which imports it, then kinetic update`);
  let db:Rdb;
  try{db=new Rdb({dir:at})}catch(e){if(/in use/.test(String((e as Error)?.message)))throw Error('running');throw e}
- return {db,flush:async()=>{},remote:false};
+ return {db,flush:async()=>{}};
 }
 const usage=()=>['Usage: kinetic [command]','',...COMMANDS.map(([c,d])=>`  ${c.padEnd(10)} ${d}`)].join('\n');
 const [first='start',...rest]=Bun.argv.slice(2);
@@ -160,6 +161,23 @@ try{
  const st=lstatSync(dir);
  if(!st.isDirectory()||st.uid!==process.getuid!())throw Error('directory');
  if(st.mode&0o077)chmodSync(dir,0o700);
+ if(cmd==='dashboard')await watchDashboard();
+ else await command();
+}catch(e){
+ const message=String((e as Error)?.message??e);
+ const errors:Record<string,string>={
+  running:'Kinetic is already running (kinetic down stops the background node).',
+  directory:'Expected ~/.kinetic to be a directory owned by you.',
+  terminal:'Run kinetic in a terminal.',
+  hub:'KINETIC_HUB must be an https origin, such as https://hub.example.org.',
+  key:'The key of this pairing is missing from ~/.kinetic. Run kinetic reset --yes, then kinetic to pair again.',
+  unpaired:'This computer is not signed in yet. Run kinetic to set it up.',
+ };
+ console.error(e instanceof HubMismatch?message:errors[message]??`Kinetic failed: ${message}`);
+ process.exitCode=1;
+}
+
+async function command(){
  // The commands that run the node, or reset it, hold its database; the others work beside a running node.
  const opened=await openNodeDb(cmd==='start'||cmd==='run'||cmd==='reset');
  flush=opened.flush;
@@ -202,35 +220,8 @@ try{
   const outcome=await setup(db,origin,rest[0]==='--all');
   process.exitCode=outcome==='background'?0:outcome==='foreground'?3:1;
  }
- else if(cmd==='dashboard'){
-  const s=await follow()??await whileStarting();
-  if(!s){
-   console.error('Kinetic is not running. kinetic up starts it in the background.');
-   const last=lastExit(dir);if(last)console.error(`Last stop: ${last}`);
-   process.exitCode=1;
-  }
-  else try{
-   // This process works on a copy of the node's database: a change goes to the node, which is then told.
-   let readOnly:string|undefined;
-   if(!opened.remote)readOnly='Read-only: the running node did not hand over its database';
-   const control=dbControl(db,note=>flush().then(()=>notify(socketPath(),note)),{update:async()=>{const r=await askUpdate(socketPath());return r?{text:r.text,tone:r.ok?'ok':'bad'}:{text:'The node did not answer',tone:'bad'}}});
-   await dashboard(s.source,{node,term:tty(),control,readOnly,ops:agentOps(origin),version:pkg.version});
-  }finally{s.close()}
- }
  else if(cmd==='run')await headless(db,origin);
  else await start(db,origin);
-}catch(e){
- const message=String((e as Error)?.message??e);
- const errors:Record<string,string>={
-  running:'Kinetic is already running (kinetic down stops the background node).',
-  directory:'Expected ~/.kinetic to be a directory owned by you.',
-  terminal:'Run kinetic in a terminal.',
-  hub:'KINETIC_HUB must be an https origin, such as https://hub.example.org.',
-  key:'The key of this pairing is missing from ~/.kinetic. Run kinetic reset --yes, then kinetic to pair again.',
-  unpaired:'This computer is not signed in yet. Run kinetic to set it up.',
- };
- console.error(e instanceof HubMismatch?message:errors[message]??`Kinetic failed: ${message}`);
- process.exitCode=1;
 }
 
 // The hub's projects, for the picker.
@@ -289,13 +280,31 @@ async function follow():Promise<{source:Source,close:()=>void}|null>{
  await Promise.race([first,Bun.sleep(2000)]);
  return {source:{snapshot:()=>last,subscribe:f=>{subs.add(f);return ()=>{subs.delete(f)}}},close};
 }
-// The dashboard of a node that is starting (installing packages after a new container, say): it
-// says what it does and waits, then opens. A node that is gone, or not yet there after the first
-// seconds of its container, is not running.
-async function whileStarting():Promise<Awaited<ReturnType<typeof follow>>>{
+// A dashboard never opens node.rdb: even before the socket exists the node needs its writer lock.
+async function watchDashboard(){
+ const s=await whileStarting();
+ if(!s){
+  console.error('Kinetic is not running. kinetic up starts it in the background.');
+  const last=lastExit(dir);if(last)console.error(`Last stop: ${last}`);
+  process.exitCode=1;return;
+ }
+ try{
+  if(!s.tables){await dashboard(s.source,{node,term:tty(),readOnly:"Read-only: the running node did not hand over its database",version:pkg.version});return}
+  const opened=remoteDb(s.tables);
+  using db=opened.db;
+  const control=dbControl(db,note=>opened.flush().then(()=>notify(socketPath(),note)),{update:async()=>{const r=await askUpdate(socketPath());return r?{text:r.text,tone:r.ok?'ok':'bad'}:{text:'The node did not answer',tone:'bad'}}});
+  await dashboard(s.source,{node,term:tty(),control,ops:agentOps(hub(db)),version:pkg.version});
+ }finally{s.close()}
+}
+// Wait for a live view. A watch-only node may not supply an editable copy.
+async function whileStarting(){
  const t0=Date.now(),out=process.stderr,live=out.isTTY;
  let said='';
  for(;;){
+  const tables=await snapshot(socketPath());
+  const f=await follow();
+  if(f?.source.snapshot()){if(live&&said)out.write("\r\x1b[2K");return {...f,tables}}
+  f?.close();
   const st=readStarting();
   if(!st&&Date.now()-t0>(said?2000:3000)){if(live&&said)out.write('\n');return null}
   if(st){
@@ -304,8 +313,6 @@ async function whileStarting():Promise<Awaited<ReturnType<typeof follow>>>{
    said=st.phase;
   }
   await Bun.sleep(1000);
-  const f=await follow();
-  if(f){if(live&&said)out.write('\r\x1b[2K');return f}
  }
 }
 function ready(db:Rdb){
