@@ -8,10 +8,11 @@ import { useHubQuery } from "../query";
 import { isHubNote, leadRoomFor, withMe } from "../attention";
 import { CONTROL_ROOM, ago, plannedStatus, roomTitle, speakerOf, num } from "../format";
 import { cameBack, roomPath, taskPath, useNamed } from "../route";
-import { restore, useNarrow, useStick } from "../scroll";
+import { restore, root, useNarrow, useStick } from "../scroll";
 import { SHOWN, windowStart } from "../window";
 import type { Card, Delivery, LeadStatus, Message, MessageKind, RoomInfo, Route } from "../types";
 import { Ago, AgentMark, Empty, Face, PICTURE, plainText, Link, MessageItem, RoleTag, Section, Speaker, stateName, TaskLine, useTick, WaitingItem } from "../ui";
+import { teaser } from "../markdown";
 import { mood, preparing } from "../presence";
 import { NodesNow } from "./nodes";
 import { RoomTile } from "./everything";
@@ -445,7 +446,7 @@ export const Thread = memo(function Thread({ room, messages: all, canDecide, onA
   const top = useRef<number | null>(null);
   // Earlier messages come in above: what the reader looks at stays where it is.
   useLayoutEffect(() => {
-    const el = document.scrollingElement;
+    const el = root();
     if (height.current === null || !el) return;
     el.scrollTop = el.scrollHeight - height.current;
     height.current = null;
@@ -511,7 +512,7 @@ export const Thread = memo(function Thread({ room, messages: all, canDecide, onA
     <>
     {start > 0 && (
       <button type="button" className="btn small earlier" onClick={() => {
-        const el = document.scrollingElement;
+        const el = root();
         if (el) height.current = el.scrollHeight - el.scrollTop;
         setLimit(messages.length - start + 60);
       }}><L.ChevronUp aria-hidden="true" /> Show earlier · {start}</button>
@@ -636,7 +637,7 @@ function TopicHead({ t, open, onToggle, onOpen, waits = 0 }: { t: Topic; open: b
         {waits > 0 && <span className="tag waits-tag"><L.HelpCircle aria-hidden="true" /> waits on you{waits > 1 ? ` · ${waits}` : ""}</span>}
         <span className="topic-meta muted">{t.messages.length} message{t.messages.length === 1 ? "" : "s"}{t.messages.length ? ` · ${ago(t.last)}` : ""}</span>
       </button>
-      {!open && last && <p className="topic-preview"><Speaker from={last.from} compact /> <span>{plainText(last.text).slice(0, 140)}{plainText(last.text).length > 140 ? "…" : ""}</span></p>}
+      {!open && last && <p className="topic-preview"><Speaker from={last.from} compact /> <span>{teaser(last.text, 140)}</span></p>}
       {typeof t.key === "number" && <span className="topic-links"><button type="button" className="link-btn" aria-expanded={brief} onClick={() => setBrief(!brief)} title="The task's instructions, why it was given and the work it refers to">{brief ? "Hide the brief" : "Brief"}</button>{onOpen && <button type="button" className="link-btn" onClick={onOpen}>Only this topic</button>}<Link to={taskPath(t.key)}>Task</Link></span>}
       {typeof t.key === "number" && brief && <TopicBrief task={t.key} />}
     </div>
@@ -806,7 +807,7 @@ export function Room({ room }: { room: string }) {
   );
   return (
     <div className={`room${narrow ? "" : " has-rail"}`}>
-      <div className="room-main">
+      <div className="room-main" tabIndex={-1}><div className="room-flow">
         <header className="room-top">
           <div className="room-name">
             <h1>{item || task ? (task?.title || item?.title || roomTitle(room)) : leadOf !== null ? (leadOf === me ? "The lead" : `The lead and @${leadOf}`) : roomTitle(room)}</h1>
@@ -896,7 +897,7 @@ export function Room({ room }: { room: string }) {
             </div>
           </>
         )}
-      </div>
+      </div></div>
       {!narrow && <aside className="rail" aria-label="About this room">{about}</aside>}
     </div>
   );

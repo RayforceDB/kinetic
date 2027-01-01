@@ -47,7 +47,7 @@ code { font: 450 0.8125rem var(--mono); background: var(--panel2); padding: 2px 
 time { font-variant-numeric: tabular-nums; }
 :focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; border-radius: 8px; }
 main { min-width: 0; }
-main:focus { outline: none; }
+main:focus, .room-main:focus { outline: none; }
 ::selection { background: color-mix(in srgb, var(--accent) 35%, transparent); }
 .icon { flex: none; display: inline-block; vertical-align: -0.2em; width: 1.15em; height: 1.15em; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
@@ -217,11 +217,12 @@ button.tag.on, .label-chip { color: var(--accent); background: var(--accent-dim)
 .face-agent { color: var(--ok); background: color-mix(in srgb, var(--ok) 12%, transparent); }
 .av-x { display: inline-grid; place-items: center; width: 24px; height: 24px; font-weight: 600; font-size: 0.8125rem; color: var(--ink2); }
 .av-x[data-size="36"] { width: 36px; height: 36px; }
-.who { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+.who { display: inline-flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; }
+.who strong, .who .face, .who .av { flex: none; }
 .who strong { font-weight: 600; }
 .who a { text-decoration: none; }
 .who a:hover { text-decoration: underline; }
-.who-sub { color: var(--mute); font-weight: 450; font-size: 0.8125rem; }
+.who-sub { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--mute); font-weight: 450; font-size: 0.8125rem; }
 .agent { display: inline-flex; align-items: center; gap: 6px; vertical-align: -3px; }
 .agent-mark { width: 16px; height: 16px; }
 .agent-x { display: inline-grid; place-items: center; border-radius: 5px; background: var(--panel3); font: 600 0.625rem var(--sans); }
@@ -232,7 +233,9 @@ button.tag.on, .label-chip { color: var(--accent); background: var(--accent-dim)
 /* A conversation: who is there at its head, what is said, who prepares an answer, and where one writes */
 .room { display: grid; grid-template-columns: minmax(0, 1fr); min-height: 100vh; }
 .room.has-rail { grid-template-columns: minmax(0, 1fr) 320px; }
-.room-main { display: flex; flex-direction: column; min-height: 100vh; }
+.room-flow { display: flex; flex-direction: column; min-height: 100vh; }
+/* Beside the rail the conversation scrolls by itself, so its bar stands at its own edge. */
+.room.has-rail > .room-main { height: 100vh; overflow-y: auto; scroll-padding-top: 80px; overscroll-behavior: contain; }
 .room-top { position: sticky; top: 0; z-index: 10; display: flex; align-items: center; gap: 10px 14px; min-height: 62px; padding: 10px 28px; background: var(--bg); border-bottom: 1px solid var(--line); }
 .room-name { min-width: 0; margin-right: auto; }
 .room-name h1 { font-size: 1.0625rem; letter-spacing: 0; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
@@ -327,7 +330,9 @@ button.tag.on, .label-chip { color: var(--accent); background: var(--accent-dim)
 .mentions .muted { overflow: hidden; text-overflow: ellipsis; }
 
 /* Beside a conversation: what waits on the person, the nodes and who does what, what was decided */
-.rail { position: sticky; top: 0; align-self: start; height: 100vh; overflow-y: auto; padding: 20px; border-left: 1px solid var(--line); }
+/* Its bar shows only under the pointer: two at once, side by side, say nothing. */
+.rail:not(:hover):not(:focus-within) { scrollbar-color: transparent transparent; }
+.rail { overscroll-behavior: contain; position: sticky; top: 0; align-self: start; height: 100vh; overflow-y: auto; padding: 20px; border-left: 1px solid var(--line); }
 .rail .section { margin-bottom: 28px; }
 .rail .section-head h2 { font-size: 0.875rem; }
 .rail .more { font-size: 0.8125rem; }
@@ -412,7 +417,8 @@ button.choice:disabled { opacity: 0.6; cursor: default; }
 .nline-head { display: flex; align-items: center; gap: 9px; min-width: 0; }
 .nline-name { color: var(--strong); font-weight: 500; text-decoration: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .nline-name:hover { text-decoration: underline; }
-.nline-st { margin-left: auto; font-size: 0.8125rem; color: var(--st); font-variant-numeric: tabular-nums; }
+.nline-head > .muted { flex: 0 1000 auto; }
+.nline-st { flex: none; max-width: 65%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-left: auto; font-size: 0.8125rem; color: var(--st); font-variant-numeric: tabular-nums; }
 .nline .st-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--st); }
 .st-working { --st: var(--blue) !important; } .st-free { --st: var(--ok) !important; } .st-paused, .st-quota, .st-held { --st: var(--accent) !important; }
 .nrun { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 9px; }
@@ -474,7 +480,10 @@ button.choice:disabled { opacity: 0.6; cursor: default; }
 .topic-meta { margin-left: auto; font-size: 0.8125rem; }
 .topic-links { display: inline-flex; gap: 12px; font-size: 0.8125rem; }
 .topic-preview { flex: 1 1 100%; display: flex; align-items: center; gap: 8px; margin: 0 0 0 26px; font-size: 0.875rem; color: var(--mute); min-width: 0; white-space: nowrap; }
-.topic-preview > span:last-child { overflow: hidden; text-overflow: ellipsis; }
+/* Its head names the task and whose it is already. */
+.topic-preview .who { flex: none; }
+.topic-preview .who-sub { display: none; }
+.topic-preview > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .topic-empty { padding: 0 0 12px 26px; font-size: 0.875rem; }
 .topic-from { margin: 0; padding: 10px 0 0; font-weight: 600; }
 .topic-brief { flex-basis: 100%; margin: 8px 0 4px; }
@@ -909,7 +918,7 @@ button.choice:disabled { opacity: 0.6; cursor: default; }
   :root { --tabs: calc(58px + env(safe-area-inset-bottom)); }
   .shell { grid-template-columns: minmax(0, 1fr); }
   .page { padding: 22px 16px calc(var(--tabs) + 28px); }
-  .room, .room-main { min-height: calc(100dvh - var(--tabs)); }
+  .room, .room-flow { min-height: calc(100dvh - var(--tabs)); }
   .room { padding-bottom: var(--tabs); }
   .room-top { flex-wrap: wrap; padding: 10px 16px; min-height: 54px; }
   .room-log { padding: 18px 16px 8px; }

@@ -3,8 +3,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 // Where the page stands. A room keeps to a place (its end, or one message) while what is above it still
 // loads, until the reader moves; a page left by a link is found again where it was on the way back.
 
-const root = () => document.scrollingElement ?? document.documentElement;
-const gap = () => root().scrollHeight - root().scrollTop - innerHeight;
+/** What scrolls: the page, or the conversation by itself where something stands beside it (style.css, .room.has-rail). */
+export const root = (): Element => document.querySelector(".room.has-rail > .room-main") ?? document.scrollingElement ?? document.documentElement;
+const gap = () => root().scrollHeight - root().scrollTop - root().clientHeight;
+/** What grows as more of it is drawn. */
+const flow = () => document.querySelector(".room-flow") ?? document.getElementById("main");
 /** So near the end that the reader is there. */
 const NEAR = 80;
 /** How long one message is kept in sight while the page settles. */
@@ -49,14 +52,15 @@ export function useStick(): Stick {
       setAway(!near);
     };
     const size = new ResizeObserver(apply);
-    const main = document.getElementById("main");
+    const main = flow();
     if (main) size.observe(main);
-    addEventListener("scroll", scrolled, { passive: true });
+    // Captured: the scrolling of an element does not reach the window otherwise.
+    addEventListener("scroll", scrolled, { passive: true, capture: true });
     // Something opens under the reader: even at the end, the page stays where it is.
     const reads = () => { place.current = null; };
     addEventListener("board:read", reads);
     for (const m of MOVES) addEventListener(m, moved, { passive: true });
-    return () => { size.disconnect(); removeEventListener("board:read", reads); removeEventListener("scroll", scrolled); for (const m of MOVES) removeEventListener(m, moved); };
+    return () => { size.disconnect(); removeEventListener("board:read", reads); removeEventListener("scroll", scrolled, { capture: true }); for (const m of MOVES) removeEventListener(m, moved); };
   }, [apply]);
   const to = useCallback((p: "end" | { id: string }) => {
     place.current = p;
@@ -69,7 +73,7 @@ export function useStick(): Stick {
 
 /** Brings the page back to where it was, as soon as it is long enough again, unless the reader moves first. */
 export function restore(top: number) {
-  const main = document.getElementById("main");
+  const main = flow();
   const stop = () => { size.disconnect(); clearTimeout(timer); for (const m of MOVES) removeEventListener(m, stop); };
   const go = () => { root().scrollTop = top; if (Math.abs(root().scrollTop - top) < 2) stop(); };
   const size = new ResizeObserver(go);

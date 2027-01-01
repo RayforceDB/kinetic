@@ -1,11 +1,12 @@
 import { MetricsPanel } from "./prs";
 import { isHubNote } from "../attention";
+import { teaser } from "../markdown";
 import { NavIcon } from "../icons";
 import { signInUrl, useCards, useHub, weekCards } from "../hub";
 import { ago, cost, roomTitle, tokens, num } from "../format";
 import { roomPath } from "../route";
 import type { RoomInfo } from "../types";
-import { Link, Mentions, Section, Speaker, useTick, WaitingItem, plainText } from "../ui";
+import { Link, Mentions, Section, Speaker, useTick, WaitingItem } from "../ui";
 import { Work } from "./tasks";
 import { APP_URL, INSTALL } from "../../../web/src/site/base";
 
@@ -14,6 +15,7 @@ export function RoomTile({ r }: { r: RoomInfo }) {
   const { pulse, work } = useHub();
   const fresh = Date.now() - (pulse.get(r.room) ?? 0) < 12000;
   const task = r.task !== null ? work.get(r.task) : undefined;
+  const said = r.recent.filter((m) => !isHubNote(m)).slice(-2);
   return (
     <article className={`tile ${fresh ? "fresh" : ""} ${r.public ? "" : "private"}`}>
       <header className="tile-head">
@@ -29,16 +31,16 @@ export function RoomTile({ r }: { r: RoomInfo }) {
         </span>
       </header>
       {(task || r.item?.title) && <p className="tile-sub">{task?.title ?? r.item?.title}</p>}
-      {r.recent.length ? (
+      {said.length ? (
         <ul className="tile-msgs">
-          {r.recent.filter((m) => !isHubNote(m)).slice(-2).map((m) => (
+          {said.map((m) => (
             <li key={m.seq}>
               <Speaker from={m.from} compact />
-              <p><Mentions text={plainText(m.text).slice(0, 220)} /></p>
+              <p><Mentions text={teaser(m.text, 220)} /></p>
             </li>
           ))}
         </ul>
-      ) : <p className="tile-empty">No messages yet.</p>}
+      ) : <p className="tile-empty">{r.messages ? "Only the hub's own notes lately." : "No messages yet."}</p>}
     </article>
   );
 }

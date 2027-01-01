@@ -11,6 +11,7 @@ import { APP_URL } from "../../../web/src/site/base";
 // The work, as one line per issue or pull request (a piece of work on the project as a whole has a line of its own), with
 // the tasks on it below. What somebody has to look at comes first.
 
+const RETIRED = "[task content retired]";
 type Stand = "waiting" | "doing" | "todo" | "done";
 export type Piece = { key: string; repo: string; number: number; title: string; stand: Stand; tasks: Card[]; at: number };
 const ORDER: Stand[] = ["waiting", "doing", "todo", "done"];
@@ -19,7 +20,8 @@ const ORDER: Stand[] = ["waiting", "doing", "todo", "done"];
 export function pieces(cards: readonly Card[]): Piece[] {
   const by = new Map<string, Card[]>();
   for (const c of cards) {
-    if (c.column === "closed") continue;
+    // Ended work whose words were retired (HUB.md, Retire selected context offline) says nothing any more.
+    if (c.column === "closed" || (c.column === "done" && c.title === RETIRED)) continue;
     const k = c.number ? `${c.repo.toLowerCase()}#${c.number}` : `task ${c.id}`;
     const list = by.get(k);
     if (list) list.push(c); else by.set(k, [c]);

@@ -1,6 +1,6 @@
 import {expect,test} from 'bun:test';
 import {mood,preparing} from '../../board/src/presence';
-import {fold,parse} from '../../board/src/markdown';
+import {teaser,fold,parse} from '../../board/src/markdown';
 import type {Message} from '../../board/src/types';
 
 // What the board says of who prepares an answer, and how it folds a long message (board/src: presence.ts, markdown.ts).
@@ -42,4 +42,10 @@ test('a long message folds to how it begins, a short one does not',()=>{
  expect(fold(parse(`${line}${line}\n\n## Done\n\n${line.repeat(12)}`))).toEqual({first:1,minutes:1,clamp:false});
  expect(fold(parse(`## Report\n\n${line.repeat(2)}\n\n${line.repeat(12)}`))!.first).toBe(2);
  expect(fold(parse(line.repeat(40)))).toMatchObject({first:1,clamp:true});
+});
+
+test('how a message begins leaves out the claims a report opens with for the hub',()=>{
+ expect(teaser('CLAIM: T5374.1.e871.C1 covered "chains"\nCLAIM: T5374.1.e871.C2 partial "ARM"\n\n**The fix** reads once.',140)).toBe('The fix reads once.');
+ expect(teaser('CLAIM: T1.1.a.C1 covered "x"',140)).toContain('CLAIM');
+ expect(teaser('word '.repeat(50),20)).toBe('word word word word …');
 });

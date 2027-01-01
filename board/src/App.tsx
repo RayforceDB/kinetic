@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useSyncExternalStore, lazy, Suspens
 import { setBaseTitle } from "./notify";
 import { newerBuild, reload, watchBuild } from "./fresh";
 import { SideNav, Tabs } from "./nav";
-import { restore, useNarrow } from "./scroll";
+import { restore, root, useNarrow } from "./scroll";
 import { useHub } from "./hub";
 import { cameBack, keepPlaces, parse, usePath, type Route } from "./route";
 import { Link } from "./ui";
@@ -57,8 +57,9 @@ export function App() {
     // Back to a page: where it was left (a room sees to its own place). A new one: from its top.
     const was = cameBack();
     if (was !== null && route.view !== "room" && route.view !== "lead" && route.view !== "home") restore(was);
-    else scrollTo(0, 0);
-    main.current?.focus({ preventScroll: true });
+    else { scrollTo(0, 0); root().scrollTop = 0; }
+    // The keys then move what scrolls.
+    (document.querySelector<HTMLElement>(".room.has-rail > .room-main") ?? main.current)?.focus({ preventScroll: true });
   }, [path]);
   useEffect(() => {
     const names: Record<Route["view"], string> = {

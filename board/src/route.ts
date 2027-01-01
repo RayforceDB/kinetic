@@ -1,3 +1,4 @@
+import { root } from "./scroll";
 import { useEffect, useState } from "react";
 
 // The board's views live at real paths on the hub (the hub serves index.html for each).
@@ -56,7 +57,7 @@ export const rolePath = (name: string, project?: string | null) => (project ? `/
 // Where each page of this tab's history stood when it was left, by its entry; and the place the way back leads to.
 const places = new Map<string, number>();
 let entry = "0", entries = 0, back: number | null = null;
-const leave = () => places.set(entry, document.scrollingElement?.scrollTop ?? 0);
+const leave = () => places.set(entry, root().scrollTop);
 
 export function go(to: string) {
   // The same place again (a link to a message already named): nothing new in the history, but the page goes there.

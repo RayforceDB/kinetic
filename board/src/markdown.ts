@@ -237,3 +237,9 @@ export function fold(b: Block[]): { first: number; minutes: number; clamp: boole
   if (!clamp && all - said < 200) return null;
   return { first, minutes: Math.max(1, Math.round(all / 1100)), clamp };
 }
+
+/** How a message begins, in one line: without the lines a report opens with for the hub alone (CLAIM: references). */
+export function teaser(text: string, most: number): string {
+  const line = plain(text.replace(/^(?:[ \t]*CLAIM:[^\n]*(?:\n\s*|$))+/, "") || text);
+  return line.length > most ? `${line.slice(0, most)}…` : line;
+}
