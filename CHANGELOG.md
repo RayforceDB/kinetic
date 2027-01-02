@@ -5,6 +5,14 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+## 1.18.0
+
+- **Track parallel goals on one project (#550).** Previously work on one task
+  could hide another stalled objective. The lead can now record each goal's
+  criteria, linked tasks, evidence and next step. The hub reminds the lead,
+  then asks the advisor if the goal still stalls. Neither step starts work or
+  releases holds. Update the board separately for the private Goals page.
+
 ## 1.17.1
 
 - **The lead sees what it settled before it opens the next loop round (#547).**
