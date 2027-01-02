@@ -7985,6 +7985,29 @@ shared or public cache keeps them.
   logins. An operator can read any repository; anyone else needs to
   maintain it.
 
+  The flow also keeps the goal's criteria history. A criterion is named
+  by its criteria revision and index, so rewording or reordering criteria
+  makes new criteria. Evidence that was cleared, replaced or left on an
+  earlier revision stays on the earlier criterion it was for, as an
+  `evidence-past` edge. `was-part-of` edges show the earlier criteria,
+  and `continues` edges show where each wording moved. That includes a
+  review completed without a run (`attempt:TASK/0`). Earlier revisions
+  come from that goal's own history alone. An edge to a task that is
+  retired, on another repository or linked only to another goal is
+  neither shown nor counted.
+
+  Lists are bounded, and each says how much it left out: 200 linked tasks
+  traced (`tasks_more`), 20 attempts per task, 50 drafts, 30 revisions
+  and 10 decisions per draft, and 500 graph edges (`links_more`). Current
+  edges come first and historical ones after, newest revision first, so
+  the edge limit drops history before anything current. The hub asks the
+  graph in at most three batches of at most 500 refs each. At most 500
+  earlier criteria are asked, newest revision first; `criteria_past`
+  gives the earlier revisions, the criteria asked, and how many older
+  ones were not (`more`). An earlier criterion that was not asked is
+  neither named nor counted. `truncated` is true when any of these
+  limits cut something.
+
 Statuses: `401` with no session; `403` without the CSRF token, from
 another site, or for a repository the person does not maintain. That `403`
 is the same whether or not the goal exists. `400` when `repo` or `key` is

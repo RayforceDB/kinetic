@@ -211,7 +211,9 @@ export function goalService({store,ledger,viewers,now=Date.now}:{
   const criteria=h.revisions.find(r=>r.criteria_revision===h.criteria_revision)?.criteria.length??0;
   const linked=new Set(h.tasks); // Reuse the authorized snapshot, never reload other goals linked to these tasks.
   const graph=privateGraph(store!,{scope:new Set([h.repo.toLowerCase()]),goals:g=>!g||g.keys?.includes(k)||g.tasks?.some(t=>linked.has(t))?[h]:[]});
-  return goalFlow(store!,{key:h.key,repo:h.repo,tasks:h.tasks,criteria_revision:h.criteria_revision,criteria},{graph});
+  // Its earlier criteria revisions, from this history alone: their criteria are asked of the graph too (goal-flow.ts).
+  const past=h.revisions.filter(r=>r.criteria_revision<h.criteria_revision).map(r=>({criteria_revision:r.criteria_revision,criteria:r.criteria.length}));
+  return goalFlow(store!,{key:h.key,repo:h.repo,tasks:h.tasks,criteria_revision:h.criteria_revision,criteria,past},{graph});
  };
  return {
   /** goal_create: the lead's, as the ledger answers it (a replay included). */

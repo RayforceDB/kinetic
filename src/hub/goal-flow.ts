@@ -1,7 +1,7 @@
 import changelog from '../../CHANGELOG.md' with {type:'text'};
 import {kindOf} from './catalog';
 import {GOAL_FLOW_LIMITS,type GoalFlow} from './goal-flow-contract';
-import {buildGoalFlow,flowRefs,revisionEdges,type FlowAttemptRow,type FlowDecisionRow,type FlowDraftRow,type FlowGraphEdge,type FlowItemRow,type FlowMergedRow,
+import {buildGoalFlow,flowRefs,pastRevisions,revisionEdges,type FlowAttemptRow,type FlowDecisionRow,type FlowDraftRow,type FlowGraphEdge,type FlowItemRow,type FlowMergedRow,
  type FlowPlanRow,type FlowPullRow,type FlowTaskRow,type GoalGraphSlice} from './goal-flow-model';
 import {itemOf,planOf,type Ref} from './graph';
 import {itemRoom} from './room-names';
@@ -16,7 +16,8 @@ export {flowRefs,type FlowGraphEdge,type GoalGraphSlice} from './goal-flow-model
 
 // The goal flow's store adapter: a projection of the work graph (graph.ts, design/work-graph.md), not a second topology.
 // The graph is injected as one batch read (FlowGraphBatch): this module builds no graph, calls no around() and evaluates
-// no outcome; it asks the batch for the slice around the goal's own vertices at most twice, each ref once, and reads from
+// no outcome; it asks the batch for the slice around the goal's own vertices at most three times, each ref once and never
+// more than limits.past_criteria (500, what the private reader takes) refs at once, and reads from
 // tables only what each in-scope vertex is, by the id its ref names: task, attempt, plan, item and draft attributes,
 // findings counts, result.merged, decisions. It stores no edge and derives none: no task.parent, task.draft, plan.task or
 // draft_revision.task is read to relate one vertex to another. Read only: it writes nothing, emits nothing and schedules
@@ -34,9 +35,12 @@ export {flowRefs,type FlowGraphEdge,type GoalGraphSlice} from './goal-flow-model
 //   number, parent and origin. An ancestor out of scope stops the walk: the findings are then not known (sent as null).
 
 /** The goal as the caller authorized it. criteria_revision: the revision of its criteria that criterion refs are of (a
- * reworded criterion is a new vertex); criteria: how many it has at that revision. gates: the question: and time: refs it
- * may show; none by default. */
-export type GoalRef={key:string,repo:string,tasks:readonly number[],criteria_revision:number,criteria?:number,gates?:readonly Ref[]};
+ * reworded criterion is a new vertex); criteria: how many it has at that revision. past: its own earlier criteria
+ * revisions and how many criteria each had, from the one history the caller selected (GoalHistory.revisions), nothing of
+ * another goal's: their criteria are asked of the graph (at most limits.past_criteria, newest revision first) so evidence
+ * left behind by a rewording or reordering is drawn. gates: the question: and time: refs it may show; none by default. */
+export type GoalRef={key:string,repo:string,tasks:readonly number[],criteria_revision:number,criteria?:number,
+ past?:readonly {criteria_revision:number,criteria:number}[],gates?:readonly Ref[]};
 
 /** The one read of the work graph the flow needs: the batch graph.ts is to offer (see the report of this change). For refs,
  * in one pass: every edge with an end among them, drawn or derived, depth 1, reduced to ends, kind and derived (never its
@@ -97,6 +101,8 @@ function findingsRecorded(db:Rdb,tasks:readonly number[],repo:string):Map<number
 
 const merge=(a:GoalGraphSlice,b:GoalGraphSlice):GoalGraphSlice=>({edges:[...a.edges,...b.edges],open:new Map([...a.open,...b.open]),held_by:new Map([...a.held_by,...b.held_by])});
 const EMPTY:GoalGraphSlice={edges:[],open:new Map(),held_by:new Map()};
+/** The most criteria one criteria revision has (goals.ts, goalLimits.criteria). */
+const CRITERIA_MOST=20;
 
 /** One goal from the authorized work graph only. */
 export function goalFlow(store:Store,goal:GoalRef,o:{graph:FlowGraphBatch}):GoalFlow{
@@ -105,23 +111,34 @@ export function goalFlow(store:Store,goal:GoalRef,o:{graph:FlowGraphBatch}):Goal
  // Scope first (id on the goal's repository, then retirement), in link order; then the columns of the traced tasks only.
  const {scoped:inScope,retired}=scopeOf(db,linked,repo);
  const scoped=linked.filter(id=>inScope.has(id));
- const traced=scoped.slice(0,GOAL_FLOW_LIMITS.tasks),tracedSet=new Set(traced);
+ const traced=scoped.slice(0,GOAL_FLOW_LIMITS.tasks);
  const rows=traced.length?db.find<TaskCols>('task',{id:oneOf(traced),repo:ci(repo)},{cols:TASK_COLS}):[];
  const recorded=findingsRecorded(db,traced,repo);
  const tasks=new Map<number,FlowTaskRow>();
  // findings false (not recorded, or not known because the ancestry left the scope): the model sends findings null.
  for(const r of rows)tasks.set(r.id,{...r,writes:kindOf(r.role)==='writes',findings:recorded.get(r.id)===true});
 
- // The graph, in at most two batch reads, each ref asked once: the goal's traced tasks, the goal and its criteria at their
- // revision; then the goal repository's items those tasks work on (part-of), never item #0, the project as a whole.
+ // The graph, in at most three batch reads, each ref asked once, none of more than 500 refs: the goal's traced tasks (at
+ // most limits.tasks), the goal and its criteria at their revision; then the goal repository's items those tasks work on
+ // (part-of), never item #0, the project as a whole; then the goal's criteria of its earlier criteria revisions, newest
+ // revision first, at most limits.past_criteria (the rest counted in criteria_past.more): what names evidence cleared,
+ // replaced or left behind by a rewording or reordering (evidence-past), and how each criterion was (was-part-of, continues).
  const roots=[...traced.map(flowRefs.task),flowRefs.goal(goal.key),
-  ...Array.from({length:Math.max(0,Math.min(20,goal.criteria??0))},(_,i)=>flowRefs.criterion(goal.key,goal.criteria_revision,i))];
+  ...Array.from({length:Math.max(0,Math.min(CRITERIA_MOST,goal.criteria??0))},(_,i)=>flowRefs.criterion(goal.key,goal.criteria_revision,i))];
  const first=roots.length?o.graph.slice(roots):EMPTY;
  const asked=new Set(roots);
- const itemRefs=[...new Set(first.edges.filter(e=>e.kind==='part-of'&&tracedSet.has(taskIdOf(e.from)??0)).map(e=>e.to)
-  .filter(r=>{const i=r.startsWith('item:')?itemOf(r):null;return !!i&&i.repo===lower&&i.number>0&&!asked.has(r)}))];
+ // Only the recorded item can be the source. Drawn links remain visible without expanding the source batch.
+ const itemRefs=[...new Set(first.edges.filter(e=>e.kind==="part-of"&&e.to.startsWith("item:")&&tasks.get(taskIdOf(e.from)??0)?.number===itemOf(e.to)?.number).map(e=>e.to)
+  .filter(r=>{const i=itemOf(r);return !!i&&i.repo===lower&&i.number>0&&!asked.has(r)}))];
  const second=itemRefs.length?o.graph.slice(itemRefs):EMPTY;
- const slice=merge(first,second);
+ const past=pastRevisions(goal.past,goal.criteria_revision,CRITERIA_MOST);
+ const pastAsked:Ref[]=[];
+ for(const p of past){
+  if(pastAsked.length===GOAL_FLOW_LIMITS.past_criteria)break;
+  for(let i=0;i<p.criteria&&pastAsked.length<GOAL_FLOW_LIMITS.past_criteria;i++)pastAsked.push(flowRefs.criterion(goal.key,p.criteria_revision,i));
+ }
+ const third=pastAsked.length?o.graph.slice(pastAsked):EMPTY;
+ const slice=merge(merge(first,second),third);
  const refs=new Set(slice.edges.flatMap(e=>[e.from,e.to]));
 
  const attempts=new Map<number,FlowAttemptRow[]>();
@@ -187,6 +204,6 @@ export function goalFlow(store:Store,goal:GoalRef,o:{graph:FlowGraphBatch}):Goal
    revisions_total:mine.length,revisions:mine.slice(0,R).map(({draft:_d,...r})=>r),decisions_total:ours.length+room.length,decisions});
  }
 
- return buildGoalFlow({goal:{key:goal.key,repo,criteria_revision:goal.criteria_revision,...goal.criteria===undefined?{}:{criteria:goal.criteria}},
+ return buildGoalFlow({goal:{key:goal.key,repo,criteria_revision:goal.criteria_revision,...goal.criteria===undefined?{}:{criteria:goal.criteria},past},past_asked:pastAsked.length,
   at:store.now(),linked,tasks,retired,scoped:inScope,graph:slice,gates:new Set(goal.gates??[]),attempts,plans,items,findings,merged,drafts,shipped:shippedFor(repo)});
 }

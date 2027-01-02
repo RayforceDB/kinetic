@@ -479,6 +479,10 @@ export function limitNotes(f: GoalFlow): string[] {
   if (f.tasks_more > 0) out.push(`${count(f.tasks_more, "more linked task")} not traced: the hub traces the first ${f.tasks.length}.`);
   if (f.drafts_more > 0) out.push(`${count(f.drafts_more, "more draft")} not shown.`);
   if (f.links_more > 0) out.push(`${count(f.links_more, "more graph edge")} not sent: evidence and holds may be incomplete.`);
+  // An older hub does not send criteria_past: nothing is said of it then.
+  const past = isObj(f.criteria_past) ? f.criteria_past : null;
+  if (past && isNum(past.more) && past.more > 0)
+    out.push(`${count(past.more, "earlier criterion", "earlier criteria")} (of ${count(past.revisions, "earlier criteria revision")}) not read: the hub reads the newest ${past.asked}, so older evidence may be missing.`);
   const att = f.tasks.reduce((n, t) => n + (t.attempts.more > 0 ? 1 : 0), 0);
   if (att) out.push(`${count(att, "task")} with older attempts not shown.`);
   const rev = f.drafts.filter((d) => d.revisions_more > 0 || d.decisions_more > 0).length;

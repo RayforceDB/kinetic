@@ -23,7 +23,7 @@ function task(id:number,o:Partial<FlowTask>={}):FlowTask{
   blocked_by:{refs:[],more:0},review:null,draft:null,merge:noMerge('unknown'),delivery:{state:'not_recorded'},...o};
 }
 function goalFlow(o:Partial<GoalFlow>={}):GoalFlow{
- return {v:1,goal:{key,repo,ref:`goal:${key}`,criteria_revision:2},at:T,tasks:[],tasks_more:0,drafts:[],drafts_more:0,links:[],links_more:0,
+ return {v:1,goal:{key,repo,ref:`goal:${key}`,criteria_revision:2},at:T,tasks:[],tasks_more:0,drafts:[],drafts_more:0,links:[],links_more:0,criteria_past:{revisions:0,asked:0,more:0},
   totals:{tasks:0,attempts:0,retries:0,cost:{usd:0,reported:0,unreported:0},time:{ms:0,known:0,running:0,unknown:0},
    by_stage:{plan:0,execution:0,review:0,verification:0,audit:0,retro:0,other:0},
    reviews:{pending:0,not_completed:0,stale:0,approved:0,changes_requested:0,findings_reported:0,no_new_findings:0,commented:0,no_verdict:0},
@@ -226,6 +226,11 @@ test('empty flows and limits: what was left out is said, never dropped',()=>{
   '7 more graph edges not sent: evidence and holds may be incomplete.',
   '1 task with older attempts not shown.',
  ]);
+ // Earlier criteria past the bound; an older hub that does not say how many reads as none left out.
+ expect(flow.limitNotes(goalFlow({criteria_past:{revisions:30,asked:500,more:100},truncated:true}))).toEqual([
+  '100 earlier criteria (of 30 earlier criteria revisions) not read: the hub reads the newest 500, so older evidence may be missing.']);
+ const {criteria_past:_,...old}=goalFlow({truncated:true});
+ expect(flow.limitNotes(old as GoalFlow)).toEqual(['The hub says part of this flow was left out.']);
  expect(flow.limitNotes(goalFlow({truncated:true}))).toEqual(['The hub says part of this flow was left out.']);
  expect(flow.limitNotes(goalFlow())).toEqual([]);
 });

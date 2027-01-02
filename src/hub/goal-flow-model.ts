@@ -67,8 +67,14 @@ export type FlowDraftRow={id:number,repo:string,number:number,state:string,pull_
  decisions:FlowDecisionRow[]};
 
 export type FlowInput={
- /** criteria_revision: the revision of the goal's criteria its criterion refs are of; criteria: how many it has then. */
- goal:{key:string,repo:string,criteria_revision:number,criteria?:number},
+ /** criteria_revision: the revision of the goal's criteria its criterion refs are of; criteria: how many it has then.
+  * past: the goal's own earlier criteria revisions, from its history, and how many criteria each had: of their criterion
+  * refs, newest revision first, the first past_asked are in scope (historical). None given: only the current revision's are. */
+ goal:{key:string,repo:string,criteria_revision:number,criteria?:number,past?:readonly {criteria_revision:number,criteria:number}[]},
+ /** Of the past revisions' criterion refs, how many the adapter asked of the graph (newest revision first, each revision
+  * in index order): those alone are in scope; the rest are neither named nor counted but in criteria_past.more. Not
+  * given: all of them. */
+ past_asked?:number,
  at:number,
  /** The gates (question:N, time:ISO) the caller put in scope: no other question or time ref is ever named. */
  gates?:ReadonlySet<Ref>,
@@ -197,6 +203,17 @@ function decisionOf(d:FlowDecisionRow):FlowDecision{
  return {kind:d.kind,at:time(d.ts)??0,choice:d.kind==='draft'?oneOf(CHOICES,d.choice):null,revision:d.kind==='draft'?whole(d.revision,1):null,by:who};
 }
 
+/** The goal's earlier criteria revisions as given: whole, below the current one, each once (the first given wins), newest
+ * first, each with at most `most` criteria. The adapter asks their refs in this order; the model scopes by it. */
+export function pastRevisions(past:readonly {criteria_revision:number,criteria:number}[]|undefined,current:number,most=20):{criteria_revision:number,criteria:number}[]{
+ const out=new Map<number,number>();
+ for(const p of past??[]){
+  const r=whole(p?.criteria_revision,1),n=whole(p?.criteria,0);
+  if(r!==null&&n!==null&&r<current&&!out.has(r))out.set(r,Math.min(most,n));
+ }
+ return [...out].sort((a,b)=>b[0]-a[0]).map(([criteria_revision,criteria])=>({criteria_revision,criteria}));
+}
+
 /** The goal flow of input: see goal-flow-contract.ts. */
 export function buildGoalFlow(input:FlowInput):GoalFlow{
  const L:Limits={...GOAL_FLOW_LIMITS,...input.limits};
@@ -218,10 +235,19 @@ export function buildGoalFlow(input:FlowInput):GoalFlow{
  }
 
  const gates=input.gates??new Set<Ref>(),revision=input.goal.criteria_revision,criteria=input.goal.criteria;
+ // The goal's own earlier criteria revisions, from the history the caller selected: their criteria are historical
+ // vertices of this goal, named by evidence cleared or replaced (evidence-past), was-part-of and continues edges.
+ const past=pastRevisions(input.goal.past,revision),pastTotal=past.reduce((n,p)=>n+p.criteria,0);
+ const pastAsked=Math.min(pastTotal,whole(input.past_asked,0)??pastTotal);
+ /** Per earlier revision, how many of its criteria (from index 0) are in scope: the asked ones, newest revision first. */
+ const pastCount=new Map<number,number>();
+ {let left=pastAsked;for(const p of past){const n=Math.min(left,p.criteria);if(n>0)pastCount.set(p.criteria_revision,n);left-=n}}
  /** Whether a ref is in scope: the goal's tasks (linked, on its repository, not retired) and the attempts the hub has of
   * them, the goal's repository's items, plans, drafts, holds and checks, the goal and its criteria at its criteria
-  * revision, and the gates the caller named. Nothing else: another repository's vertex, a task not linked or retired, the
-  * lead's notes, a criterion of another revision, a question or time nobody put in scope. */
+  * revision and at its earlier criteria revisions (past, as its history has them), and the gates the caller named.
+  * Nothing else: another repository's vertex, a task not linked or retired, the lead's notes, another goal's criterion, a
+  * criterion of a revision this goal's history does not have, past its count or not asked (criteria_past.more), a
+  * question or time nobody put in scope. */
  function allowed(ref:Ref):boolean{
   const t=taskIdOf(ref);if(t!==null)return authorized.has(t);
   const i=itemOf(ref);if(i&&ref.startsWith('item:'))return i.repo===lower;
@@ -232,7 +258,7 @@ export function buildGoalFlow(input:FlowInput):GoalFlow{
   // or once a goal recorded it).
   const a=attemptOf(ref);if(a)return authorized.has(a.task)&&(a.n===0?input.graph.open.has(ref):(input.attempts.get(a.task)??[]).some(r=>r.n===a.n));
   const g=goalOf(ref);if(g!==null)return g===key;
-  const c=criterionOf(ref);if(c)return c.key===key&&c.revision===revision&&(c.index<(criteria??0));
+  const c=criterionOf(ref);if(c)return c.key===key&&(c.revision===revision?c.index<(criteria??0):c.index<(pastCount.get(c.revision)??0));
   const gate=/^(hold|checks):(.+)#\d{1,9}$/.exec(ref);if(gate)return gate[2]===lower;
   return gates.has(ref)&&(/^question:\d{1,15}$/.test(ref)||/^time:\S{1,40}$/.test(ref));
  }
@@ -264,7 +290,7 @@ export function buildGoalFlow(input:FlowInput):GoalFlow{
  const placed=new Map<number,Placed>();
  for(const t of shown){
   const ref=taskRef(t.id);
-  const source=out(ref,'part-of',r=>r.startsWith('item:'))[0]??null;
+  const source=out(ref,'part-of',r=>t.number>0&&r===itemRef(t.repo,t.number))[0]??null;
   const named=revisionEdges(edges,t.id),ok=(x:{ref:Ref})=>allowed(x.ref);
   const made=named.produces.filter(ok).sort((a,b)=>b.n-a.n)[0],from=named.continues.find(ok),read=named.reviews.find(ok);
   const draft=(made??from??read)?.draft??null;
@@ -365,8 +391,16 @@ export function buildGoalFlow(input:FlowInput):GoalFlow{
    merge,delivery:deliveryOf(merge,kind==='internal'?null:number,input.shipped)};
  });
 
- // The slice's edges with both ends in scope, as they are; the others are not sent, nor counted.
- const mineEdges=edges.filter(e=>allowed(e.from)&&allowed(e.to));
+ // The slice's edges with both ends in scope, as they are; the others are not sent, nor counted. The current ones first,
+ // in slice order; then the historical ones (a past kind, was-part-of or evidence-past, or an end a criterion of an earlier
+ // revision), newest revision first: past limits.links, history is what is left out, never the goal as it is now.
+ const pastOf=(e:Seen)=>{
+  let r=/^was-|-past$/.test(e.kind)?0:-1;
+  for(const end of [e.from,e.to]){const c=criterionOf(end);if(c&&c.revision!==revision)r=Math.max(r,c.revision)}
+  return r;
+ };
+ const mineEdges=edges.filter(e=>allowed(e.from)&&allowed(e.to)).map((e,i)=>({e,i,r:pastOf(e)}))
+  .sort((a,b)=>(a.r<0?0:1)-(b.r<0?0:1)||b.r-a.r||a.i-b.i).map(x=>x.e);
  const links:FlowLink[]=mineEdges.slice(0,L.links).map(e=>({from:e.from,to:e.to,kind:e.kind,drawn:e.drawn}));
 
  const cost=emptyCost(),t=emptyTime();
@@ -385,8 +419,9 @@ export function buildGoalFlow(input:FlowInput):GoalFlow{
  for(const id of draftIds){const m=draftMerge.get(id)!,n=input.drafts.get(id)!.number;tally(m,deliveryOf(m,n,input.shipped).state==='named_in_release_notes',`draft:${id}`)}
  const merged=prs.size,named_in_release_notes=[...prs.values()].filter(Boolean).length;
  const drafts_more=draftIds.length-drafts.length,links_more=mineEdges.length-links.length;
- const truncated=beyond>0||drafts_more>0||links_more>0||tasks.some(x=>x.attempts.more>0)||drafts.some(d=>d.revisions_more>0||d.decisions_more>0);
+ const criteria_past={revisions:past.length,asked:pastAsked,more:pastTotal-pastAsked};
+ const truncated=beyond>0||drafts_more>0||links_more>0||criteria_past.more>0||tasks.some(x=>x.attempts.more>0)||drafts.some(d=>d.revisions_more>0||d.decisions_more>0);
  return {v:GOAL_FLOW_VERSION,goal:{key,repo,ref:flowRefs.goal(key),criteria_revision:revision},at:input.at,tasks,tasks_more:beyond,drafts,drafts_more,
-  links,links_more,
+  links,links_more,criteria_past,
   totals:{tasks:tasks.length,attempts:attemptsN,retries,cost,time:t,by_stage,reviews,merged,named_in_release_notes,delivered:null},truncated};
 }

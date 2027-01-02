@@ -16,8 +16,10 @@
 // and amounts: never a title, body, report, reason, note, instruction, an edge's why, URL, node, login, account or token.
 // In scope: the goal's linked tasks that are on its repository and not retired (retire-content.ts), their attempts (and
 // attempt:TASK/0, a report completed without a run, where the graph names it; having no run, it is never in attempts), the
-// goal's repository's items, plans, drafts and holds, the goal and its criteria at its criteria revision, and the gates
-// the caller named. Nothing else is named or counted: a linked task on another repository, retired, or not on this hub
+// goal's repository's items, plans, drafts and holds, the goal and its criteria at its criteria revision, the goal's own
+// criteria of its earlier criteria revisions as its history has them (so evidence cleared, replaced or left behind by a
+// rewording or reordering is still drawn: evidence-past, was-part-of and continues edges; criteria_past counts them), and
+// the gates the caller named. Nothing else is named or counted: a linked task on another repository, retired, or not on this hub
 // is simply absent (the caller knows what it linked), and so is every edge with an end out of scope; no attribute is read
 // from an out-of-scope task, a draft's publishing task included. Scope is settled from a task's id, repository and
 // retirement marker before anything else of it is read.
@@ -61,6 +63,9 @@ export const GOAL_FLOW_LIMITS=Object.freeze({
  decisions:10,
  /** Graph edges sent in links. */
  links:500,
+ /** Criterion refs of the goal's earlier criteria revisions asked of the graph, newest revision first, each in index order:
+  * one slice, as the private reader takes at most 500 refs at once. Those past it are counted in criteria_past.more. */
+ past_criteria:500,
  /** Refs per blocked_by. */
  blockers:20,
  /** The largest cost one attempt may record, in USD: above it (or not finite) it is unreported. */
@@ -271,9 +276,16 @@ export type GoalFlow={
  tasks_more:number,
  drafts:FlowDraft[],
  drafts_more:number,
- /** The graph slice's edges with both ends in scope; links_more: those past limits.links. */
+ /** The graph slice's edges with both ends in scope; links_more: those past limits.links. The current ones first, then
+  * the historical ones (was-part-of, evidence-past, or an end a criterion of an earlier revision), newest revision first:
+  * what limits.links leaves out is history before the goal as it is now. */
  links:FlowLink[],
  links_more:number,
+ /** The goal's earlier criteria revisions (revisions) and, of their criteria, how many were asked of the graph (asked, at
+  * most limits.past_criteria, newest revision first, each in index order) and how many were not (more). Only the asked
+  * ones are in scope: one not asked is neither named nor counted in links, nor are its edges (its evidence included).
+  * This goal's own history only: nothing of another goal, or of a task out of scope, is counted. */
+ criteria_past:{revisions:number,asked:number,more:number},
  totals:{
   tasks:number,
   attempts:number,
@@ -289,6 +301,6 @@ export type GoalFlow={
   /** Always null: the hub records no delivery of a specific merge, so none is counted or claimed. */
   delivered:null,
  },
- /** Whether any list was cut (tasks_more, drafts_more, links_more, an attempts.more, revisions_more or decisions_more above 0). */
+ /** Whether any list was cut (tasks_more, drafts_more, links_more, criteria_past.more, an attempts.more, revisions_more or decisions_more above 0). */
  truncated:boolean,
 };

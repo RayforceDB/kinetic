@@ -138,7 +138,7 @@ test('merge is not delivery: release notes naming an item are not a delivery, an
   row({id:2,state:'done',pull_url:'https://github.com/octo/lab/pull/21',published_at:2000,closed_at:2500}),
   row({id:3,state:'done',pull_url:'https://github.com/octo/lab/pull/22',published_at:2000}),
   row({id:5,state:'done'}),
-  row({id:6,state:'done',pull_url:'https://github.com/octo/lab/pull/23',published_at:2000,merged_at:3000}),
+  row({id:6,number:9,state:'done',pull_url:'https://github.com/octo/lab/pull/23',published_at:2000,merged_at:3000}),
  ],{merged:new Map([[1,{base:'main',default_branch:'main'}],[6,{base:'release',default_branch:'main'}]]),shipped:n=>n===7,
   edges:[1,2,3,5,6].map(id=>edge(`task:${id}`,'part-of',`item:${repo}#${id===6?9:7}`))}));
  expect(one(f,1).merge).toEqual({state:'merged',pull:20,published_at:2000,merged_at:3000,closed_at:null,base:'main',to_default:true});
@@ -360,7 +360,7 @@ test('regression: more drafts than the list holds are all read; the model alone 
 });
 
 test('regression: a correction writer on a pull request, with no pull_url of its own, is unknown, not unpublished',()=>{
- const f=buildGoalFlow(input([row({id:1,kind:'pr',state:'done'})],{edges:[edge('task:1','part-of',`item:${repo}#12`)],
+ const f=buildGoalFlow(input([row({id:1,number:12,kind:'pr',state:'done'})],{edges:[edge('task:1','part-of',`item:${repo}#12`)],
   items:new Map([[12,{kind:'pr',state:'open',merged:0}]])}));
  expect(one(f,1)).toMatchObject({source:{kind:'pr',number:12},merge:{state:'unknown',pull:null},delivery:{state:'not_recorded'}});
 });
@@ -457,4 +457,44 @@ test('findings ancestry: read a generation at a time, same repository and not re
  expect(walked).toHaveLength(2);
  expect(walked[1]!.where.id.v).toEqual([root]);
  expect(JSON.stringify(f)).not.toMatch(new RegExp(`task:(${root}|${retiredRoot}|${foreignRoot})\\b`));
+});
+
+test('earlier criteria: only the revisions the goal\'s history gives, below the current, asked newest first, the rest counted',()=>{
+ const crit=(r:number,i:number)=>`criterion:speed/${r}/${i}`;
+ const edges=[edge(crit(3,0),'part-of','goal:speed'),edge(crit(2,0),'was-part-of','goal:speed'),edge(crit(2,1),'was-part-of','goal:speed'),
+  edge(crit(1,0),'was-part-of','goal:speed'),edge(crit(3,0),'continues',crit(2,1)),edge(crit(2,1),'continues',crit(1,0)),
+  // Not this goal's history: a revision it does not have, one past the current, an index past a revision's count, another goal's.
+  edge(crit(9,0),'was-part-of','goal:speed'),edge(crit(0,0),'was-part-of','goal:speed'),edge(crit(2,5),'was-part-of','goal:speed'),
+  edge('criterion:side/2/0','was-part-of','goal:speed')];
+ const goal={key:'speed',repo,criteria_revision:3,criteria:2,past:[{criteria_revision:1,criteria:1},{criteria_revision:2,criteria:2},
+  {criteria_revision:9,criteria:3},{criteria_revision:2,criteria:20}]};
+ const all=buildGoalFlow(input([],{goal,edges}));
+ expect(all.criteria_past).toEqual({revisions:2,asked:3,more:0});
+ expect(all.truncated).toBe(false);
+ // Current first, then history (an edge with an end of an earlier revision is history) newest revision first.
+ expect(all.links.map(l=>`${l.from} ${l.kind} ${l.to}`)).toEqual([
+  `${crit(3,0)} part-of goal:speed`,
+  `${crit(2,0)} was-part-of goal:speed`,`${crit(2,1)} was-part-of goal:speed`,`${crit(3,0)} continues ${crit(2,1)}`,`${crit(2,1)} continues ${crit(1,0)}`,
+  `${crit(1,0)} was-part-of goal:speed`]);
+ // Two asked (revision 2's): revision 1's criterion is out of scope, not named, and counted only in criteria_past.more.
+ const cut=buildGoalFlow(input([],{goal,edges,past_asked:2}));
+ expect(cut.criteria_past).toEqual({revisions:2,asked:2,more:1});
+ expect(cut.truncated).toBe(true);
+ expect(JSON.stringify(cut.links)).not.toContain(crit(1,0));
+ expect(cut.links_more).toBe(0);
+ // No history given: the current revision's criteria alone, as before.
+ const none=buildGoalFlow(input([],{edges}));
+ expect(none.criteria_past).toEqual({revisions:0,asked:0,more:0});
+ expect(none.links.map(l=>l.from)).toEqual([crit(3,0)]);
+});
+
+test('drawn item links cannot manufacture a source or overflow the source batch',()=>{
+ const db=new Rdb(),s=store(db,()=>1);
+ const t=db.insert('task',{repo,kind:'issue',number:0,ref:'main',role:'design',title:'t',state:'done',created_at:1}).id as number;
+ const g=batch(Array.from({length:501},(_,i)=>edge(`task:${t}`,'part-of',`item:${repo}#${i+1}`,false)));
+ const f=goalFlow(s,{key:'wide',repo,tasks:[t],criteria_revision:1},{graph:g});
+ expect(g.calls.every(refs=>refs.length<=500)).toBe(true);
+ expect(one(f,t).source.kind).toBe('internal');
+ expect(f.links_more).toBeGreaterThan(0);
+ expect(f.truncated).toBe(true);
 });

@@ -3,7 +3,10 @@ import type {Who} from './access';
 import {reportDigest} from './context';
 import {graph} from './graph';
 import {goalLedger} from './goals';
+import {goalFlow} from './goal-flow';
 import {goalService,GoalServiceError,type GoalActor,type GoalViewerAuthority} from './goal-service';
+import {privateGraph} from './private-graph';
+import {criteriaBinding,linkSummary} from '../../board/src/goal-flow';
 import {Rdb} from './rdb';
 import {store} from './store';
 
@@ -153,7 +156,8 @@ test('consistent across reads: the same answer twice, the ledger\'s goal as the 
  expect(a.tasks.map(t=>t.id)).toEqual(listed.tasks);
  expect(a.links).toContainEqual({from:`task:${t1}`,to:'goal:speed',kind:'part-of',drawn:false});
  expect(a.links).toContainEqual({from:`attempt:${t1}/1`,to:'criterion:speed/1/0',kind:'evidence',drawn:false});
- // Reworded criteria: a new criteria revision, its criteria the ones named; the evidence cleared with them is not this revision's.
+ // Reworded criteria: a new criteria revision, its criteria the ones named. The evidence cleared with the reworded one is
+ // not this revision's: it stays on the earlier criterion it was for, as evidence-past, with how each criterion was.
  const t2=w.task();
  w.update('speed',{criteria:['p50 under 5ms','no result changes'],link:[t2]});
  const c=await w.flow(ann,'speed');
@@ -163,7 +167,17 @@ test('consistent across reads: the same answer twice, the ledger\'s goal as the 
  expect(c.goal.criteria_revision).toBeGreaterThan(1);
  expect(c.tasks.map(t=>t.id)).toEqual(relisted.tasks);
  expect(c.links).toContainEqual({from:`criterion:speed/${c.goal.criteria_revision}/1`,to:'goal:speed',kind:'part-of',drawn:false});
- expect(c.links.some(l=>l.from.startsWith('criterion:speed/1/')||l.to.startsWith('criterion:speed/1/'))).toBe(false);
+ const r=c.goal.criteria_revision,past=c.links.filter(l=>l.from.startsWith('criterion:speed/1/')||l.to.startsWith('criterion:speed/1/'));
+ expect(past).toEqual(expect.arrayContaining([
+  {from:'criterion:speed/1/0',to:'goal:speed',kind:'was-part-of',drawn:false},
+  {from:'criterion:speed/1/1',to:'goal:speed',kind:'was-part-of',drawn:false},
+  {from:`criterion:speed/${r}/1`,to:'criterion:speed/1/1',kind:'continues',drawn:false},
+  {from:`attempt:${t1}/1`,to:'criterion:speed/1/0',kind:'evidence-past',drawn:false}]));
+ // Nothing of the earlier revision is current, and the reworded criterion has no evidence of this revision.
+ expect(past.filter(l=>l.kind==='evidence'||l.kind==='evidence-stale')).toEqual([]);
+ expect(c.links.some(l=>l.to===`criterion:speed/${r}/0`&&l.kind.startsWith('evidence'))).toBe(false);
+ expect(c.criteria_past).toEqual({revisions:1,asked:2,more:0});
+ expect(c.truncated).toBe(false);
 });
 
 test('attempt zero: a review completed without a run is named by its ref, evidences its criterion, and is never counted a run',async()=>{
@@ -188,4 +202,146 @@ test('a selected goal reads only its own lineage once, even for a shared task',a
  const svc=goalService({store:w.s,ledger:{...w.ledger,lineage:q=>{reads.push(q);return w.ledger.lineage(q)}},viewers:w.viewers.authority});
  await svc.goalFlow(person('ann'),{repo,key:'first'});
  expect(reads).toEqual([{keys:['first']}]);
+});
+
+/** The goal speed's flow, read as the service builds it but through a batch that records every slice asked. */
+function spied(w:World,key='speed'){
+ const h=w.ledger.lineage({keys:[key]})[0]!;
+ const pg=privateGraph(w.s,{scope:new Set([repo]),goals:g=>!g||g.keys?.includes(key)||g.tasks?.some(t=>h.tasks.includes(t))?[h]:[]});
+ const slices:string[][]=[];
+ const criteria=h.revisions.find(r=>r.criteria_revision===h.criteria_revision)!.criteria.length;
+ const past=h.revisions.filter(r=>r.criteria_revision<h.criteria_revision).map(r=>({criteria_revision:r.criteria_revision,criteria:r.criteria.length}));
+ const f=goalFlow(w.s,{key,repo,tasks:h.tasks,criteria_revision:h.criteria_revision,criteria,past},{graph:{slice:refs=>{slices.push([...refs]);return pg.slice(refs)}}});
+ return {f,slices};
+}
+
+test('reordered criteria: each keeps its history by continues, and evidence follows its words to the new position',async()=>{
+ const w=world(),{t1}=speed(w);
+ w.update('speed',{criteria:['no result changes','p50 under 10ms']});
+ const f=await w.flow(person('ann'),'speed'),r=f.goal.criteria_revision;
+ expect(r).toBeGreaterThan(1);
+ expect(f.links).toEqual(expect.arrayContaining([
+  {from:`criterion:speed/${r}/0`,to:'criterion:speed/1/1',kind:'continues',drawn:false},
+  {from:`criterion:speed/${r}/1`,to:'criterion:speed/1/0',kind:'continues',drawn:false},
+  {from:'criterion:speed/1/0',to:'goal:speed',kind:'was-part-of',drawn:false},
+  // The report on 'p50 under 10ms' (index 0, then 1): past on the earlier revision, current on the new position.
+  {from:`attempt:${t1}/1`,to:'criterion:speed/1/0',kind:'evidence-past',drawn:false},
+  {from:`attempt:${t1}/1`,to:`criterion:speed/${r}/1`,kind:'evidence',drawn:false}]));
+ expect(f.links.some(l=>l.to===`criterion:speed/${r}/0`&&l.kind.startsWith('evidence'))).toBe(false);
+ expect(f.criteria_past).toEqual({revisions:1,asked:2,more:0});
+});
+
+test('an old attempt zero: a review without a run evidenced an earlier criterion, and is still drawn there',async()=>{
+ const w=world();speed(w);
+ const reviewed=w.task({role:'review'});
+ w.db.update('task',{id:reviewed},{state:'done',output:'review report'});
+ w.update('speed',{link:[reviewed],evidence:[{criterion:1,task:reviewed,reason:'reviewed',attempt:0,sha256:reportDigest('review report')}]});
+ w.update('speed',{criteria:['p50 under 10ms','no result changes, ever']});
+ const f=await w.flow(person('ann'),'speed'),r=f.goal.criteria_revision;
+ expect(f.links).toContainEqual({from:`attempt:${reviewed}/0`,to:'criterion:speed/1/1',kind:'evidence-past',drawn:false});
+ expect(f.links).toContainEqual({from:`attempt:${reviewed}/0`,to:`task:${reviewed}`,kind:'part-of',drawn:false});
+ expect(f.links.some(l=>l.from===`attempt:${reviewed}/0`&&l.to===`criterion:speed/${r}/1`)).toBe(false);
+ // Never counted a run.
+ expect(f.tasks.find(t=>t.id===reviewed)!.attempts).toMatchObject({total:0,list:[]});
+});
+
+test('many criteria revisions: at most 500 refs a slice, newest first, the rest counted and said truncated; batched and scoped',()=>{
+ const w=world(),{t1}=speed(w);
+ const words=(k:number)=>Array.from({length:20},(_,i)=>`criterion ${i} as of round ${k}`);
+ // Evidence on the oldest revision's criterion 0, then 30 rewordings of all 20: 31 revisions, 30 of them earlier.
+ for(let k=1;k<=30;k++)w.update('speed',{criteria:words(k)});
+ const {f,slices}=spied(w);
+ const h=w.ledger.lineage({keys:['speed']})[0]!,r=h.criteria_revision;
+ const earlier=h.revisions.filter(x=>x.criteria_revision<r);
+ const total=earlier.reduce((n,x)=>n+x.criteria.length,0);
+ expect(earlier.length).toBe(30);
+ expect(total).toBeGreaterThan(500);
+ // Three batch reads at most, each ref once overall, none over 500 refs.
+ expect(slices.length).toBeLessThanOrEqual(3);
+ for(const x of slices)expect(new Set(x).size).toBeLessThanOrEqual(500);
+ const all=slices.flat();
+ expect(new Set(all).size).toBe(all.length);
+ // The newest earlier revisions are asked first, in index order; the oldest (and the evidence on it) past the bound.
+ const newest=[...earlier].sort((a,b)=>b.criteria_revision-a.criteria_revision)[0]!;
+ expect(all).toContain(`criterion:speed/${newest.criteria_revision}/0`);
+ expect(all).not.toContain('criterion:speed/1/0');
+ expect(f.criteria_past).toEqual({revisions:30,asked:500,more:total-500});
+ expect(f.truncated).toBe(true);
+ expect(f.links.some(l=>l.from===`attempt:${t1}/1`&&l.to==='criterion:speed/1/0')).toBe(false);
+ // What was asked is drawn: the newest earlier revision's criteria, continued by none (every criterion was reworded).
+ expect(f.links).toContainEqual({from:`criterion:speed/${newest.criteria_revision}/19`,to:'goal:speed',kind:'was-part-of',drawn:false});
+ // An earlier criterion not asked is neither named nor counted; past limits.links, history is cut, never the goal now.
+ expect(JSON.stringify(f.links)).not.toContain('"criterion:speed/1/');
+ const firstPast=f.links.findIndex(l=>l.kind==='was-part-of');
+ expect(f.links.slice(firstPast).every(l=>l.kind==='was-part-of')).toBe(true);
+ expect(f.links.slice(0,firstPast)).toEqual(expect.arrayContaining([
+  {from:`criterion:speed/${r}/19`,to:'goal:speed',kind:'part-of',drawn:false},
+  {from:`task:${t1}`,to:'goal:speed',kind:'part-of',drawn:false}]));
+ // Newest revision first among them.
+ const revs=f.links.slice(firstPast).map(l=>Number(/^criterion:speed\/(\d+)\//.exec(l.from)![1]));
+ expect(revs).toEqual([...revs].sort((x,y)=>y-x));
+ expect(f.links).toContainEqual({from:`attempt:${t1}/1`,to:`task:${t1}`,kind:'part-of',drawn:false});
+ expect(f.links).toHaveLength(500);
+ // The 500 earlier criteria asked are each was-part-of the goal (no wording continued): with the current edges before
+ // them, the cap leaves out as many historical edges as there are current ones.
+ const current=f.links.filter(l=>l.kind!=='was-part-of');
+ expect(current.length).toBeGreaterThan(0);
+ expect(f.links_more).toBe(current.length);
+ // And the service builds the same flow, reading the one lineage once.
+ const reads:unknown[]=[];
+ const svc=goalService({store:w.s,ledger:{...w.ledger,lineage:q=>{reads.push(q);return w.ledger.lineage(q)}},viewers:w.viewers.authority});
+ return svc.goalFlow(person('ann'),{repo,key:'speed'}).then(g=>{
+  expect(reads).toEqual([{keys:['speed']}]);
+  expect({...g,at:0}).toEqual({...f,at:0});
+ });
+});
+
+test('historical evidence names nothing retired, foreign or of another goal, and counts only this goal\'s own history',async()=>{
+ const build=async(leak:boolean)=>{
+  const w=world(),{t1}=speed(w);
+  const t2=w.task(),r2=w.finish(t2,'second report');
+  w.update('speed',{link:[t2],evidence:[{criterion:1,task:t2,reason:'r',attempt:r2.attempt,sha256:r2.sha256}]});
+  if(leak){
+   // t2 is retired after its report was recorded.
+   w.s.write(emit=>{emit('task.opened',String(t2),{content_retired:true},false)});
+   // Another goal on the same repository, with the same task as evidence and a reworded history of its own.
+   w.goal('side');
+   const o=w.db.get<{attempts:number,output:string}>('task',{id:t1},{cols:['attempts','output']})!;
+   w.update('side',{link:[t1],evidence:[{criterion:0,task:t1,reason:'r',attempt:o.attempts,sha256:reportDigest(o.output)}]});
+   w.update('side',{criteria:['side a','side b','side c']});
+   // A goal on another repository, reworded, its task evidenced on it.
+   w.item(9,elsewhere);w.goal('other',elsewhere);
+   const foreign=w.task({repo:elsewhere,number:9}),fr=w.finish(foreign,'foreign report');
+   w.update('other',{link:[foreign],evidence:[{criterion:0,task:foreign,reason:'r',attempt:fr.attempt,sha256:fr.sha256}]});
+   w.update('other',{criteria:['x','y']});
+  }
+  w.update('speed',{criteria:['p50 under 1ms','no result changes at all']});
+  return {w,t1,t2,f:await w.flow(person('ann'),'speed')};
+ };
+ const clean=await build(false),leaky=await build(true);
+ expect(clean.f.links).toContainEqual({from:`attempt:${clean.t2}/1`,to:'criterion:speed/1/1',kind:'evidence-past',drawn:false});
+ const text=JSON.stringify(leaky.f);
+ for(const x of [`task:${leaky.t2}`,`attempt:${leaky.t2}/`,'criterion:side','goal:side','criterion:other','goal:other',elsewhere])expect(text).not.toContain(x);
+ expect(leaky.f.links).toContainEqual({from:`attempt:${leaky.t1}/1`,to:'criterion:speed/1/0',kind:'evidence-past',drawn:false});
+ // The counts are the goal's own history's, the same with or without what is out of scope.
+ expect(leaky.f.criteria_past).toEqual(clean.f.criteria_past);
+ expect(leaky.f.criteria_past).toEqual({revisions:1,asked:2,more:0});
+ expect(leaky.f.links_more).toBe(0);
+});
+
+test('the board binds the flow a real ledger gives: earlier evidence listed as historical, never under the current words',async()=>{
+ const w=world(),{t1}=speed(w),ann=person('ann');
+ w.update('speed',{criteria:['p50 under 5ms','no result changes']});
+ const f=await w.flow(ann,'speed');
+ const card=(await w.svc.viewerGoals(ann,{repo})).goals.find(g=>g.key==='speed')!;
+ const b=criteriaBinding(f,card);
+ expect(b.bound).toBe(true);
+ expect(b.rows.map(x=>({index:x.index,label:x.label,edges:x.edges.length}))).toEqual([
+  {index:0,label:'p50 under 5ms',edges:0},{index:1,label:'no result changes',edges:0}]);
+ expect(b.earlier).toEqual([{index:0,revision:1,current:false,edges:[{attempt:`attempt:${t1}/1`,task:t1,n:1,state:'past'}]}]);
+ // Counted as historical links, apart from the current ones.
+ const sum=linkSummary(f);
+ expect(sum.find(x=>x.kind==='evidence-past')).toMatchObject({past:true,n:1});
+ expect(sum.find(x=>x.kind==='continues')).toMatchObject({past:true});
+ expect(sum.find(x=>x.kind==='part-of'&&!x.past)!.n).toBeGreaterThan(0);
 });
