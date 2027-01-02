@@ -205,7 +205,7 @@ test('fetches stay the same for 1, 50 and 200 refs of each kind and of a mix; no
  w.db.all=function(...a:Parameters<typeof rows>){const got=rows.apply(w.db,a);if(got.some(r=>'output' in (r as object)))bodies++;return got} as typeof rows;
  // A stub: a goal for each key asked for, and one per ten tasks.
  const goal=(key:string,tasks:number[])=>({key,repo,status:'active' as const,tasks,criteria_revision:1,revisions:[{criteria_revision:1,criteria:[{text:'a',previous:null}]}],
-  evidence:tasks.map(task=>({criteria_revision:1,index:0,task,attempt:1,sha256:'x',current:true,stale:null}))});
+  evidence:tasks.map(task=>({criteria_revision:1,index:0,task,attempt:1,sha256:'x',verdict:'accepted' as const,current:true,stale:null}))});
  const stub:GoalLineage=(q={})=>{calls++;return q.keys?q.keys.map(k=>goal(k,[1+3*(Number(k.slice(1))-1)])):[goal('linking',[...q.tasks??[]])]};
  const cost=(refs:string[])=>{calls=0;const r=counted(w.db,()=>w.read('all',stub).slice(refs));expect(r.datalog).toBe(0);expect(r.value.edges.length).toBeGreaterThanOrEqual(refs.length);return {tables:r.tables,calls}};
  const most:Record<string,number>={};
@@ -238,7 +238,7 @@ test('each blocks link is evaluated once: both ends asked for, and a step that i
 
 test('goals: tasks, criteria and attempts are linked from each end; open says what is left',()=>{
  const w=world(),t=w.task(),u=w.task();
- w.create();w.update({revision:1,link:[t,u]});w.finish(t,'one');w.attempt(u,1,null);
+ w.create();w.update({revision:1,link:[t,u]});const one=w.finish(t,'one');w.attempt(u,1,null);
  w.update({revision:2,evidence:[{criterion:0,task:t,reason:'r'}]});w.update({revision:3,criteria:['b','a']});
  const all=[
   `task:${t} part-of goal:speed`,`task:${u} part-of goal:speed`,`attempt:${t}/1 part-of task:${t}`,`attempt:${u}/1 part-of task:${u}`,
@@ -252,12 +252,19 @@ test('goals: tasks, criteria and attempts are linked from each end; open says wh
  expect(s.edges.every(e=>e.derived)).toBe(true);
  for(const ref of refs)expect(lines(w.slice(ref))).toEqual(all.filter(e=>e.split(' ').includes(ref)));
  expect(Object.fromEntries(s.open)).toEqual({'goal:speed':true,[`task:${t}`]:false,[`task:${u}`]:true,[`attempt:${t}/1`]:false,[`attempt:${u}/1`]:true,
-  'criterion:speed/4/0':true,'criterion:speed/4/1':false,'criterion:speed/1/0':false,'criterion:speed/1/1':false});
+  'criterion:speed/4/0':true,'criterion:speed/4/1':true,'criterion:speed/1/0':false,'criterion:speed/1/1':false});
  // Only the graph's own vertices are held.
  expect([...s.held_by.keys()].sort()).toEqual([`task:${t}`,`task:${u}`]);
  // The task of a criterion's evidence is no end of a link asked for.
  expect([...w.slice('criterion:speed/4/1').open.keys()].sort()).toEqual([`attempt:${t}/1`,'criterion:speed/1/0','criterion:speed/4/1','goal:speed']);
- w.update({revision:4,evidence:[{criterion:0,task:t,reason:'r'}]});w.update({revision:5,status:'done',next:''});
+ // Attached, the evidence is not yet met: accepted on the report read (attempt and sha256 pinned), each criterion is closed.
+ // The unassessed attachment it replaces is past.
+ const accepted={task:t,reason:'r',attempt:one.n,sha256:one.sha,verdict:'accepted'};
+ w.update({revision:4,evidence:[{criterion:0,...accepted},{criterion:1,...accepted}]});
+ const met=w.slice('goal:speed','criterion:speed/4/0','criterion:speed/4/1');
+ expect(lines(met).filter(l=>/ evidence/.test(l))).toEqual([`attempt:${t}/1 evidence criterion:speed/4/0`,`attempt:${t}/1 evidence criterion:speed/4/1`,`attempt:${t}/1 evidence-past criterion:speed/4/1`]);
+ expect([met.open.get('criterion:speed/4/0'),met.open.get('criterion:speed/4/1'),met.open.get('goal:speed')]).toEqual([false,false,true]);
+ w.update({revision:5,status:'done',next:''});
  expect(w.slice('goal:speed').open.get('goal:speed')).toBe(false);
 });
 
@@ -305,8 +312,8 @@ test('evidence holds, goes stale with its task, and is past once cleared or repl
   retired:(w:World,t:number)=>w.s.write(emit=>emit('task.opened',String(t),{content_retired:true})),
  })){
   const w=world(),t=w.task(),u=w.task();
-  w.create();w.update({revision:1,link:[t,u]});w.finish(t,'one');w.finish(u,'other one');
-  w.update({revision:2,evidence:[{criterion:0,task:t,reason:'r'}]});
+  w.create();w.update({revision:1,link:[t,u]});const one=w.finish(t,'one');w.finish(u,'other one');
+  w.update({revision:2,evidence:[{criterion:0,task:t,reason:'r',attempt:one.n,sha256:one.sha,verdict:'accepted'}]});
   expect([name,evidence(w,'criterion:speed/1/0')]).toEqual([name,['1 evidence 1/0']]);
   expect(w.slice('criterion:speed/1/0').open.get('criterion:speed/1/0')).toBe(false);
   change(w,t);
@@ -325,9 +332,44 @@ test('evidence holds, goes stale with its task, and is past once cleared or repl
  // The ledger's word alone: a stub that says stale of a report that holds, and the other way round.
  const w=world(),t=w.task({state:'open'});w.attempt(t,1);
  for(const [stale,kind] of [['says so','evidence-stale'],[null,'evidence']] as const){
-  const s=w.read('all',()=>[{key:'k',repo,status:'active',tasks:[t],criteria_revision:1,revisions:[{criteria_revision:1,criteria:[{text:'a',previous:null}]}],evidence:[{criteria_revision:1,index:0,task:t,attempt:1,sha256:'x',current:true,stale}]}]).slice([`attempt:${t}/1`]);
+  const s=w.read('all',()=>[{key:'k',repo,status:'active',tasks:[t],criteria_revision:1,revisions:[{criteria_revision:1,criteria:[{text:'a',previous:null}]}],evidence:[{criteria_revision:1,index:0,task:t,attempt:1,sha256:'x',verdict:'accepted',current:true,stale}]}]).slice([`attempt:${t}/1`]);
   expect(lines(s)).toContain(`attempt:${t}/1 ${kind} criterion:k/1/0`);
  }
+});
+
+test('a criterion is closed only by current evidence that holds and is accepted: unassessed, partial, rejected or stale leave it open, and the edge kinds stay',()=>{
+ const c='criterion:speed/1/0',kinds=(w:World,t:number)=>lines(w.slice(c)).filter(l=>/ evidence/.test(l)).map(l=>l.replace(`attempt:${t}/1 `,'').replace(` ${c}`,''));
+ for(const verdict of [undefined,'partial','rejected','accepted'] as const){
+  const w=world(),t=w.task();
+  w.create();w.update({revision:1,link:[t]});const one=w.finish(t,'one');
+  w.update({revision:2,evidence:[{criterion:0,task:t,reason:'r',...verdict?{attempt:one.n,sha256:one.sha,verdict}:{}}]});
+  expect([verdict,w.l.lineage({keys:['speed']})[0]!.evidence.map(e=>[e.verdict,e.current,e.stale])]).toEqual([verdict,[[verdict??null,true,null]]]);
+  // Holding: an evidence edge whatever the verdict; closed only when accepted.
+  expect([verdict,kinds(w,t),w.slice(c).open.get(c)]).toEqual([verdict,['evidence'],verdict!=='accepted']);
+  // Stale: evidence-stale and open, accepted or not.
+  w.db.update('task',{id:t},{state:'open'});
+  expect([verdict,kinds(w,t),w.slice(c).open.get(c)]).toEqual([verdict,['evidence-stale'],true]);
+  // Done again with the same report: it holds again, and is as closed as before.
+  w.db.update('task',{id:t},{state:'done'});
+  expect([verdict,kinds(w,t),w.slice(c).open.get(c)]).toEqual([verdict,['evidence'],verdict!=='accepted']);
+  // Replaced by an unassessed report of its task's next attempt: past, and the criterion open however the old one was assessed.
+  w.finish(t,'two');w.update({revision:3,evidence:[{criterion:0,task:t,reason:'r'}]});
+  expect([verdict,lines(w.slice(c)).filter(l=>/ evidence/.test(l)),w.slice(c).open.get(c)]).toEqual([verdict,[`attempt:${t}/1 evidence-past ${c}`,`attempt:${t}/2 evidence ${c}`],true]);
+ }
+ // The lineage's word alone, every verdict and staleness: only accepted and not stale closes, and the kind follows staleness only.
+ const w=world(),t=w.task({state:'done'});w.attempt(t,1);
+ for(const verdict of [null,'partial','rejected','accepted'] as const)for(const stale of [null,'says so']){
+  const s=w.read('all',()=>[{key:'k',repo,status:'active',tasks:[t],criteria_revision:1,revisions:[{criteria_revision:1,criteria:[{text:'a',previous:null}]}],
+   evidence:[{criteria_revision:1,index:0,task:t,attempt:1,sha256:'x',verdict,current:true,stale}]}]).slice(['criterion:k/1/0']);
+  expect([verdict,stale,lines(s),s.open.get('criterion:k/1/0')])
+   .toEqual([verdict,stale,[`attempt:${t}/1 ${stale?'evidence-stale':'evidence'} criterion:k/1/0`,'criterion:k/1/0 part-of goal:k'],!(verdict==='accepted'&&!stale)]);
+ }
+ // Accepted but past (not current): an earlier revision's criterion is closed as any is, the current one stays open.
+ const past=w.read('all',()=>[{key:'k',repo,status:'active',tasks:[t],criteria_revision:2,
+  revisions:[{criteria_revision:1,criteria:[{text:'a',previous:null}]},{criteria_revision:2,criteria:[{text:'a',previous:0}]}],
+  evidence:[{criteria_revision:1,index:0,task:t,attempt:1,sha256:'x',verdict:'accepted',current:false,stale:null}]}]).slice(['criterion:k/1/0','criterion:k/2/0']);
+ expect(lines(past)).toContain(`attempt:${t}/1 evidence-past criterion:k/1/0`);
+ expect([past.open.get('criterion:k/1/0'),past.open.get('criterion:k/2/0')]).toEqual([false,true]);
 });
 
 test('criteria reordered, reworded, removed and restored keep what was theirs; restored words regain nothing',()=>{

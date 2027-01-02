@@ -106,8 +106,10 @@ export type Goal={
 export type GoalHistory={key:string,repo:string,status:GoalStatus,tasks:number[],criteria_revision:number,
  /** Every effective criteria revision, oldest first; previous: the index of the same exact wording in the revision before, or null. */
  revisions:{criteria_revision:number,criteria:{text:string,previous:number|null}[]}[],
- /** One record per attachment per criteria revision it applied to, oldest first. current: the live attachment only; stale: as goal_get has it, for the current only. */
- evidence:{criteria_revision:number,index:number,task:number,attempt:number,sha256:string,current:boolean,stale:string|null}[]};
+ /** One record per attachment per criteria revision it applied to, oldest first. current: the live attachment only; stale: as goal_get has it, for the current only.
+  * verdict: the lead's assessment as recorded with that attachment (null: unassessed), the same in every revision it was carried to;
+  * a new assessment of the same report is a new attachment. Only accepted, current evidence that is not stale meets its criterion. */
+ evidence:{criteria_revision:number,index:number,task:number,attempt:number,sha256:string,verdict:GoalVerdict|null,current:boolean,stale:string|null}[]};
 /** Goals' histories: keys (any of them) and tasks (linked to any of them), both when both are given; an empty list matches none. */
 export type GoalLineage=(q?:{keys?:readonly string[],tasks?:readonly number[]})=>GoalHistory[];
 type By={token:string,scope:string};
@@ -489,7 +491,7 @@ export function goalLedger(store:Store){
  function history(key:string,rows:readonly Row[],current:{e:Recorded,out:{stale:string|null}}[]):GoalHistory|null{
   const into=new Map<string,State>();
   const revisions:GoalHistory['revisions']=[];
-  // One record per attachment (the recorded object, which the fold carries as it is) per criteria revision, in order.
+  // One record per attachment (the recorded object, which the fold carries as it is, verdict and all) per criteria revision, in order.
   const records:{e:Recorded,rev:number,index:number}[]=[],had=new Map<Recorded,Set<number>>();
   for(const r of rows){
    foldRow(into,r,false);
@@ -517,7 +519,7 @@ export function goalLedger(store:Store){
    evidence:records.map(({e,rev,index})=>{
     const now=rev===s.criteria_revision&&live.has(e);
     // stale: for the current only, filled in by lineage for all chosen goals together.
-    const out={criteria_revision:rev,index,task:e.task,attempt:e.attempt,sha256:e.sha256,current:now,stale:null as string|null};
+    const out={criteria_revision:rev,index,task:e.task,attempt:e.attempt,sha256:e.sha256,verdict:e.verdict,current:now,stale:null as string|null};
     if(now)current.push({e,out});
     return out;
    })};
