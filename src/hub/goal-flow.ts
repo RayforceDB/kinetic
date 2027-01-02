@@ -44,7 +44,7 @@ export type GoalRef={key:string,repo:string,tasks:readonly number[],criteria_rev
  * (held_by), each blocks edge's outcome evaluated once. A ref it does not know it leaves out, and does not throw. */
 export type FlowGraphBatch={slice(refs:readonly Ref[]):GoalGraphSlice};
 
-const TASK_COLS=['id','repo','kind','role','state','origin','priority','failures','created_at','ended_at','pull_url','published_at',
+const TASK_COLS=['id','repo','number','kind','role','state','origin','priority','failures','created_at','ended_at','pull_url','published_at',
  'merged_at','closed_at','verdict','stale_at'];
 type TaskCols=Omit<FlowTaskRow,'writes'|'findings'>;
 const ids=(v:readonly number[])=>[...new Set(v.filter(n=>Number.isSafeInteger(n)&&n>0))];

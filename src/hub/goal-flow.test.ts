@@ -10,7 +10,7 @@ import {buildGoalFlow,costOf,flowRefs,pullNumber,stageOf,type FlowGraphEdge,type
 // (goal-flow.ts) gets that slice from an injected batch read and reads only in-scope vertex attributes. Synthetic fixtures.
 
 const repo='octo/lab';
-const row=(o:Partial<FlowTaskRow>&{id:number}):FlowTaskRow=>({repo,kind:'issue',role:'fix',writes:true,state:'open',origin:'lead',
+const row=(o:Partial<FlowTaskRow>&{id:number}):FlowTaskRow=>({repo,number:7,kind:'issue',role:'fix',writes:true,state:'open',origin:'lead',
  priority:0,failures:0,created_at:1000,ended_at:null,pull_url:null,published_at:null,merged_at:null,closed_at:null,verdict:null,stale_at:null,
  findings:true,...o});
 const edge=(from:string,kind:string,to:string,derived=true):FlowGraphEdge=>({from,to,kind,derived});
@@ -66,14 +66,14 @@ test('a running attempt has no duration; attempts past the limit are counted, th
 test('review outcomes: approval is a verdict of approve only; no new findings and no verdict are not approvals',()=>{
  const reads=(o:Partial<FlowTaskRow>&{id:number})=>row({role:'review',writes:false,state:'done',...o});
  const tasks=[reads({id:1,verdict:'approve'}),reads({id:2,verdict:'changes'}),reads({id:3,verdict:'comment'}),reads({id:4,verdict:'comment'}),
-  reads({id:5,verdict:null}),reads({id:6,verdict:'comment',findings:false}),reads({id:7,verdict:'approve',stale_at:5000}),reads({id:8,state:'waiting'}),
+  reads({id:5,verdict:null}),reads({id:6,number:0,verdict:'comment',findings:false}),reads({id:7,verdict:'approve',stale_at:5000}),reads({id:8,state:'waiting'}),
   reads({id:9,state:'cancelled'}),reads({id:10,role:'verify',verdict:null})];
  const f=buildGoalFlow(input(tasks,{findings:new Map([[3,{reported:2,new:1}],[4,{reported:2,new:0}]]),
-  edges:[...tasks.map(t=>edge(`task:${t.id}`,'part-of',t.id===6?`item:${repo}#0`:`item:${repo}#7`)),edge('task:10','reviews','revision:3/2')],
+  edges:[...tasks.filter(t=>t.id!==6).map(t=>edge(`task:${t.id}`,'part-of',`item:${repo}#7`)),edge('task:10','reviews','revision:3/2')],
   drafts:new Map([[3,{id:3,repo,number:7,state:'open',pull_url:null,published_rev:null,pull:null,revisions_total:2,revisions:[],decisions_total:0,decisions:[]}]])}));
  expect(f.tasks.map(t=>t.review?.outcome)).toEqual(['approved','changes_requested','findings_reported','no_new_findings','no_verdict','commented','stale','pending','not_completed','no_verdict']);
  expect(one(f,4).review).toEqual({verdict:'comment',outcome:'no_new_findings',findings:{reported:2,new:0},target:null});
- expect(one(f,6)).toMatchObject({source:{kind:'internal',ref:`item:${repo}#0`,number:null},review:{findings:null},merge:{state:'not_applicable'},delivery:{state:'not_applicable'}});
+ expect(one(f,6)).toMatchObject({source:{kind:'internal',ref:null,number:null},review:{findings:null},merge:{state:'not_applicable'},delivery:{state:'not_applicable'}});
  expect(one(f,10)).toMatchObject({stage:'verification',review:{target:{ref:'revision:3/2',draft:3,revision:2}},draft:{id:3,revision:2,starts_from:null,in_published:false}});
  expect(f.totals.reviews).toMatchObject({approved:1,no_new_findings:1,no_verdict:2,commented:1});
 });
@@ -216,7 +216,7 @@ function world(publisherAs:'in'|'retired'|'foreign'='in'){
   edge(`task:${review}`,'part-of',item),edge(`task:${review}`,'reviews',rev(2)),
   edge(`task:${unlinked}`,'part-of',item),edge(`task:${unlinked}`,'produces',rev(2)),
   edge(`task:${retired}`,'part-of',item),edge(`task:${publisher}`,'part-of',item),
-  edge(`task:${internal}`,'part-of',`item:${repo}#0`),edge(`task:${other}`,'part-of','item:octo/other#1'),
+  edge(`task:${other}`,'part-of','item:octo/other#1'),
   edge(`item:${repo}#30`,'fixes',item),
   edge(`item:${repo}#5`,'blocks',`task:${fix}`,false),edge('item:octo/other#9','blocks',`task:${review}`,false),
   edge('question:77','blocks',item),edge('question:78','blocks',item),
@@ -248,7 +248,7 @@ test('goalFlow projects a goal from plan through a draft\'s rounds and reviews t
   attempts:{total:2,retries:1,failures:1,cost:{usd:1.25,reported:1,unreported:1}},blocked_by:{refs:[`item:${repo}#5`],more:0}});
  // Held only by another repository's item: nothing named, nothing counted.
  expect(one(f,w.review)).toMatchObject({review:{verdict:'approve',outcome:'approved',target:{ref:`revision:${w.draft}/2`,draft:w.draft,revision:2}},blocked_by:{refs:[],more:0}});
- expect(one(f,w.internal)).toMatchObject({source:{kind:'internal',ref:`item:${repo}#0`},review:{outcome:'commented',findings:null},merge:{state:'not_applicable'}});
+ expect(one(f,w.internal)).toMatchObject({source:{kind:'internal',ref:null},review:{outcome:'commented',findings:null},merge:{state:'not_applicable'}});
  expect(f.drafts).toHaveLength(1);
  expect(f.drafts[0]).toMatchObject({id:w.draft,item:`item:${repo}#7`,number:7,state:'published',revisions_total:2,published_revision:2,
   merge:{state:'merged',pull:30,published_at:1700,merged_at:1800,base:'main',to_default:true},delivery:{state:'not_recorded'}});
@@ -447,7 +447,7 @@ test('findings ancestry: read a generation at a time, same repository and not re
  db.insert('event',{seq:1,ts:1,type:'task.opened',subject:String(retiredRoot),data:JSON.stringify({content_retired:true}),public:0});
  const foreignRoot=t({repo:'octo/other',origin:'hub'}),underForeign=t({parent:foreignRoot,origin:null});
  const mine=[kept,underRetired,underForeign],log=spy(db);
- const f=goalFlow(s,{key:'speed',repo,tasks:mine,criteria_revision:1,criteria:0},{graph:batch(mine.map(id=>edge(`task:${id}`,'part-of',`item:${repo}#0`)))});
+ const f=goalFlow(s,{key:'speed',repo,tasks:mine,criteria_revision:1,criteria:0},{graph:batch([])});
  // A subtask of the hub's own internal task: its findings are recorded (findings.ts); under an ancestor out of scope: not known.
  expect(one(f,kept).review!.findings).toEqual({reported:0,new:0});
  expect(one(f,underRetired).review!.findings).toBeNull();

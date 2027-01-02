@@ -134,6 +134,7 @@ test('a queued, held task: current step is the queue, no attempt started, holds 
  const free=flow.holdLine({refs:[],more:0});
  expect(free.held).toBe(false);
  expect(free.text).toContain('not a sign that it may run');
+ expect(free.text).toContain("open questions, time gates and holds outside the goal");
  // No step ever says dispatched, accepted or delivered.
  expect(words(f).replace(/merged is not delivered|delivered: not recorded/gi,'')).not.toMatch(/dispatch|accept|deliver(ed|y\b(?! record))/i);
  // A cancelled task never reached what lies after where it stopped.

@@ -44,7 +44,7 @@ export type GoalGraphSlice={edges:readonly FlowGraphEdge[],open:ReadonlyMap<Ref,
 
 /** A task vertex's attributes: only the columns read here. writes: its role changes code (catalog.ts, kindOf). findings:
  * whether its project's findings record what its report finds (findings.ts: not for an internal task of the lead's). */
-export type FlowTaskRow={id:number,repo:string,kind:string,role:string,writes:boolean,state:string,origin:string|null,priority:number,failures:number,
+export type FlowTaskRow={id:number,repo:string,number:number,kind:string,role:string,writes:boolean,state:string,origin:string|null,priority:number,failures:number,
  created_at:number,ended_at:number|null,pull_url:string|null,published_at:number|null,merged_at:number|null,closed_at:number|null,
  verdict:string|null,stale_at:number|null,findings:boolean};
 export type FlowAttemptRow={n:number,assigned_at:number,ended_at:number|null,outcome:string|null,input_tokens:number,output_tokens:number,
@@ -317,7 +317,10 @@ export function buildGoalFlow(input:FlowInput):GoalFlow{
   const at=p.source?itemOf(p.source):null,mine=!!at&&allowed(p.source!);
   const number=mine?at!.number:null;
   const item=number?input.items.get(number):undefined;
-  const kind:FlowSource['kind']=!mine?'unknown':number===0?'internal':(item?.kind??t.kind)==='pr'?'pr':'issue';
+  // The project as a whole (task.number 0): the graph gives no edge to item #0 (graph.ts), so the task's own number says it.
+  // A task on an item whose edge is missing stays unknown.
+  const wide=!p.source&&t.number===0;
+  const kind:FlowSource['kind']=wide||mine&&number===0?'internal':!mine?'unknown':(item?.kind??t.kind)==='pr'?'pr':'issue';
   const source:FlowSource={ref:mine?p.source:null,kind,number:kind==='internal'?null:number,
    item_state:item&&(item.state==='open'||item.state==='closed')?item.state:'unknown',
    item_merged:kind==='pr'&&item&&item.kind==='pr'?item.merged===1:null,

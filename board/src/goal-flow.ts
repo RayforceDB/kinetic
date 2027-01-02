@@ -150,7 +150,7 @@ export const isLive = (s: FlowTaskState) => LIVE.includes(s);
 
 /** What holds a vertex, as the graph says. Nothing visible is not "clear": out of scope it may still be held. */
 export function holdLine(b: FlowBlockers): { held: boolean; text: string } {
-  if (b.refs.length === 0 && b.more === 0) return { held: false, text: "No visible hold (one outside this project's scope would not show): not a sign that it may run" };
+  if (b.refs.length === 0 && b.more === 0) return { held: false, text: "No visible hold: not a sign that it may run. This view omits open questions, time gates and holds outside the goal." };
   const names = b.refs.map((r) => refLabel(r).text);
   if (b.more > 0) names.push(`${b.more} more`);
   return { held: true, text: `Held by ${names.join(", ")}` };
