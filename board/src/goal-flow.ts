@@ -11,6 +11,7 @@ import type {
   FlowStage, FlowTask, FlowTaskState, GoalFlow,
 } from "../../src/hub/goal-flow-contract";
 import { cost, count, span, tokens } from "./format";
+import { waitLimitNotes } from "./goal-flow-waits";
 import type { GoalView } from "./goals";
 
 export type { GoalFlow, FlowTask, FlowDraft, FlowLink, FlowAttempt } from "../../src/hub/goal-flow-contract";
@@ -150,7 +151,7 @@ export const isLive = (s: FlowTaskState) => LIVE.includes(s);
 
 /** What holds a vertex, as the graph says. Nothing visible is not "clear": out of scope it may still be held. */
 export function holdLine(b: FlowBlockers): { held: boolean; text: string } {
-  if (b.refs.length === 0 && b.more === 0) return { held: false, text: "No visible hold: not a sign that it may run. This view omits open questions, time gates and holds outside the goal." };
+  if (b.refs.length === 0 && b.more === 0) return { held: false, text: "No visible hold: not a sign that it may run. Holds outside the goal, and questions or time gates this view cannot show you, are left out." };
   const names = b.refs.map((r) => refLabel(r).text);
   if (b.more > 0) names.push(`${b.more} more`);
   return { held: true, text: `Held by ${names.join(", ")}` };
@@ -536,6 +537,7 @@ export function limitNotes(f: GoalFlow): string[] {
   if (att) out.push(`${count(att, "task")} with older attempts not shown.`);
   const rev = f.drafts.filter((d) => d.revisions_more > 0 || d.decisions_more > 0).length;
   if (rev) out.push(`${count(rev, "draft")} with older revisions or decisions not shown.`);
+  out.push(...waitLimitNotes(f));
   if (f.truncated && out.length === 0) out.push("The hub says part of this flow was left out.");
   return out;
 }

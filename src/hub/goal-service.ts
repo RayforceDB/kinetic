@@ -1,5 +1,6 @@
 import {goalKey,goalLimits,GOAL_STATUSES,GoalError,goalLedger,type GoalStatus} from './goals';
 import {goalFlow,type GoalFlow} from './goal-flow';
+import {goalWaitAuthority} from './goal-flow-waits';
 import {privateGraph} from './private-graph';
 import type {Store} from './store';
 import type {Who} from './access';
@@ -213,7 +214,8 @@ export function goalService({store,ledger,viewers,now=Date.now}:{
   const graph=privateGraph(store!,{scope:new Set([h.repo.toLowerCase()]),goals:g=>!g||g.keys?.includes(k)||g.tasks?.some(t=>linked.has(t))?[h]:[]});
   // Its earlier criteria revisions, from this history alone: their criteria are asked of the graph too (goal-flow.ts).
   const past=h.revisions.filter(r=>r.criteria_revision<h.criteria_revision).map(r=>({criteria_revision:r.criteria_revision,criteria:r.criteria.length}));
-  return goalFlow(store!,{key:h.key,repo:h.repo,tasks:h.tasks,criteria_revision:h.criteria_revision,criteria,past},{graph});
+  // Waits: the question and time gates the slice says hold its traced tasks, each proven visible on this repository alone.
+  return goalFlow(store!,{key:h.key,repo:h.repo,tasks:h.tasks,criteria_revision:h.criteria_revision,criteria,past},{graph,waits:goalWaitAuthority(store!.db,h.repo)});
  };
  return {
   /** goal_create: the lead's, as the ledger answers it (a replay included). */

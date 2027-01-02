@@ -416,12 +416,12 @@ function retried(db:Rdb,reopen?:()=>Rdb){
 test('a replay adds nothing and an undone write leaves nothing: in memory',()=>{retried(new Rdb())});
 test('a replay adds nothing and an undone write leaves nothing, and a restart gives the same: on disk',()=>onDisk((db,reopen)=>{db.checkpoint();retried(db,reopen)}));
 
-test('a malformed ref, a gate or more than 500 refs is refused before anything is read',()=>{
+test("a malformed ref, a gate other than an item's hold, or more than 500 refs is refused before anything is read",()=>{
  const w=world();w.item(1);let calls=0;
  const r=w.read('all',()=>{calls++;return []});
  const refused=(refs:string[])=>{const c=counted(w.db,()=>{expect(()=>r.slice(refs)).toThrow(GraphError)});expect([refs[0],c.tables]).toEqual([refs[0],{}])};
  for(const bad of ['','#12','o/r','task:x','goal:','goal:UPPER','goal:a/b','goal:a b','criterion:k','criterion:k/1','criterion:k/1/-1','criterion:K/1/0','attempt:1','attempt:1/x',
-  'hold:o/r#1','question:1','checks:o/r#1','time:2030-01-01T00:00:00.000Z'])refused(['o/r#1',bad]);
+  'hold:o/r#0','question:1','checks:o/r#1','time:2030-01-01T00:00:00.000Z'])refused(['o/r#1',bad]);
  const many=Array.from({length:501},(_,i)=>`o/r#${i+1}`);
  refused(many);
  expect(calls).toBe(0);

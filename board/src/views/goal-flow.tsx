@@ -8,6 +8,7 @@ import {
   flowEmpty, flowFor, flowLoading, holdLine, isLive, limitNotes, linkSummary, loadFlow, mergeLine, phaseLabel, readinessLine, refLabel, shownFlow,
   stageLabel, staleNotes, taskStateLabel, taskSteps, totalsLines, type FlowState, type FlowTask, type GoalFlow,
 } from "../goal-flow";
+import { flowHolds, flowWaits, holdLines, WAIT_LIMITS, waitLine } from "../goal-flow-waits";
 import { Link } from "../ui";
 
 // One goal's flow, on its card (goal-flow.ts for the rules): asked of the hub only once somebody opens it, with the
@@ -93,6 +94,8 @@ function FlowTaskItem({ t, f }: { t: FlowTask; f: GoalFlow }) {
   const steps = taskSteps(t, f);
   const hold = holdLine(t.blocked_by);
   const srcHold = holdLine(t.source.blocked_by);
+  const waits = flowWaits(f, t.ref);
+  const holds = flowHolds(f, t.ref);
   const live = isLive(t.state);
   const ready = readinessLine(t);
   return (
@@ -111,6 +114,17 @@ function FlowTaskItem({ t, f }: { t: FlowTask; f: GoalFlow }) {
       )}
       {srcHold.held && <p className="small goal-flow-hold held">Its source {srcHold.text.replace(/^Held/, "is held")}</p>}
       {ready && <p className={`small goal-flow-readiness${ready.needed ? " needed" : ""}`} role={ready.needed ? "status" : undefined}>{ready.text}</p>}
+      {waits.length > 0 && (
+        <ul className="small plain goal-flow-waits" aria-label="What it waits on">
+          {waits.map((w) => <li key={w.ref}>{waitLine(w)}</li>)}
+          <li className="muted">{WAIT_LIMITS}</li>
+        </ul>
+      )}
+      {holds.map((h) => (
+        <div key={h.ref} className="small goal-flow-source-hold" aria-label="A hold on its item">
+          {holdLines(h).map((l, i) => <p key={i} className={i ? "muted" : undefined}>{l}</p>)}
+        </div>
+      ))}
       <ol className="goal-flow-steps">
         {steps.map((s) => (
           <li key={s.key} className={`goal-step step-${s.phase}${s.hot ? " step-hot" : ""}`} aria-current={s.phase === "current" ? "step" : undefined}>

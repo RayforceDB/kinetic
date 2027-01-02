@@ -8028,6 +8028,39 @@ shared or public cache keeps them.
   neither named nor counted. `truncated` is true when any of these
   limits cut something.
 
+  `waits` lists what holds the linked tasks now: open questions and time
+  gates, as the work graph has them. A question is listed only if it was
+  asked in an item's room on the goal's repository or in the thread of a
+  linked task there. Each wait says which tasks it holds, the next action
+  (`answer`, or `wait_until` with the time) and, for a question, the roles
+  it was addressed to. Roles are given only when the question names roles
+  alone and was not handed over (the lead first, or passed on); otherwise
+  `responsible` is `null`. A question's text, author and room are never
+  sent. An answered question or a time that has passed is not listed. A
+  wait the reader cannot be shown is left out without a trace, so an
+  empty list does not mean nothing holds the work. A wait belongs to its
+  gate, never to the goal: the goal's next actor stays the ledger's. At
+  most 100 waits are sent (`waits_more`), each with at most 20 tasks.
+
+  `holds` lists the holds (`pr_hold`, `draft_hold`) that stand now on
+  the items the linked tasks work on. A hold is not a condition for those
+  tasks to start: an open task is given to a node whether its item is held
+  or not, and `gates_task_start` is always `false`. `stops` says what the
+  hold stops: `merge` on a pull request, or `draft_and_new_work` on an
+  issue (its draft is not published, gets no automatic rounds, and the hub
+  opens no new writer or triage work on it by itself). `conditions` are
+  what the hold waits for, from its `until`, each `met` or not as the hub
+  judges it now. A pull request counts as met once it is merged, not just
+  closed. The hub releases the hold by itself once every condition is met
+  (`release`: `hub_when_all_met`), and a person or the lead may release it
+  at any time. A condition can be met while the hold still stands: a time
+  has passed but others are not met, or the hub has not yet come round to
+  it. Only conditions the reader may see are listed: a time, the goal's
+  repository's items and checks, and the goal's own linked tasks. Others
+  are left out without a trace, so the list may not be complete. A released
+  hold is not listed. At most 100 holds are sent (`holds_more`), each with
+  at most 20 tasks and 20 conditions.
+
 Statuses: `401` with no session; `403` without the CSRF token, from
 another site, or for a repository the person does not maintain. That `403`
 is the same whether or not the goal exists. `400` when `repo` or `key` is

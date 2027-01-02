@@ -1,6 +1,6 @@
 import {GOAL_FLOW_LIMITS,GOAL_FLOW_VERSION,type FlowAttempt,type FlowAttemptOutcome,type FlowAttempts,type FlowBlockers,type FlowCost,
  type FlowCostTotal,type FlowDecision,type FlowDelivery,type FlowDraft,type FlowLink,type FlowMerge,type FlowPlan,type FlowReview,
- type FlowReadiness,type FlowReadinessState,type FlowReviewOutcome,type FlowSource,type FlowStage,type FlowTask,type FlowTaskState,type FlowTimeTotal,type GoalFlow} from './goal-flow-contract';
+ type FlowReadiness,type FlowReadinessState,type FlowSourceHold,type FlowWait,type FlowReviewOutcome,type FlowSource,type FlowStage,type FlowTask,type FlowTaskState,type FlowTimeTotal,type GoalFlow} from './goal-flow-contract';
 import {itemOf,itemRef,planOf,planRef,revisionRef,taskRef,type Ref} from './graph';
 
 // The goal flow's read model (goal-flow-contract.ts): pure. It takes an authorized slice of the work graph (graph.ts) and
@@ -80,6 +80,10 @@ export type FlowInput={
  at:number,
  /** The gates (question:N, time:ISO) the caller put in scope: no other question or time ref is ever named. */
  gates?:ReadonlySet<Ref>,
+ /** The waits (goal-flow-waits.ts) on the traced tasks, of gates in gates only, as built; none given: none. */
+ waits?:{list:readonly FlowWait[],more:number},
+ /** The live holds on the traced tasks' source items (goal-flow-waits.ts), as built; none given: none. */
+ holds?:{list:readonly FlowSourceHold[],more:number},
  /** The linked task ids, in link order, as the caller authorized them. */
  linked:readonly number[],
  /** The linked tasks' attributes (any repository: the model keeps to the goal's). With scoped, only the traced ones'. */
@@ -457,9 +461,11 @@ export function buildGoalFlow(input:FlowInput):GoalFlow{
  const merged=prs.size,named_in_release_notes=[...prs.values()].filter(Boolean).length;
  const drafts_more=draftIds.length-drafts.length,links_more=mineEdges.length-links.length;
  const criteria_past={revisions:past.length,asked:pastAsked,more:pastTotal-pastAsked};
- const truncated=beyond>0||drafts_more>0||links_more>0||criteria_past.more>0||tasks.some(x=>x.attempts.more>0)||drafts.some(d=>d.revisions_more>0||d.decisions_more>0);
+ const waits=[...input.waits?.list??[]].filter(w=>gates.has(w.ref)),waits_more=input.waits?.more??0;
+ const holds=[...input.holds?.list??[]].filter(h=>allowed(h.ref)),holds_more=input.holds?.more??0;
+ const truncated=beyond>0||drafts_more>0||links_more>0||criteria_past.more>0||waits_more>0||holds_more>0||tasks.some(x=>x.attempts.more>0)||drafts.some(d=>d.revisions_more>0||d.decisions_more>0);
  return {v:GOAL_FLOW_VERSION,goal:{key,repo,ref:flowRefs.goal(key),criteria_revision:revision},at:input.at,tasks,tasks_more:beyond,drafts,drafts_more,
-  links,links_more,criteria_past,
+  links,links_more,criteria_past,waits,waits_more,holds,holds_more,
   totals:{tasks:tasks.length,attempts:attemptsN,retries,cost,time:t,by_stage,reviews,merged,named_in_release_notes,delivered:null,
    readiness_needed:tasks.filter(x=>x.readiness.needed===true).length},truncated};
 }

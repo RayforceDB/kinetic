@@ -1,4 +1,4 @@
-import {graph,GraphError,noteOf,noteRef,parseRef,taskRef,type Ref} from './graph';
+import {graph,GraphError,holdRef,noteOf,noteRef,parseRef,taskRef,type Ref} from './graph';
 import {goalKey,type GoalHistory,type GoalLineage} from './goals';
 import {oneOf} from './rdb';
 import type {Store} from './store';
@@ -41,8 +41,10 @@ function parse(text:string):Asked{
  const g=/^goal:(.+)$/.exec(s);if(g&&isKey(g[1]!))return {ref:s,goal:g[1]!,own:true};
  const c=/^criterion:([^/]+)\/(\d{1,9})\/(\d{1,4})$/.exec(s);if(c&&isKey(c[1]!))return {ref:criterionRef(c[1]!,Number(c[2]),Number(c[3])),goal:c[1]!,own:true};
  const a=/^attempt:(\d{1,12})\/(\d{1,6})$/.exec(s);if(a)return {ref:attemptRef(Number(a[1]),Number(a[2])),task:Number(a[1]),own:true};
+ // An item's hold (gates.ts): seen as its repository is, like the item; what it waits for is its drawn blocks edges.
+ const h=/^hold:([A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100})#(\d{1,9})$/.exec(s);if(h&&Number(h[2])>0)return {ref:holdRef(h[1]!,Number(h[2]))};
  const ref=parseRef(s);
- if(!ref)throw new GraphError(`${s.slice(0,80)||'Nothing'} is no ref: an item (owner/repo#12), task:345, plan:7, revision:9/2, note:5, topic:joins, goal:KEY, criterion:KEY/REVISION/INDEX or attempt:TASK/N`);
+ if(!ref)throw new GraphError(`${s.slice(0,80)||'Nothing'} is no ref: an item (owner/repo#12), task:345, plan:7, revision:9/2, note:5, topic:joins, hold:owner/repo#12, goal:KEY, criterion:KEY/REVISION/INDEX or attempt:TASK/N`);
  const t=/^task:(\d+)$/.exec(ref),n=noteOf(ref);
  return t?{ref,task:Number(t[1])}:{ref:n===null?ref:noteRef(n)};
 }

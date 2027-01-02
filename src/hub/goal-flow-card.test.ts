@@ -24,7 +24,7 @@ function task(id:number,o:Partial<FlowTask>={}):FlowTask{
   readiness:{requirement:'off',state:null,needed:null,changed:[],next:null,unsettled:false,record:null},...o};
 }
 function goalFlow(o:Partial<GoalFlow>={}):GoalFlow{
- return {v:1,goal:{key,repo,ref:`goal:${key}`,criteria_revision:2},at:T,tasks:[],tasks_more:0,drafts:[],drafts_more:0,links:[],links_more:0,criteria_past:{revisions:0,asked:0,more:0},
+ return {v:1,goal:{key,repo,ref:`goal:${key}`,criteria_revision:2},at:T,tasks:[],tasks_more:0,drafts:[],drafts_more:0,links:[],links_more:0,criteria_past:{revisions:0,asked:0,more:0},waits:[],waits_more:0,holds:[],holds_more:0,
   totals:{tasks:0,attempts:0,retries:0,cost:{usd:0,reported:0,unreported:0},time:{ms:0,known:0,running:0,unknown:0},
    by_stage:{plan:0,execution:0,review:0,verification:0,audit:0,retro:0,other:0},
    reviews:{pending:0,not_completed:0,stale:0,approved:0,changes_requested:0,findings_reported:0,no_new_findings:0,commented:0,no_verdict:0},
@@ -135,7 +135,7 @@ test('a queued, held task: current step is the queue, no attempt started, holds 
  const free=flow.holdLine({refs:[],more:0});
  expect(free.held).toBe(false);
  expect(free.text).toContain('not a sign that it may run');
- expect(free.text).toContain("open questions, time gates and holds outside the goal");
+ expect(free.text).toContain('questions or time gates this view cannot show you, are left out');
  // No step ever says dispatched, accepted or delivered.
  expect(words(f).replace(/merged is not delivered|delivered: not recorded/gi,'')).not.toMatch(/dispatch|accept|deliver(ed|y\b(?! record))/i);
  // A cancelled task never reached what lies after where it stopped.

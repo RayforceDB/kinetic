@@ -3,6 +3,7 @@ import {kindOf} from './catalog';
 import {GOAL_FLOW_LIMITS,type GoalFlow} from './goal-flow-contract';
 import {buildGoalFlow,flowRefs,pastRevisions,revisionEdges,type FlowAttemptRow,type FlowDecisionRow,type FlowDraftRow,type FlowGraphEdge,type FlowItemRow,type FlowMergedRow,
  type FlowPlanRow,type FlowPullRow,type FlowReadinessRow,type FlowTaskRow,type GoalGraphSlice} from './goal-flow-model';
+import {buildSourceHolds,buildWaits,holdOfItem,namedGates,waitCandidates,type WaitAuthority} from './goal-flow-waits';
 import {itemOf,planOf,type Ref} from './graph';
 import {itemRoom} from './room-names';
 import {ci,oneOf,type Rdb} from './rdb';
@@ -27,7 +28,9 @@ export {flowRefs,type FlowGraphEdge,type GoalGraphSlice} from './goal-flow-model
 // Scope comes first, and is checked throughout. Of a linked task, nothing is read before its scope is settled, in two batch
 // reads: its id on the goal's repository, then its retirement marker (scopeOf). Then the task's own columns, for the traced
 // ones only (the first limits.tasks in scope); an in-scope task past them has nothing more read. Gates (question:, time:)
-// are named only if the caller put them in scope. Two limited reads go past the linked tasks, each batched, each only of a
+// are named only if the caller put them in scope or its wait authority (goal-flow-waits.ts) proves them visible; the
+// authority reads at most the message rows of the questions the slice says hold traced tasks, never their text. Two
+// limited reads go past the linked tasks, each batched, each only of a
 // task on the goal's repository and not retired, and neither ever sends that task's id or anything else of it:
 // - a draft's publishing task that is not linked: its pull request's metadata only (pull_url, for the number on the goal's
 //   repository; published_at, merged_at, closed_at; its result.merged's base and default branch), to say what became of the
@@ -113,8 +116,9 @@ const EMPTY:GoalGraphSlice={edges:[],open:new Map(),held_by:new Map()};
 /** The most criteria one criteria revision has (goals.ts, goalLimits.criteria). */
 const CRITERIA_MOST=20;
 
-/** One goal from the authorized work graph only. */
-export function goalFlow(store:Store,goal:GoalRef,o:{graph:FlowGraphBatch}):GoalFlow{
+/** One goal from the authorized work graph only. waits: which question and time gates holding the traced tasks the
+ * reader may see (goal-flow-waits.ts); none given, only the gates the caller named. */
+export function goalFlow(store:Store,goal:GoalRef,o:{graph:FlowGraphBatch,waits?:WaitAuthority}):GoalFlow{
  const {db}=store,repo=goal.repo,lower=repo.toLowerCase();
  const linked=ids(goal.tasks);
  // Scope first (id on the goal's repository, then retirement), in link order; then the columns of the traced tasks only.
@@ -129,17 +133,26 @@ export function goalFlow(store:Store,goal:GoalRef,o:{graph:FlowGraphBatch}):Goal
 
  // The graph, in at most three batch reads, each ref asked once, none of more than 500 refs: the goal's traced tasks (at
  // most limits.tasks), the goal and its criteria at their revision; then the goal repository's items those tasks work on
- // (part-of), never item #0, the project as a whole; then the goal's criteria of its earlier criteria revisions, newest
- // revision first, at most limits.past_criteria (the rest counted in criteria_past.more): what names evidence cleared,
+ // (part-of), never item #0, the project as a whole, each with its hold (at most limits.tasks of each: 400 refs); then
+ // the goal's criteria of its earlier criteria revisions, newest revision first, at most limits.past_criteria (the rest
+ // counted in criteria_past.more): what names evidence cleared,
  // replaced or left behind by a rewording or reordering (evidence-past), and how each criterion was (was-part-of, continues).
  const roots=[...traced.map(flowRefs.task),flowRefs.goal(goal.key),
   ...Array.from({length:Math.max(0,Math.min(CRITERIA_MOST,goal.criteria??0))},(_,i)=>flowRefs.criterion(goal.key,goal.criteria_revision,i))];
  const first=roots.length?o.graph.slice(roots):EMPTY;
  const asked=new Set(roots);
  // Only the recorded item can be the source. Drawn links remain visible without expanding the source batch.
- const itemRefs=[...new Set(first.edges.filter(e=>e.kind==="part-of"&&e.to.startsWith("item:")&&tasks.get(taskIdOf(e.from)??0)?.number===itemOf(e.to)?.number).map(e=>e.to)
-  .filter(r=>{const i=itemOf(r);return !!i&&i.repo===lower&&i.number>0&&!asked.has(r)}))];
- const second=itemRefs.length?o.graph.slice(itemRefs):EMPTY;
+ const sourceOf=new Map<number,Ref>();
+ for(const e of first.edges)if(e.kind==="part-of"&&e.to.startsWith("item:")){
+  const id=taskIdOf(e.from)??0,i=itemOf(e.to);
+  if(i&&tasks.get(id)?.number===i.number&&i.repo===lower&&i.number>0&&!asked.has(e.to)&&!sourceOf.has(id))sourceOf.set(id,e.to);
+ }
+ const sources=new Map(traced.filter(id=>sourceOf.has(id)).map(id=>[id,sourceOf.get(id)!] as [number,Ref]));
+ const itemRefs=[...new Set(sources.values())];
+ // In the same batch, the hold each of those items may have (hold:owner/repo#N, gates.ts): at most limits.tasks items and
+ // as many holds, under the private reader's 500. What a hold waits for (its until edges) is one step from it.
+ const holdRefs=itemRefs.map(holdOfItem).filter((h):h is Ref=>h!==null);
+ const second=itemRefs.length?o.graph.slice([...itemRefs,...holdRefs]):EMPTY;
  const past=pastRevisions(goal.past,goal.criteria_revision,CRITERIA_MOST);
  const pastAsked:Ref[]=[];
  for(const p of past){
@@ -149,6 +162,9 @@ export function goalFlow(store:Store,goal:GoalRef,o:{graph:FlowGraphBatch}):Goal
  const third=pastAsked.length?o.graph.slice(pastAsked):EMPTY;
  const slice=merge(merge(first,second),third);
  const refs=new Set(slice.edges.flatMap(e=>[e.from,e.to]));
+ // What holds the traced tasks that the reader may see: from the slice alone, one authority call (at most one read).
+ const named=new Set(goal.gates??[]),facts=(o.waits??namedGates(named))(waitCandidates(slice,traced),inScope);
+ const waits=buildWaits(slice,traced,facts);
 
  const attempts=new Map<number,FlowAttemptRow[]>();
  if(traced.length)for(const a of db.find<FlowAttemptRow&{task:number}>('attempt',{task:oneOf(traced)},
@@ -188,6 +204,10 @@ export function goalFlow(store:Store,goal:GoalRef,o:{graph:FlowGraphBatch}):Goal
  const items=new Map<number,FlowItemRow>();
  if(numbers.length)for(const i of db.find<FlowItemRow&{number:number}>('item',{repo:ci(repo),number:oneOf(numbers)},{cols:['number','kind','state','merged']}))
   items.set(i.number,{kind:i.kind,state:i.state,merged:i.merged});
+ // The live holds on the sources, with their visible conditions: from the slice and the items just read, nothing more.
+ const sourceHolds=buildSourceHolds(slice,sources,{repo,scoped:inScope,kind:n=>items.get(n)?.kind??null});
+ // A time a visible hold waits for is as visible as the hold: named in links too.
+ const gates=new Set([...named,...facts.keys(),...sourceHolds.holds.flatMap(h=>h.conditions.filter(c=>c.kind==='time').map(c=>c.ref))]);
  const findings=new Map<number,{reported:number,new:number}>();
  const counted=traced.filter(id=>tasks.get(id)!.findings);
  if(counted.length){
@@ -239,6 +259,6 @@ export function goalFlow(store:Store,goal:GoalRef,o:{graph:FlowGraphBatch}):Goal
  }
 
  return buildGoalFlow({goal:{key:goal.key,repo,criteria_revision:goal.criteria_revision,...goal.criteria===undefined?{}:{criteria:goal.criteria},past},past_asked:pastAsked.length,
-  at:store.now(),linked,tasks,retired,scoped:inScope,graph:slice,gates:new Set(goal.gates??[]),attempts,plans,items,findings,merged,drafts,shipped:shippedFor(repo),
+  at:store.now(),linked,tasks,retired,scoped:inScope,graph:slice,gates,waits:{list:waits.waits,more:waits.waits_more},holds:{list:sourceHolds.holds,more:sourceHolds.holds_more},attempts,plans,items,findings,merged,drafts,shipped:shippedFor(repo),
   readiness:{on,tasks:readiness}});
 }
