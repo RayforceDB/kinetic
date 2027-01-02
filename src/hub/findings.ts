@@ -140,7 +140,7 @@ export function findings(store:Store,o:{items?:ProjectItems|null}={}){
    for(const x of rows){
     if(findings.length>=limit)break;
     const f=shown(x.r),n=JSON.stringify(f).length+1;
-    // At least one a page, or reading would never go on; one finding is far below any budget given (about 5,000 at most).
+    // At least one a page, or reading would never go on; one finding is far below any budget given.
     if(findings.length&&used+n>o.budget)break;
     findings.push(f);used+=n;last=x.k;
    }
@@ -227,7 +227,7 @@ export type Findings=ReturnType<typeof findings>;
 
 // Cursors of findings pages: base64url of {"v":1,"q":<query>,"k":<key>}, where query is a digest of the state and
 // repositories asked for and key the last finding's place in the order (keyOf). Nothing secret is in one and it reads
-// nothing it names, so it is not signed: one not made here, or made for another query, is refused.
+// nothing it names. Validate format and query scope, not provenance.
 type PageKey=[number,number,number,number,number];
 const compareKeys=(a:PageKey,b:PageKey)=>{for(let i=0;i<5;i++)if(a[i]!==b[i])return a[i]!<b[i]!?-1:1;return 0};
 const queryOf=(state:string,repos:string[]|null)=>createHash('sha256').update(JSON.stringify([state,repos?[...new Set(repos)].sort():null])).digest('hex').slice(0,16);

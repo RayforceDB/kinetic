@@ -1045,6 +1045,7 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     if(a.cursor!==undefined&&(typeof a.cursor!=='string'||a.page===false))throw new ToolError('cursor is the next_cursor of an earlier page, and goes without page: false');
     // Without page or cursor, the answer it always was.
     if(a.page!==true&&a.cursor===undefined)return {findings:f.list({repos,state,limit:a.limit})};
+    if(a.limit!==undefined&&(!Number.isInteger(a.limit)||a.limit<1||a.limit>500))throw new ToolError("limit must be an integer from 1 to 500");
     return f.page({repos,state,limit:a.limit,cursor:a.cursor??null,budget:answerLimit});
    }},
   'item_create':{description:'Open an issue in a project through the App: work you or people found that has none yet. Look first whether one exists (project_items, graph). It starts nothing by itself: give it (item_give), usually to triage. body: what is wrong or wanted, how to see it, and who asked, where a person did. A problem an agent reported outside its task is a finding: finding_file.',

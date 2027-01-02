@@ -7616,7 +7616,7 @@ query, page through them (from 1.19.0):
   `state` and `cursor: <next_cursor>`. Each answer is
   `{findings, next_cursor}`. A page holds at most `limit` findings and at
   most what fits one answer to the lead (45,000 characters of JSON), at least
-  one: it is never cut, for anyone. `next_cursor: null` means that page was
+  one when findings remain. The hub does not cut it. `next_cursor: null` means that page was
   the last; a page that ends the list exactly is not followed by an empty one.
   `limit` may differ from page to page.
 - **Order.** The list's order, the same as without pages: open findings
@@ -7627,8 +7627,8 @@ query, page through them (from 1.19.0):
 - **Scope.** Pages list what the unpaged answer lists for the same `repo`
   and `state` (no `repo`: every project's), with the same fields.
 - **Cursors.** A cursor is opaque: it holds the last finding's place in the
-  order and which `state` and `repo` it is of, not the finding itself. One
-  not returned by the hub, changed, or given with another `state` or
+  order and which `state` and `repo` it is of. Use it unchanged. It is not signed.
+  A malformed cursor or one used with another `state` or
   `repo` is refused (start again with `page: true`). So is `cursor` with
   `page: false`. A cursor does not expire.
 - **Changes while you page.** Each page reads the findings as they are when

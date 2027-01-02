@@ -207,7 +207,7 @@ test('findings_list pages: whole pages under the lead\'s limit, in the list\'s o
  }finally{await h.stop()}
 });
 
-test('findings_list cursors: refused when made up, changed or of another query; page false is the unpaged answer',async()=>{
+test('findings_list cursors: refused when malformed or of another query; page false is the unpaged answer',async()=>{
  const {h}=await world();
  try{
   seed(h,40);
@@ -228,6 +228,7 @@ test('findings_list cursors: refused when made up, changed or of another query; 
   await expect(h.tool(lead,'findings_list',{repo,state:'all',cursor:7})).rejects.toThrow(/cursor/);
   await expect(h.tool(lead,'findings_list',{repo,state:'all',cursor,page:false})).rejects.toThrow(/cursor/);
   await expect(h.tool(lead,'findings_list',{repo,page:'yes'})).rejects.toThrow(/page/);
+  await expect(h.tool(lead,"findings_list",{repo,page:true,limit:1.5})).rejects.toThrow(/limit/);
   expect(Object.keys(await h.tool(lead,'findings_list',{repo,page:false,limit:3}))).toEqual(['findings']);
  }finally{await h.stop()}
 });
@@ -257,5 +258,16 @@ test('findings_list pages while findings change: what did not change comes once;
   const stayed=before.filter(i=>i!==moved&&i!==decided);
   for(const i of stayed)expect(seen.filter(s=>s===i).length).toBe(1);
   expect(seen.filter(s=>s!==decided)).toEqual(stayed);
+ }finally{await h.stop()}
+});
+
+test('findings_list continues beyond the unpaged 500 finding ceiling',async()=>{
+ const {h}=await world();
+ try{
+  seed(h,511);
+  const lead=createToken(h.db,'lead-reader',Date.now(),'lead');
+  const seen=(await pages(h,lead,{state:'all',limit:500})).flatMap(p=>ids(p.value.findings));
+  expect(seen.length).toBe(511);
+  expect(new Set(seen).size).toBe(511);
  }finally{await h.stop()}
 });
