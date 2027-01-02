@@ -7751,6 +7751,21 @@ cancels, publishes and adopts nothing, and it changes no policy.
   missing reports included), and `reconciled` says they add up to what was
   registered within the budget. A terminal loop takes no more rounds; use
   another key.
+- **What was settled, for the next brief.** Where `next` offers a register
+  step, the lead gets `feedback` alongside it in `loop_get`, `loop_settle`
+  and the current view returned by a replayed `loop_register`:
+  `latest`, the newest settled round with its outcome and reason; `evidence`,
+  the round whose report `next.register.prior` names (`latest_is_evidence`
+  says whether they are one); and `passed_over`, counts of rounds since not used as
+  evidence (`failed`, `cancelled`, `report_missing`, `stale_prior`, inconclusive validation). A
+  reason is clipped to 300 characters there (`reason_clipped`); the round's
+  `settled` keeps it whole. `feedback` is read, not recorded: no event,
+  `loop_list`, `task_open` reply or task context carries it, and the next
+  task reads only the prior's report. A loop with a round waiting, a terminal
+  loop and an `evidence_stale` one have none. After a restart the lead reads
+  `loop_get` before it goes on; what feedback may change is the brief it
+  writes for the next round, never the register step, the budget or the
+  prior. Nothing is opened or woken for it.
 - **When a round ends, the lead is told.** When a round's task is done,
   fails (abandoned) or is cancelled or superseded, the hub writes one
   `loop.round_ended` under `loop:KEY`: the loop, round, kind, task, the task's

@@ -42,7 +42,7 @@ export const OUTCOMES:Record<Kind,readonly string[]>={
 /** The outcome a task that ended without a report has, from its state: the lead does not choose it. */
 const ENDED:Record<string,'failed'|'cancelled'>={abandoned:'failed',cancelled:'cancelled',superseded:'cancelled'};
 const LIVE=new Set(['open','assigned','waiting']);
-export const loopLimits=Object.freeze({key:64,why:500,reason:1000,maxTrials:10,maxValidations:3});
+export const loopLimits=Object.freeze({key:64,why:500,reason:1000,maxTrials:10,maxValidations:3,feedbackReason:300});
 const KEY=/^[a-z0-9][a-z0-9._-]{0,63}$/,PIN=/^[0-9a-f]{40}$/,SHA=/^[0-9a-f]{64}$/;
 
 export type Pointer={task:number,attempt:number,sha256:string};
@@ -121,6 +121,32 @@ export function statusOf(rounds:readonly Round[]):Status{
 function evidenceFor(rounds:readonly Round[],kind:Kind):Round|null{
  if(kind==='validation')return rounds.findLast(r=>r.kind==='trial'&&r.settled?.outcome==='candidate'&&!r.settled.stale_prior)??null;
  return rounds.findLast(r=>r.kind!=='validation'&&r.settled?.sha256&&!r.settled.stale_prior)??null;
+}
+
+/** A settled round as loop_get and loop_settle tell it back to the lead: its outcome and its reason, clipped. */
+export type SettlementNote={round:number,kind:Kind,task:number,attempt:number,outcome:string,reason:string,reason_clipped?:true,stale_prior?:true};
+export type SettlementFeedback={latest:SettlementNote,latest_is_evidence:boolean,evidence:SettlementNote|null,passed_over:Record<string,number>};
+function noteOf(r:Round):SettlementNote{
+ const s=r.settled!,max=loopLimits.feedbackReason,clipped=s.reason.length>max;
+ return {round:r.round,kind:r.kind,task:r.task,attempt:s.attempt,outcome:s.outcome,
+  reason:clipped?s.reason.slice(0,max).replace(/[\uD800-\uDBFF]$/,''):s.reason,...clipped?{reason_clipped:true}:{},...s.stale_prior?{stale_prior:true}:{}};
+}
+/**
+ * Pure: what the lead settled before the next round of that kind, for its next brief. latest: the newest settled round.
+ * evidence: the round whose report the next prior names (null when none). passed_over: the settled rounds after it that
+ * did not supply the next prior, by cause (including inconclusive validations). null when the newest round is unsettled.
+ * It is told to the lead alone (loop_get, loop_settle), never in a register request, a task's context, an event or a list.
+ */
+export function settlementFeedback(rounds:readonly Round[],kind:Kind):SettlementFeedback|null{
+ const last=rounds.at(-1);
+ if(!last?.settled)return null;
+ const ev=evidenceFor(rounds,kind),passed_over:Record<string,number>={};
+ for(const r of rounds.slice(ev?rounds.indexOf(ev)+1:1)){
+  const s=r.settled;
+  const why=s?.stale_prior?'stale_prior':s&&['failed','cancelled',NO_REPORT].includes(s.outcome)?s.outcome:r.kind==='validation'&&s?.outcome==='inconclusive'?'inconclusive':null;
+  if(why)passed_over[why]=(passed_over[why]??0)+1;
+ }
+ return {latest:noteOf(last),latest_is_evidence:ev===last,evidence:ev?noteOf(ev):null,passed_over};
 }
 
 /** Who ran an attempt, as the hub recorded it from the node's pairing: a GitHub account's id and login, both or neither. */
@@ -298,6 +324,8 @@ export function loopLedger(store:Store){
     :pending?{settle:{round:pending.round,task:pending.task}}
     :TERMINAL.has(status)?null
     :{register:{round:rounds.length,kind:status==='open'?'trial':'validation',prior:evidence?pointerOf(evidence):null}},
+   // Only beside an offered register step, and apart from it: what to weigh in the next brief, not what to send.
+   ...live&&!broken.length&&!pending&&!TERMINAL.has(status)?{feedback:settlementFeedback(rounds,status==='open'?'trial':'validation')}:{},
    totals:{rounds:rounds.length,trials:{max:head.max_trials,left:Math.max(0,head.max_trials-trials.registered),...trials},
     validations:{max:loopLimits.maxValidations,...validations},
     reconciled:trials.reconciled&&validations.reconciled&&trials.registered<=head.max_trials&&validations.registered<=loopLimits.maxValidations&&
