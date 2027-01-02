@@ -128,7 +128,7 @@ export function startNode(o:NodeOptions){
    name:hostname().slice(0,64),version,limit:Math.min(ceiling(st.agents,readAgents(db).filter(x=>x.enabled)),32),paused:st.paused||stopped,
    ...w.reason?{reason:REASON[w.reason]}:stopped?{reason:'stopping'}:cleaning.active()?{reason:'cleaning up'}:upd.reason()?{reason:upd.reason()!}:{},
    update:upd.ready(),
-   ...tools?{tools}:{},...machine?{machine}:{},drafts:true,context:true,project_work:true,...recover?{recover}:{},
+   ...tools?{tools}:{},...machine?{machine}:{},drafts:true,context:true,context_whole:true,project_work:true,...recover?{recover}:{},
    agents_detail:readAgents(db).slice(0,8).map(x=>({name:x.name,state:!x.enabled?'disabled' as const:!bin(x.name)?'missing' as const:blocked(x,t)?'quota' as const:'ready' as const,
     ...blocked(x,t)?{until:x.quotaUntil??0}:{},running:running(x.name),
     // Its own limit of tasks at once, when below the node's: a hub sends a task only it can run only while it has room.

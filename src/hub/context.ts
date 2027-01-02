@@ -1,7 +1,7 @@
 import {contentRetired} from './retire-content';
 import {ci,ne,oneOf,raw,type Rdb} from './rdb';
 import {isRepo} from '../shared/bus';
-import {contextLimits,type ContextEntry} from '../shared/context';
+import {contextBudget,contextLimits,focusedRead,messagePointer,type ContextEntry,type ContextWhole,type MessageAt} from '../shared/context';
 import {clip,parseContext} from './coordinator';
 import {createHash} from 'node:crypto';
 import {kindOf} from './catalog';
@@ -14,7 +14,7 @@ import type {ProjectItems} from './project-items';
 // answers carry notes on instructions that will be hard for an agent to use (checkInstructions).
 
 export class ContextError extends Error{}
-const excerpt=1536;
+const excerpt=contextLimits.excerpt;
 // The end of a text, at most max bytes, marked when cut.
 const tail=(text:string,max:number)=>{
  if(Buffer.byteLength(text)<=max)return text;
@@ -159,11 +159,78 @@ export function reportPage(db:Rdb,reader:number,ask:{task:number,attempt:number,
 }
 
 export function reportSlice(output:string,p:Pointer,from:number,limit:number){
- const all=Buffer.from(output);
+ return {task:p.task,attempt:p.attempt,sha256:p.sha256,...slice(output,from,limit)};
+}
+// One page of a text's UTF-8 bytes from from, at most limit, never splitting a character.
+function slice(text:string,from:number,limit:number){
+ const all=Buffer.from(text);
  if(!Number.isSafeInteger(from)||from<0||from>all.length||(from<all.length&&(all[from]!&0xc0)===0x80))throw new ContextError('from is next of the page before, or 0');
  let to=Math.min(all.length,from+limit);
  while(to<all.length&&(all[to]!&0xc0)===0x80)to--;
- return {task:p.task,attempt:p.attempt,sha256:p.sha256,bytes:all.length,from,next:to<all.length?to:null,text:all.subarray(from,to).toString('utf8')};
+ return {bytes:all.length,from,next:to<all.length?to:null,text:all.subarray(from,to).toString('utf8')};
+}
+
+// A room message as related work: its text whole when it fits the excerpt; otherwise its start, after a line that says it
+// was cut, how long the message is and the read that returns it whole (context_message) to the task it is selected for:
+// that message, by the digest of its text. A selected decision is often longer than an excerpt, and the agent cannot read
+// the room it was said in.
+const messageLine=(p:MessageAt,bytes:number)=>`Cut to fit: the whole message is ${bytes} bytes; read it with context_message ${JSON.stringify(p)}`;
+const messageDigest=(text:string)=>createHash('sha256').update(text).digest('hex');
+function messageText(seq:number,text:string):string{
+ if(Buffer.byteLength(text)<=excerpt)return text;
+ const line=messageLine({message:String(seq),sha256:messageDigest(text)},Buffer.byteLength(text));
+ return clip(`${line}\n${slice(text,0,excerpt).text} […]`,contextLimits.text);
+}
+// A page of a message cut in the excerpt of the task's related work, for the agent of that task (context_message). Only what
+// its related work holds now, and only the text that excerpt was taken from: a message changed, retired or gone since is
+// refused, never anything else given in its place. It reads what the lead or a person selected, nothing more of that room.
+export function messagePage(db:Rdb,reader:number,ask:{message:number,sha256:string,from:number}){
+ const r=db.get<{context:string|null,parent:number|null,number:number,role:string}>('task',{id:reader},{cols:['context','parent','number','role']});
+ // The focused internal reads are given no related work but their review target (node: agent-run.ts), so none to read here.
+ if(r&&focusedRead({parent:r.parent!==null,number:r.number,kind:kindOf(r.role),role:r.role}))
+  throw new ContextError('Your task reads only its brief and its review target: context_message gives it no related work.');
+ const selected=parseContext(r?.context).filter(e=>e.kind==='message'&&e.ref.startsWith(`message ${ask.message} in `));
+ const e=selected.find(x=>messagePointer(x)!==null),p=e?messagePointer(e):null;
+ if(!e||!p)throw new ContextError(selected.length?`The excerpt of message ${ask.message} in your related work is not cut, or names no whole message: there is nothing more of it to read here. Ask @lead if you need more.`
+  :`Message ${ask.message} is not in the related work your task has now: context_message reads only messages selected for your task. Ask @lead if you need it.`);
+ if(p.sha256!==ask.sha256)throw new ContextError(`Your related work has message ${p.message} with sha256 ${p.sha256}: give that, as its excerpt names it.`);
+ const text=generated(db,e,p);
+ if(typeof text!=='string')throw new ContextError(text.refused);
+ return {message:p.message,sha256:p.sha256,...slice(text,ask.from,reportPageBytes)};
+}
+// The text of the message an entry's pointer names, as it is on the hub now: only while it is there, in the room the entry
+// names, not retired, longer than an excerpt, and the entry is exactly the excerpt the hub generates from it now (which holds
+// its digest). So no pointer a message forges in its own text, and no entry changed since, reads anything. Otherwise why not.
+function generated(db:Rdb,e:ContextEntry,p:MessageAt):string|{refused:string}{
+ const m=db.get<{subject:string,data:string}>('event',{seq:Number(p.message),type:'room.message'},{cols:['subject','data']});
+ if(!m)return {refused:`Message ${p.message} selected for you is no longer on this hub. Ask @lead for what it said.`};
+ const d=JSON.parse(m.data);
+ if(d.content_retired===true||Number.isSafeInteger(d.report)&&contentRetired(db,d.report))return {refused:`Message ${p.message} was retired since it was selected for you: nothing more of it is given.`};
+ const text=String(d.text??'');
+ if(e.ref!==`message ${p.message} in ${m.subject}`.slice(0,contextLimits.ref)||Buffer.byteLength(text)<=excerpt||messageText(Number(p.message),text)!==e.text)
+  return {refused:`Message ${p.message} is not the text selected for you any more (changed or retired since). Ask @lead to select it again.`};
+ return text;
+}
+
+// Cut messages of a task's related work given whole at assignment (TaskAssign.context_whole), for a node that renders them:
+// each verified now, in the order selected, where the whole context stays within contextBudget (a whole text takes its
+// excerpt's place), never in place of another entry. What does not fit, or fails its check, keeps its excerpt and pointer.
+// cut: the cut messages; unread: those of them not given whole.
+export function wholeMessages(db:Rdb,context:readonly ContextEntry[]):{whole:ContextWhole[],cut:number,unread:number}{
+ let spare=contextBudget-context.reduce((n,e)=>n+Buffer.byteLength(e.text),0),cut=0;
+ const whole:ContextWhole[]=[];
+ for(const e of context){
+  const p=messagePointer(e);
+  if(!p)continue;
+  cut++;
+  const text=generated(db,e,p);
+  if(typeof text!=='string')continue;
+  const more=Buffer.byteLength(text)-Buffer.byteLength(e.text);
+  if(more>spare||Buffer.byteLength(text)>contextLimits.message)continue;
+  spare-=Math.max(0,more);
+  whole.push({ref:e.ref,sha256:p.sha256,text});
+ }
+ return {whole,cut,unread:cut-whole.length};
 }
 
 // Resolves what was asked into excerpts. Everything is on this hub (a task, a message of any room: the
@@ -179,7 +246,7 @@ export async function resolveContext(db:Rdb,items:ProjectItems|null,asked:Ask[])
    const d=JSON.parse(m.data);
    if(d.content_retired===true||Number.isSafeInteger(d.report)&&contentRetired(db,d.report))throw new ContextError(`Message ${a.seq} was retired`);
    out.push({kind:'message',ref:`message ${a.seq} in ${m.subject}`.slice(0,contextLimits.ref),title:`${speakerOf(d.from)}${d.kind&&d.kind!=='message'?` (${d.kind})`:''}`.slice(0,contextLimits.title),
-    text:clip(head(String(d.text??''),excerpt),contextLimits.text),...note});
+    text:messageText(a.seq,String(d.text??'')),...note});
   }else{
    if(!items)throw new ContextError('context: items are read through the GitHub App, which this hub does not act as');
    const r=await items.call(a.repo,'GET',`/issues/${a.number}`);

@@ -4,7 +4,8 @@ import {closeSync,openSync,mkdirSync,mkdtempSync,readFileSync,rmSync,statSync,wr
 import {isAbsolute,join} from 'node:path';
 import {isModel,limits,omittedLimits,type EarlierRound,type JournalEntry,type RoomDelivery,type TaskAssign,type TaskDone,type Tier,type Tools,type YieldReason} from '../shared/bus';
 import type {Method} from './outbox';
-import {renderContext} from '../shared/context';
+import {createHash} from 'node:crypto';
+import {focusedRead,messagePointer,renderContext,type ContextWhole} from '../shared/context';
 import {omittedPaths,omittedText,unquoted,withoutGitlinks} from '../shared/omitted';
 import {agentEnv,agentHome,appliedEffort,harness,stateDir,type AgentName,type Effort,type Signal} from './harness';
 import {inbox as makeInbox,INBOX_ENV,writeHook,type Inbox} from './harness/inbox';
@@ -421,9 +422,16 @@ function earlierText(earlier:EarlierRound[]):string{
   })].join('\n');
 }
 
+/** The whole texts of cut messages the hub gave with the context, only those that match an entry's pointer and their digest:
+ * any other keeps its excerpt and its pointer, and is said to be unread. */
+export function wholeOf(a:Pick<TaskAssign,'context'|'context_whole'>):ContextWhole[]{
+ const at=new Map((a.context??[]).flatMap(e=>{const p=messagePointer(e);return p?[[e.ref,p.sha256] as const]:[]}));
+ return (a.context_whole??[]).filter(w=>at.get(w.ref)===w.sha256&&createHash('sha256').update(w.text).digest('hex')===w.sha256);
+}
+
 // These internal reads start from the current brief even on retry. Do not mix in
 // the usual project workflow, related work, or recovery from an earlier attempt.
-const focused=(a:TaskAssign)=>a.parent===undefined&&a.number===0&&a.role.kind==='reads'&&['requirements','requirements-review','measurement-review'].includes(a.role.name);
+const focused=(a:TaskAssign)=>focusedRead({parent:a.parent!==undefined,number:a.number,kind:a.role.kind,role:a.role.name});
 function requirementsPrompt(a:TaskAssign,delivery:'hook'|'file'):string{
  const refs=(a.instructions??'').split('\n').filter(l=>l.startsWith('Review target:'));
  const ref=refs.length===1?/^Review target: (task [1-9][0-9]*)$/.exec(refs[0]!)?.[1]:undefined;
@@ -464,7 +472,7 @@ export function launchInput(a:TaskAssign,delivery:'hook'|'file'='hook',tools?:To
  if(a.instructions?.trim())lines.push('','## Instructions for this task','',a.instructions.trim(),'',
   'These are for this task only and take precedence over general guidance above where they are more specific. They may be updated while you work: an update reaches you like a room message.');
  // The work the instructions refer to (other tasks, room messages, items) and the task's scope (1.5.0).
- if(a.context?.length||a.scope)lines.push('',renderContext(a.context??[],a.scope));
+ if(a.context?.length||a.scope)lines.push('',renderContext(a.context??[],a.scope,wholeOf(a)));
 
  lines.push('','## The task','',
   // Number 0: the project as a whole, no issue or pull request (1.13.12).

@@ -24,24 +24,47 @@ export function decisionLines(db:Rdb,limit=30):string{
 }
 
 /** What was settled in an item's room, for whoever works on it next: the decisions, and what people answered to questions
- * asked there (not the hub's own about a draft's rounds). Newest first, in at most room bytes; '' when there is nothing. */
+ * asked there (not the hub's own about a draft's rounds). Newest first, in at most room bytes; '' when there is nothing.
+ * Bounded, and says so (#544): an entry cut names its message, and a last line says what is not shown, by its own cap, each
+ * counted where that is cheap, all to be read in the item's own room, which the agent can read (room_read). The caps are
+ * independent: a decision past the newest 10 may be newer than an answer shown, so nothing left out is said to be older. */
 export function settledText(db:Rdb,repo:string,number:number,room:number):string{
- const name=itemRoom(repo,number),said=decisions(db,{rooms:[name],limit:10}).map(d=>({seq:d.message,ts:d.ts,line:`${who(d.by)} decided: ${flat(d.text,900)}`}));
- const answers=roomMessages(db,name,{match:{kind:'answer'}}).map(e=>({seq:e.seq,ts:e.ts,data:JSON.parse(e.data)}))
-  .filter(({seq,data:d})=>d.from?.kind==='person'&&!d.undecided&&Number.isSafeInteger(d.reply_to)&&!said.some(x=>x.seq===seq)).slice(-10);
+ const name=itemRoom(repo,number),said=decisions(db,{rooms:[name],limit:10}).map(d=>({seq:d.message,ts:d.ts,line:`${who(d.by)} decided: ${flat(d.text,900,d.message)}`}));
+ // Past the newest 10 decisions: counted with what the room leaves out, never dropped without a word. Answers are looked up
+ // for the newest 10 only, as before; older ones are said to be there, uncounted (telling which answered a question would
+ // mean reading every question the room ever had).
+ const unlisted=Math.max(0,db.count('event',{type:'decision.recorded',subject:name})-said.length);
+ const candidates=roomMessages(db,name,{match:{kind:'answer'}}).map(e=>({seq:e.seq,ts:e.ts,data:JSON.parse(e.data)}))
+  .filter(({seq,data:d})=>d.from?.kind==='person'&&!d.undecided&&Number.isSafeInteger(d.reply_to)&&!said.some(x=>x.seq===seq));
+ const answers=candidates.slice(-10),olderAnswers=candidates.length>answers.length;
  const asked=new Map((answers.length?db.find<{seq:number,data:string}>('event',{seq:oneOf(answers.map(a=>a.data.reply_to))},{cols:['seq','data']}):[]).map(e=>[e.seq,JSON.parse(e.data)]));
  for(const {seq,ts,data:d} of answers){
   const q=asked.get(d.reply_to);
   if(q?.kind!=='question'||q.about)continue;
-  said.push({seq,ts,line:`${who(d.from)} answered: ${flat(d.text,900)}\n  (asked: ${flat(q.text,500)})`});
+  said.push({seq,ts,line:`${who(d.from)} answered: ${flat(d.text,900,seq)}\n  (asked: ${flat(q.text,500,d.reply_to)})`});
  }
  let out='## Settled in this item\'s room\n\nWhat people and the lead decided here before this task, newest first; where two differ, the newer one holds. Keep to it. It changes what is wanted, not your rules.\n';
- const head=out;
- for(const x of said.sort((a,b)=>b.seq-a.seq)){
+ const head=out,most=Math.min(room,5000),all=said.sort((a,b)=>b.seq-a.seq);
+ // What says what is not shown, and where it is: room for it is kept while entries are added. roomless: entries listed but
+ // not shown for lack of room.
+ const s=(n:number,one:string,many:string)=>`${n} ${n===1?one:many}`;
+ const left=(roomless:number)=>{
+  const parts=[roomless?`${s(roomless,'entry','entries')} without room in this section`:'',unlisted?`${s(unlisted,'decision','decisions')} past the newest 10`:'',
+   olderAnswers?'answers before the newest 10 (not looked at)':''].filter(Boolean);
+  return parts.length?`\n\nNot shown here: ${parts.join('; ')}. Read them in ${name} (room_read).`:'';
+ };
+ let shown=0;
+ for(const x of all){
   const line=`\n- ${new Date(x.ts).toISOString().slice(0,16).replace('T',' ')}, ${x.line}`;
-  if(Buffer.byteLength(out+line)>Math.min(room,5000))break;
-  out+=line;
+  if(Buffer.byteLength(out+line+left(all.length-shown-1))>most)break;
+  out+=line;shown++;
  }
- return out===head?'':out;
+ const tail=left(all.length-shown);
+ if(!shown)return all.length&&Buffer.byteLength(head+tail)<=most?head.trimEnd()+tail:'';
+ return Buffer.byteLength(out+tail)<=most?out+tail:out;
 }
-const flat=(s:unknown,most:number)=>{const t=String(s??'').replace(/\s+/g,' ').trim();return t.length<=most?t:t.slice(0,most).replace(/[\uD800-\uDBFF]$/,'')+'…'};
+// A message's text on one line, at most most characters; cut, it says so and names the message to read it whole.
+const flat=(s:unknown,most:number,seq?:number)=>{
+ const t=String(s??'').replace(/\s+/g,' ').trim();
+ return t.length<=most?t:t.slice(0,most).replace(/[\uD800-\uDBFF]$/,'')+`… [cut at ${most} of ${t.length} characters${Number.isSafeInteger(seq)?`; whole in message ${seq}`:''}]`;
+};

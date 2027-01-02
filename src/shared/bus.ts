@@ -1,6 +1,6 @@
 import { isVersion } from './version';
 import { isChoices, type Choice } from './choices';
-import { isContext, type ContextEntry } from './context';
+import { isContext, isContextWhole, type ContextEntry, type ContextWhole } from './context';
 export type { Choice } from './choices';
 // The kinetic.bus.v1 contract between hub and nodes, operators and subscribers:
 // JSON-RPC 2.0 over one WebSocket, one message per text frame. See ARCHITECTURE.md.
@@ -111,12 +111,14 @@ export const claim = (agents: readonly Offer[] | null | undefined, need: RunNeed
 // given no task that reviews a draft, since it would take the draft's changes for its own.
 // context: the node renders TaskAssign.context and scope itself (1.5.0); for a node that does not say,
 // the hub appends them to the instructions as text.
+// context_whole: the node also renders TaskAssign.context_whole, cut messages of context given whole; a node that does not
+// say gets their excerpts and pointers only.
 // recover: the node opts into one interrupted review of a draft's current revision and nothing else (HUB.md, A node for
 // one interrupted review; #413). The hub binds the node's key to it at the first ready that says it, for good: it gives
 // this node that task only, and only while task, role, base (the ref the review starts from), revision and digest
 // (SHA-256 hex of the revision's patch) all hold and its GitHub account is none of the draft's writers'.
 export type Recover = { task: string; role: string; base: string; revision: number; digest: string };
-export type Ready = { agents: number; projects: 'all' | string[]; name?: string; version?: string; limit?: number; paused?: boolean; reason?: string; agents_detail?: AgentDetail[]; tools?: Tools; update?: UpdateState; machine?: string; drafts?: boolean; context?: boolean; project_work?: boolean; recover?: Recover };
+export type Ready = { agents: number; projects: 'all' | string[]; name?: string; version?: string; limit?: number; paused?: boolean; reason?: string; agents_detail?: AgentDetail[]; tools?: Tools; update?: UpdateState; machine?: string; drafts?: boolean; context?: boolean; context_whole?: boolean; project_work?: boolean; recover?: Recover };
 export const isRecover = (v: unknown): v is Recover => isObj(v) && Object.keys(v).length === 5 && typeof v.task === 'string' && /^[1-9][0-9]{0,14}$/.test(v.task)
   && isRoleName(v.role) && typeof v.base === 'string' && /^[0-9A-Za-z._\/-]{1,256}$/.test(v.base) && pos(v.revision) && typeof v.digest === 'string' && /^[0-9a-f]{64}$/.test(v.digest);
 export const isMachine = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v);
@@ -213,6 +215,9 @@ export type TaskAssign = {
   // instructions mention, each resolved to an excerpt. Sent only to nodes that say context in ready;
   // older nodes get the same text appended to instructions.
   context?: ContextEntry[];
+  // Cut room messages of context given whole, each with its entry's ref and digest, within the context's budget
+  // (context.ts). Sent with context only to nodes that say context_whole in ready, never to the focused internal reads.
+  context_whole?: ContextWhole[];
   // How much of the issue the task is meant to do, as the coordinator said with item_give (1.5.0):
   // partial (its pull request will not close the issue) or fix. Sent with context, under the same rule.
   scope?: 'partial' | 'fix';
@@ -436,7 +441,7 @@ export const check = {
     && (p.reason === undefined || (typeof p.reason === 'string' && p.reason.length <= 120))
     && (p.agents_detail === undefined || (Array.isArray(p.agents_detail) && p.agents_detail.length <= 8 && p.agents_detail.every(isAgentDetail)))
     && (p.tools === undefined || isTools(p.tools)) && (p.update === undefined || isUpdate(p.update))
-    && (p.machine === undefined || isMachine(p.machine)) && (p.drafts === undefined || typeof p.drafts === 'boolean') && (p.context === undefined || typeof p.context === 'boolean') && (p.project_work === undefined || typeof p.project_work === 'boolean')
+    && (p.machine === undefined || isMachine(p.machine)) && (p.drafts === undefined || typeof p.drafts === 'boolean') && (p.context === undefined || typeof p.context === 'boolean') && (p.context_whole === undefined || typeof p.context_whole === 'boolean') && (p.project_work === undefined || typeof p.project_work === 'boolean')
     && (p.recover === undefined || isRecover(p.recover)) ? p as Ready : null,
   'nodes.list': (p: unknown): NodesList | null => p === undefined || p === null ? {} : isObj(p) && (p.replaced === undefined || typeof p.replaced === 'boolean') ? p as NodesList : null,
   'node.forget': (p: unknown): NodeRef | null => isObj(p) && typeof p.pin === 'string' && /^[0-9a-f]{64}$/.test(p.pin) ? p as NodeRef : null,
@@ -586,7 +591,7 @@ export const checkFromHub = {
     && (p.resume === undefined || str(p.resume, 128))
     && (p.reviews === undefined || (Array.isArray(p.reviews) && p.reviews.every(r => isObj(r) && isRoom(r.room) && pos(r.seq) && str(r.task, 128))))
     && (p.earlier === undefined || (Array.isArray(p.earlier) && p.earlier.every(isEarlier)))
-    && (p.context === undefined || isContext(p.context)) && (p.scope === undefined || p.scope === 'partial' || p.scope === 'fix')
+    && (p.context === undefined || isContext(p.context)) && (p.context_whole === undefined || (p.context !== undefined && isContextWhole(p.context_whole))) && (p.scope === undefined || p.scope === 'partial' || p.scope === 'fix')
     && (p.mcp === undefined || (isObj(p.mcp) && typeof p.mcp.url === 'string' && /^https?:\/\//.test(p.mcp.url) && str(p.mcp.token, 256))) ? p as TaskAssign : null,
   'task.cancel': (p: unknown): TaskCancel | null => isObj(p) && task(p) && text(p.reason, 1024) ? p as TaskCancel : null,
   'room.message': (p: unknown): RoomDelivery | null => isObj(p) && task(p) && pos(p.seq) && isRoom(p.room) && isObj(p.from)
