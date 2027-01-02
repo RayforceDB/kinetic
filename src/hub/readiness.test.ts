@@ -3,7 +3,9 @@ import {codes} from '../shared/bus';
 import {admin} from './admin';
 import {overlapsWith} from './quality';
 import {loads} from './share';
+import {answerLimit} from './fit';
 import {createToken} from './tokens';
+import {knownText,noteText,readItemText,textDigest} from './item-text';
 import {fakeGitHub,startHub,type BusClient,type StartedHub} from './testing';
 
 // The readiness record (HUB.md, Readiness; readiness.ts): with the setting on, a writer starts only under a record that the
@@ -18,6 +20,7 @@ async function until(ok:()=>boolean,ms=8000){const end=Date.now()+ms;while(!ok()
 const settle=async(h:StartedHub)=>{for(let i=0;i<4;i++){await h.hub.publish.idle();await h.hub.pipeline.idle();await h.hub.pullRounds.idle();await h.hub.prs.idle();await Bun.sleep(5)}};
 const said={outcome:'Empty input gives an empty list.',constraints:'Keep the parser\'s errors.',verification:'bun test src/parser.test.ts'};
 const room=`#${repo}/6`;
+const time=(second:number)=>new Date(Date.UTC(2026,11,2)+second*1000).toISOString().replace('.000','');
 
 async function world(o:{on?:boolean,rules?:boolean,autofill?:boolean,agents?:number}={}){
  const gh=fakeGitHub();
@@ -27,12 +30,15 @@ async function world(o:{on?:boolean,rules?:boolean,autofill?:boolean,agents?:num
   {number:4,title:'Add streaming',labels:[],user,pr:{head:'d'.repeat(40),headRef:'stream'}});
  const start=async(db?:any)=>{const h=await startHub({fake:gh,operators:['boss'],catalog:true,rules:o.rules??false,autofill:o.autofill??false,backlog:{refreshMs:0,minMs:0},
   idle:o.autofill?{delayMs:5,quietMs:0,lowMs:0,askMs:0,leadWaitMs:60_000,graceMs:60_000,fillWaitMs:0}:{delayMs:60_000},prStatus:{delayMs:0},...db?{db}:{}});await h.hub.start();return h};
- let h=await start();
+ let h=await start(),second=0;
+ const nodes:BusClient[]=[];
  const lead=createToken(h.db,'morsel',Date.now(),'lead','morsel-ray'),op=createToken(h.db,'ops',Date.now(),'operator'),advisor=createToken(h.db,'sage',Date.now(),'advisor');
  const keys={alice:h.pairNode({login:'alice',id:7}),bob:h.pairNode({login:'bob',id:8})};
  const w={gh,lead,op,advisor,keys,get h(){return h},
   set:(v:'on'|'off')=>h.tool(op,'project_set',{repo,readiness:v}),
-  async node(who:'alice'|'bob'='alice',agents=o.agents??1){const c=await h.connect(keys[who]);await c.request('ready',{agents,projects:'all',drafts:true,context:true,project_work:true});return c},
+  async node(who:'alice'|'bob'='alice',agents=o.agents??1){const c=await h.connect(keys[who]);await c.request('ready',{agents,projects:'all',drafts:true,context:true,project_work:true});nodes.push(c);return c},
+  // Every node goes.
+  async alone(){for(const c of nodes.splice(0))await c.close();await until(()=>!h.db.exists('node',{online:1}))},
   async restart(){await h.stop();h=await start(h.db);return h},
   give:async(number=6,role='fix',more:object={})=>Number((await h.tool(op,'item_give',{repo,number,role,...more})).task),
   read:(task:number)=>h.tool(op,'readiness_confirm',{task:String(task)}),
@@ -46,8 +52,18 @@ async function world(o:{on?:boolean,rules?:boolean,autofill?:boolean,agents?:num
   // A question to people in the item's room, and its answer.
   async ask(text='Keep the old error text?'){await h.tool(lead,'ask',{who:'maint',room,text});return events(h,'room.message',room).filter(m=>m.kind==='question').at(-1)!.seq as number},
   async answer(seq:number,text='Yes, keep it.'){const b=await h.board(h.signIn('maint',50));await b.request('room.post',{room,kind:'answer',reply_to:seq,text});await b.close()},
+  // The digest of the title and text, as who reads the record is given it.
+  text:async(task:number)=>(await h.tool(op,'readiness_confirm',{task:String(task)})).issue.text_digest as string,
   // The issue is edited on GitHub.
-  async edit(what:'title'|'body'='body'){const i=gh.items.get(repo)!.find(i=>i.number===6)!;i[what]=`${i[what]} Also on Windows.`;await h.webhook('issues',gh.payload('edited',repo,6,{sender:{login:'ann'},changes:{[what]:{from:'x'}}}))},
+  async edit(what:'title'|'body'='body'){const i=w.issue();await w.rewrite({[what]:`${i[what]} Also on Windows.`})},
+  issue:()=>gh.items.get(repo)!.find(i=>i.number===6)!,
+  // at: the second GitHub says it was edited in, by default the next one. webhook false: the hub is not told.
+  async rewrite(to:{title?:string,body?:string},o:{at?:number,webhook?:boolean}={}){
+   second=o.at??second+1;Object.assign(w.issue(),to,{updated:time(second)});
+   if(o.webhook!==false)await h.webhook('issues',w.sent(...Object.keys(to)));
+  },
+  // The webhook of an edit of these, with the issue as it is now, to be delivered when a test wants to.
+  sent:(...what:string[])=>gh.payload('edited',repo,6,{sender:{login:'ann'},changes:Object.fromEntries(what.map(k=>[k,{from:'x'}]))}),
  };
  if(o.on)await w.set('on');
  return w;
@@ -333,7 +349,7 @@ test('an edit with its own agreement reaches the agent, with what it was not tol
   await w.confirm(id);
   const a=await c.next('task.assign'),task=String(id);
   await w.h.tool(w.op,'task_instruct',{task,instructions:'Kept back.'});
-  const readiness={commit:a.ref,outcome:'Tabs too.',verification:'bun test'};
+  const readiness={commit:a.ref,outcome:'Tabs too.',verification:'bun test',text_digest:await w.text(id)};
   await expect(w.h.tool(w.op,'task_instruct',{task,instructions:'And tabs.',append:true,readiness:{...readiness,commit:'f'.repeat(40)}})).rejects.toThrow('Nothing was changed: readiness is for commit');
   await expect(w.h.tool(w.op,'task_instruct',{task,instructions:'And tabs.',append:true,readiness:{...readiness,revision:2}})).rejects.toThrow('readiness is for draft revision 2');
   expect(w.task(id).instructions).toBe('Kept back.');
@@ -342,8 +358,9 @@ test('an edit with its own agreement reaches the agent, with what it was not tol
   expect((await c.next('room.message')).text).toContain('Kept back.\n\nAnd tabs.');
   expect(w.attempts(id)[0]!.readiness).toBe(2);
   // The same with the opening of a writer: it starts at once.
-  const b=await w.node('bob'),other=await w.h.tool(w.op,'item_give',{repo,number:7,role:'fix',readiness:{commit:a.ref,...said}});
-  expect(other.readiness.state).toBe('current');
+  const text_digest=(await w.h.tool(w.op,'item_get',{repo,number:7})).text_digest;
+  const b=await w.node('bob'),other=await w.h.tool(w.op,'item_give',{repo,number:7,role:'fix',readiness:{commit:a.ref,...said,text_digest}});
+  expect(other.readiness.state).toBe('current');expect(other).not.toHaveProperty('not_confirmed');
   expect((await b.next('task.assign')).task).toBe(other.task);
   // Agents, and the advisor, agree nothing.
   for(const how of [{clarifies:true},{readiness}])await expect(w.h.tool(w.advisor,'task_instruct',{task,instructions:'More.',...how})).rejects.toThrow('Only the lead or an operator agrees');
@@ -560,5 +577,465 @@ test('the command line turns it on and off and shows it; it is off unless it was
   await expect(w.h.tool(w.op,'project_set',{repo,readiness:'maybe'})).rejects.toThrow('readiness is on or off');
   // What an operator decided, the lead changes on a person's word only, as for every setting.
   await expect(w.h.tool(w.lead,'project_set',{repo,readiness:'off',why:'Faster.'})).rejects.toThrow('an operator decided this');
+ }finally{await w.h.stop()}
+});
+
+// The text a record is confirmed for is the text its writer is sent (#561; item-text.ts).
+const edited={title:'Crash on empty and blank input',body:'It crashes.\r\n\nAlso on Windows, with “quotes”.'};
+const assigned=async(c:BusClient,id:number)=>{let a=await c.next('task.assign');while(Number(a.task)!==id)a=await c.next('task.assign');return a};
+const recorded=(w:World,id:number)=>w.h.db.find<Row>('readiness',{task:id},{order:'n'});
+
+const again:Record<string,(typeof ways)[string]>={...ways,
+ 'item_give again on the waiting writer':{run:async(w,gate)=>{await gate();return {id:await w.give(),had:0,c:await w.node()}}}};
+for(const [name,way] of Object.entries(again))test(`edited and confirmed again: ${name} sends the writer exactly the edited title and text`,async()=>{
+ const w=await world({rules:way.rules,autofill:way.autofill});
+ try{
+  const {id,had}=await way.run(w,()=>w.set('on'));
+  await until(()=>w.task(id).state==='open');
+  await w.alone();
+  await w.confirm(id);
+  const give=name.startsWith('item_give');
+  // The give reads what no webhook told.
+  await w.rewrite(edited,{webhook:!give});
+  if(give)expect(await w.give()).toBe(id);
+  expect(w.h.hub.coord.readiness(id)).toMatchObject({state:'outdated',changed:['issue title or text']});
+  const b=await w.node('bob',8);w.pump();await Bun.sleep(20);
+  expect(w.attempts(id)).toHaveLength(had);
+  await w.confirm(id,{});
+  const a=await assigned(b,id);
+  expect({title:a.title,body:a.body}).toEqual(edited);
+  const under=w.attempts(id).at(-1)!.readiness;
+  expect(recorded(w,id).find(r=>r.n===under)).toMatchObject(edited);
+  expect(recorded(w,id)[0]).toMatchObject({title:'Crash on empty input',body:'It crashes.'});
+ }finally{await w.h.stop()}
+});
+
+test('a pull request\'s writer is sent the edited title and text it was confirmed for too',async()=>{
+ const w=await world({on:true});
+ try{
+  const pr=w.gh.items.get(repo)!.find(i=>i.number===4)!;pr.pr!.updatedAt=time(1);
+  const id=await w.give(4);await w.confirm(id);
+  Object.assign(pr,edited);pr.pr!.updatedAt=time(2);
+  await w.h.webhook('pull_request',w.gh.payload('edited',repo,4,{sender:user,changes:{title:{from:'x'},body:{from:'x'}}}));
+  const c=await w.node();waits(w,id);
+  await w.confirm(id,{});
+  expect(await assigned(c,id)).toMatchObject(edited);
+ }finally{await w.h.stop()}
+});
+
+test('a subtask gets the text its parent\'s attempt was confirmed for, also after a later edit',async()=>{
+ const w=await world({on:true});
+ try{
+  const id=await w.give();await w.rewrite(edited);await w.confirm(id);
+  const c=await w.node('alice',3),a=await assigned(c,id);
+  await w.rewrite({body:'Something else.'});
+  const sub=Number((await w.h.tool(a.mcp.token,'task_spawn',{role:'triage',title:'Part',prompt:'Look at that part.'})).task);
+  expect(await assigned(c,sub)).toMatchObject({title:'Part',body:edited.body});
+ }finally{await w.h.stop()}
+});
+
+test('an edit whose webhook was missed: the start-up check, or reading the record, learns of it, and the writer waits for a new confirmation',async()=>{
+ for(const how of ['start-up','read'] as const){
+  const w=await world({on:true});
+  try{
+   const id=await w.give();await w.confirm(id);
+   await w.rewrite(edited,{webhook:false});
+   expect(w.h.hub.coord.readiness(id)!.state).toBe('current');
+   if(how==='start-up')await w.restart();
+   else expect(await w.read(id)).toMatchObject({state:'outdated',changed:['issue title or text'],issue:{title:edited.title}});
+   expect(w.h.hub.coord.readiness(id)!.state).toBe('outdated');
+   const c=await w.node();w.pump();await Bun.sleep(20);
+   expect(w.attempts(id)).toEqual([]);
+   await w.confirm(id,{});
+   expect(await assigned(c,id)).toMatchObject(edited);
+  }finally{await w.h.stop()}
+ }
+});
+
+test('an older webhook that comes late replaces nothing, and an edit taken back leaves the record current',async()=>{
+ const w=await world({on:true});
+ try{
+  const id=await w.give();
+  await w.rewrite({body:'First edit.'},{webhook:false});const late=w.sent('body');
+  await w.rewrite(edited);await w.confirm(id);
+  await w.h.webhook('issues',late);
+  expect(knownText(w.h.db,repo,6)).toMatchObject({...edited,settled:true});
+  expect(w.h.hub.coord.readiness(id)!.state).toBe('current');
+  await w.rewrite({body:'Third.'});expect(w.h.hub.coord.readiness(id)!.state).toBe('outdated');
+  await w.rewrite({body:edited.body});expect(w.h.hub.coord.readiness(id)!.state).toBe('current');
+  expect(await assigned(await w.node(),id)).toMatchObject(edited);
+ }finally{await w.h.stop()}
+});
+
+for(const order of ['in order','in reverse'])test(`two edits of one second, their webhooks ${order}: nothing starts or is confirmed until a read of GitHub says which one holds`,async()=>{
+ const w=await world({on:true});
+ try{
+  const id=await w.give();
+  await w.rewrite({body:'Before.'},{at:5,webhook:false});const one=w.sent('body');
+  await w.rewrite(edited,{at:5,webhook:false});const two=w.sent('title','body');
+  const [first,second]=order==='in order'?[one,two]:[two,one];
+  await w.h.webhook('issues',first);
+  // Agreed for the one that came first, whichever it is.
+  const was=w.h.hub.coord.readiness(id)!.digest;
+  await w.h.tool(w.op,'readiness_confirm',{task:String(id),digest:was,...said});
+  expect(w.h.hub.coord.readiness(id)!.state).toBe('current');
+  await w.h.webhook('issues',second);
+  const r=w.h.hub.coord.readiness(id)!;
+  expect(r).toMatchObject({state:'outdated',unsettled:true});
+  const c=await w.node();w.pump();await Bun.sleep(20);
+  expect(w.attempts(id)).toEqual([]);
+  for(const digest of [was,r.digest])await expect(w.h.tool(w.op,'readiness_confirm',{task:String(id),digest})).rejects.toThrow('Nothing was recorded');
+  // GitHub cannot be asked: still nothing to confirm.
+  const all=w.gh.items.get(repo)!,out=all.splice(all.indexOf(w.issue()),1);
+  const blind=await w.read(id);
+  expect(blind).not.toHaveProperty('digest');
+  expect(blind.issue).toMatchObject({known:false,why:expect.stringContaining('the same time')});
+  all.push(...out);
+  expect(w.h.db.count('readiness')).toBe(1);
+  const at=await w.read(id);
+  expect(at.issue).toMatchObject({title:edited.title,updated_at:'2026-12-02T00:00:05.000Z'});
+  // The read decides. Where it finds what was agreed, nothing is left to confirm.
+  if(order==='in order'){expect(at.state).toBe('outdated');expect(w.attempts(id)).toEqual([]);await w.confirm(id,{})}
+  expect(await assigned(c,id)).toMatchObject(edited);
+ }finally{await w.h.stop()}
+});
+
+test('a read overtaken by a webhook of the same second decides nothing by itself: the source is read again',async()=>{
+ const w=await world({on:true});
+ try{
+  await w.give();
+  const t=Date.UTC(2027,0,1);
+  const store=w.h.hub.store,hear=(body:string,at=t)=>store.write(emit=>noteText(emit,store,repo,6,{title:'T',body,at}));
+  hear('one');
+  let reads=0;
+  const known=await readItemText(store,async()=>{if(!reads++){hear('two');return {title:'T',body:'one',at:t}}return {title:'T',body:'two',at:t}},repo,6,'issue');
+  expect(reads).toBe(2);
+  expect(known).toMatchObject({body:'two',settled:true});
+  // Overtaken each time, it stays open; a later time settles it without a read.
+  let n=0;
+  expect(await readItemText(store,async()=>{hear(`x${n++}`);return {title:'T',body:'two',at:t}},repo,6,'issue')).toMatchObject({settled:false});
+  expect(n).toBe(3);
+  expect(hear('later',t+1)).toMatchObject({body:'later',settled:true});
+  // An older answer, as of a replica behind, replaces nothing.
+  expect(await readItemText(store,async()=>({title:'T',body:'old',at:t-1}),repo,6,'issue')).toMatchObject({body:'later',at:t+1});
+ }finally{await w.h.stop()}
+});
+
+test('a project without GitHub: text without times, from a source of its own',async()=>{
+ const h=await startHub();
+ try{
+  const store=h.hub.store,source=(body:string|null)=>async()=>({title:'Local',body,at:null});
+  expect(await readItemText(store,source('a'),'local/work',1,'issue')).toMatchObject({title:'Local',body:'a',settled:true,rev:1});
+  expect(await readItemText(store,source('a'),'Local/Work',1,'issue')).toMatchObject({body:'a',settled:true});
+  expect(store.db.count('item_text')).toBe(1);
+  expect(await readItemText(store,source(null),'local/work',1,'issue')).toMatchObject({body:null,settled:true});
+  expect(store.write(emit=>noteText(emit,store,'local/work',1,{title:'Local',body:'b',at:null}))).toMatchObject({settled:false});
+ }finally{await h.stop()}
+});
+
+test('the record shows the title and the start of the text its digest names; the rest is read by that digest, and sent whole',async()=>{
+ const w=await world({on:true});
+ try{
+  const id=await w.give(),task=String(id);
+  const long=`${'Zeile mit ü.\r\n'.repeat(1500)}The end.`;
+  await w.rewrite({body:long});await w.confirm(id);
+  const before=(await w.read(id)).digest;
+  // Only its end is edited, far past the start that is shown.
+  const body=`${long} And not on Windows.`;
+  await w.rewrite({body});
+  const r=await w.read(id);
+  expect(r).toMatchObject({state:'outdated',issue:{title:'Crash on empty input',body:{truncated:true},whole:expect.stringContaining('readiness_text')}});
+  expect(JSON.stringify(r)).not.toContain('not on Windows');
+  const whole=async(token:string)=>{
+   let text='',from:number|null=0,pages=0;
+   while(from!==null){const p:any=await w.h.tool(token,'readiness_text',{task,digest:r.digest,from});expect(p).toMatchObject({title:'Crash on empty input',digest:r.digest});text+=p.text;from=p.next;pages++}
+   expect(pages).toBeGreaterThan(1);
+   return text;
+  };
+  for(const token of [w.op,w.lead,w.advisor])expect(await whole(token)).toBe(body);
+  await expect(w.h.tool(w.op,'readiness_text',{task,digest:before})).rejects.toThrow('not at the version of that digest');
+  await w.h.tool(w.op,'readiness_confirm',{task,digest:r.digest});
+  const a=await assigned(await w.node(),id);
+  expect(a.body).toBe(body);
+ }finally{await w.h.stop()}
+});
+
+test('no text known and GitHub not readable: it says so and nothing can be recorded; known, it is shown as the last the hub learned',async()=>{
+ const w=await world({on:true});
+ try{
+  const id=await w.give(),task=String(id);
+  const all=w.gh.items.get(repo)!,issue=w.issue();all.splice(all.indexOf(issue),1);
+  expect(await w.read(id)).toMatchObject({digest:expect.any(String),issue:{title:issue.title,note:expect.stringContaining('last learned')}});
+  w.h.db.delete('item_text',{repo,number:6});
+  const r=await w.read(id);
+  expect(r).not.toHaveProperty('digest');
+  expect(r.issue).toEqual({known:false,why:expect.stringContaining('does not know the title and text')});
+  const digest=w.h.hub.coord.readiness(id)!.digest;
+  await expect(w.h.tool(w.op,'readiness_confirm',{task,digest,...said})).rejects.toThrow('does not know the title and text');
+  await expect(w.h.tool(w.op,'readiness_text',{task,digest})).rejects.toThrow('not at the version');
+  expect(w.h.db.count('readiness')).toBe(0);waits(w,id);
+  all.push(issue);
+  await w.confirm(id);
+  expect(w.h.hub.coord.readiness(id)!.state).toBe('current');
+ }finally{await w.h.stop()}
+});
+
+test('an agent at work on a text edited since is moved to no agreement for the new one, by clarifies or readiness, through either tool',async()=>{
+ const w=await world({on:true});
+ try{
+  const c=await w.node(),id=await w.give(),task=String(id);
+  await w.confirm(id);
+  const a=await assigned(c,id),agree={commit:a.ref,...said};
+  const refused=async()=>{
+   const was=JSON.stringify(w.task(id)),records=w.h.db.count('readiness');
+   for(const how of [{clarifies:true},{readiness:agree}]){
+    await expect(w.h.tool(w.op,'task_instruct',{task,instructions:'SECRET',...how})).rejects.toThrow('changed since the agent on task');
+    await expect(w.h.tool(w.op,'item_give',{repo,number:6,role:'fix',instructions:'SECRET',why:'SECRET',...how})).rejects.toThrow('changed since the agent on task');
+   }
+   expect(JSON.stringify(w.task(id))).toBe(was);
+   expect(w.h.db.count('readiness')).toBe(records);
+   expect(w.attempts(id)[0]!.readiness).toBe(1);
+   expect(w.reached(c,'SECRET')).toBe(false);
+  };
+  // First only GitHub knows: the give that reads it is refused, and the hub keeps what it read.
+  await w.rewrite(edited,{webhook:false});
+  await expect(w.h.tool(w.op,'item_give',{repo,number:6,role:'fix',instructions:'SECRET',clarifies:true})).rejects.toThrow('changed since the agent on task');
+  expect(knownText(w.h.db,repo,6)).toMatchObject(edited);
+  await refused();
+  // Also once the next attempt was agreed for the new text.
+  await w.confirm(id,{});await refused();
+  await fail(c,a);
+  const next=await assigned(c,id);
+  expect(next).toMatchObject({attempt:2,...edited});
+  expect(w.attempts(id).map(x=>x.readiness)).toEqual([1,2]);
+  // On the text it has, a clarification reaches it as before.
+  expect(await w.h.tool(w.op,'task_instruct',{task,instructions:'Blank is empty.',clarifies:true})).toMatchObject({delivered:true,readiness:{state:'current'}});
+  expect(recorded(w,id).at(-1)).toMatchObject({n:3,...edited});
+ }finally{await w.h.stop()}
+});
+
+test('a record from before the hub kept the text: one confirmation, and the writer starts with the text as it is now',async()=>{
+ const w=await world({on:true});
+ try{
+  const id=await w.give();await w.confirm(id);
+  w.h.db.update('readiness',{task:id},{title:null,body:null});
+  expect(w.h.hub.coord.readiness(id)).toMatchObject({state:'outdated',changed:['issue title or text']});
+  w.h.db.delete('item_text',{repo,number:6});
+  await w.rewrite(edited,{webhook:false});
+  const c=await w.node();w.pump();await Bun.sleep(20);
+  expect(w.attempts(id)).toEqual([]);
+  await w.confirm(id,{});
+  expect(await assigned(c,id)).toMatchObject(edited);
+  expect(w.attempts(id)).toHaveLength(1);
+ }finally{await w.h.stop()}
+});
+
+test('the setting off: a writer on an edited issue is sent the title and text its task opened with, and no event tells of the text',async()=>{
+ const w=await world();
+ try{
+  const id=await w.give();
+  await w.rewrite(edited);
+  expect(await w.give()).toBe(id);
+  const c=await w.node(),a=await assigned(c,id);
+  expect(a).toMatchObject({title:'Crash on empty input',body:'It crashes.'});
+  await fail(c,a);
+  expect(await assigned(c,id)).toMatchObject({attempt:2,title:'Crash on empty input',body:'It crashes.'});
+  expect(events(w.h,'item.text')).toEqual([]);
+ }finally{await w.h.stop()}
+});
+
+// One call that edits and agrees (readiness in item_give and task_instruct) names the title and text its caller read (#561).
+const oneCall:Record<string,(w:World,id:number,readiness:object)=>Promise<any>>={
+ task_instruct:(w,id,readiness)=>w.h.tool(w.op,'task_instruct',{task:String(id),instructions:'SECRET',context:[{item:`${repo}#7`}],readiness}),
+ item_give:(w,id,readiness)=>w.h.tool(w.op,'item_give',{repo,number:6,role:'fix',why:'SECRET',instructions:'SECRET',priority:5,context:[{item:`${repo}#7`}],scope:'partial',readiness}),
+};
+for(const [tool,call] of Object.entries(oneCall))test(`${tool} with readiness: without the digest of the text, or after an edit since it was read, all of it is refused; with it the writer gets that text`,async()=>{
+ const w=await world({on:true});
+ try{
+  const id=await w.give(),agree={commit:w.task(id).ref,...said};
+  const refused=async(readiness:object,why:string)=>{
+   await w.h.tool(w.op,'task_get',{id:String(id)});w.pump();await Bun.sleep(10);
+   const was=JSON.stringify(w.task(id)),head=w.h.hub.store.head();
+   await expect(call(w,id,readiness)).rejects.toThrow(why);
+   expect(JSON.stringify(w.task(id))).toBe(was);
+   // At most what the hub learned of the text, and that the writer waits for it, was told.
+   const since=w.h.db.find<{seq:number,type:string,data:string}>('event',{},{order:'seq',cols:['seq','type','data']}).filter(e=>e.seq>head);
+   expect(since.filter(e=>!['item.text','task.unready','room.message'].includes(e.type)||e.data.includes('SECRET'))).toEqual([]);
+   for(const t of ['pending_why','pending_priority','pending_requires','pending_instructions'])expect(w.h.db.count(t)).toBe(0);
+   expect(w.h.db.count('readiness')).toBe(0);
+  };
+  const read=await w.text(id);
+  await refused(agree,'does not say which version');
+  await refused({...agree,text_digest:'0'.repeat(64)},'not those of that text_digest any more');
+  // Edited between the read and the call; item_give also finds an edit no webhook told of.
+  await w.rewrite({body:'UNSEEN EDIT'},{webhook:tool==='task_instruct'});
+  await refused({...agree,text_digest:read},'not those of that text_digest any more');
+  const c=await w.node();w.pump();await Bun.sleep(20);
+  expect(w.attempts(id)).toEqual([]);
+  // Which of two holds is not known: no digest is good.
+  const now=await w.text(id),at=Date.parse(w.issue().updated!)/1000-Date.UTC(2026,11,2)/1000;
+  if(tool==='task_instruct'){
+   await w.rewrite({body:'Of the same second.'},{at});
+   await refused({...agree,text_digest:now},'have the same time');
+   w.issue().body='UNSEEN EDIT';
+  }
+  const text_digest=await w.text(id);expect(text_digest).toBe(now);
+  expect(await call(w,id,{...agree,text_digest})).toMatchObject({readiness:{state:'current'}});
+  expect(await assigned(c,id)).toMatchObject({title:'Crash on empty input',body:'UNSEEN EDIT'});
+  expect(recorded(w,id)).toEqual([expect.objectContaining({body:'UNSEEN EDIT'})]);
+ }finally{await w.h.stop()}
+});
+
+test('an agent at work: an agreement in one call needs the digest of the text too, and moves nothing without it',async()=>{
+ const w=await world({on:true});
+ try{
+  const c=await w.node(),id=await w.give();await w.confirm(id);
+  const a=await assigned(c,id);
+  for(const call of Object.values(oneCall))await expect(call(w,id,{commit:a.ref,...said})).rejects.toThrow('does not say which version');
+  expect(w.attempts(id)[0]!.readiness).toBe(1);expect(w.reached(c,'SECRET')).toBe(false);
+ }finally{await w.h.stop()}
+});
+
+test('the first item_give: without the digest of the text the writer opens and waits, nothing recorded; with one of another text nothing opens; item_get gives it',async()=>{
+ const w=await world({on:true});
+ try{
+  const c=await w.node(),{text_digest}=await w.h.tool(w.op,'item_get',{repo,number:6});
+  expect(text_digest).toBe(textDigest({title:'Crash on empty input',body:'It crashes.'}));
+  const commit=w.gh.refs.get(`${repo} main`)!;
+  const give=(number:number,more:object)=>w.h.tool(w.op,'item_give',{repo,number,role:'fix',readiness:{commit,...said,...more}});
+  await w.rewrite({body:'UNSEEN EDIT'},{webhook:false});
+  await expect(give(6,{text_digest})).rejects.toThrow('not those of that text_digest any more');
+  expect(w.h.db.count('task')).toBe(0);
+  const opened=await give(6,{}),id=Number(opened.task);
+  expect(opened).toMatchObject({opened:true,readiness:{state:'missing'},not_confirmed:expect.stringContaining('nothing of readiness was recorded')});
+  w.pump();await Bun.sleep(20);
+  expect(w.attempts(id)).toEqual([]);waits(w,id);
+  expect(w.h.db.count('readiness')).toBe(0);
+  // Its second is not its first: there is a writer to read the record of.
+  await expect(give(6,{})).rejects.toThrow('does not say which version');
+  const now=(await w.h.tool(w.op,'item_get',{repo,number:6})).text_digest;
+  expect(now).toBe(await w.text(id));
+  await give(6,{text_digest:now});
+  expect(await assigned(c,id)).toMatchObject({body:'UNSEEN EDIT'});
+  // A pull request's title and text have one as well.
+  const pr=(await w.h.tool(w.op,'item_get',{repo,number:4})).text_digest;
+  expect(pr).toBe(textDigest({title:'Add streaming',body:null}));
+ }finally{await w.h.stop()}
+});
+
+test('A, then B, then A in one second: any webhook during a read makes its answer B no decision, also one that says A again or is about something else',async()=>{
+ const w=await world({on:true});
+ try{
+  const id=await w.give(),store=w.h.hub.store,A={title:'Crash on empty input',body:'A'},B={...A,body:'B'};
+  const c=w.issue();
+  await w.rewrite({body:'A'},{at:3});
+  const base=()=>w.gh.payload('created',repo,6,{sender:{login:'ann'}});
+  const hooks:Record<string,()=>Promise<unknown>>={
+   edited:()=>w.h.webhook('issues',w.sent('body')),
+   labeled:()=>w.h.webhook('issues',w.gh.payload('labeled',repo,6,{sender:user,label:{name:'bug'}})),
+   assigned:()=>w.h.webhook('issues',w.gh.payload('assigned',repo,6,{sender:user})),
+   comment:()=>w.h.webhook('issue_comment',{...base(),comment:{id:1,body:'Hm.',user}}),
+  };
+  const at=Date.parse(c.updated!);
+  for(const [name,hook] of Object.entries(hooks)){
+   let reads=0;
+   const k=await readItemText(store,async()=>{if(!reads++){await hook();return {...B,at}}return {...A,at}},repo,6,'issue');
+   expect([name,reads,k.body,k.settled]).toEqual([name,2,'A',true]);
+  }
+  // B's own webhook comes late: nothing says which one holds until the next read.
+  await w.h.webhook('issues',{...w.sent('body'),issue:{...(w.sent('body') as any).issue,body:'B'}});
+  expect(w.h.hub.coord.readiness(id)).toMatchObject({unsettled:true});
+  expect((await w.read(id)).issue.body.excerpt).toBe('A');
+ }finally{await w.h.stop()}
+});
+
+test('A, B, A in one second while item_give reads: its one read of B decides nothing and confirms nothing',async()=>{
+ const w=await world({on:true});
+ try{
+  const id=await w.give();await w.rewrite({body:'B'},{at:3,webhook:false});
+  const B=await w.h.tool(w.op,'item_get',{repo,number:6});
+  await w.rewrite({body:'A'},{at:3});
+  // GitHub answers B, and the webhook that says A again comes before the hub takes the answer in.
+  w.issue().body='B';
+  const held=w.gh.hold(`GET /repos/${repo}/commits/main`);
+  const giving=w.h.tool(w.op,'item_give',{repo,number:6,role:'fix',readiness:{commit:w.task(id).ref,...said,text_digest:B.text_digest}}).then(()=>'given',e=>String(e));
+  await held.reached;
+  w.issue().body='A';await w.h.webhook('issues',w.sent('body'));held.release();
+  expect(await giving).toContain('have the same time');
+  expect(w.h.db.count('readiness')).toBe(0);
+ }finally{await w.h.stop()}
+});
+
+test('a text over 60 KB: who reads it is told that it was cut and where, and the writer is sent what was confirmed',async()=>{
+ const w=await world({on:true});
+ try{
+  const id=await w.give(),task=String(id),body='ü'.repeat(35_000),told=expect.stringContaining('70000 bytes and was cut: only its first 61440 bytes');
+  expect((await w.read(id)).issue).not.toHaveProperty('cut');
+  await w.rewrite({body});
+  const r=await w.read(id),page=await w.h.tool(w.op,'readiness_text',{task,digest:r.digest}),item=await w.h.tool(w.op,'item_get',{repo,number:6});
+  expect(r.issue.cut).toEqual(told);
+  expect(page).toMatchObject({bytes:61440,cut:told,text_digest:r.issue.text_digest});
+  expect(item).toMatchObject({cut:told,text_digest:r.issue.text_digest});
+  await w.h.tool(w.op,'readiness_confirm',{task,digest:r.digest,...said});
+  expect((await assigned(await w.node(),id)).body).toBe('ü'.repeat(30_720));
+  // More than item_get shows: it gives no digest of it.
+  await w.rewrite({body:'x'.repeat(60_001)});
+  expect(await w.h.tool(w.op,'item_get',{repo,number:6})).not.toHaveProperty('text_digest');
+  expect((await w.read(id)).issue).not.toHaveProperty('cut');
+ }finally{await w.h.stop()}
+});
+
+test('item_get gives no digest of a text it shortened to fit the lead\'s answer, and gives it with one shown whole',async()=>{
+ const w=await world({on:true});
+ try{
+  const id=await w.give(),get=(token:string)=>w.h.tool(token,'item_get',{repo,number:6});
+  const body='x'.repeat(50_004);await w.rewrite({body});
+  const lead=await get(w.lead),op=await get(w.op);
+  expect(lead.left_out).toContain('body: first');expect(lead.body.length).toBeLessThan(body.length);
+  expect(lead).not.toHaveProperty('text_digest');
+  expect(op).toMatchObject({body,text_digest:await w.text(id)});
+  // Other parts are left out, and the text is whole.
+  await w.rewrite({body:'Short.'});
+  w.gh.comments.set(`${repo}#6`,Array.from({length:30},(_,i)=>({id:i+1,body:'c'.repeat(5000),user:{login:'ann'}})) as any);
+  const cut=await get(w.lead);
+  expect(cut.left_out).toContain('comments');
+  expect(cut).toMatchObject({body:'Short.',text_digest:await w.text(id)});
+ }finally{await w.h.stop()}
+});
+
+for(const limit of ['more characters than item_get shows','more than fits an answer to the lead'])test(`just under and just over ${limit}: a shortened item_get names no text to confirm, a complete read of the same version does`,async()=>{
+ const w=await world({on:true});
+ try{
+  const id=await w.give(),task=String(id),token=limit.startsWith('more than')?w.lead:w.op;
+  const get=(by=token)=>w.h.tool(by,'item_get',{repo,number:6});
+  // The longest text that is shown whole: 60,000 characters, or what leaves the lead's answer at its 45,000.
+  await w.rewrite({body:'x'});
+  const most=token===w.op?60_000:answerLimit-JSON.stringify(await get()).length+1;
+  const agree=(text_digest?:string)=>({commit:w.task(id).ref,...said,...text_digest?{text_digest}:{}});
+  const whole=async()=>{
+   const {digest}=await w.h.tool(token,'readiness_confirm',{task});
+   let text='',from:number|null=0,text_digest='';
+   while(from!==null){const p:any=await w.h.tool(token,'readiness_text',{task,digest,from});text+=p.text;from=p.next;text_digest=p.text_digest}
+   return {text,text_digest};
+  };
+  // Under: whole, and its digest confirms it.
+  const under='x'.repeat(most);await w.rewrite({body:under});
+  const a=await get();
+  expect(a.body).toBe(under);expect(a).not.toHaveProperty('left_out');
+  expect(await whole()).toEqual({text:under,text_digest:a.text_digest});
+  expect(await w.h.tool(w.op,'task_instruct',{task,instructions:'One.',readiness:agree(a.text_digest)})).toMatchObject({readiness:{state:'current'}});
+  // Over, by one character: shortened, with nothing in the answer that confirms.
+  const over=under+'x';await w.rewrite({body:over});
+  const b=await get(),read=await whole();
+  expect(b.body).not.toBe(over);expect(b).not.toHaveProperty('text_digest');
+  expect(read.text).toBe(over);
+  expect(JSON.stringify(b)).not.toContain(read.text_digest);
+  for(const named of JSON.stringify(b).match(/\b[0-9a-f]{64}\b/g)??[])await expect(w.h.tool(w.op,'task_instruct',{task,instructions:'Two.',readiness:agree(named)})).rejects.toThrow('Nothing was changed');
+  await expect(w.h.tool(w.op,'task_instruct',{task,instructions:'Two.',readiness:agree()})).rejects.toThrow('does not say which version');
+  expect(w.h.hub.coord.readiness(id)!.state).toBe('outdated');
+  // The same version read whole: its digest confirms, and that text is sent.
+  if(token===w.lead)expect((await get(w.op)).text_digest).toBe(read.text_digest);
+  expect(await w.h.tool(w.op,'item_give',{repo,number:6,role:'fix',readiness:agree(read.text_digest)})).toMatchObject({readiness:{state:'current'}});
+  expect((await assigned(await w.node(),id)).body).toBe(over);
  }finally{await w.h.stop()}
 });

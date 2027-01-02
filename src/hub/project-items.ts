@@ -5,7 +5,8 @@ import {ci,like,ne,oneOf,type Rdb} from './rdb';
 import {isRepo,isRoleName} from '../shared/bus';
 import {answerWhy,GitHubError,isTransient,messageOf,transientAnswer,type GitHubApp} from './github-app';
 import {defaultRole,pullOpening} from './github-events';
-import {checksState,excerpt} from './item-events';
+import {checksState,excerpt,observed} from './item-events';
+import {cutFrom,cutNote,fitText,textDigest,textRev,type Observed} from './item-text';
 import {isPaused} from './registry';
 import {pausedText,Refused,type Coordinator,type Opening,type Origin} from './coordinator';
 import {publishedWriter} from './drafts';
@@ -64,6 +65,8 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
  // Reconciles an open pull request give just read with what the hub knows, and says which head the work is for
  // (github-events.ts, seen). unordered: why a result at that head cannot be cited as the pull request's.
  seen?:(repo:string,pr:Record<string,any>)=>{head:string|null,unordered?:string},
+ // Takes in the title and text give read (item-text.ts, noteText). rev: what the hub had before it read.
+ text?:(repo:string,number:number,o:Observed,rev:number)=>void,
  // Why what a draft's pull request has at head does not merge into the branch base as that is now, or null (publish.ts, #332).
  mergeBlocker?:(repo:string,number:number,head:string,base:string)=>Promise<{kind:'base-conflict'|'mergeability-unknown',detail:string}|null>}={}){
  const now=options.now??Date.now,log=options.log??(()=>{});
@@ -355,7 +358,9 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
     }
    }
    if(role!==undefined&&(!isRoleName(role)||!roleExists(role,p.full_name)))throw new ItemsError('invalid',`No role ${role} for ${p.full_name}${supersededBy(String(role))?`: ${supersededBy(String(role))} does that work, with what it is to do in its instructions`:''}`);
+   const rev=textRev(db,p.full_name,number);
    const i=await readItem(p.installation_id,p.full_name,number),kind:'pr'|'issue'=i?.pull_request?'pr':'issue';
+   let said=observed(i);
    if(i?.state!=='open')throw new ItemsError('invalid',`${p.full_name}#${number} is closed`);
    const name=role??defaultRole[kind];
    if(role===undefined&&!roleExists(name,p.full_name))throw new ItemsError('invalid',`The default role for a ${kind==='pr'?'pull request':'issue'}, ${name}, is not defined`);
@@ -363,6 +368,7 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
    if(how.refresh?.requested&&kind!=='issue')throw new ItemsError('invalid','Refresh needs a draft on an issue');
    if(kind==='pr'){
     const pr=await readItem(p.installation_id,p.full_name,number,'pulls');
+    said=observed(pr);
     // Paused or closed meanwhile: nothing opens, so the answer is not recorded either (a push it shows is left to the scan).
     if(isPaused(db,p.full_name))throw new ItemsError('invalid',pausedText(p.full_name));
     if(pr.state==='closed')throw new ItemsError('invalid',`${p.full_name}#${number} is closed`);
@@ -390,6 +396,8 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
      body:typeof i.body==='string'?i.body:null,authorId:Number.isSafeInteger(i.user?.id)&&i.user.id>0?i.user.id:null};
    }
    if(!o)throw new ItemsError('unavailable',`GitHub's answer for ${p.full_name}#${number} lacks its head or base`);
+   // In a write of its own: what was read holds also when this give is refused.
+   if(said)options.text?.(p.full_name,number,said,rev);
    const had=live(p.full_name,number,name);
    // Findings of a retired role carried to this one and not disposed of at this head: the task, new or live,
    // gets them as context and is asked for a disposition of each (carried.ts).
@@ -408,6 +416,12 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
    catch(e){throw e instanceof Refused?new ItemsError(e.code==='not-found'?'not-found':'invalid',e.message):e}
    if(!how.noted)options.push?.(noted);
    return {repo:p.full_name,number,kind,role:name,task:opened.id,created:opened.created||had!==opened.id};
+  },
+  // The title and text of an item as GitHub has them now (item-text.ts, TextSource).
+  async text(repo:string,number:number,kind:'pr'|'issue'):Promise<Observed>{
+   const p=project(repo),text=observed(await readItem(p.installation_id,p.full_name,number,kind==='pr'?'pulls':'issues'));
+   if(!text)throw new ItemsError('unavailable',`GitHub's answer for ${p.full_name}#${number} lacks its title or text`);
+   return text;
   },
   // Where work on the project as a whole starts (number 0: no issue, nothing on GitHub; audit.ts, task_open), as an opening
   // without its role. at: the commit, branch or tag it reads, resolved now; else the default branch's head.
@@ -499,15 +513,21 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
     comments=(await json(`/issues/${number}/comments?per_page=30&page=${last}`))??[];
     if(last>1&&comments.length<30)comments=[...((await json(`/issues/${number}/comments?per_page=30&page=${last-1}`))??[]),...comments].slice(-30);
    }
+   // What an agreement given with item_give or task_instruct names the title and text by (readiness.ts, readText): not where
+   // this answer leaves out some of the text it stands for.
+   const pinned=(o:Record<string,any>)=>{
+    const said=observed(o),note=said&&cutNote(cutFrom(said.body));
+    return said&&(said.body??'').length<=60_000?{text_digest:textDigest(fitText(full,number,said.title,said.body)),...note?{cut:note}:{}}:{};
+   };
    const out:Record<string,unknown>={repo:full,number,kind,title:String(i.title??''),state:i.state==='closed'?'closed':'open',author:typeof i.user?.login==='string'?i.user.login:null,
     labels:(i.labels??[]).map((l:any)=>typeof l==='string'?l:l?.name).filter((n:unknown)=>typeof n==='string'),url:typeof i.html_url==='string'?i.html_url:`https://github.com/${full}/${kind==='pr'?'pull':'issues'}/${number}`,
-    created_at:i.created_at??null,updated_at:i.updated_at??null,closed_at:i.closed_at??null,body:clipText(i.body,60_000),
+    created_at:i.created_at??null,updated_at:i.updated_at??null,closed_at:i.closed_at??null,body:clipText(i.body,60_000),...kind==='issue'?pinned(i):{},
     comments_total:total,comments:(Array.isArray(comments)?comments:[]).map(c=>({id:c.id,author:c.user?.login??null,created_at:c.created_at??null,url:c.html_url??null,
      kinetic:!!app&&c.performed_via_github_app?.id===app.appId,body:clipText(c.body,8000)}))};
    if(kind==='pr'){
     const pr=await readItem(inst,full,number,'pulls');
     const head=typeof pr.head?.sha==='string'?pr.head.sha:null;
-    Object.assign(out,{draft:pr.draft===true,merged:pr.merged===true,merged_at:pr.merged_at??null,mergeable:typeof pr.mergeable==='boolean'?pr.mergeable:null,mergeable_state:pr.mergeable_state??null,
+    Object.assign(out,{title:String(pr.title??''),body:clipText(pr.body,60_000),...pinned(pr),draft:pr.draft===true,merged:pr.merged===true,merged_at:pr.merged_at??null,mergeable:typeof pr.mergeable==='boolean'?pr.mergeable:null,mergeable_state:pr.mergeable_state??null,
      head:{ref:pr.head?.ref??null,sha:head,repo:pr.head?.repo?.full_name??null},base:{ref:pr.base?.ref??null,sha:pr.base?.sha??null},
      diff:{additions:pr.additions??null,deletions:pr.deletions??null,changed_files:pr.changed_files??null,commits:pr.commits??null}});
     const files:any[]=[];

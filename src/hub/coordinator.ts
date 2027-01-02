@@ -30,7 +30,8 @@ import {earlierRounds} from './earlier';
 import {settledText} from './decisions';
 import {partner,toAnswer} from './participants';
 import {graph} from './graph';
-import {agreedText,clarified,confirm,gated,readinessOf,recorded,recordOf,startable,tellUnready,unready,type Agreement,type Confirmation} from './readiness';
+import {fitText,knownText,sameText,type ItemText} from './item-text';
+import {agreedText,clarified,confirm,gated,readinessOf,readText,recorded,recordOf,startable,tellUnready,unready,type Agreement,type Confirmation} from './readiness';
 
 // The coordinator: tasks, attempts, roles and nodes as one state machine over
 // the event log. Every change is a store.write, so its events commit with it.
@@ -620,9 +621,15 @@ export function coordinator(store:Store,origin?:string){
   return {t,a};
  }
 
+ // The item's title and text as attempt n of a task is sent them: those its readiness record was confirmed for. Without such
+ // a record (the setting was off, or it is older than the copy in it), those the task opened with.
+ function sentText(t:Task,n:number):ItemText{
+  const of=attempt(t.id,n)?.readiness,r=of==null?null:db.get<Agreement>('readiness',{task:t.id,n:of});
+  return r&&r.title!==null?{title:r.title,body:r.body}:{title:t.title,body:t.body};
+ }
  // Prepare both packings from the same task and triage before listeners hear of the assignment.
  function prepareAssignment(id:number,n:number,token:string){
-  const t=task(id)!,r=role(t.role,t.repo)!;
+  const t=task(id)!,r=role(t.role,t.repo)!,said=sentText(t,n);
   const node=attempt(id,n)?.node,detail=node?db.get<{detail:string}>('node',{pin:node},{cols:['detail']})?.detail:null,context=contextOf(detail);
   const missing=inherited(t,n),{sections,plan}=sectionsOf(t,missing,context);
   const initial=packedFor(t,sections,context,r);
@@ -631,7 +638,7 @@ export function coordinator(store:Store,origin?:string){
 
   // The model tier and effort it runs with at least, as they are now: a change reaches the next attempt.
   const assign:TaskAssign={task:String(id),attempt:n,role:{name:r.name,prompt:initial.prompt,kind:kindOf(t.role),...api.runNeeds(t,r)},...t.parent!==null?{parent:String(t.parent)}:{},room:roomOfTask(db,id),repo:t.repo,kind:t.kind,number:t.number,ref:t.ref,
-   ...t.base?{base:t.base}:{},title:t.title,...t.body?{body:t.body}:{},journal:[],patch:t.patch,...origin?{mcp:{url:origin+'/mcp',token}}:{}};
+   ...t.base?{base:t.base}:{},title:said.title,...said.body?{body:said.body}:{},journal:[],patch:t.patch,...origin?{mcp:{url:origin+'/mcp',token}}:{}};
   // A task on a draft: a writer starts from the revision in its patch; a review gets the revision to apply.
   if(t.parent===null&&t.draft!=null&&t.draft_rev!=null&&t.draft_rev>0){
    const rev=reviewsDraft(t)?revisionAt(db,t.draft,t.draft_rev):null;
@@ -1235,7 +1242,7 @@ export function coordinator(store:Store,origin?:string){
     const carriedScope=keptScope??(from?.writer&&o.scope===undefined?draftScope(db,from.draft):null);
     const context=o.context??keptContext,scope=o.scope??carriedScope?.scope;
     if(old)stop(emit,old,'superseded','superseded');
-    const title=clip(o.title,1024)||`${o.repo}#${o.number}`,body=o.body==null?null:clip(o.body,60*1024);
+    const {title,body}=fitText(o.repo,o.number,o.title,o.body);
     const {id}=db.insert('task',{repo:o.repo,kind:o.kind,number:o.number,ref:o.ref,base:o.base??null,target:o.target??null,role:o.role,title,body,author_id:o.authorId??null,state:'open',
      created_at:store.now(),origin:o.origin??'rule',context:context?.length?JSON.stringify(context):null,scope_given:scope??null});
     if(from)db.update('task',{id},{credit_selection:selection,draft:from.draft,draft_rev:from.rev,patch:from.writer?from.patch:''});
@@ -1461,15 +1468,19 @@ export function coordinator(store:Store,origin?:string){
   // What is given to a writer in a project with the setting readiness on, said to be agreed (HUB.md, Readiness): run edits
   // it (or opens it) in this write, and answers its task. clarifies: the edit only makes the agreement clearer, so the
   // current record is carried to the task as edited. record: the agreement for the task as edited, when it is still at this
-  // commit and draft revision. Either way an agent at work on it is told, and goes on under that record. Without either
+  // commit and draft revision, and text_digest names the item's title and text as they are in this write. A writer that
+  // opens without a text_digest waits, with nothing agreed. Either way an agent at work on it is told, and goes on under that record. Without either
   // the edit is kept for the next attempt, which waits (withheld). id: the live task edited, if there is one.
-  agreed<T extends {id:number}>(how:{clarifies?:boolean,record?:Confirmation&{commit?:string,revision?:number}},id:number|undefined,by:By,run:()=>T,told:Noted[]=[]):T{
+  agreed<T extends {id:number}>(how:{clarifies?:boolean,record?:Confirmation&{commit?:string,revision?:number,text_digest?:string}},id:number|undefined,by:By,run:()=>T,told:Noted[]=[]):T{
    if(!how.clarifies&&!how.record)return run();
    return store.write(emit=>{
     const was=id===undefined?null:task(id),before=was&&recorded(was)?readinessOf(db,was):null;
-    if(how.clarifies&&was&&gated(db,was)&&before!.state!=='current')
-     throw new Refused('invalid',`Nothing was changed: task ${id} has no current readiness record for a clarification to keep. Give readiness with the edit, or confirm it with readiness_confirm`);
     const a=was?db.get<Attempt>('attempt',{task:was.id,outcome:null}):null;
+    // An agent at work has the item's text it was sent, and is told of no other: nothing agreed for another text is its.
+    const has=was&&a&&before&&gated(db,was)?knownText(db,was.repo,was.number):null,edited=!!has&&!sameText(has,sentText(was!,a!.n));
+    const unseen=()=>new Refused('invalid',`Nothing was changed: the title or text of ${was!.repo}#${was!.number} changed since the agent on task ${was!.id} started, and it was sent the one before. Let it finish, then confirm its next attempt with readiness_confirm`);
+    if(how.clarifies&&was&&gated(db,was)&&before!.state!=='current')
+     throw edited?unseen():new Refused('invalid',`Nothing was changed: task ${id} has no current readiness record for a clarification to keep. Give readiness with the edit, or confirm it with readiness_confirm`);
     // What the agent at work has not been told since it started: all of it, when that is not known.
     const missed=new Set<string>(),under=a&&before?a.readiness==null?null:db.get<Agreement>('readiness',{task:was!.id,n:a.readiness}):null;
     if(a&&before&&gated(db,was!)){
@@ -1479,11 +1490,14 @@ export function coordinator(store:Store,origin?:string){
     agreeing={missed};
     try{
      const out=run(),t=task(out.id)!;
+     if(edited&&t.id===id)throw unseen();
      let n:number|null=null;
      if(how.record){
-      const {commit,revision,...rest}=how.record;
+      const {commit,revision,text_digest,...rest}=how.record;
       if(commit!==t.ref)throw new Refused('stale',`Nothing was changed: readiness is for commit ${commit}, and task ${t.id} starts from ${t.ref}`);
       if((revision??0)!==(t.draft_rev??0))throw new Refused('stale',`Nothing was changed: readiness is for ${revision?`draft revision ${revision}`:'no draft revision'}, and task ${t.id} starts from ${t.draft_rev?`revision ${t.draft_rev}`:'none'}`);
+      if(text_digest===undefined&&id===undefined)return out;
+      readText(db,t,text_digest);
       n=confirm(emit,store,t,readinessOf(db,t).digest,rest,by).n;
       // An agreement that waits for an answer is none to tell the agent about.
       if(rest.question!=null&&a&&t.id===id&&gated(db,t))throw new Refused('invalid',`Nothing was changed: an agent is working on task ${id}, and it cannot be told what still waits for an answer`);
@@ -1914,7 +1928,7 @@ export function coordinator(store:Store,origin?:string){
     const floor=runOf(r);
     if(p.model&&floor.model&&tierRank(p.model)<tierRank(floor.model))throw new Refused('invalid',`Role ${p.role} runs on model ${floor.model} at least: a subtask may ask for more, not less (spawn it with a cheaper role)`);
     if(p.effort&&floor.effort&&effortRank(p.effort)<effortRank(floor.effort))throw new Refused('invalid',`Role ${p.role} runs at effort ${floor.effort} at least: a subtask may ask for more, not less (spawn it with a cheaper role)`);
-    const {id}=db.insert('task',{repo:t.repo,kind:t.kind,number:t.number,ref:t.ref,base:t.base,target:t.target,role:p.role,title:p.title,body:t.body,author_id:t.author_id,state:'open',
+    const {id}=db.insert('task',{repo:t.repo,kind:t.kind,number:t.number,ref:t.ref,base:t.base,target:t.target,role:p.role,title:p.title,body:sentText(t,a.n).body,author_id:t.author_id,state:'open',
      created_at:store.now(),parent:t.id,depth:t.depth+1,prompt:p.prompt,budget_tokens:p.budget_tokens??null,requires:requiresJson(p.requires),model:p.model??null,effort:p.effort??null});
     emit('task.opened',String(id),{repo:t.repo,kind:t.kind,number:t.number,ref:t.ref,...t.base?{base:t.base}:{},role:p.role,title:p.title,parent:String(t.id),...p.requires?.length?{requires:p.requires}:{},...p.model?{model:p.model}:{},...p.effort?{effort:p.effort}:{}},true);
     emit('task.spawned',String(id),{parent:String(t.id),role:p.role,title:p.title,by:{login:a.login,task:String(t.id)}},true);
