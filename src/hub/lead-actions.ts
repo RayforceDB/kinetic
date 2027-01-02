@@ -11,6 +11,7 @@ import {unresolvedRefusal,type Plan} from './plans';
 import {overlap,pathsSaid,triageOf} from './quality';
 import {ci,gt,like,lt,oneOf} from './rdb';
 import {pausedRepos} from './registry';
+import {readinessText,unready} from './readiness';
 import {countedNodes,drainsForUpdate,exclusion,priorFindings} from './review-claim';
 import {isWriter} from './rules';
 import {itemRoom,leadNotesRoom} from './rooms';
@@ -30,6 +31,7 @@ const steps={
  'node-updating':'Nothing to repair: a compatible node is draining for an update and takes the task when it is back with slots. It is update-stalled if the update lasts longer than 3 hours.',
  'update-stalled':'A compatible node has drained for an update for more than 3 hours: check it (node_get) or ask its owner. The task needs no change.',
  'brief-too-large':'Make it fit as said: nothing was cut and no attempt was used. The task stays open and is given as soon as it fits.',
+ 'writer-unready':'Read it with readiness_confirm {task}, then confirm what was agreed for this version by its digest. When a question is open, its answer comes first.',
  'hold-overtaken':'Check the held draft against the default branch as it is now, then release it, give a round that brings it up (draft_round), or keep the hold and say why.',
  'draft-blocked':'Check the approved draft against the default branch as it is now and settle what keeps it from publication (a review, a waiver, a consolidation, a proposal to retire a migration line), or give a round that brings it up.',
  'deferred-overlap':'The deferral still stands and the hub gave nothing. Compare the published pull request\'s hunks in the shared paths with what this item needs: give it (item_give) if they are independent, defer it again with why (backlog_decide), or keep it as it is.',
@@ -185,7 +187,7 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
    const head=a.head??item?.head??work.peek(repo,number)?.s?.head.sha??null;
    const revision=a.revision??(d?latestRevision(db,d.id)?.n:null)??null;
    // What a hold waited for closed once, whatever is pushed or revised after it.
-   const key=reason==='hold-settled'?JSON.stringify([ref,reason,a.stamp]):JSON.stringify([ref,reason,head,d?.id,revision,a.task,a.plan,a.stamp,...reason==='brief-too-large'?[a.evidence]:[]]);
+   const key=reason==='hold-settled'?JSON.stringify([ref,reason,a.stamp]):JSON.stringify([ref,reason,head,d?.id,revision,a.task,a.plan,a.stamp,...reason==='brief-too-large'||reason==='writer-unready'?[a.evidence]:[]]);
    pending.set(key,{...a,head,revision});
   }
   // An approved draft that is not published (held, or blocked by what only the lead or a person settles) and that
@@ -408,6 +410,7 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
      ...a.undecided?{stamp:a.undecided.since,undecided:{since:a.undecided.since,asked:a.undecided.question!==null},...a.undecided.question!==null?{question:a.undecided.question}:{}}:{}});
    }
   }
+  const unconfirmed=unready(db);
   for(const t of live)if(t.state==='open'){
    // The lead claimed it (review-claim.ts): it waits for the lead's review_complete, nothing for a node.
    if(claimed.has(t.id))continue;
@@ -422,6 +425,13 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
     return !!o;
    };
    if(tooLarge(true))continue;
+   // A writer without a current readiness record (readiness.ts): keyed on its state and version, as the room is told of each.
+   const r=unconfirmed.get(t.id)?.readiness;
+   if(r){
+    add({repo:t.repo,number:t.number,task:t.id,role:t.role,reason:'writer-unready',detail:`Task ${t.id} (${t.role}) has not started. ${readinessText(r)}`,
+     evidence:{state:r.state,digest:r.digest,changed:r.changed,next:r.next},head:t.kind==='pr'?t.ref:null,revision:t.draft_rev});
+    continue;
+   }
    if(role&&nodes.some(n=>takes(n,job)))continue;
    // Only nodes draining for an update would take it: a wait, until the latest of their drains passes the bound.
    const waits=role?draining.filter(n=>takes(n,job)):[];
@@ -500,6 +510,8 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
       ||reason==='deferred-overlap'||reason==='pair-testable'
       // A node draining for an update is a wait with nothing to repair: told only if it stalls (update-stalled).
       ||reason==='node-updating'
+      // The item's room was told of it, with the lead named (readiness.ts, tellUnready).
+      ||reason==='writer-unready'
       // Refused more rounds and not asked about yet: the hub's question tells, when it comes.
       ||!!a.undecided
       // The same sizes again (a node that went and came back): that was told.

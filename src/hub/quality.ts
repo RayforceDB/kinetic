@@ -1,3 +1,4 @@
+import {unready} from './readiness';
 import {createHash} from 'node:crypto';
 import {ci,gt,ne,oneOf,type Cond,type Rdb} from './rdb';
 import {isWriter} from './rules';
@@ -138,10 +139,16 @@ export function assignedCriteria(db:Rdb,task:number,attempt:number):Criterion[]{
 // Live work on a project's issues and the paths it touches: each draft not closed (its latest revision's
 // files; before a revision, the triage plan's paths), and each issue a writer works on without a draft
 // yet (the triage plan's paths). source says where the paths come from; paths [] means none known.
-// live: a writer task is live (open, assigned or waiting) on the item now.
+// live: a writer task is live (open, assigned or waiting) on the item now, and does not wait for a readiness record
+// (readiness.ts): one that does is shown in writer, and holds no other work back.
 export type Work={repo:string,number:number,draft:number|null,revision:number|null,writer:string|null,live:boolean,source:'revision'|'triage'|'none',paths:string[]};
 // Asked for with each item of a project: read again only once a draft, a revision or a task changed. Never changed by who asks.
-export const liveWork=(db:Rdb,repo?:string|null):readonly Work[]=>db.memo(`work ${repo?.toLowerCase()??''}`,['draft','draft_revision','task'],()=>readWork(db,repo));
+export const liveWork=(db:Rdb,repo?:string|null):readonly Work[]=>{
+ const work=db.memo(`work ${repo?.toLowerCase()??''}`,['draft','draft_revision','task'],()=>readWork(db,repo)),waits=unready(db,repo);
+ if(!waits.size)return work;
+ const held=new Set([...waits.values()].map(t=>`${t.repo.toLowerCase()}#${t.number}`));
+ return work.map(w=>w.live&&held.has(`${w.repo.toLowerCase()}#${w.number}`)?{...w,live:false}:w);
+};
 function readWork(db:Rdb,repo?:string|null):Work[]{
  const out=new Map<string,Work>();
  const key=(r:string,n:number)=>`${r.toLowerCase()}#${n}`;

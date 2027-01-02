@@ -10,7 +10,7 @@ import {limits} from '../shared/bus';
 // are too many (lead-actions.ts, brief-too-large), in sizes only.
 
 // In the order an agent reads them.
-const names={incomplete:'incomplete-save note',credit_sources:'credit sources',brief:'brief',scope:'scope',reported:'scope reported',criteria:'acceptance criteria',consolidation:'consolidation pins',migration:'migration notes'};
+const names={incomplete:'incomplete-save note',credit_sources:'credit sources',brief:'brief',agreed:'readiness record',scope:'scope',reported:'scope reported',criteria:'acceptance criteria',consolidation:'consolidation pins',migration:'migration notes'};
 export type SectionName=keyof typeof names;
 export type Section={name:SectionName,text:string};
 export type Packed={prompt:string,instructions:Section[],moved:Section[]};
@@ -20,7 +20,7 @@ export type Packed={prompt:string,instructions:Section[],moved:Section[]};
 // without any, the fewest from all of them together.
 // A subtask's prompt follows its role's in the same place: subtask_prompt is its size, role_prompt then the role's alone
 // (a blank line is between them), and parent says whether the parent's agent can still spawn it again.
-type Step='criteria'|'consolidation'|'credit_sources'|'role_prompt'|'subtask_prompt';
+type Step='criteria'|'agreed'|'consolidation'|'credit_sources'|'role_prompt'|'subtask_prompt';
 type Parent={task:number,can:'spawn'|'no-more-subtasks'|'ended'};
 export type Subtask={prompt:string,parent:Parent};
 export type Oversize={sections:Partial<Record<SectionName,number>>,role_prompt:number,subtask_prompt?:number,parent?:Parent,limits:{instructions:number,role_prompt:number},remove:number,by:'brief'|'other',alone?:Partial<Record<Step,number>>};
@@ -72,6 +72,7 @@ export function oversizeOf(all:readonly Section[],prompt:string,subtask?:Subtask
 // A subtask (subtaskSteps) is the exception: nothing changes its prompt once it is spawned.
 const steps:Record<Exclude<Step,'subtask_prompt'>,string>={
  criteria:'a new triage with shorter ACCEPT lines',
+ agreed:'a shorter readiness record with readiness_confirm',
  consolidation:'fewer consolidation sources with draft_consolidate',
  credit_sources:'fewer credit sources with draft_credit_sources and then the item given again with item_give',
  role_prompt:'a shorter role prompt',

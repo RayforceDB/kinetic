@@ -1,5 +1,6 @@
 import type {Choice} from '../shared/choices';
-import {parseContext} from './coordinator';
+import {parseContext,type Task} from './coordinator';
+import {gated,readinessOf,readinessPublic,readinessShown} from './readiness';
 import {CONTROL_ROOM,itemOf,itemRoom,roomOfTask,taskRoom,taskOf,taskOfMessage,toMessage,passedMs,type Message,type Reader,type Rooms} from './rooms';
 import type {Access,Who} from './access';
 import {redact,type Store} from './store';
@@ -511,6 +512,9 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
     checkpoints=db.find<{seq:number,ts:number,data:string}>('event',{subject:String(id),type:'task.checkpoint'},{order:'seq',cols:['seq','ts','data']})
      .map(r=>({seq:r.seq,ts:r.ts,...JSON.parse(r.data)}));
    }
+   // A live writer that starts only under a readiness record: where it stands; the record itself for those who see the task.
+   const w=db.get<Task>('task',{id})!,ready=['open','assigned','waiting'].includes(w.state)&&gated(db,w)?readinessOf(db,w):null;
+   const readiness=ready&&(sees?readinessShown(ready,w.state,true):readinessPublic(ready,w.state));
    const pending=thread?rooms.waiting().filter(w=>w.task===id):[];
    // What tokens (the lead, operators) did on GitHub to the task's item and to its pull request: private, for operators.
    let actions:Activity[]|null=null;
@@ -526,6 +530,7 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
     instructions:sees?t.instructions??'':null,
     // Why it was given, who gave it, the work its instructions refer to and its scope (item_give): with the instructions.
     brief:sees?{why:t.why,origin:t.origin,context:parseContext(t.context),scope:t.scope_given}:null,
+    ...readiness?{readiness}:{},
     parent,subtasks,attempts,timeline,access:{thread:sees,journal:sees,approve:approves},room,thread,journal,checkpoints,waiting:pending,...actions?{actions}:{}};
   },
 

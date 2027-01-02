@@ -19,6 +19,8 @@ const here=(e:Touch,p:Params)=>!p.repo||e.repo===null||e.repo===lower(p.repo);
 const item=(e:Touch,p:Params)=>here(e,p)&&(e.number===null||e.number===p.number);
 const moves=new Set(['task.opened','task.started','task.released','task.waiting','task.resumed','task.done','task.abandoned','task.cancelled','task.superseded','task.reopened','task.stale','task.published','task.publish_failed']);
 const moved=(e:Touch)=>moves.has(e.type);
+// Whether writers wait for a readiness record there (readiness.ts).
+const confirmed=(e:Touch)=>e.type==='project.setting'&&e.data?.key==='readiness';
 const github=(e:Touch)=>e.type==='project.items';
 const work=of('draft','item','pr','result','project','plan','backlog','finding','rule','graph','action');
 const nodes=of('node'),roles=of('role','rule'),memory=of('memory'),findings=of('finding'),advice=of('recommendation','retro'),drafts=of('draft','action'),decisions=of('decision'),plans=of('plan','draft'),pulls=of('pr','draft','result');
@@ -27,13 +29,14 @@ const reads:Record<string,Read>={
  'task.get':{every:400,touches:(e,p)=>{
   const id=Number(p.task);
   // Its journal comes to the board entry by entry.
-  return e.type!=='task.journal'&&(e.type.startsWith('task.')&&(e.task===id||Number(e.data?.parent)===id)||e.type==='room.message'&&(Number(e.data?.task)===id||e.subject===`#task/${id}`)||e.type==='draft.evidence'&&Number(e.data?.task)===id);
+  return confirmed(e)||e.type!=='task.journal'&&(e.type.startsWith('task.')&&(e.task===id||Number(e.data?.parent)===id)||e.type==='room.message'&&(Number(e.data?.task)===id||e.subject===`#task/${id}`)||e.type==='draft.evidence'&&Number(e.data?.task)===id);
  }},
  'nodes.list':{every:4000,touches:e=>nodes(e)||moved(e)},
  'node.get':{every:4000,touches:(e,p)=>nodes(e)?e.subject===p.pin:moved(e)},
  'roles.list':{every:1000,touches:e=>roles(e)||moved(e)},
  'role.history':{every:300,touches:(e,p)=>roles(e)&&e.subject===p.name},
- 'project.items':{every:1500,touches:(e,p)=>here(e,p)&&(github(e)||moved(e))},
+ // Also why a writer there waits (readiness.ts).
+ 'project.items':{every:1500,touches:(e,p)=>here(e,p)&&(github(e)||moved(e)||e.type==='task.readiness'||e.type==='task.unready'||confirmed(e))},
  'project.prs':{every:2000,touches:(e,p)=>here(e,p)&&(github(e)||pulls(e)||moved(e))},
  'pr.status':{every:2000,touches:(e,p)=>here(e,p)&&(github(e)||pulls(e)||moved(e))},
  'pr.held':{every:300,touches:(e,p)=>(e.type==='pr.held'||e.type==='pr.released')&&item(e,p)},

@@ -17,13 +17,14 @@ import {isImportance,type Importance} from './share';
 // lead_merges_own_prs     on | off      linked lead may self-merge into RayforceDB/kinetic main under strict gates; default off
 // importance              low | normal | high   how large a share of the free agents it gets (share.ts); default normal
 // audit                   on | off      free agents go through its code for one kind of problem at a time (audit.ts); default off
+// readiness               on | off      a writer starts only under a readiness record for the version it starts from (readiness.ts); default off
 // rule:NAME               on | off      a rule (built in or not) applies in the project; default on. repo '' is the hub.
 //
 // project.setting  subject OWNER/REPO, data {key, value, was, by}
 
-export type Settings={work:'auto'|'given',autopublish:boolean,automerge:'off'|'kinetic',review_delivery:'comment'|'request_changes'|'off',lead_merges_people_prs:boolean,lead_merges_own_prs:boolean,importance:Importance,audit:boolean,rules_off:string[]};
-export const defaults:Settings={work:'auto',autopublish:true,automerge:'off',review_delivery:'comment',lead_merges_people_prs:false,lead_merges_own_prs:false,importance:'normal',audit:false,rules_off:[]};
-const allowed:Record<string,readonly string[]>={work:['auto','given'],autopublish:['on','off'],automerge:['off','kinetic'],review_delivery:['comment','request_changes','off'],lead_merges_people_prs:['on','off'],lead_merges_own_prs:['on','off'],importance:['low','normal','high'],audit:['on','off']};
+export type Settings={work:'auto'|'given',autopublish:boolean,automerge:'off'|'kinetic',review_delivery:'comment'|'request_changes'|'off',lead_merges_people_prs:boolean,lead_merges_own_prs:boolean,importance:Importance,audit:boolean,readiness:boolean,rules_off:string[]};
+export const defaults:Settings={work:'auto',autopublish:true,automerge:'off',review_delivery:'comment',lead_merges_people_prs:false,lead_merges_own_prs:false,importance:'normal',audit:false,readiness:false,rules_off:[]};
+const allowed:Record<string,readonly string[]>={work:['auto','given'],autopublish:['on','off'],automerge:['off','kinetic'],review_delivery:['comment','request_changes','off'],lead_merges_people_prs:['on','off'],lead_merges_own_prs:['on','off'],importance:['low','normal','high'],audit:['on','off'],readiness:['on','off']};
 export const settingKeys=Object.keys(allowed);
 // Settings that widen what the lead itself may do: turned on only by a person, or on their word (controls.ts).
 export const leadPowers:readonly string[]=['lead_merges_people_prs','lead_merges_own_prs'];
@@ -45,6 +46,7 @@ export function settingsOf(db:Rdb,repo:string):Settings{
   else if(r.key==='lead_merges_own_prs')s.lead_merges_own_prs=leadMergeRepo(repo)&&r.value==='on';
   else if(r.key==='importance')s.importance=isImportance(r.value)?r.value:'normal';
   else if(r.key==='audit')s.audit=r.value==='on';
+  else if(r.key==='readiness')s.readiness=r.value==='on';
   else if(r.key.startsWith('rule:')&&r.value==='off')s.rules_off.push(r.key.slice(5));
  }
  s.rules_off.sort();
@@ -54,6 +56,8 @@ export function settingsOf(db:Rdb,repo:string):Settings{
 // backlog opens by itself (planner.ts asks), what the hub had queued waits, and what was begun is finished.
 export const givenOnly=(db:Rdb)=>new Set(db.find<{repo:string}>('project_setting',{key:'work',value:'given'},{cols:['repo']}).map(r=>r.repo.toLowerCase()));
 export const onlyGiven=(db:Rdb,repo:string)=>db.exists('project_setting',{repo:repo.toLowerCase(),key:'work',value:'given'});
+// The projects (lowercase) whose writers start only under a current readiness record (readiness.ts).
+export const readinessRepos=(db:Rdb):ReadonlySet<string>=>db.memo('readiness repos',['project_setting'],()=>new Set(db.find<{repo:string}>('project_setting',{key:'readiness',value:'on'},{cols:['repo']}).map(r=>r.repo.toLowerCase())));
 // Whether a queued task waits because its project is one of those: the hub's own, not begun.
 export const waitsToBeGiven=(t:{repo:string,parent:number|null,origin?:string|null,attempts:number},given:Set<string>)=>
  t.parent===null&&t.attempts===0&&(t.origin==='rule'||t.origin==='hub')&&given.has(t.repo.toLowerCase());
@@ -66,7 +70,7 @@ export const auditIssue=(db:Rdb,repo:string)=>Number(db.get<{value:string}>('pro
 export const isAuditIssue=(db:Rdb,repo:string,number:number)=>auditIssue(db,repo)===number;
 export const rulesOffHubWide=(db:Rdb)=>db.find<{key:string}>('project_setting',{repo:'',key:like('rule:%'),value:'off'},{order:'key',cols:['key']}).map(r=>r.key.slice(5));
 
-type Wanted={work?:unknown,autopublish?:unknown,automerge?:unknown,review_delivery?:unknown,lead_merges_people_prs?:unknown,lead_merges_own_prs?:unknown,importance?:unknown,audit?:unknown,rules?:unknown};
+type Wanted={work?:unknown,autopublish?:unknown,automerge?:unknown,review_delivery?:unknown,lead_merges_people_prs?:unknown,lead_merges_own_prs?:unknown,importance?:unknown,audit?:unknown,readiness?:unknown,rules?:unknown};
 
 export function settings(store:Store){
  const {db}=store;
@@ -118,6 +122,7 @@ export function settings(store:Store){
    if(a.work!==undefined){if(a.work!=='auto'&&a.work!=='given')throw new Refused('invalid','work is auto or given');todo.push(['work',a.work])}
    if(a.autopublish!==undefined)todo.push(['autopublish',onOff('autopublish',a.autopublish)]);
    if(a.audit!==undefined)todo.push(['audit',onOff('audit',a.audit)]);
+   if(a.readiness!==undefined)todo.push(['readiness',onOff('readiness',a.readiness)]);
    if(a.lead_merges_people_prs!==undefined)todo.push(['lead_merges_people_prs',onOff('lead_merges_people_prs',a.lead_merges_people_prs)]);
    if(a.lead_merges_own_prs!==undefined){
     const value=onOff('lead_merges_own_prs',a.lead_merges_own_prs);

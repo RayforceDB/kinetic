@@ -7,7 +7,7 @@ import { onEvent, signInUrl, useHub, toMessage } from "../hub";
 import { useHubQuery } from "../query";
 import { ago, cost, span, tokens, modelShares, num } from "../format";
 import { roomPath, taskPath } from "../route";
-import type { Attempt, Outcome, TaskDetail } from "../types";
+import type { Attempt, Outcome, Readiness, TaskDetail } from "../types";
 import { AgentMark, Avatar, Decide, Empty, itemUrl, Link, Rich, Section, Speaker, StateBadge, useTick, RoleTag, roleName } from "../ui";
 import { Journal } from "../journal";
 import { Composer, Thread } from "./rooms";
@@ -28,7 +28,7 @@ function Handoffs({ d }: { d: TaskDetail }) {
   const notes = new Map<number, string>();
   for (const e of d.timeline) if (e.type === "task.handoff" && e.data?.note) notes.set(e.data.attempt, e.data.note);
   if (!d.attempts.length)
-    return <p className="quiet">No agent has taken this task yet. It is in the queue; the first free agent that may work on it gets it.</p>;
+    return <p className="quiet">{d.readiness && d.readiness.state !== "current" ? `No agent has taken this task yet. ${d.readiness.why}` : "No agent has taken this task yet. It is in the queue; the first free agent that may work on it gets it."}</p>;
   return (
     <ol className="handoffs">
       {d.attempts.map((a: Attempt, i) => {
@@ -60,6 +60,23 @@ function Handoffs({ d }: { d: TaskDetail }) {
         );
       })}
     </ol>
+  );
+}
+
+/** What was agreed before the writer starts (HUB.md, Readiness), or why it waits and who acts next. Confirmed by the lead or an operator, not here. */
+function ReadinessSection({ r }: { r: Readiness }) {
+  const a = r.record;
+  return (
+    <Section title={r.state === "current" ? "Agreed before it starts" : "Waiting for an agreement"} id="t-ready" icon={r.state === "current" ? L.CircleCheck : L.Hand}>
+      <p>{r.why}</p>
+      {a && (
+        <dl className="facts">
+          <div><dt>Outcome</dt><dd>{a.outcome}</dd></div>
+          {a.constraints && <div><dt>Constraints</dt><dd>{a.constraints}</dd></div>}
+          <div><dt>Verification</dt><dd>{a.verification}<span className="sub">Recorded on task {a.task} {ago(a.at)}</span></dd></div>
+        </dl>
+      )}
+    </Section>
   );
 }
 
@@ -115,6 +132,8 @@ export function TaskView({ id }: { id: number }) {
             </ul>
           </Section>
         )}
+
+        {d.readiness && <ReadinessSection r={d.readiness} />}
 
         {d.instructions || d.brief?.why || d.brief?.context.length || d.brief?.scope ? <Instructions d={d} text={d.instructions ?? ""} /> : null}
 

@@ -18,7 +18,7 @@ import {isWriter} from './rules';
 import {isPaused} from './registry';
 import type {Emit,Store} from './store';
 import {decisionSaid,type Disposition} from './disposition';
-import {againstLead,baseAbout,baseRefusal,breakingCorrections,deniedAbout,deniedAt,deniedNotice,deniedPrefix,forbiddenAbout,forbiddenNotice,handsOff,leadStopped,maxTries,rejectedPrefix,retriedPrefix,stuckAbout,stuckNotice,taskFailure,tellOnce as tellLead,leftOpenAbout,leftOpenNotice,mergedBesideAbout,mergedBesideNotice,severalAbout,severalNotice,unreadAbout,unreadNotice,unlookedAbout,unlookedNotice,unsettledAbout,unsettledNotice,unsettledClosedAbout,unsettledClosedNotice,tellSpent,usedUp,type Failure,refusedPublication,consolidationOf,covers,migrationFixes,migrationRetirements,pinnedMigrationText,coverageFormat,creditedFor,creditSourcesOf,draftById,eventsOf,latestRevision,liveDraft,oursLabel,pinned,revisionAt,sourceList,overtaken,outputOf,scopeAt,unsafeFix,writersOn,type Consolidation,type CreditSources,type Draft,type Drafts,type DraftStatus,type Revision} from './drafts';
+import {againstLead,baseAbout,baseRefusal,breakingCorrections,deniedAbout,deniedAt,deniedNotice,deniedPrefix,forbiddenAbout,forbiddenNotice,handsOff,leadStopped,maxTries,rejectedPrefix,retriedPrefix,stuckAbout,stuckNotice,taskFailure,tellOnce as tellLead,leftOpenAbout,leftOpenNotice,mergedBesideAbout,mergedBesideNotice,severalAbout,severalNotice,unreadAbout,unreadNotice,unlookedAbout,unlookedNotice,unsettledAbout,unsettledNotice,unsettledClosedAbout,unsettledClosedNotice,tellSpent,usedUp,type Failure,refusedPublication,consolidationOf,covers,migrationFixes,migrationRetirements,pinnedMigrationText,coverageFormat,delivers,creditedFor,creditSourcesOf,draftById,eventsOf,latestRevision,liveDraft,oursLabel,pinned,revisionAt,sourceList,overtaken,outputOf,scopeAt,unsafeFix,writersOn,type Consolidation,type CreditSources,type Draft,type Drafts,type DraftStatus,type Revision} from './drafts';
 import {changelog,changelogWrong,mergePatch,type Merged} from './merge3';
 import {proposalsOf,refusalOf,supersessionRefusal,type Proposals} from './supersession';
 import {approvedBefore,compareRevisions,type Comparison} from './revision-compare';
@@ -2137,7 +2137,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  async function attempt(id:number,mode:Mode,force:boolean,o:{start?:boolean,look?:boolean,as?:Asker}):Promise<Outcome>{
   const row=coord.task(id);
   // Subtasks return to their parent; only the top-level result goes to GitHub.
-  if(!row||row.parent!==null)return;
+  if(!row||!delivers(row))return;
   const t=proposal(row),revision=t.revision!==undefined;
   // Of a draft closed since: only what it had sent is looked for (ended), also when its patch was compacted (retention.ts).
   const over=row.kind==='issue'&&!row.pull_url&&draftOf(row)?.state==='closed';
@@ -3570,7 +3570,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
     if(!row)throw new Refused('not-found',`No task ${id}`);
     const t=proposal(row);
     if(row.attempts!==requested)throw new Refused('invalid',`Task ${id} changed while waiting for publication`);
-    if(t.parent!==null)throw new Refused('invalid',`Task ${id} is a subtask: its result went to task ${t.parent}, not to GitHub`);
+    if(!delivers(t))throw new Refused('invalid',`Task ${id} is a subtask: its result went to task ${t.parent}, not to GitHub`);
     // A draft revision it wrote is published whatever became of it since (proposal); one at work again is refused below.
     if(t.state!=='done'&&t.revision===undefined)throw new Refused('invalid',`Task ${id} is ${t.state}${t.state==='superseded'?': a newer task for a newer head replaced it':''}; only a finished task is published`);
     // An issue's result goes to GitHub as its draft, when the lead publishes it: not while that is held, nor once it is closed (#261).

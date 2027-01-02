@@ -3,6 +3,7 @@ import { mkdtempSync, mkdirSync, rmSync, readFileSync, existsSync, readdirSync, 
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { Rdb, range, ci, oneOf, noneOf, like, isNull, notNull, gt, lt, ne, raw, ConstraintError, likePattern, type Where } from './rdb';
+import { TABLES } from './tables';
 
 const task = (o: Record<string, unknown> = {}) => ({ repo: 'Ray/A', kind: 'issue', number: 1, ref: 'main', role: 'fix', title: 't', state: 'open', created_at: 1, ...o });
 
@@ -240,6 +241,38 @@ describe('rdb on disk', () => {
       }
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('a backup made before readiness records opens with the tables before them, its tasks and attempts intact', () => {
+    // The layout of 1.19.0: no readiness table, and no column for it on attempts.
+    const { readiness: _, ...rest } = TABLES;
+    const before = { ...rest, attempt: { ...TABLES.attempt!, cols: TABLES.attempt!.cols.filter((c) => c.name !== 'readiness') } };
+    const dir = mkdtempSync(join(tmpdir(), 'rdb-')), backup = `${dir}-backup`;
+    const attempt = { task: 5, n: 1, node: 'n', login: 'alice', assigned_at: 1, outcome: 'lost', entries: 3 };
+    try {
+      let db = new Rdb({ dir, tables: before });
+      db.insert('task', task({ id: 5, role: 'fix', patch: 'diff' }));
+      db.insert('attempt', attempt);
+      db.backup(backup);
+      db.close();
+      // Upgraded: the older rows read as having no record, and records are written.
+      db = new Rdb({ dir });
+      expect(db.get('attempt', { task: 5 })).toMatchObject({ ...attempt, readiness: null });
+      db.insert('readiness', { task: 5, n: 1, repo: 'o/r', number: 1, outcome: 'It works.', verification: 'Tests.', basis: '{}', digest: 'd', by: '{}', at: 2 });
+      db.insert('attempt', { ...attempt, n: 2, readiness: 1 });
+      db.close();
+      db = new Rdb({ dir });
+      expect(db.get('readiness', { task: 5 })).toMatchObject({ n: 1, constraints: '', question: null });
+      db.close();
+      // The backup, restored, under the tables it was made with.
+      db = new Rdb({ dir: backup, tables: before });
+      expect(db.find('task', {})).toEqual([expect.objectContaining({ id: 5, role: 'fix', patch: 'diff' })]);
+      expect(db.find('attempt', {})).toEqual([expect.objectContaining(attempt)]);
+      expect(db.insert('task', task({ number: 2 })).id).toBe(6);
+      db.close();
+    } finally {
+      for (const d of [dir, backup]) rmSync(d, { recursive: true, force: true });
     }
   });
 

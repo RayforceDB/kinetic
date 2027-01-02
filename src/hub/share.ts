@@ -1,4 +1,5 @@
 import {oneOf,type Rdb} from './rdb';
+import {unready} from './readiness';
 
 // Which project a free slot takes work from (HUB.md, Shares). Priority and age alone let one project with many
 // steps take every node while another stands still: the backlog went by project name, so the first in the
@@ -13,11 +14,13 @@ export type Importance=keyof typeof weights;
 export const isImportance=(v:unknown):v is Importance=>typeof v==='string'&&Object.hasOwn(weights,v);
 
 export type Load={of:(repo:string)=>number,take:(repo:string)=>void};
-// The load of every project as it is now; take counts one more slot for a project. queued: tasks waiting for a slot count too.
+// The load of every project as it is now; take counts one more slot for a project. queued: tasks waiting for a slot count too,
+// but not writers that wait for a readiness record: no slot is what they wait for.
 export function loads(db:Rdb,o:{queued?:boolean}={}):Load{
  const n=new Map<string,number>(),w=new Map<string,number>();
  const add=(repo:string)=>n.set(repo.toLowerCase(),(n.get(repo.toLowerCase())??0)+1);
- for(const t of db.find<{repo:string}>('task',{state:oneOf(o.queued?['assigned','open']:['assigned'])},{cols:['repo']}))add(t.repo);
+ const waits=o.queued?unready(db):new Map<number,unknown>();
+ for(const t of db.find<{id:number,repo:string}>('task',{state:oneOf(o.queued?['assigned','open']:['assigned'])},{cols:['id','repo']}))if(!waits.has(t.id))add(t.repo);
  for(const r of db.find<{repo:string,value:string}>('project_setting',{key:'importance'},{cols:['repo','value']}))if(isImportance(r.value))w.set(r.repo.toLowerCase(),weights[r.value]);
  return {of:repo=>(n.get(repo.toLowerCase())??0)/(w.get(repo.toLowerCase())??weights.normal),take:add};
 }

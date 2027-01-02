@@ -21,6 +21,7 @@ import {plainQuestion} from './plain';
 import {knownClosed} from './item-events';
 import {decisionHolds,scopeConflict,draftScope,type LiveText,type ScopeConflict,type ScopeDecision} from './scope-conflict';
 import {grantsTo} from './coordinator';
+import {readinessRepos} from './settings';
 import {comparisonOf,type Comparison} from './revision-compare';
 import {integrationOf,type Integration} from './integration-evidence';
 
@@ -618,6 +619,10 @@ function unresolved(db:Rdb,task:number,patch:string,revision:number,base:string|
  }
 }
 
+// Whether a task's result can go anywhere but to another task: become a revision of a draft (revise) or reach GitHub
+// (publish.ts). A subtask's goes to its parent alone, and only for that is it exempt from a readiness record (readiness.ts).
+export const delivers=(t:{parent:number|null})=>t.parent===null;
+
 // A top-level task on an issue finished with a patch (coordinator.done, in the same write): its patch
 // becomes the next revision of the issue's draft, or the first of a new draft. Only a result that
 // continues the latest revision does: a writer that started from it. Anything else is kept on its task
@@ -627,7 +632,7 @@ function unresolved(db:Rdb,task:number,patch:string,revision:number,base:string|
 export function revise(emit:Emit,db:Rdb,now:number,t:{id:number,repo:string,kind:string,number:number,ref:string,base:string|null,target:string|null,
  role:string,parent:number|null,patch:string,output:string|null,scope_given?:string|null,attempts:number,draft?:number|null,draft_rev?:number|null,
  grant?:{scope:'partial'|'fix',seq:number}|null}):{draft:number,revision:number}|null{
- if(t.parent!==null||t.kind!=='issue'||!t.patch.trim())return null;
+ if(!delivers(t)||t.kind!=='issue'||!t.patch.trim())return null;
  const subject=`${t.repo}#${t.number}`;
  const kept=(reason:string,draft?:number)=>{emit('draft.kept',String(t.id),{repo:t.repo,number:t.number,...draft?{draft}:{},reason},false);return null};
  let d=liveDraft(db,t.repo,t.number);
@@ -642,6 +647,8 @@ export function revise(emit:Emit,db:Rdb,now:number,t:{id:number,repo:string,kind
   if(t.ref!==d.base_ref&&unresolved(db,t.id,t.patch,last?.n??0,d.base))return kept('It left merge conflicts unresolved: the result is kept on this task, not made a revision.',d.id);
  }else{
   if(t.draft!=null)return kept(`The draft it started from is closed: the result is kept on this task.`);
+  // A draft begins with work that was agreed (readiness.ts): a reading role's patch is not.
+  if(!isWriter(t.role)&&readinessRepos(db).has(t.repo.toLowerCase()))return kept(`Role ${t.role} reads, and a draft in this project begins with a writer's result: its changes are kept on this task, not made a revision.`);
   const id=db.insert('draft',{repo:t.repo,number:t.number,base_ref:t.ref,base:t.target??t.base,state:'open',created_at:now,updated_at:now}).id;
   db.update('task',{id:t.id},{draft:id,draft_rev:0});
   d=draftById(db,id)!;
