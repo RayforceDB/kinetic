@@ -20,7 +20,7 @@ import type {Store} from './store';
 //              link: task ids newly linked. clear: criteria (indexes, after set.criteria) whose evidence the lead cleared.
 //              evidence: [{criterion, text, task, attempt, sha256, reason, verdict?, finding?}], the report's digest as it
 //              was when recorded, never the report. verdict (accepted, partial, rejected) and finding are the lead's
-//              assessment of the report against the criterion, there only when given (and taken only with the attempt and
+//              assessment of the report against the criterion, there only when given or kept by a bare reattachment of the same report (below) (and given only with the attempt and
 //              sha256 the lead read, both the report's now; bare evidence may leave them out): evidence without one (all of it
 //              before verdicts were recorded) is unassessed. progress: whether the change was progress (below), for the record: the fold works
 //              it out again from the history, and that is what moves progress_at.
@@ -34,7 +34,8 @@ import type {Store} from './store';
 // Progress is not planning. updated_at moves with every change; progress_at only when the goal is given a report it
 // never had: a (task, attempt, sha256) recorded as evidence for the first time in the goal's whole history, whatever
 // criterion it is for, with any verdict but rejected (a rejected report is attached, not progress; the same report
-// accepted later is, once). The same report recorded again, after it was cleared, after its criterion was reworded, or for
+// accepted or partial later is, once). A report ever rejected in the goal's history is not counted by attaching it again
+// unassessed, for any criterion, cleared between or not: only a verdict other than rejected counts it. The same report recorded again, after it was cleared, after its criterion was reworded, or for
 // another criterion, is not progress, and neither is anything else the lead changes, but finishing the goal the first
 // time: finishing it again after it was reopened is not. Editing the title, criteria, priority, budget, next or blocker,
 // linking tasks, clearing evidence, pausing, blocking, resuming and reopening are planning: they leave progress_at.
@@ -50,6 +51,11 @@ import type {Store} from './store';
 // that for every criterion; a goal finished before verdicts were recorded stays done, as its history has it. The lead may
 // assess a report again, on the same digest (the same task, a new verdict or finding): that is planning, not progress,
 // unless the report is counted for the first time (rejected before).
+//
+// A bare reattachment (no verdict) of the report a criterion already has (the same task, attempt and digest, on that
+// criterion's current evidence, carried there by its exact words or not) keeps its verdict and finding: the event records
+// them as they stood, so the fold takes them as it takes any other. Only a verdict given replaces them; a cleared
+// criterion has nothing to keep, and the report attached to it bare again is unassessed.
 //
 // criteria_revision: the revision of the goal's last effective criteria change (1 until one), worked out by the fold from
 // the history, legacy events included; nothing else moves it (a reorder does, as the indexes change). A criterion is named
@@ -108,8 +114,9 @@ type By={token:string,scope:string};
 type Recorded=Omit<GoalEvidence,'stale'>;
 type State={key:string,repo:string,title:string,criteria:string[],criteria_revision:number,priority:number,budget:number,tasks:number[],evidence:(Recorded|null)[],
  status:GoalStatus,next:string,next_actor:GoalActor|null,blocker:string,created_at:number,updated_at:number,progress_at:number,revision:number,last:Row|null,
- /** Every report the goal was ever given as evidence (pointerKey), and whether it was ever finished: what progress counts once. */
- counted:Set<string>,finished:boolean};
+ /** Every report the goal was ever given as evidence (pointerKey), and whether it was ever finished: what progress counts once.
+  * rejected: every report ever recorded rejected on it, which attaching again unassessed does not count. */
+ counted:Set<string>,rejected:Set<string>,finished:boolean};
 type Row={seq:number,ts:number,type:string,subject:string,data:any};
 type TaskRow={id:number,repo:string,state:string,attempts:number,output:string|null};
 
@@ -139,9 +146,12 @@ const pointerKey=(e:{task:number,attempt:number,sha256:string})=>`${e.task}/${e.
 type Pointer={task:number,attempt:number,sha256:string,verdict?:string|null};
 /** Whether a recorded report counts towards progress: any verdict but rejected (unassessed included, as all evidence was once). */
 const counts=(e:Pointer)=>e.verdict!=='rejected';
+type Counting={counted:ReadonlySet<string>,rejected:ReadonlySet<string>,finished:boolean};
+/** Whether a recorded report is counted on a goal in state s: it counts, and is not unassessed after being rejected there. */
+const countsOn=(s:Counting,e:Pointer)=>counts(e)&&!(e.verdict==null&&s.rejected.has(pointerKey(e)));
 /** Pure: whether a change is progress on a goal in state s: a report it never had (not rejected), or its first finish. */
-function isProgress(s:{counted:ReadonlySet<string>,finished:boolean},evidence:readonly Pointer[],status:unknown){
- return evidence.some(e=>counts(e)&&!s.counted.has(pointerKey(e)))||(status==='done'&&!s.finished);
+function isProgress(s:Counting,evidence:readonly Pointer[],status:unknown){
+ return evidence.some(e=>countsOn(s,e)&&!s.counted.has(pointerKey(e)))||(status==='done'&&!s.finished);
 }
 function actorArg(v:unknown):GoalActor|null{
  if(v===null||v==='')return null;
@@ -166,7 +176,7 @@ function fresh(row:Row):State{
  const d=row.data;
  return {key:d.key,repo:d.repo,title:d.title,criteria:[...d.criteria],criteria_revision:1,priority:d.priority,budget:d.budget,tasks:[],evidence:d.criteria.map(()=>null),
   status:d.status??'active',next:d.next??'',next_actor:d.next_actor??null,blocker:d.blocker??'',created_at:row.ts,updated_at:row.ts,progress_at:row.ts,revision:d.revision??1,last:row,
-  counted:new Set(),finished:false};
+  counted:new Set(),rejected:new Set(),finished:false};
 }
 /** The fields set takes as they are (criteria aside, which carry their evidence). */
 const FIELDS=['title','priority','budget','next','next_actor','blocker','status'] as const;
@@ -189,12 +199,14 @@ function apply(s:State,row:Row){
  for(const e of d.evidence??[])if(e.criterion<s.evidence.length)
   s.evidence[e.criterion]={criterion:e.text,task:e.task,attempt:e.attempt,sha256:e.sha256,reason:e.reason,verdict:e.verdict??null,finding:e.finding??null,
    recorded_at:row.ts,revision:d.revision};
- for(const e of d.evidence??[])if(counts(e))s.counted.add(pointerKey(e));
+ // Counted as isProgress counted them, before this event's own rejections are taken.
+ for(const e of d.evidence??[])if(countsOn(s,e))s.counted.add(pointerKey(e));
+ for(const e of d.evidence??[])if(e.verdict==='rejected')s.rejected.add(pointerKey(e));
  if(set.status==='done')s.finished=true;
  s.revision=d.revision;s.updated_at=row.ts;s.last=row;
  if(progress)s.progress_at=row.ts;
 }
-const copy=(s:State):State=>({...s,criteria:[...s.criteria],tasks:[...s.tasks],evidence:s.evidence.map(e=>e&&{...e}),counted:new Set(s.counted)});
+const copy=(s:State):State=>({...s,criteria:[...s.criteria],tasks:[...s.tasks],evidence:s.evidence.map(e=>e&&{...e}),counted:new Set(s.counted),rejected:new Set(s.rejected)});
 
 // Goal events emitted in a transaction still open. On a hub's database on disk the history takes an event only when its
 // transaction commits (rdb.ts, putRows), so what is kept does not hold them yet, and a second change in the same
@@ -385,7 +397,7 @@ export function goalLedger(store:Store){
    if(finding!==null&&!verdict)throw new GoalError(`evidence[${i}].finding goes with a verdict: give verdict too`);
    const sha=x.sha256===undefined?undefined:typeof x.sha256==='string'?x.sha256.toLowerCase():'';
    if(sha!==undefined&&!SHA.test(sha))throw new GoalError(`evidence[${i}].sha256 is the report's sha256, 64 hex digits`);
-   const attempt=x.attempt===undefined?undefined:whole(x.attempt,`evidence[${i}].attempt`,1,Number.MAX_SAFE_INTEGER);
+   const attempt=x.attempt===undefined?undefined:whole(x.attempt,`evidence[${i}].attempt`,0,Number.MAX_SAFE_INTEGER);
    // attempt only when given, so a retry from before it serializes as it was recorded.
    return {criterion:whole(x.criterion,`evidence[${i}].criterion`,0,goalLimits.criteria-1),task:taskArg(x.task,`evidence[${i}].task`),
     reason:text(x.reason,`evidence[${i}].reason`,goalLimits.reason),...attempt!==undefined?{attempt}:{},sha256:sha,...verdict?{verdict,finding}:{}};
@@ -439,11 +451,16 @@ export function goalLedger(store:Store){
     const off=[...e.attempt!==undefined&&e.attempt!==t.attempts?[`is of attempt ${t.attempts} now, not ${e.attempt}`]:[],...e.sha256!==undefined&&e.sha256!==sha?[`is not the one with sha256 ${e.sha256} now`]:[]];
     if(off.length)throw new GoalError(`Task ${e.task}'s report ${off.join(' and ')}: ${reread}`);
     const had=to.evidence[e.criterion];
+    // The report this criterion has now (carried to it by its exact words or not): the same task, attempt and digest.
+    const again=!!had&&had.criterion===to.criteria[e.criterion]&&had.task===e.task&&had.attempt===t.attempts&&had.sha256===sha;
+    // Bare on that report: its verdict and finding kept, and recorded as they stood. A verdict given replaces both.
+    const verdict:GoalVerdict|null=e.verdict??(again?had!.verdict:null);
+    const finding:string|null=e.verdict?e.finding??null:again&&verdict?had!.finding:null;
     // The same report, reason and assessment, holding: nothing to record. A new verdict or finding on the same digest is recorded again.
-    if(had&&had.task===e.task&&had.attempt===t.attempts&&had.sha256===sha&&had.reason===e.reason&&had.verdict===(e.verdict??null)&&had.finding===(e.finding??null)&&!staleness(had,true))continue;
+    if(again&&had!.reason===e.reason&&had!.verdict===verdict&&had!.finding===finding&&!staleness(had!,true))continue;
     recorded.push({criterion:e.criterion,text:to.criteria[e.criterion]!,task:e.task,attempt:t.attempts,sha256:sha,reason:e.reason,
-     ...e.verdict?{verdict:e.verdict}:{},...e.finding!=null?{finding:e.finding}:{}});
-    to.evidence[e.criterion]={criterion:to.criteria[e.criterion]!,task:e.task,attempt:t.attempts,sha256:sha,reason:e.reason,verdict:e.verdict??null,finding:e.finding??null,recorded_at:0,revision:0};
+     ...verdict?{verdict}:{},...finding!=null?{finding}:{}});
+    to.evidence[e.criterion]={criterion:to.criteria[e.criterion]!,task:e.task,attempt:t.attempts,sha256:sha,reason:e.reason,verdict,finding,recorded_at:0,revision:0};
    }
    coherent(to);
    // Reopened: what came next before it was finished is not what comes next now.

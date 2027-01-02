@@ -7877,7 +7877,12 @@ has identical bytes; a report changed at the same attempt is refused by its
 digest. On either refusal, reread the report with `task_get` with
 `report_from: 0`, reassess it, and reattach the evidence with the new pins.
 Omit the verdict for an unassessed report; the pins are then optional, and
-checked when given.
+checked when given. Reattaching the report a criterion already has (the
+same task, attempt and digest) without a verdict keeps its verdict and
+finding, for example to change only the reason. This still applies after the
+criterion moves to a new position with the same wording. Only a new verdict
+replaces them. A cleared criterion keeps nothing, so a report attached to it
+again without a verdict is unassessed.
 Only the short finding is meant for the card, not the private reason.
 Changing the next step, status or blocker clears the previous actor unless
 restated (lead, advisor, person or worker). A done goal has no next actor.
@@ -7896,6 +7901,9 @@ verdict. Reopening and finishing again requires explicit acceptance.
 The inactivity clock measures new evidence, not checks passed. A report
 (task, attempt and digest) counts once when attached without rejection,
 even if not yet assessed. Reassessing that report does not count again.
+A report once rejected on a goal does not count when attached again without a
+verdict, even after its evidence was cleared or for another criterion. It
+counts once if later assessed `accepted` or `partial`.
 The first completion also counts.
 
 The hub checks at startup and every five minutes. After an hour without

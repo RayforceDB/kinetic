@@ -617,7 +617,8 @@ test('a verdict is pinned by attempt and sha256 both, compared with the task as 
  refuses(()=>w.update({revision:2,evidence:[{...entry,sha256:p1.sha256,verdict:'partial'}]}),`missing attempt: ${reread}`);
  refuses(()=>w.update({revision:2,evidence:[{...entry,attempt:p1.attempt,verdict:'rejected'}]}),`missing sha256: ${reread}`);
  expect(()=>w.update({revision:2,evidence:[{...entry,verdict:'accepted'}]})).not.toThrow(p1.sha256);
- refuses(()=>w.update({revision:2,evidence:[{...entry,attempt:0,sha256:p1.sha256,verdict:'accepted'}]}),'attempt is a whole number');
+ refuses(()=>w.update({revision:2,evidence:[{...entry,attempt:-1,sha256:p1.sha256,verdict:'accepted'}]}),'attempt is a whole number from 0');
+ refuses(()=>w.update({revision:2,evidence:[{...entry,attempt:0,sha256:p1.sha256,verdict:'accepted'}]}),`report is of attempt 1 now, not 0: ${reread}`);
  refuses(()=>w.update({revision:2,evidence:[{...entry,attempt:2,sha256:p1.sha256,verdict:'accepted'}]}),`report is of attempt 1 now, not 2: ${reread}`);
  expect(w.events()).toHaveLength(n);
  const pinned={...entry,...p1,verdict:'rejected' as const};
@@ -665,9 +666,9 @@ test('a verdict is pinned by attempt and sha256 both, compared with the task as 
  // Pinned to the report as it is: taken, and done on it.
  expect(w.update({revision:4,status:'done',next:'',evidence:[{...entry,...p3,verdict:'accepted'}]}))
   .toMatchObject({goal:{status:'done',evidence:[{attempt:3,sha256:p3.sha256,verdict:'accepted',stale:null}]}});
- // Bare evidence, unpinned, is as it was: an attachment on a reopened goal.
+ // Reopening retains the same assessment on bare reattachment.
  w.update({revision:5,status:'active',next:'again'});
- expect(w.update({revision:6,evidence:[{...entry,reason:'bare'}]})).toMatchObject({goal:{evidence:[{attempt:3,verdict:null}]}});
+ expect(w.update({revision:6,evidence:[{...entry,reason:'bare'}]})).toMatchObject({goal:{evidence:[{attempt:3,verdict:'accepted'}]}});
  expect(goalLedger(w.s).get('speed')).toEqual(w.g.get('speed'));
 });
 
@@ -682,6 +683,6 @@ test('a verdict recorded by a client from before pins replays as it was; a new o
  const g=goalLedger(w.s);
  expect(g.update({key:'speed',revision:1,link:[t],evidence:[entry]},by)).toMatchObject({replayed:true,goal:{revision:2,criteria_met:1}});
  refuses(()=>g.update({key:'speed',revision:2,evidence:[{...entry,finding:'new'}]},by),`a verdict needs both attempt and sha256 of the report you assessed, missing attempt and sha256: reread it with task_get {id: ${t}, report_from: 0}`);
- // A bare attachment from it is as before.
- expect(g.update({key:'speed',revision:2,evidence:[{criterion:0,task:t,reason:'again'}]},by)).toMatchObject({goal:{revision:3,evidence:[{verdict:null}]}});
+ // A bare attachment from it preserves the existing acceptance.
+ expect(g.update({key:'speed',revision:2,evidence:[{criterion:0,task:t,reason:'again'}]},by)).toMatchObject({goal:{revision:3,evidence:[{verdict:'accepted'}]}});
 });
