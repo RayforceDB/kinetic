@@ -4,7 +4,7 @@ import { ago } from "../format";
 import { taskPath } from "../route";
 import type { GoalView } from "../goals";
 import {
-  DELIVERY_LIMITS, attemptLine, costLine, decisionLine, deliveryLine, draftLine, evidenceByCriterion, evidenceEdgeLabel, flowAnswered,
+  ATTACHMENT_NOTE, DELIVERY_LIMITS, attemptLine, criteriaBinding, costLine, decisionLine, deliveryLine, draftLine, evidenceEdgeLabel, flowAnswered,
   flowEmpty, flowFor, flowLoading, holdLine, isLive, limitNotes, linkSummary, loadFlow, mergeLine, phaseLabel, refLabel, shownFlow,
   stageLabel, staleNotes, taskStateLabel, taskSteps, totalsLines, type FlowState, type FlowTask, type GoalFlow,
 } from "../goal-flow";
@@ -171,39 +171,34 @@ function Drafts({ f }: { f: GoalFlow }) {
 }
 
 function Evidence({ f, goal }: { f: GoalFlow; goal: GoalView }) {
-  const all = evidenceByCriterion(f);
-  const total = goal.criteria.length + goal.criteria_more;
-  const current = new Map(all.filter((c) => c.current).map((c) => [c.index, c]));
-  const earlier = all.filter((c) => !c.current);
-  if (total === 0 && all.length === 0) return null;
-  const rows = Array.from({ length: Math.min(total, Math.max(goal.criteria.length, ...[...current.keys()].map((i) => i + 1))) }, (_, i) => i);
+  const b = criteriaBinding(f, goal);
+  if (b.rows.length === 0 && b.earlier.length === 0) return null;
   return (
-    <details className="goal-flow-evidence small">
-      <summary>Evidence in the graph, per criterion (criteria revision {f.goal.criteria_revision})</summary>
-      <p className="muted">What was attached, as the graph links it: independent of the verdicts above. Attached is not accepted.</p>
+    <details className="goal-flow-evidence small" open={!b.bound}>
+      <summary>Evidence in the graph, per criterion (criteria revision {b.revision})</summary>
+      {b.warning && <p className="goal-flow-stale small" role="status">{b.warning}</p>}
+      <p className="muted">{ATTACHMENT_NOTE}</p>
       <ul className="plain">
-        {rows.map((i) => {
-          const c = current.get(i);
-          return (
-            <li key={i}>
-              <strong>{i + 1}.</strong> {goal.criteria[i] ?? <span className="muted">criterion not shown on the card</span>}
-              {!c || c.edges.length === 0 ? <span className="muted"> · no evidence edge</span> : (
-                <ul className="plain">{c.edges.map((e) => (
-                  <li key={e.attempt + e.state} className={`evidence-edge edge-${e.state}`}>
-                    <span className={`badge${e.state === "stale" ? " no" : ""}`}>{e.state === "past" ? "past" : "current"}</span> {refLabel(e.attempt).text}: {evidenceEdgeLabel[e.state]}
-                  </li>
-                ))}</ul>
-              )}
-            </li>
-          );
-        })}
+        {b.rows.map((r) => (
+          <li key={r.index}>
+            <strong>Criterion {r.index + 1}</strong>{!b.bound && <span className="muted"> (criteria revision {r.revision})</span>}
+            {r.label !== null ? <> {r.label}</> : r.note ? <span className="muted"> · {r.note}</span> : null}
+            {r.edges.length === 0 ? <span className="muted"> · no evidence edge</span> : (
+              <ul className="plain">{r.edges.map((e) => (
+                <li key={e.attempt + e.state} className={`evidence-edge edge-${e.state}`}>
+                  <span className={`badge${e.state === "stale" ? " no" : ""}`}>{e.state === "past" ? "past" : "current"}</span> {refLabel(e.attempt).text}: {evidenceEdgeLabel[e.state]}
+                </li>
+              ))}</ul>
+            )}
+          </li>
+        ))}
       </ul>
-      {earlier.length > 0 && (
+      {b.earlier.length > 0 && (
         <>
-          <p className="muted">Earlier criteria revisions:</p>
-          <ul className="plain">{earlier.map((c) => (
+          <p className="muted">Earlier criteria revisions (historical):</p>
+          <ul className="plain">{b.earlier.map((c) => (
             <li key={`${c.revision}/${c.index}`} className="edge-past">
-              Criterion {c.index + 1} of revision {c.revision}: {c.edges.map((e) => `${refLabel(e.attempt).text} (${e.state === "past" ? "past" : e.state})`).join(", ") || "no evidence edge"}
+              Criterion {c.index + 1} of criteria revision {c.revision}: {c.edges.map((e) => `${refLabel(e.attempt).text} (historical)`).join(", ") || "no evidence edge"}
             </li>
           ))}</ul>
         </>
@@ -219,11 +214,11 @@ function Links({ f }: { f: GoalFlow }) {
   const past = s.filter((x) => x.past).reduce((n, x) => n + x.n, 0);
   return (
     <details className="goal-flow-links small">
-      <summary>Graph links: {cur} current, {past} past{f.links_more > 0 ? `, ${f.links_more} not sent` : ""}</summary>
+      <summary>Graph links: {cur} current, {past} historical{f.links_more > 0 ? `, ${f.links_more} not sent` : ""}</summary>
       <ul className="plain">
         {s.map((x) => (
-          <li key={x.kind} className={x.past ? "edge-past" : ""}>
-            <span className="badge">{x.past ? "past" : "current"}</span> {x.kind}: {x.n}{x.drawn ? ` (${x.drawn} drawn by the lead or an operator)` : ""}
+          <li key={`${x.past}-${x.kind}`} className={x.past ? "edge-past" : ""}>
+            <span className="badge">{x.past ? "historical" : "current"}</span> {x.kind}: {x.n}{x.drawn ? ` (${x.drawn} drawn by the lead or an operator)` : ""}
           </li>
         ))}
       </ul>

@@ -18,6 +18,9 @@ export type GoalView = {
   status: GoalStatus; next: string; blocker: string; next_actor?: NextActor | null;
   tasks: number[]; tasks_more: number; budget: number; used: number; full: boolean;
   updated_at: number; progress_at: number | null; revision: number;
+  /** The criteria revision the card's criteria are of (the hub's goalView sends it; an older hub does not). Without it,
+   * the card's criteria cannot be matched to criterion refs (criterion:KEY/REVISION/INDEX), as a goal's flow names them. */
+  criteria_revision?: number;
 };
 export type GoalsAnswer = { scope: "operator" | "maintainer"; repo: string | null; goals: GoalView[]; more: number; partial: { repos: number } | null; at: number };
 
@@ -80,7 +83,14 @@ export async function loadGoals(id: string, csrf: string, repo: string | null, g
   if (!r.ok) return { kind: "failed", id, why: `the hub answered ${r.status}` };
   const answer = (await r.json().catch(() => null)) as GoalsAnswer | null;
   if (!answer || !Array.isArray(answer.goals)) return { kind: "failed", id, why: "an answer the board does not know" };
-  return { kind: "ready", id, answer };
+  return { kind: "ready", id, answer: { ...answer, goals: answer.goals.map(withCriteriaRevision) } };
+}
+
+/** A goal as the board keeps it: criteria_revision kept when the hub sent a whole number from 1, dropped otherwise (an
+ * older hub, or a value the board does not know), so a goal's flow never binds the card's criteria on a guess. */
+export function withCriteriaRevision(g: GoalView): GoalView {
+  const { criteria_revision: cr, ...rest } = g;
+  return typeof cr === "number" && Number.isSafeInteger(cr) && cr >= 1 ? { ...rest, criteria_revision: cr } : rest;
 }
 
 /** The goals by project, in the hub's order (blocked, active, paused, done; then priority, the higher first). */

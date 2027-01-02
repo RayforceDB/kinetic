@@ -3,6 +3,8 @@ import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import type {FlowAttempt,FlowMerge,FlowTask,GoalFlow} from './goal-flow-contract';
 import * as flow from '../../board/src/goal-flow';
+import * as page from '../../board/src/goals';
+import {goalView} from './goal-board';
 
 // A goal's flow on its card (board/src/goal-flow.ts, board/src/views/goal-flow.tsx): loaded on selection only, for the
 // identity and goal it was asked for; what each step says, with nothing inferred (no approval without approve, no
@@ -203,7 +205,10 @@ test('evidence edges per criterion, independent of verdicts: current, stale and 
   [2,1,true,['attempt:12/1:stale']],
   [1,0,false,['attempt:10/1:past']],
  ]);
- expect(flow.evidenceEdgeLabel.holds).toContain('attached is not accepted');
+ expect(flow.evidenceEdgeLabel.holds).toContain('attachment alone does not establish acceptance');
+ expect(flow.ATTACHMENT_NOTE).toContain('Attachment alone does not establish acceptance');
+ // Never a flat "not accepted", which a card whose verdict is Accepted would contradict.
+ expect(JSON.stringify([flow.evidenceEdgeLabel,flow.ATTACHMENT_NOTE])).not.toMatch(/not accepted/i);
  const links=flow.linkSummary(f);
  expect(links.filter(l=>l.past).map(l=>l.kind).sort()).toEqual(['evidence-past','was-part-of']);
  expect(links.find(l=>l.kind==='part-of')).toEqual({kind:'part-of',past:false,n:2,drawn:1});
@@ -297,4 +302,89 @@ test('done without a run: attempt 0 is a past report; with no attempt 0 the run 
  const odd=reviewer(101,{state:'done'});
  expect(current(odd,zero)).toEqual([]);
  expect(phases(odd).result).toBe('unknown');
+});
+
+// Criteria revisions: the flow names criteria by criterion:KEY/REVISION/INDEX; the card's words are of its own criteria
+// revision. They are put together only when both say the same revision.
+const crit=(rev:number,i:number)=>`criterion:${key}/${rev}/${i}`;
+const cardOf=(o:{criteria?:string[],criteria_more?:number,criteria_revision?:number})=>({criteria:['old words 1','old words 2'],criteria_more:0,...o});
+const revFlow=goalFlow({goal:{key,repo,ref:`goal:${key}`,criteria_revision:3},links:[
+ {from:'attempt:11/2',to:crit(3,0),kind:'evidence',drawn:false},
+ {from:'attempt:12/1',to:crit(3,3),kind:'evidence-stale',drawn:false},
+ {from:crit(3,4),to:`goal:${key}`,kind:'part-of',drawn:false},
+ {from:crit(3,0),to:crit(2,0),kind:'continues',drawn:false},
+ {from:'attempt:10/1',to:crit(2,1),kind:'evidence',drawn:false},
+ {from:crit(2,1),to:`goal:${key}`,kind:'part-of',drawn:false},
+ {from:'task:11',to:`goal:${key}`,kind:'part-of',drawn:true},
+]});
+
+test('criteria of the same revision: the card\'s words bound by index, every current index listed, those past the card said so',()=>{
+ const b=flow.criteriaBinding(revFlow,cardOf({criteria_revision:3,criteria_more:1}));
+ expect(b.bound).toBe(true);
+ expect(b.warning).toBeNull();
+ expect(b.rows.map(r=>[r.index,r.label,r.note,r.edges.map(e=>e.state)])).toEqual([
+  [0,'old words 1',null,['holds']],
+  [1,'old words 2',null,[]],
+  [2,null,'not shown on the card',[]],
+  [3,null,"beyond the card's 3 criteria",['stale']],
+  [4,null,"beyond the card's 3 criteria",[]],
+ ]);
+});
+
+test('criteria of another revision, or of none said: a warning, numbers with the revision, never the card\'s words',()=>{
+ for(const card of [cardOf({criteria_revision:2}),cardOf({})]){
+  const b=flow.criteriaBinding(revFlow,card);
+  expect(b.bound).toBe(false);
+  expect(b.rows.every(r=>r.label===null&&r.note===null&&r.revision===3)).toBe(true);
+  // Every current index the flow names, in any link, including those past the card's two criteria; nothing of revision 2.
+  expect(b.rows.map(r=>r.index)).toEqual([0,3,4]);
+  expect(JSON.stringify(b.rows)).not.toContain('old words');
+  expect(b.earlier.map(c=>[c.revision,c.index,c.current,c.edges.map(e=>e.state)])).toEqual([[2,1,false,['past']]]);
+ }
+ expect(flow.criteriaBinding(revFlow,cardOf({criteria_revision:2})).warning).toBe('The card shows criteria revision 2; this flow is of criteria revision 3. Criteria are listed by number, without the card\'s words or verdicts, which are of another revision.');
+ expect(flow.criteriaBinding(revFlow,cardOf({})).warning).toContain('does not say which criteria revision');
+ // Not a whole number: cannot be bound either.
+ expect(flow.criteriaBinding(revFlow,cardOf({criteria_revision:3.5})).bound).toBe(false);
+});
+
+test('historical links: an edge to a criterion of another revision is historical whatever its kind; a current kind alone is not current',()=>{
+ const s=flow.linkSummary(revFlow);
+ const at=(kind:string,past:boolean)=>s.find(x=>x.kind===kind&&x.past===past)?.n??0;
+ // evidence to criterion 2/1 and its part-of are old refs: historical, though their kinds are current ones.
+ expect(at('evidence',true)).toBe(1);
+ expect(at('evidence',false)).toBe(1);
+ expect(at('part-of',true)).toBe(1);
+ expect(at('part-of',false)).toBe(2);
+ expect(at('continues',true)).toBe(1);
+ expect(at('continues',false)).toBe(0);
+ expect(flow.historicalEdge(revFlow,{from:'attempt:1/1',to:crit(3,0),kind:'evidence-past',drawn:false})).toBe(true);
+ expect(flow.historicalEdge(revFlow,{from:'attempt:1/1',to:crit(3,0),kind:'evidence',drawn:false})).toBe(false);
+ // Another goal's criterion is not this goal's, current or past.
+ expect(flow.criterionRef(revFlow,'criterion:other/3/0')).toBeNull();
+});
+
+test('the evidence view binds through criteriaBinding and says historical, never the card\'s words for another revision',()=>{
+ expect(view).toContain('criteriaBinding(f, goal)');
+ expect(view).not.toContain('goal.criteria[');
+ expect(view).toContain('{b.warning && ');
+ expect(view).toContain('(criteria revision {r.revision})');
+ expect(view).toContain('{past} historical');
+});
+
+test('the card keeps the criteria revision the hub sends, through the hub\'s projection and the board\'s load, and binds by it',async()=>{
+ const ledger={key,repo,title:'Revised goal',criteria:['a','b'],priority:1,budget:4,tasks:[11],evidence:[null,null],status:'active',
+  next:'',blocker:'',updated_at:T,progress_at:T,revision:5,criteria_revision:3};
+ const sent=goalView(ledger)!;
+ expect(sent.criteria_revision).toBe(3);
+ const answer={scope:'operator',repo:null,goals:[sent,{...sent,key:'old-hub',criteria_revision:undefined},{...sent,key:'odd',criteria_revision:'3'},{...sent,key:'zero',criteria_revision:0}],more:0,partial:null,at:T};
+ const s=await page.loadGoals('id','tok',null,fakeFetch(200,JSON.parse(JSON.stringify(answer))).get);
+ if(s.kind!=='ready')throw new Error(s.kind);
+ const [kept,old,odd,zero]=s.answer.goals;
+ expect(kept!.criteria_revision).toBe(3);
+ for(const g of [old,odd,zero])expect('criteria_revision' in g!).toBe(false);
+ // The flow of criteria revision 3 takes the card's words; the card of an older hub is listed by number with a warning.
+ expect(flow.criteriaBinding(revFlow,kept!).bound).toBe(true);
+ expect(flow.criteriaBinding(revFlow,kept!).rows[0]!.label).toBe('a');
+ expect(flow.criteriaBinding(revFlow,old!).bound).toBe(false);
+ expect(flow.criteriaBinding(revFlow,odd!).warning).toContain('does not say which criteria revision');
 });

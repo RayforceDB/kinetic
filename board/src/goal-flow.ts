@@ -11,6 +11,7 @@ import type {
   FlowStage, FlowTask, FlowTaskState, GoalFlow,
 } from "../../src/hub/goal-flow-contract";
 import { cost, count, span, tokens } from "./format";
+import type { GoalView } from "./goals";
 
 export type { GoalFlow, FlowTask, FlowDraft, FlowLink, FlowAttempt } from "../../src/hub/goal-flow-contract";
 
@@ -360,45 +361,94 @@ export type CriterionEdges = { index: number; revision: number; current: boolean
 
 const evidenceKind: Record<string, EvidenceEdgeState> = { evidence: "holds", "evidence-stale": "stale", "evidence-past": "past" };
 export const evidenceEdgeLabel: Record<EvidenceEdgeState, string> = {
-  holds: "attached and holds (attached is not accepted)",
+  holds: "attached, and the attachment holds; attachment alone does not establish acceptance",
   stale: "attached, no longer holds",
   past: "earlier: cleared, replaced or for an earlier criteria revision",
 };
+/** Said with the evidence whatever the card shows: an evidence edge is an attachment, and the verdict is the lead's. */
+export const ATTACHMENT_NOTE =
+  "What was attached, as the graph links it. Attachment alone does not establish acceptance: whether a criterion is accepted is the lead's verdict, which the card shows for the criteria revision it is of.";
+
+/** A criterion ref of this goal: its revision and index; null for anything else (another goal's included). */
+export function criterionRef(f: GoalFlow, ref: string): { revision: number; index: number } | null {
+  const m = /^criterion:(.+)\/(\d+)\/(\d+)$/.exec(ref);
+  return m && m[1] === f.goal.key ? { revision: Number(m[2]), index: Number(m[3]) } : null;
+}
 
 /** The evidence edges per criterion, as the graph gives them (attempt to criterion): independent of verdicts, which are
- * the card's. Current criteria first, by index; then earlier revisions'. Past edges after current ones. */
+ * the card's. Whether a criterion is current is its ref's revision against the flow's criteria revision, never the edge's
+ * kind. Current criteria first, by index; then earlier revisions'. Past edges after current ones. */
 export function evidenceByCriterion(f: GoalFlow): CriterionEdges[] {
   const out = new Map<string, CriterionEdges>();
-  const crit = (ref: string) => {
-    const m = /^criterion:(.+)\/(\d+)\/(\d+)$/.exec(ref);
-    if (!m || m[1] !== f.goal.key) return null;
-    const k = `${m[2]}/${m[3]}`;
-    let c = out.get(k);
-    if (!c) out.set(k, (c = { index: Number(m[3]), revision: Number(m[2]), current: Number(m[2]) === f.goal.criteria_revision, edges: [] }));
-    return c;
-  };
   for (const l of f.links) {
     const st = evidenceKind[l.kind];
-    if (!st) continue;
-    const c = crit(l.to);
-    if (!c) continue;
+    const c = st ? criterionRef(f, l.to) : null;
+    if (!st || !c) continue;
+    const k = `${c.revision}/${c.index}`;
+    let e = out.get(k);
+    if (!e) out.set(k, (e = { index: c.index, revision: c.revision, current: c.revision === f.goal.criteria_revision, edges: [] }));
     const m = /^attempt:(\d+)\/(\d+)$/.exec(l.from);
-    c.edges.push({ attempt: l.from, task: m ? Number(m[1]) : null, n: m ? Number(m[2]) : null, state: st });
+    // On a criterion of another revision, whatever the kind says, the edge is of the past.
+    e.edges.push({ attempt: l.from, task: m ? Number(m[1]) : null, n: m ? Number(m[2]) : null, state: e.current ? st : "past" });
   }
   const order: Record<EvidenceEdgeState, number> = { holds: 0, stale: 1, past: 2 };
   for (const c of out.values()) c.edges.sort((a, b) => order[a.state] - order[b.state]);
   return [...out.values()].sort((a, b) => (a.current === b.current ? b.revision - a.revision || a.index - b.index : a.current ? -1 : 1));
 }
 
-/** An edge that says what was, not what is: an earlier criterion (was-part-of), evidence cleared or replaced (evidence-past). */
+/** One current criterion as the flow shows it: its number, and the card's words only when the card is of the same criteria
+ * revision; else null, and it is named by number and revision. */
+export type CriterionRow = { index: number; revision: number; label: string | null; note: string | null; edges: CriterionEdges["edges"] };
+export type CriteriaBinding = { bound: boolean; revision: number; cardRevision: number | null; warning: string | null; rows: CriterionRow[]; earlier: CriterionEdges[] };
+
+/** Binds the flow's current criteria to the card's: only when the card says it is of the flow's criteria revision. The
+ * rows are every current index the flow names (in any link) and, when bound, every criterion the card counts; an index
+ * past the card's count is listed too, said to be beyond it. Nothing of another revision lends its words. */
+export function criteriaBinding(f: GoalFlow, goal: Pick<GoalView, "criteria" | "criteria_more" | "criteria_revision">): CriteriaBinding {
+  const revision = f.goal.criteria_revision;
+  const cr = goal.criteria_revision;
+  const cardRevision = typeof cr === "number" && Number.isSafeInteger(cr) && cr >= 1 ? cr : null;
+  const bound = cardRevision === revision;
+  const total = goal.criteria.length + goal.criteria_more;
+  const edges = new Map(evidenceByCriterion(f).filter((c) => c.current).map((c) => [c.index, c.edges]));
+  const seen = new Set<number>(edges.keys());
+  for (const l of f.links) for (const end of [l.from, l.to]) {
+    const c = criterionRef(f, end);
+    if (c && c.revision === revision) seen.add(c.index);
+  }
+  if (bound) for (let i = 0; i < total; i++) seen.add(i);
+  const rows = [...seen].sort((a, b) => a - b).map((index): CriterionRow => {
+    let label: string | null = null, note: string | null = null;
+    if (bound) {
+      if (index < goal.criteria.length) label = goal.criteria[index] ?? null;
+      else if (index < total) note = "not shown on the card";
+      else note = `beyond the card's ${count(total, "criterion", "criteria")}`;
+    }
+    return { index, revision, label, note, edges: edges.get(index) ?? [] };
+  });
+  const warning = bound ? null : cardRevision === null
+    ? `The card does not say which criteria revision its criteria are of, so they cannot be matched to this flow's (criteria revision ${revision}): criteria are listed by number, without the card's words or verdicts.`
+    : `The card shows criteria revision ${cardRevision}; this flow is of criteria revision ${revision}. Criteria are listed by number, without the card's words or verdicts, which are of another revision.`;
+  return { bound, revision, cardRevision, warning, rows, earlier: evidenceByCriterion(f).filter((c) => !c.current) };
+}
+
+/** An edge kind that says what was, not what is: an earlier criterion (was-part-of), evidence cleared or replaced (evidence-past). */
 export const pastEdge = (kind: string) => /^was-|-past$/.test(kind);
 
-/** The graph slice in counts: current edges and past ones, by kind; drawn ones (by the lead or an operator) counted apart. */
+/** Whether an edge is historical: of a past kind, or with an end that is of the past: a criterion of another criteria
+ * revision than the flow's. A current kind alone does not make an edge current. */
+export function historicalEdge(f: GoalFlow, l: FlowLink): boolean {
+  if (pastEdge(l.kind)) return true;
+  return [l.from, l.to].some((end) => { const c = criterionRef(f, end); return !!c && c.revision !== f.goal.criteria_revision; });
+}
+
+/** The graph slice in counts, by kind, the current edges and the historical ones apart; drawn ones (by the lead or an operator) counted. */
 export function linkSummary(f: GoalFlow): { kind: string; past: boolean; n: number; drawn: number }[] {
   const m = new Map<string, { kind: string; past: boolean; n: number; drawn: number }>();
   for (const l of f.links) {
-    let e = m.get(l.kind);
-    if (!e) m.set(l.kind, (e = { kind: l.kind, past: pastEdge(l.kind), n: 0, drawn: 0 }));
+    const past = historicalEdge(f, l), k = `${past ? 1 : 0}\n${l.kind}`;
+    let e = m.get(k);
+    if (!e) m.set(k, (e = { kind: l.kind, past, n: 0, drawn: 0 }));
     e.n++;
     if (l.drawn) e.drawn++;
   }
