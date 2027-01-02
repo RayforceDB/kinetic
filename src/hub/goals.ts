@@ -131,6 +131,7 @@ function openGoalEvents(store:Store){
 /** Ordered for the lead: what needs it first (active, blocked, paused, then done), then the highest priority, then the key. */
 const ORDER:Record<GoalStatus,number>={active:0,blocked:1,paused:2,done:3};
 
+const goalOrder=(x:State,y:State)=>ORDER[x.status]-ORDER[y.status]||y.priority-x.priority||(x.key<y.key?-1:x.key>y.key?1:0);
 export function goalLedger(store:Store){
  const {db}=store;
  // The goal events, parsed once and kept in memory, read on from the last one (kept-events.ts). Shared: never changed.
@@ -329,13 +330,13 @@ export function goalLedger(store:Store){
    return told(s);
   },
   /** The timer does not need to fetch and hash reports. */
-  activity(){return Array.from(states().values(),s=>({key:s.key,repo:s.repo,title:s.title,priority:s.priority,budget:s.budget,
+  activity(){return [...states().values()].sort(goalOrder).map(s=>({key:s.key,repo:s.repo,title:s.title,priority:s.priority,budget:s.budget,
    tasks:[...s.tasks],status:s.status,next:s.next,blocker:s.blocker,updated_at:s.updated_at,progress_at:s.progress_at,revision:s.revision}))},
   /** Every goal, evidence checked by its report's digest (a retired report is cleared, so it shows): active, blocked, paused, done; then by priority, highest first; then key. */
   list(filter:{status?:GoalStatus,repo?:string}={}):Goal[]{
    return [...states().values()]
     .filter(s=>(!filter.status||s.status===filter.status)&&(!filter.repo||s.repo.toLowerCase()===filter.repo.toLowerCase()))
-    .sort((x,y)=>ORDER[x.status]-ORDER[y.status]||y.priority-x.priority||(x.key<y.key?-1:x.key>y.key?1:0))
+    .sort(goalOrder)
     .map(s=>view(s,false));
   },
  };
