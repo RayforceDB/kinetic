@@ -1,5 +1,6 @@
 import {supersededBy} from './catalog';
 import {leadMergeRepo} from './settings';
+import {readinessPublic,unready} from './readiness';
 import {ci,like,ne,oneOf,type Rdb} from './rdb';
 import {isRepo,isRoleName} from '../shared/bus';
 import {answerWhy,GitHubError,isTransient,messageOf,transientAnswer,type GitHubApp} from './github-app';
@@ -141,10 +142,10 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
  // What Kinetic did for each item: its tasks (not subtasks), newest first.
  // A pull request Kinetic opened points back at the item and task it came from (result_of).
  function tasksOf(full:string){
-  const out=new Map<number,{id:number,role:string,state:string,pull_url:string|null}[]>(),results=new Map<number,{task:number,number:number}>();
+  const out=new Map<number,{id:number,role:string,state:string,pull_url:string|null,readiness?:{state:string,why:string}}[]>(),waits=unready(db,full),results=new Map<number,{task:number,number:number}>();
   for(const t of db.find<{id:number,number:number,role:string,state:string,pull_url:string|null}>('task',{repo:ci(full),parent:null},
    {order:[['id','desc']],limit:5000,cols:['id','number','role','state','pull_url']})){
-   out.set(t.number,[...out.get(t.number)??[],{id:t.id,role:t.role,state:t.state,pull_url:t.pull_url}]);
+   out.set(t.number,[...out.get(t.number)??[],{id:t.id,role:t.role,state:t.state,pull_url:t.pull_url,...waits.has(t.id)?{readiness:readinessPublic(waits.get(t.id)!.readiness,t.state)}:{}}]);
    const pr=t.pull_url?/\/pull\/(\d+)$/.exec(t.pull_url):null;
    if(pr&&!results.has(Number(pr[1])))results.set(Number(pr[1]),{task:t.id,number:t.number});
   }

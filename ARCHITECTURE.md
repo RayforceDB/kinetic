@@ -321,6 +321,17 @@ socket that misses two pings is closed. A closed socket is the event
   maintainer's or operator's call (bus `finding.file`, MCP `finding_file`);
   a lead token's is a proposal in `#operators` (`proposals.ts`, kind
   `finding`), filed when an operator approves.
+- **Readiness** (`readiness.ts`, HUB.md Readiness), where a project has the
+  setting on. A record in the append-only table `readiness` says what was
+  agreed for a writer, with its `basis`, the inputs of the assignment it was
+  agreed for, and their `digest`. `startable(t)` compares that with the basis
+  now. The queue, the nodes kept for exclusive tasks (`drained`) and `handOff`
+  ask it, and `assignTo`, the only place that creates an attempt, asks it in
+  the same write. `instruct`, `setContext` and `explain` tell an agent at work
+  nothing unless they run inside `agreed`. `share.ts`, `quality.ts`,
+  `capacity.ts` and `lead-actions.ts` read the waiting writers from `unready`.
+  Exempt is only what `delivers` (`drafts.ts`) says can be neither published
+  nor made a revision, which publication and `revise` ask too.
 - **The lead's memory** (`memory.ts`, HUB.md The lead's memory): notes in the
   table `memory`, their ties in `edge` as vertices `note:N` and `topic:NAME`
   (`graph.ts`). `noteLines` goes with the playbook; `recall` ranks notes,

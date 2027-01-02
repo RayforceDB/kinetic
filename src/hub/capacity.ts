@@ -14,6 +14,7 @@ import {askAgainMs} from './turns';
 import {oneOf} from './rdb';
 import type {LeadActions} from './lead-actions';
 import {reconciler} from './reconcile';
+import {readinessText,unready} from './readiness';
 
 // What the agents online can take now (HUB.md, The lead: capacity): how many are free, on which
 // nodes, for which projects, and whether the queue holds anything they could take. The lead reads it
@@ -163,7 +164,10 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
   const paused=pausedRepos(db),given=givenOnly(db);
   // Nor is a review the lead claimed (review-claim.ts): the pump never gives it.
   const claimed=new Set(db.find<{task:number}>('review_claim',{},{cols:['task']}).map(c=>c.task));
-  const open=db.find<Task>('task',{state:'open'},{order:[['priority','desc'],['id','asc']]}).filter(t=>(t.parent!==null||!paused.has(t.repo.toLowerCase())&&!waitsToBeGiven(t,given))&&!claimed.has(t.id));
+  // Nor a writer that waits for a readiness record (readiness.ts): listed apart, with who acts next.
+  const unreadyOf=unready(db);
+  const queued=db.find<Task>('task',{state:'open'},{order:[['priority','desc'],['id','asc']]}).filter(t=>(t.parent!==null||!paused.has(t.repo.toLowerCase())&&!waitsToBeGiven(t,given))&&!claimed.has(t.id)),open=queued.filter(t=>!unreadyOf.has(t.id));
+  const unconfirmed=queued.flatMap(t=>unreadyOf.get(t.id)??[]);
   const roles=new Map<string,boolean>();
   const hasRole=(t:Task)=>{const k=t.role+'\n'+t.repo.toLowerCase();if(!roles.has(k))roles.set(k,!!coord.role(t.role,t.repo));return roles.get(k)!};
   // Takeable: a free node may take it now (the pump hands it out at once, so after it this is 0 unless agents are short).
@@ -244,6 +248,7 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
    const mine=retries.filter(x=>x.task===t.id&&named.has(x.node));
    if(mine.length)notes.push(`${t.role} of ${t.repo}${t.number?`#${t.number}`:''} (task ${t.id}) waits after a checkout failure: ${mine.map(x=>`${x.name??x.node} may retry it at ${new Date(x.retry_at).toISOString()}`).join(', ')}`);
   }
+  for(const t of unconfirmed)notes.push(`${t.role} of ${t.repo}#${t.number} (task ${t.id}) has not started. ${readinessText(t.readiness)}`);
   const count=(list:Task[],key:(t:Task)=>string)=>{const o:Record<string,number>={};for(const t of list)o[key(t)]=(o[key(t)]??0)+1;return o};
 
   // Projects: those registered, those with open tasks, and those nodes chose; named as registered.
@@ -295,7 +300,9 @@ export function capacity(store:Store,coord:Coordinator,latest:()=>string|null=()
    waiting_for_person:db.count('task',{state:'waiting'}),
    queue:{open:open.length,takeable:takeable.length,by_project:count(open,t=>t.repo),by_role:count(open,t=>t.role),requirements,run_needs,notes,
     // Nodes that wait to retry a task they could not check out (#380): until retry_at, the hub's time in ms.
-    checkout_retries:retries},
+    checkout_retries:retries,
+    // Writers that wait for a readiness record, counted in none of the above.
+    ...unconfirmed.length?{unready:unconfirmed.map(t=>({task:String(t.id),repo:t.repo,number:t.number,role:t.role,state:t.readiness.state,changed:t.readiness.changed,next:t.readiness.next}))}:{}},
    by_agent,
    projects,
    // Projects an operator paused: no work is taken in or handed out there (their queued tasks wait).

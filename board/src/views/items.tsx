@@ -193,6 +193,7 @@ export function ProjectItemsSection({ repo }: { repo: string }) {
                           → PR #{last.pull_url.split("/").pop()} <ExternalLink aria-hidden="true" />
                         </a>
                       ) : null}
+                      {last.readiness && <span className="muted small">{last.readiness.why}</span>}
                     </span>
                   ) : !i.result_of ? <span className="muted small">no task</span> : null}
                   {data.can_give && <Give repo={repo} item={i} roles={roles} onDone={() => void load()} />}

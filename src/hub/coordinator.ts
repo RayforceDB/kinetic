@@ -6,7 +6,7 @@ import {checkedOf,checkedText,type Checked} from '../shared/checks';
 import {refusedBefore,repeatText} from './repeat-review';
 import {openIssuesText,symptomsText} from './same-cause';
 import {effortRank,isAgent,isEffort,isRepo,isRequires,isRoleName,isTier,limits,mainModel,PROTOCOL,runsNeeds,runsNeedsNow,claim,tierRank,unmet,type AgentDetail,type Effort,type Offer,type RunNeeds,type Tier,type Tools,type JournalEntry,type Kind,type TaskAssign,type TaskCheckpoint,type TaskDone,type TaskFail,type TaskJournal,type TaskYield,type TaskUsage,type TaskSpawn,type TaskHandoff,type Recover,check,spawnLimits} from '../shared/bus';
-import {createRoom,ensureRoom,itemOf,itemRoom,leadNotesRoom,projectRoom,roomOfTask,taskRoom,textLimit} from './rooms';
+import {createRoom,ensureRoom,itemOf,itemRoom,leadNotesRoom,projectRoom,roomOfTask,taskRoom,textLimit,type Noted} from './rooms';
 import {consolidationText,coverageFor,eventsOf,type CreditSources,creditSourcesText,type Draft,draftById,latestRevision,partialReported,pinned,publishedWriter,revise,reviewsDraft,revisionAt,startFrom,type Refresh} from './drafts';
 import {acceptanceLeftOut,acceptanceSaid,acceptanceSnapshot,type AcceptancePin,evidenceSaid,maxAccept,triageOf} from './quality';
 import {failedIntegration,runsSaid} from './integration-evidence';
@@ -30,6 +30,7 @@ import {earlierRounds} from './earlier';
 import {settledText} from './decisions';
 import {partner,toAnswer} from './participants';
 import {graph} from './graph';
+import {agreedText,clarified,confirm,gated,readinessOf,recorded,recordOf,startable,tellUnready,unready,type Agreement,type Confirmation} from './readiness';
 
 // The coordinator: tasks, attempts, roles and nodes as one state machine over
 // the event log. Every change is a store.write, so its events commit with it.
@@ -286,7 +287,9 @@ export type Attempt={task:number,n:number,node:string,account:number|null,login:
  // What its node ran it with (task.usage): the model's tier, the effort applied, or one asked for its CLI has no option for.
  tier?:string|null,effort?:string|null,effort_unsupported?:string|null,
  // After a checkout failure below the cap: when its node may be given the task again (#380).
- retry_at?:number|null,checkout_generation?:number|null};
+ retry_at?:number|null,checkout_generation?:number|null,
+ // The readiness record its writer runs under (readiness.ts), or null.
+ readiness?:number|null};
 export type Opening={repo:string,kind:Kind,number:number,ref:string,base?:string|null,target?:string|null,role:string,title:string,body?:string|null,authorId?:number|null,
  // Who asks (default rule), and what the task is given with when it opens: context and scope (item_give).
  origin?:Origin,context?:ContextEntry[],scope?:'partial'|'fix',
@@ -340,6 +343,7 @@ function sendable(id:number,note:string,way:string){
 }
 // What a note to a working agent says of its instructions, given or replaced, and of its related work or scope.
 export const instructionsNote=(had:string|null,next:string)=>`${had?'The instructions for this task were replaced. They are now':'Instructions for this task'}:\n\n${next}`;
+const withdrawn='The instructions for this task were withdrawn: follow your role\'s prompt and the task.';
 export const contextNote=(context:ContextEntry[],scope:string|null|undefined,work:boolean)=>{
  const rendered=renderContext(context,scope==='partial'||scope==='fix'?scope:null);
  return rendered?`${work?'Related work':'A scope'} for this task:\n\n${rendered}`:'The related work given to this task was withdrawn.';
@@ -648,7 +652,7 @@ export function coordinator(store:Store,origin?:string){
   let related='',included=ctx.length,notice=false;
   const text=(packed:Packed)=>{
    const rest=(...of:Section['name'][])=>packed.instructions.filter(s=>of.includes(s.name)).map(s=>s.text);
-   return joined([...rest('incomplete','credit_sources','brief','scope','reported'),related,...rest('criteria','consolidation','migration')]);
+   return joined([...rest('incomplete','credit_sources','brief','agreed','scope','reported'),related,...rest('criteria','consolidation','migration')]);
   };
   if(context){if(ctx.length)assign.context=ctx;if(scope)assign.scope=scope}
   else if(ctx.length){
@@ -754,10 +758,10 @@ export function coordinator(store:Store,origin?:string){
  // busy node and the exclusive task would never find one idle. One node per task, kept from one pass to the next so it
  // only drains. In memory only: a restart ends every attempt anyway.
  let reserved=new Map<number,string>();
- // The nodes kept so now (pin -> task): only for a task still open and exclusive.
+ // The nodes kept so now (pin -> task): only for a task still open, exclusive and, a writer, ready to start (readiness.ts).
  function drained():Map<string,number>{
   const out=new Map<string,number>();
-  for(const [id,pin] of reserved)if(task(id)?.state==='open'&&placementOf(id).exclusive)out.set(pin,id);
+  for(const [id,pin] of reserved){const t=task(id);if(t?.state==='open'&&placementOf(id).exclusive&&startable(db,t))out.set(pin,id)}
   return out;
  }
  // Whether placement lets this node take the task now, from the attempts as they stand: the last word before an attempt.
@@ -775,10 +779,13 @@ export function coordinator(store:Store,origin?:string){
    const fresh=task(id)!;
    // What it must be told does not fit (oversize): it stays open, with no attempt made of it. Nor while placement refuses it.
    if(fresh.state!=='open'||!placedOn(id,n.pin)||oversize(fresh,contextOf(nodeRow(n.pin)?.detail)))return null;
+   // Nor of a writer whose readiness record is not for what it would start from now, whoever chose it and when.
+   if(!startable(db,fresh))return null;
+   const agreed=gated(db,fresh)?recordOf(db,id)!.n:null;
    const state=recoveryState(n.pin);
    if(!checkoutStatus(n.pin,state).limit)return null;
    const k=fresh.attempts+1,token='kta_'+randomBytes(24).toString('base64url');
-   db.insert('attempt',{task:id,n:k,node:n.pin,checkout_generation:state.generation,account:n.account,login:n.login,assigned_at:store.now(),token:hashToken(token)});
+   db.insert('attempt',{task:id,n:k,node:n.pin,checkout_generation:state.generation,account:n.account,login:n.login,assigned_at:store.now(),token:hashToken(token),...agreed!==null?{readiness:agreed}:{}});
    // A patch an older hub saved, or a draft's revision, may still have the gitlink of a nested repository: git would
    // apply it as an empty directory, and the next capture would miss it without a word.
    const cut=withoutGitlinks(fresh.patch);
@@ -834,11 +841,24 @@ export function coordinator(store:Store,origin?:string){
   const last=latestRevision(db,t.draft);
   return last&&last.n===t.draft_rev?writerOf(t.draft,last.n):null;
  };
+ // The writers that wait for a readiness record (readiness.ts), each told once in its item's room. Those the queue would
+ // not take for another reason are told when it would.
+ function waiting(){
+  const waits=unready(db);
+  if(!waits.size)return waits;
+  const paused=pausedRepos(db),given=givenOnly(db),tell=[...waits.values()].filter(t=>projectAdmits(t,paused,given));
+  if(tell.length)store.write(emit=>{for(const t of tell)tellUnready(emit,store,t,t.readiness)});
+  return waits;
+ }
+ // An edit of a writer at work that nobody said is agreed (api.agreed) is kept for its next attempt, which waits for a
+ // readiness record of it: the agent is not told, by a push or in the room it reads (HUB.md, Readiness).
+ let agreeing:{missed:Set<string>}|null=null;
+ const withheld=(id:number)=>!agreeing&&gated(db,task(id)!)&&db.exists('attempt',{task:id,outcome:null});
  // Why a task exists (task.why): the lead's reason (item_give), or a rule's trigger. Shown in its room.
  function explainIn(emit:Emit,id:number,why:string,by?:By){
   db.update('task',{id},{why});
   emit('task.why',String(id),{why,...by?{by}:{}},false);
-  hubNote(emit,roomOfTask(db,id),`Why this task: ${why}`,id);
+  if(!withheld(id))hubNote(emit,roomOfTask(db,id),`Why this task: ${why}`,id);
  }
 
  // A subtask's prompt is its role's, then what the agent that spawned it asked for: whole, or the task waits (oversize).
@@ -860,6 +880,9 @@ export function coordinator(store:Store,origin?:string){
   // those sources, which draft_credit then credits.
   if(t.credit_selection!=null)out.push({name:'credit_sources',text:creditSourcesText(t.repo,eventsOf(db,{seq:t.credit_selection,type:'draft.credit_sources'})[0]!.data as CreditSources)});
   if(t.instructions)out.push({name:'brief',text:t.instructions});
+  // What the lead or an operator agreed for the version it starts from.
+  const agreed=gated(db,t)&&startable(db,t)?recordOf(db,t.id):null;
+  if(agreed)out.push({name:'agreed',text:agreedText(agreed)});
   const scope=scopeOf(t);
   if(scope&&!context)out.push({name:'scope',text:renderContext([],scope)});
   // A writer whose revision, saying nothing of its scope, would be kept as the partial work reported before it (drafts.ts, #309):
@@ -1365,10 +1388,11 @@ export function coordinator(store:Store,origin?:string){
   pendWhy:(repo:string,number:number,roleName:string,why:string)=>db.upsert('pending_why',{repo:repo.toLowerCase(),number,role:roleName,why,created_at:store.now()}),
   dropPendingWhy:(repo:string,number:number,roleName?:string)=>db.delete('pending_why',pendingOf(repo,number,roleName)),
   // Why a task exists, set or replaced (a lead's item_give on a live task, a rule's trigger).
-  explain(id:number,why:string,by?:By){
+  explain(id:number,why:string,by?:By):Noted{
    return store.write(emit=>{
     if(!task(id))throw new Refused('not-found','No such task');
     explainIn(emit,id,why,by);
+    return withheld(id)?{withheld:true}:{};
    });
   },
   // The referenced work (and scope) one live task is given with, replacing what it had: private like its
@@ -1384,6 +1408,7 @@ export function coordinator(store:Store,origin?:string){
     if(scope!==undefined)db.update('task',{id},{scope_given:scope});
     const now=task(id)!;
     emit('task.context',String(id),{context:parseContext(now.context),...now.scope_given?{scope:now.scope_given}:{},selected:context!==undefined&&!!by&&!automatic(by),...by?{by}:{}},false);
+    if(withheld(id))return {task:String(id),withheld:true};
     const running=note===null?null:db.get<{n:number,node:string}>('attempt',{task:id,outcome:null},{cols:['n','node']});
     if(!running)return {task:String(id)};
     const text=note??contextNote(parseContext(now.context),now.scope_given,context!==undefined);
@@ -1417,10 +1442,11 @@ export function coordinator(store:Store,origin?:string){
     const brief=opts.round?briefJson(kept):opts.append&&t.brief!=null?briefJson(kept?`${kept}\n\n${add}`:add):replaced?.found.length?briefJson(replaced.brief):null;
     const rounds=opts.round?[...opts.append&&t.instructions?blocks:[],add].filter(Boolean):opts.append?blocks:replaced?.found??[];
     db.update('task',{id},{instructions:next||null,brief:next?brief:null,rounds:next&&rounds.length?JSON.stringify(rounds):null});
-    const running=opts.note===null?null:db.get<{n:number,node:string}>('attempt',{task:id,outcome:null},{cols:['n','node']});
+    // One that missed an earlier edit gets all of them, not only what is added now.
+    const silent=withheld(id),whole=!!agreeing?.missed.has('instructions'),running=silent||opts.note===null&&!whole?null:db.get<{n:number,node:string}>('attempt',{task:id,outcome:null},{cols:['n','node']});
     let message:HubEvent|null=null;
     if(running){
-     const body=opts.note??(!next?'The instructions for this task were withdrawn: follow your role\'s prompt and the task.'
+     const body=next&&whole?instructionsNote(t.instructions,next):opts.note??(!next?withdrawn
       :opts.append&&t.instructions?`Added to the instructions for this task:\n\n${add}`
       :instructionsNote(t.instructions,next));
      if(opts.push)sendable(id,body,'Shorten the text, or give its first part and append the rest (split it at a blank line).');
@@ -1428,8 +1454,64 @@ export function coordinator(store:Store,origin?:string){
      message=emit('room.message',room,{from:noteFrom(db,opts.by),kind:'note',text:body,mentions:[],...itemOf(room)?{task:id}:{}},false);
     }
     emit('task.instructed',String(id),{instructions:next,length:Buffer.byteLength(next),append:!!opts.append&&!!t.instructions,...opts.append&&t.instructions?{added:add}:{},
-     ...running?{attempt:running.n,message:message!.seq}:{},...opts.by?{by:opts.by}:{}});
-    return {task:String(id),instructions:next,length:Buffer.byteLength(next),...running&&message?{to:{task:id,attempt:running.n,node:running.node},message}:{}};
+     ...running?{attempt:running.n,message:message!.seq}:{},...silent?{withheld:true}:{},...opts.by?{by:opts.by}:{}});
+    return {task:String(id),instructions:next,length:Buffer.byteLength(next),...silent?{withheld:true}:{},...running&&message?{to:{task:id,attempt:running.n,node:running.node},message}:{}};
+   });
+  },
+  // What is given to a writer in a project with the setting readiness on, said to be agreed (HUB.md, Readiness): run edits
+  // it (or opens it) in this write, and answers its task. clarifies: the edit only makes the agreement clearer, so the
+  // current record is carried to the task as edited. record: the agreement for the task as edited, when it is still at this
+  // commit and draft revision. Either way an agent at work on it is told, and goes on under that record. Without either
+  // the edit is kept for the next attempt, which waits (withheld). id: the live task edited, if there is one.
+  agreed<T extends {id:number}>(how:{clarifies?:boolean,record?:Confirmation&{commit?:string,revision?:number}},id:number|undefined,by:By,run:()=>T,told:Noted[]=[]):T{
+   if(!how.clarifies&&!how.record)return run();
+   return store.write(emit=>{
+    const was=id===undefined?null:task(id),before=was&&recorded(was)?readinessOf(db,was):null;
+    if(how.clarifies&&was&&gated(db,was)&&before!.state!=='current')
+     throw new Refused('invalid',`Nothing was changed: task ${id} has no current readiness record for a clarification to keep. Give readiness with the edit, or confirm it with readiness_confirm`);
+    const a=was?db.get<Attempt>('attempt',{task:was.id,outcome:null}):null;
+    // What the agent at work has not been told since it started: all of it, when that is not known.
+    const missed=new Set<string>(),under=a&&before?a.readiness==null?null:db.get<Agreement>('readiness',{task:was!.id,n:a.readiness}):null;
+    if(a&&before&&gated(db,was!)){
+     const had=under?JSON.parse(under.basis):{};
+     for(const k of ['instructions','context','scope'] as const)if(had[k]!==before.basis[k])missed.add(k);
+    }
+    agreeing={missed};
+    try{
+     const out=run(),t=task(out.id)!;
+     let n:number|null=null;
+     if(how.record){
+      const {commit,revision,...rest}=how.record;
+      if(commit!==t.ref)throw new Refused('stale',`Nothing was changed: readiness is for commit ${commit}, and task ${t.id} starts from ${t.ref}`);
+      if((revision??0)!==(t.draft_rev??0))throw new Refused('stale',`Nothing was changed: readiness is for ${revision?`draft revision ${revision}`:'no draft revision'}, and task ${t.id} starts from ${t.draft_rev?`revision ${t.draft_rev}`:'none'}`);
+      n=confirm(emit,store,t,readinessOf(db,t).digest,rest,by).n;
+      // An agreement that waits for an answer is none to tell the agent about.
+      if(rest.question!=null&&a&&t.id===id&&gated(db,t))throw new Refused('invalid',`Nothing was changed: an agent is working on task ${id}, and it cannot be told what still waits for an answer`);
+     }else if(how.clarifies&&before?.state==='current'&&t.id===id)n=clarified(emit,store,t,by).n;
+     if(n!==null&&a&&t.id===id&&gated(db,t)){
+      const tell=(text:string)=>{
+       sendable(t.id,text,'Let it finish: its next attempt gets all of it.');
+       const room=roomOfTask(db,t.id);
+       told.push({to:{task:t.id,attempt:a.n,node:a.node},message:emit('room.message',room,{from:noteFrom(db,by),kind:'note',text,mentions:[],...itemOf(room)?{task:t.id}:{}},false)});
+      };
+      // What it missed and this edit did not touch. (An edit of the instructions tells it all of them: instruct.)
+      if(missed.has('instructions')&&t.instructions===was!.instructions)tell(t.instructions?instructionsNote(null,t.instructions):withdrawn);
+      if(missed.has('context')||missed.has('scope'))tell(contextNote(parseContext(t.context),t.scope_given,true));
+      db.update('attempt',{task:t.id,n:a.n},{readiness:n});
+     }
+     return out;
+    }finally{agreeing=null}
+   });
+  },
+  // The record of a live writer, and the digest a confirmation names (readiness.ts).
+  readiness:(id:number)=>{const t=task(id);return t&&recorded(t)?readinessOf(db,t):null},
+  // Whether a live task starts only under a current one.
+  gated:(id:number)=>{const t=task(id);return !!t&&['open','assigned','waiting'].includes(t.state)&&gated(db,t)},
+  confirmReadiness(id:number,digest:string,a:Confirmation,by:By){
+   return store.write(emit=>{
+    const t=task(id);
+    if(!t)throw new Refused('not-found','No such task');
+    return confirm(emit,store,t,digest,a,by);
    });
   },
   prioritize(id:number,priority:number){
@@ -1565,6 +1647,7 @@ export function coordinator(store:Store,origin?:string){
   // Assigns open tasks to free, eligible agents. Returns what to send.
   pump():{pin:string,assign:TaskAssign}[]{
    const out:{pin:string,assign:TaskAssign}[]=[];
+   const waits=waiting();
    const all=dispatchNodes();
    if(!all.some(n=>n.running<n.limit))return out;
    // A node bound to one interrupted review (recovery_node) is given that review, with one free slot, and nothing else;
@@ -1582,7 +1665,7 @@ export function coordinator(store:Store,origin?:string){
    }
    if(!nodes.some(n=>n.running<n.limit))return out;
    const paused=pausedRepos(db),given=givenOnly(db);
-   const open=db.find<Task>('task',{state:'open'},{order:[['priority','desc'],['id','asc']]}).filter(t=>projectAdmits(t,paused,given));
+   const open=db.find<Task>('task',{state:'open'},{order:[['priority','desc'],['id','asc']]}).filter(t=>projectAdmits(t,paused,given)&&!waits.has(t.id));
    const prior=api.prior(open),load=loads(db);
    // The nodes kept for exclusive tasks once this pass is over (reserved): each task it reaches chooses again.
    const keeps=new Map<number,string>(),seen=new Set<number>();
@@ -1850,7 +1933,7 @@ export function coordinator(store:Store,origin?:string){
   handOff(a:Attempt,p:TaskHandoff):{pin:string,assign:TaskAssign}|null{
    let target:{pin:string,account:number|null,login:string|null}|null=null;
    const t0=task(a.task)!;
-   if(p.to!=='queue'&&admits(t0)){
+   if(p.to!=='queue'&&admits(t0)&&startable(db,t0)){
     const other=Number(p.to.slice('agent:'.length));
     const run=Number.isSafeInteger(other)?db.get<{node:string}>('attempt',{task:other,outcome:null},{cols:['node']}):null;
     const n=run&&!db.exists('recovery_node',{pin:run.node})?nodeRow(run.node):null;

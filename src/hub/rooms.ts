@@ -56,7 +56,8 @@ export type Message={seq:number,ts:number,room:string,from:Record<string,unknown
 // A running attempt a message goes to: the task, the attempt and the node that runs it.
 export type Recipient={task:number,attempt:number,node:string};
 // A change to a live task (coordinator.ts, instruct and setContext): its note and the attempt it is for, when one runs.
-export type Noted={to?:Recipient,message?:HubEvent};
+// withheld: nobody was told, as what changed was not agreed for the writer at work (readiness.ts).
+export type Noted={to?:Recipient,message?:HubEvent,withheld?:boolean};
 export type Post={kind?:MessageKind,mentions?:string[],reply_to?:number,decision?:'approve'|'deny',task?:number,options?:(string|Choice)[],choice?:string,passes?:number,only?:boolean};
 export class RoomError extends Error{constructor(readonly code:'not-found'|'denied'|'muted'|'busy'|'invalid',message:string){super(message)}}
 
