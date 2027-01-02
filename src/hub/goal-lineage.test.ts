@@ -84,10 +84,10 @@ test('history: every criteria revision oldest first, reorder carries, a replace 
    {criteria_revision:7,criteria:[{text:'c',previous:null},{text:'b',previous:1}]},
   ],
   evidence:[
-   {criteria_revision:1,index:0,task:t,...one,current:false,stale:null},
-   {criteria_revision:4,index:1,task:t,...one,current:false,stale:null},
-   {criteria_revision:5,index:1,task:t,...one,current:false,stale:null},
-   {criteria_revision:7,index:1,task:t,...one,current:true,stale:null},
+   {criteria_revision:1,index:0,task:t,...one,verdict:null,current:false,stale:null},
+   {criteria_revision:4,index:1,task:t,...one,verdict:null,current:false,stale:null},
+   {criteria_revision:5,index:1,task:t,...one,verdict:null,current:false,stale:null},
+   {criteria_revision:7,index:1,task:t,...one,verdict:null,current:true,stale:null},
   ]});
  // Reading changes nothing, and what it hands out is its own.
  h!.revisions.length=0;h!.evidence[3]!.current=false;h!.tasks.push(99);
@@ -105,10 +105,35 @@ test('history: every criteria revision oldest first, reorder carries, a replace 
  expect(w.g.lineage({keys:['speed']})[0]!.evidence.map(e=>[e.current,e.stale])).toEqual([[false,null],[false,null],[false,null],[false,null]]);
 });
 
-function inTransaction(db:Rdb){
+test('verdict: recorded with each attachment, carried with it across criteria revisions, kept by a bare reattachment, and a reassessment is a new record',()=>{
+ const w=world();
+ w.create();
+ const t=w.task(),u=w.task();
+ w.update({revision:1,link:[t,u]});
+ const one=w.finish(t,'report one'),other=w.finish(u,'report u');
+ const pin=(p:{attempt:number,sha256:string},verdict:string)=>({...p,verdict});
+ w.update({revision:2,evidence:[{criterion:0,task:t,reason:'r',...pin(one,'accepted')},{criterion:1,task:u,reason:'r',...pin(other,'partial')}]});
+ // Reordered, then 'b' reworded: each verdict goes with its words; a reworded criterion has none.
+ w.update({revision:3,criteria:['b','a']});
+ w.update({revision:4,criteria:['b, reworded','a']});
+ const ev=()=>w.g.lineage({keys:['speed']})[0]!.evidence.map(e=>[e.criteria_revision,e.index,e.task===t?'t':'u',e.verdict,e.current]);
+ expect(ev()).toEqual([[1,0,'t','accepted',false],[1,1,'u','partial',false],[4,0,'u','partial',false],[4,1,'t','accepted',false],[5,1,'t','accepted',true]]);
+ // A bare reattachment of the same report keeps the verdict (as the event records it); a new verdict replaces it.
+ w.update({revision:5,evidence:[{criterion:1,task:t,reason:'again'}]});
+ w.update({revision:6,evidence:[{criterion:1,task:t,reason:'again',...pin(one,'rejected')}]});
+ expect(ev().slice(4)).toEqual([[5,1,'t','accepted',false],[5,1,'t','accepted',false],[5,1,'t','rejected',true]]);
+ // As goal_get has it for the current attachment.
+ expect(w.g.get('speed')!.evidence[1]!.verdict).toBe('rejected');
+ // Stale keeps its verdict: staleness and assessment are told apart.
+ w.finish(t,'report two');
+ expect(w.g.lineage({keys:['speed']})[0]!.evidence.at(-1)).toMatchObject({verdict:'rejected',current:true,stale:expect.stringMatching(/attempt 2 now, not 1/)});
+});
+
+function inTransaction(db:Rdb,disk=false){
  const w=world(db);
  w.create();
  w.create({key:'memory'});
+ if(disk)db.checkpoint(); // Partition existing events before the open writes.
  const t=w.task();
  w.update({revision:1,link:[t]});
  w.finish(t,'report');
@@ -138,4 +163,4 @@ function inTransaction(db:Rdb){
 }
 
 test('the open transaction is read, and an undone one leaves nothing: in memory',()=>{inTransaction(new Rdb())});
-test('the open transaction is read, and an undone one leaves nothing: on disk',()=>onDisk(db=>{db.checkpoint();inTransaction(db)}));
+test('the open transaction is read, and an undone one leaves nothing: on disk',()=>onDisk(db=>{inTransaction(db,true)}));

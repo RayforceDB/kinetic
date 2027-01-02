@@ -7859,13 +7859,52 @@ change the next step. For example, after a completed task on that project:
 {"key":"csv-parity","revision":1,"link":[42],"evidence":[{"criterion":0,"task":42,"reason":"All rows matched"}]}
 ```
 
-Criteria are numbered from zero. The budget counts distinct linked tasks,
+This attaches a report; it does not pass the check. To assess it, read the
+report with `task_get` with `report_from: 0` (`{"id": 42, "report_from": 0}`):
+its answer gives the report's `attempt` and `sha256`. A plain `task_get`
+gives no digest. Record the assessment on the same evidence with both pins:
+
+```json
+{"key":"csv-parity","revision":2,"evidence":[{"criterion":0,"task":42,"reason":"All rows matched","attempt":1,"sha256":"<sha256 from task_get with report_from: 0>","verdict":"accepted","finding":"All 800 rows matched, including blank fields"}],"next":"Check for completion","next_actor":"lead"}
+```
+
+Use the actual revision returned by the hub. A verdict is `accepted`,
+`partial` or `rejected`, and is refused without both `attempt` and
+`sha256`. The hub compares both with the completed task as it is when the
+change is written, not with the evidence already recorded. A redo is a new
+attempt, so the previous attempt's pins are refused even when the new report
+has identical bytes; a report changed at the same attempt is refused by its
+digest. On either refusal, reread the report with `task_get` with
+`report_from: 0`, reassess it, and reattach the evidence with the new pins.
+Omit the verdict for an unassessed report; the pins are then optional, and
+checked when given. Reattaching the report a criterion already has (the
+same task, attempt and digest) without a verdict keeps its verdict and
+finding, for example to change only the reason. This still applies after the
+criterion moves to a new position with the same wording. Only a new verdict
+replaces them. A cleared criterion keeps nothing, so a report attached to it
+again without a verdict is unassessed.
+Only the short finding is meant for the card, not the private reason.
+Changing the next step, status or blocker clears the previous actor unless
+restated (lead, advisor, person or worker). A done goal has no next actor.
+
+Criteria are numbered from zero. Identify one by goal key, criteria_revision
+and index: editing or reordering criteria changes criteria_revision. The budget counts distinct linked tasks,
 not attempts, tokens or elapsed time. Linking neither starts nor limits
-assignments outside this record. Finishing requires current evidence for
+assignments outside this record. Finishing requires current, explicitly accepted evidence for
 every criterion. A reopened task or changed report can invalidate evidence;
 check it even on a previously finished goal. The lead judges whether a report
 actually meets the criterion. Keep titles, blockers and next steps suitable
 for operators and project maintainers on the signed-in Goals page.
+
+Existing finished goals keep their status, but old reports have no recorded
+verdict. Reopening and finishing again requires explicit acceptance.
+The inactivity clock measures new evidence, not checks passed. A report
+(task, attempt and digest) counts once when attached without rejection,
+even if not yet assessed. Reassessing that report does not count again.
+A report once rejected on a goal does not count when attached again without a
+verdict, even after its evidence was cleared or for another criterion. It
+counts once if later assessed `accepted` or `partial`.
+The first completion also counts.
 
 The hub checks at startup and every five minutes. After an hour without
 progress on an active or blocked goal with no running task, it notifies the

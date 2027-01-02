@@ -52,8 +52,9 @@ import {RETRO} from './catalog';
 import type {Pipeline} from './pipeline';
 import type {PullRounds} from './pull-rounds';
 import {reviewClaims} from './review-claim';
+import {GOAL_ACTORS,GOAL_STATUSES,GOAL_VERDICTS,goalLimits} from './goals';
+import {goalService,GoalServiceError,type GoalActor,type GoalService} from './goal-service';
 import {maxReadiness,readinessShown,unready,type Confirmation} from './readiness';
-import {GOAL_STATUSES,GoalError,goalLedger,goalLimits} from './goals';
 import {KINDS as LOOP_KINDS,leadsAlone,LoopError,loopLedger,loopLimits,loopOpenSchema,OUTCOMES as LOOP_OUTCOMES} from './loops';
 
 // MCP at /mcp: Streamable HTTP, answered as plain JSON (no server-initiated
@@ -96,7 +97,9 @@ export type McpOptions={origin:string,
   footerDraft?:(repo:string,number:number,pins:{revision:number,head:string,tree:string,scope:string},why:string,by:Record<string,unknown>)=>Promise<Record<string,unknown>>,
   markConsolidation?:(repo:string,number:number,supersedes:number[],why:string,by:Record<string,unknown>)=>Promise<Record<string,unknown>>,
   recordCreditSources?:(repo:string,number:number,head:string,sources:{number:number,head:string}[],why:string,by:Record<string,unknown>)=>Promise<Record<string,unknown>>},
- prs?:PrStatusApi,updates?:UpdateControl,metrics?:MetricsApi,drafts?:Drafts,controls?:Controls,projects?:ProjectSwitch,findings?:Findings,retro?:Retro,memory?:Memory,pullRounds?:PullRounds,startOf?:Pipeline['startOf'],settings?:ProjectSettings};
+ prs?:PrStatusApi,updates?:UpdateControl,metrics?:MetricsApi,drafts?:Drafts,controls?:Controls,projects?:ProjectSwitch,findings?:Findings,retro?:Retro,memory?:Memory,pullRounds?:PullRounds,startOf?:Pipeline['startOf'],settings?:ProjectSettings,
+ // The hub's goal service (goal-service.ts), on the one ledger goal wakes read too; made on this store when not given.
+ goals?:GoalService};
 // Why a lead gives work (item_give why): the request, event or revision it answers.
 const whyLimit=500;
 // What the lead and the advisor say when they do what an operator does (controls.ts).
@@ -1507,35 +1510,34 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
  };
  // The goal ledger (goals.ts): the lead's to change, like the loops; the advisor reads it (goal_get, goal_list) and
  // changes nothing. It records; it dispatches nothing.
- const goals=goalLedger(store);
- const goalBy=(c:Caller):{token:string,scope:string}=>{if(c.kind!=='brain'||c.scope!=='lead')throw new ToolError('Only the lead keeps goals');return {token:c.name,scope:c.scope}};
- const goalReader=(c:Caller)=>{if(c.kind!=='brain'||(c.scope!=='lead'&&c.scope!=='advisor'))throw new ToolError('Only the lead and the advisor read goals')};
+ // Through the goal service (goal-service.ts), on the hub's one ledger: roles, revisions and replays are the service's
+ // and the ledger's, and a refusal is told as this tool's error, in the words the service gives it.
+ const goals=options.goals??goalService({store});
+ const goalActor=(c:Caller):GoalActor=>c.kind==='brain'?{kind:'brain',name:c.name,scope:c.scope}:{kind:'agent'};
  const goalWriters=['goal_create','goal_update'];
- const goaled=<T>(f:()=>T)=>{try{return f()}catch(e){if(e instanceof GoalError)throw new ToolError(e.message);throw e}};
+ const goaled=<T>(f:()=>T)=>{try{return f()}catch(e){if(e instanceof GoalServiceError)throw new ToolError(e.message);throw e}};
  const goalFields={title:{type:'string',maxLength:goalLimits.title},criteria:{type:'array',minItems:1,maxItems:goalLimits.criteria,items:{type:'string',maxLength:goalLimits.criterion},description:'What shows the goal met, one sentence each, each different'},
   priority:{...I,minimum:-goalLimits.priority,maximum:goalLimits.priority,description:'Higher first; default 0'},budget:{...I,minimum:1,maximum:goalLimits.budget,description:'The most distinct tasks the goal may ever link'},
-  next:{type:'string',maxLength:goalLimits.next,description:'The next step, in your words: required while active or paused'}};
+  next:{type:'string',maxLength:goalLimits.next,description:'The next step, in your words: required while active or paused'},
+  next_actor:{type:['string','null'],enum:[...GOAL_ACTORS,'',null],description:'Who the next step waits on (lead, advisor, person, worker), for whoever reads the goal: informational, nothing is dispatched on it. null or "" for none. It is cleared on next, blocker or status change unless restated; none on completion'}};
  const goalTools:Record<string,Tool>={
-  'goal_create':{description:`Start a durable goal on one project: a key unique on this hub, its repo, a title, the criteria that show it met, a priority and a budget (the most distinct tasks it may ever link, 1 to ${goalLimits.budget}), and next, your next step. It starts active, at revision 1. Several goals may be on one repo. Nothing is opened, given or published: the goal only records, and what to do about it stays yours. The same call again writes nothing (replayed: true); another goal under a key that stands is refused.`,
+  'goal_create':{description:`Start a durable goal on one project: a key unique on this hub, its repo, a title, the criteria that show it met, a priority and a budget (the most distinct tasks it may ever link, 1 to ${goalLimits.budget}), and next, your next step (next_actor, optional: who it waits on). It starts active, at revision 1. Several goals may be on one repo. Nothing is opened, given or published: the goal only records, and what to do about it stays yours. The same call again writes nothing (replayed: true); another goal under a key that stands is refused.`,
    inputSchema:obj({key:{type:'string',description:'The goal\'s name: a-z, 0-9, ".", "_", "-", at most 64, unique on this hub'},repo:S,...goalFields},['key','repo','title','criteria','budget','next']),
-   run:(a,c)=>goaled(()=>goals.create(a,goalBy(c)))},
-  'goal_get':{description:'One goal as it stands: its criteria and, per criterion, the report recorded as evidence (task, attempt, sha256 of the report, the lead\'s reason; never the report) with stale: why it no longer holds (the task reopened, another attempt, the report changed or was retired), or null; tasks linked and budget_left; criteria_met (evidence that holds now), missing and stale criteria, and finishable (status done would be taken now). status, next and blocker are the lead\'s: nothing moves a goal on its own. revision: what goal_update takes (the lead\'s alone; the advisor reads goals, never changes them). updated_at moves with every change, progress_at only with new evidence or finishing. After a restart or in a new session, read goal_get before you continue a goal.',
-   inputSchema:obj({key:S},['key']),run:(a,c)=>{goalReader(c);return goaled(()=>goals.told(a.key))}},
+   run:(a,c)=>goaled(()=>goals.create(goalActor(c),a))},
+  'goal_get':{description:'One goal as it stands: its criteria (criteria_revision: the revision they last changed at, 1 as created; a criterion is (key, criteria_revision, index)) and, per criterion, the report recorded as evidence (task, attempt, sha256 of the report, the lead\'s private reason; never the report), its verdict (accepted, partial, rejected; null: unassessed, as all evidence recorded before verdicts is) and finding (a short line fit for maintainers, or null), with stale: why it no longer holds (the task reopened, another attempt, the report changed or was retired), or null; tasks linked and budget_left; criteria_met (evidence accepted and holding now: stale never counts), missing, stale and unaccepted (holding but not accepted) criteria, and finishable (status done would be taken now). status, next, next_actor (who next waits on, informational) and blocker are the lead\'s: nothing moves a goal on its own. revision: what goal_update takes (the lead\'s alone; the advisor reads goals, never changes them). updated_at moves with every change, progress_at only with a report new to the goal (not rejected) or finishing. After a restart or in a new session, read goal_get before you continue a goal.',
+   inputSchema:obj({key:S},['key']),run:(a,c)=>goaled(()=>goals.get(goalActor(c),a.key))},
   'goal_list':{description:'The goals: active, blocked, paused, then done; highest priority first. Each as goal_get has it, its evidence checked by the report\'s digest. Optional status and repo narrow it.',
    inputSchema:obj({status:{type:'string',enum:[...GOAL_STATUSES]},repo:S}),
-   run:(a,c)=>{
-    goalReader(c);
-    if(a.status!==undefined&&!GOAL_STATUSES.includes(a.status as never))throw new ToolError(`status is ${GOAL_STATUSES.join(', ')}`);
-    if(a.repo!==undefined&&typeof a.repo!=='string')throw new ToolError('repo is owner/name');
-    const all=goals.list({...a.status!==undefined?{status:a.status as never}:{},...a.repo!==undefined?{repo:a.repo as string}:{}});
-    return {goals:all.slice(0,goalLimits.list),...all.length>goalLimits.list?{more:all.length-goalLimits.list}:{}};
-   }},
-  'goal_update':{description:`Change a goal at the revision you read (goal_get): refused when it changed since, so read it again and decide on what it is now; the same call again writes nothing (replayed: true). Give only what changes. Planning: title, criteria (evidence follows a criterion's exact words; a reworded one has none), priority, budget (never below the tasks linked), next, blocker, status, link (task ids on the goal's repo; a task may serve several goals of that repo; each distinct task spends budget for good), clear_evidence (criteria indexes). Progress: evidence [{criterion, task, reason, sha256?}], the report of a linked, done task as it is now (sha256: the one you read, refused if it changed), and status done, taken only when every criterion has evidence that holds now. blocked needs blocker; active and paused need next, and no blocker (give blocker "" to clear it); a done goal changes only when reopened. Nothing is opened or dispatched.`,
+   run:(a,c)=>goaled(()=>goals.list(goalActor(c),{status:a.status,repo:a.repo}))},
+  'goal_update':{description:`Change a goal at the revision you read (goal_get): refused when it changed since, so read it again and decide on what it is now; the same call again writes nothing (replayed: true). Give only what changes. Planning: title, criteria (evidence follows a criterion's exact words; a reworded one has none), priority, budget (never below the tasks linked), next, next_actor (who next waits on: lead, advisor, person, worker, null or "" for none; informational; cleared when next changes unless given with it), blocker, status, link (task ids on the goal's repo; a task may serve several goals of that repo; each distinct task spends budget for good), clear_evidence (criteria indexes). Progress: evidence [{criterion, task, reason, attempt?, sha256?, verdict?, finding?}], the report of a linked, done task as it is now (attempt and sha256: the report you read, compared with the task as it is when the change is written, refused if either differs); reason is private; verdict is your assessment of the report against the criterion (accepted, partial, rejected; left out: keeps the verdict and finding for the same report already attached to this criterion, otherwise unassessed), and a verdict needs both attempt and sha256, from task_get with report_from: 0 (plain task_get has no digest): read the report that way, assess it, and give its attempt and sha256 with the verdict. Refused as stale (a redo, even of identical bytes, or the report changed at the same attempt): reread it with task_get with report_from: 0, reassess it and reattach the evidence with the new pins. Optional finding (with a verdict only): one short line for maintainers, no private detail. The same report given again with a new verdict or finding reassesses it (a rejected report is no progress until it is accepted or partial). status done is taken only when every criterion has evidence accepted and holding now. blocked needs blocker; active and paused need next, and no blocker (give blocker "" to clear it); a done goal changes only when reopened. Nothing is opened or dispatched.`,
    inputSchema:obj({key:S,revision:{...I,minimum:1},...goalFields,blocker:{type:'string',maxLength:goalLimits.blocker,description:'What blocks it: required when blocked, "" to clear'},
     status:{type:'string',enum:[...GOAL_STATUSES]},link:{type:'array',maxItems:goalLimits.link,items:{type:['integer','string']}},
-    evidence:{type:'array',maxItems:goalLimits.criteria,items:obj({criterion:{...I,minimum:0},task:{type:['integer','string']},reason:{type:'string',maxLength:goalLimits.reason},sha256:S},['criterion','task','reason'])},
+    evidence:{type:'array',maxItems:goalLimits.criteria,items:obj({criterion:{...I,minimum:0},task:{type:['integer','string']},reason:{type:'string',maxLength:goalLimits.reason,description:'Why, for the lead and the advisor only'},attempt:{...I,minimum:0,description:'The attempt of the report you read (0 for review_complete), as task_get with report_from: 0 gives it. Required with verdict'},
+     sha256:{type:'string',pattern:'^[0-9a-fA-F]{64}$',description:'The sha256 of the report you read, as task_get with report_from: 0 gives it (plain task_get has no digest). Required with verdict'},
+     verdict:{type:'string',enum:[...GOAL_VERDICTS],description:'accepted, partial or rejected, with attempt and sha256 of the report assessed; left out: keeps the verdict and finding for the same report already attached to this criterion, otherwise unassessed (not enough to finish)'},
+     finding:{type:'string',maxLength:goalLimits.finding,description:'One line on the verdict, fit to show the project\'s maintainers: no private reason. Only with verdict'}},['criterion','task','reason'])},
     clear_evidence:{type:'array',maxItems:goalLimits.criteria,items:{...I,minimum:0}}},['key','revision']),
-   run:(a,c)=>goaled(()=>goals.update(a,goalBy(c)))},
+   run:(a,c)=>goaled(()=>goals.update(goalActor(c),a))},
  };
  const leadTools={...without(brainTools,accessTools),...loopTools,...goalTools};
  // The advisor has what the lead has, a new tool too, but for: the event log and lead_actions (people's own conversations

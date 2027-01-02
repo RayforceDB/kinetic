@@ -12,8 +12,11 @@ import type {Store} from './store';
 //  task part-of goal, attempt part-of task
 //  criterion part-of goal (the current revision's), was-part-of (an earlier one's)
 //  criterion continues criterion: the same words in the criteria revision before
-//  attempt evidence criterion: its report shows it met. evidence-stale: recorded, but it no longer holds (as the ledger says);
-//  evidence-past: cleared, replaced, or for an earlier criteria revision
+//  attempt evidence criterion: its report is recorded for it and holds, whatever its verdict. evidence-stale: recorded, but it
+//  no longer holds (as the ledger says); evidence-past: cleared, replaced, or for an earlier criteria revision
+// An edge records an attachment, not an assessment: a current criterion is closed only by evidence that is current, not
+// stale and accepted by the lead. Unassessed, partial or rejected evidence leaves it open, as does any that went stale.
+// A criterion of an earlier revision is closed.
 // attempt:TASK/0 is a report completed without a run (review_complete): it has no row of its own, and is there while its
 // task is done with that report, or once a goal recorded it. It is closed. A task that waits to be run has none.
 
@@ -80,7 +83,7 @@ export function privateGraph(store:Store,{scope,goals}:{
    const open=new Map(work.open),known=new Map<Ref,boolean>(),evidence:{from:Ref,to:Ref,kind:string,task:number,attempt:number}[]=[],links:{task:number,goal:Ref}[]=[];
    const about=(a:Ref,b:Ref)=>asked.has(a)||asked.has(b);
    for(const h of histories(all)){
-    const goal=goalRef(h.key),met=new Set(h.evidence.filter(e=>e.current&&e.stale===null).map(e=>e.index));
+    const goal=goalRef(h.key),met=new Set(h.evidence.filter(e=>e.current&&e.stale===null&&e.verdict==='accepted').map(e=>e.index));
     known.set(goal,h.status!=='done');
     for(const task of h.tasks)if(about(taskRef(task),goal))links.push({task,goal});
     h.revisions.forEach((r,k)=>r.criteria.forEach((c,index)=>{

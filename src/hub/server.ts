@@ -49,6 +49,7 @@ import {loopWakes} from './loops';
 import {goalWakes,type Goal} from './goal-wakes';
 import {goalLedger} from './goals';
 import {goalBoard,GOALS_PATH} from './goal-board';
+import {goalService} from './goal-service';
 import {sameCause} from './same-cause';
 import {drafts as makeDrafts,defaultRounds,type RoundsThen} from './drafts';
 import {repairOutcomes} from './outcome-repair';
@@ -244,7 +245,9 @@ export function createHub(options:Options){
   advisor:()=>store.db.exists('token',{scope:'advisor',revoked_at:null}),atStart:false,log});
  const capacity=makeCapacity(store,coord,()=>release.latest(),{backlog:work,autofill:filler,lead:()=>bus.leadListens(),nudges:nudger,actions});
  const boardData=makeBoard(store,rooms,acl,{rules:pipeline,capacity});
- const goalPage=goalBoard({ledger,web,access:acl});
+ // One goal service on that ledger for the board's private read and the lead's and the advisor's MCP tools (goal-service.ts).
+ const goals=goalService({ledger,viewers:acl});
+ const goalPage=goalBoard({goals,web});
  // Web Push: what is for a person, to their browsers, with no board open (push.ts).
  const push=makePushes(store,boardData,{origin,log,access:acl,...options.push?{fetch:options.push.fetch,allowed:options.push.allowed}:{}});
  const measure=makeMetrics(options.db,now);
@@ -282,7 +285,7 @@ export function createHub(options:Options){
  const idleWatch=capacity.watch(options.idle);
  // What answered an exact step of hub.underused, proven by the log (answers.ts): hub.answered.
  const answered=makeAnswers(store,work);
- const agentMcp=makeMcp(store,coord,rooms,{actions,origin,deliver,onActed:bus.acted,startOf:flow.startOf,settings:projectSettings,requestNode:bus.requestNode,items,capacity,backlog:work,rules:pipeline,publish,prs,updates,metrics:measure,drafts:draftsApi,controls:control,projects:switcher,pullRounds:githubRounds,findings:found,retro:retros,memory:notes,...bus.views?{nodes:bus.views}:{}});
+ const agentMcp=makeMcp(store,coord,rooms,{actions,origin,deliver,onActed:bus.acted,startOf:flow.startOf,settings:projectSettings,requestNode:bus.requestNode,items,capacity,backlog:work,rules:pipeline,publish,prs,updates,metrics:measure,drafts:draftsApi,controls:control,projects:switcher,pullRounds:githubRounds,findings:found,retro:retros,memory:notes,goals,...bus.views?{nodes:bus.views}:{}});
  const pair=pairing(options.db);
  const rest=api(options.db);
  const limited=rateLimiter(now);

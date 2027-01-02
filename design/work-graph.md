@@ -346,9 +346,18 @@ for (`held_by`). It is internal: no tool or route gives it, and the `graph`,
 | task to goal, attempt to task, current criterion to goal | `part-of` |
 | criterion of an earlier criteria revision to goal | `was-part-of` |
 | criterion to the one with the same words in the revision before | `continues` |
-| attempt to criterion: recorded, and it holds | `evidence` |
+| attempt to criterion: recorded, and it holds (whatever its verdict) | `evidence` |
 | attempt to criterion: recorded, but it no longer holds | `evidence-stale` |
 | attempt to criterion: cleared, replaced, or for an earlier criteria revision | `evidence-past` |
+
+- **Attached is not met.** An evidence edge says a report was attached to a
+  criterion, not that the lead accepted it. A criterion of the current
+  revision is closed only when its current evidence holds (not stale) and its
+  verdict is `accepted`, as `goal_get` counts it; unassessed, `partial` or
+  `rejected` evidence leaves it open, and so does accepted evidence gone
+  stale. The verdict comes from the ledger's `lineage`, recorded with each
+  attachment and carried with it to every revision it applies to. A
+  criterion of an earlier revision is closed.
 
 - **Attempt 0** is a report completed without a run (`review_complete`), which
   has no row in `attempt`. `attempt:TASK/0` is there while its task is done
