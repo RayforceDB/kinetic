@@ -5,6 +5,7 @@ import { ago } from "../format";
 import { projectPath, taskPath } from "../route";
 import { acceptedLine, answerNotes, budgetLine, byProject, criterionMark, doneStaleLine, evidenceAt, gapsLine, goalsMount, markLabel, nextActor, initialGoals, loadGoals, moreLine, nowLine, projectLine, shownFor, statusLabel, type GoalView, type GoalsState } from "../goals";
 import { Empty, Link, Section, useTick } from "../ui";
+import { GoalFlowPanel } from "./goal-flow";
 
 // Goals (src/hub/goal-board.ts): each project's goals side by side, read only. What each does next or why it is blocked,
 // when it last moved and how many of the tasks its budget allows are linked to it. For operators and a project's maintainers.
@@ -14,7 +15,13 @@ import { Empty, Link, Section, useTick } from "../ui";
 
 const REFRESH_MS = 60_000;
 
-function Goal({ g }: { g: GoalView }) {
+/** The goal a card's flow is open for: one at a time, on selection only. */
+const flowSelection = (g: Pick<GoalView, "repo" | "key">) => `${g.repo.toLowerCase()}\n${g.key}`;
+const flowDomId = (g: Pick<GoalView, "repo" | "key">) => `goal-flow-${g.repo}-${g.key}`.replace(/[^A-Za-z0-9_-]/g, "-");
+
+type FlowOpen = { id: string; csrf: string; open: boolean; toggle: () => void };
+
+function Goal({ g, flow }: { g: GoalView; flow: FlowOpen }) {
   const now = nowLine(g);
   const stale = doneStaleLine(g);
   const actor = nextActor(g);
@@ -56,6 +63,13 @@ function Goal({ g }: { g: GoalView }) {
         {g.tasks_more > 0 && <> {moreLine(g.tasks_more, "linked task")}</>}
         {" "}· updated {ago(g.updated_at)} (revision {g.revision})
       </p>
+      <p className="small goal-flow-toggle">
+        <button type="button" className="linkish" aria-expanded={flow.open} aria-controls={flow.open ? flowDomId(g) : undefined} onClick={flow.toggle}>
+          {flow.open ? "Hide the flow" : "Show the flow"}
+        </button>
+        <span className="muted"> · its tasks from source to pull request: attempts, holds, reviews, evidence</span>
+      </p>
+      {flow.open && <GoalFlowPanel id={flow.id} csrf={flow.csrf} goal={g} domId={flowDomId(g)} />}
     </li>
   );
 }
@@ -70,6 +84,8 @@ export function GoalsView({ repo }: { repo?: string }) {
 function GoalsPage({ id, csrf, repo }: { id: string | null; csrf: string; repo: string | null }) {
   const [state, setState] = useState<GoalsState>(() => initialGoals(id));
   const [round, setRound] = useState(0);
+  // The goal whose flow is open; this page is mounted per identity, so a new session, scope or project starts with none.
+  const [selected, setSelected] = useState<string | null>(null);
   useTick(REFRESH_MS);
   useEffect(() => {
     if (!id) return;
@@ -79,6 +95,13 @@ function GoalsPage({ id, csrf, repo }: { id: string | null; csrf: string; repo: 
     return () => { off = true; clearTimeout(t); };
   }, [round]);
   const shown = shownFor(state, id);
+  // A goal no longer in the answer (gone, or moved out of view) closes its flow rather than keep what was read of it.
+  const present = shown.kind === "ready" && selected !== null && shown.answer.goals.some((g) => flowSelection(g) === selected);
+  useEffect(() => { if (shown.kind === "ready" && selected !== null && !present) setSelected(null); }, [shown.kind, present, selected]);
+  const flowOf = (g: GoalView): FlowOpen => {
+    const k = flowSelection(g);
+    return { id: id ?? "", csrf, open: !!id && selected === k, toggle: () => setSelected((s) => (s === k ? null : k)) };
+  };
   return (
     <div className="page">
       <div className="page-head">
@@ -104,7 +127,7 @@ function GoalsPage({ id, csrf, repo }: { id: string | null; csrf: string; repo: 
           {byProject(shown.answer.goals).map((p) => (
             <Section key={p.repo} title={p.repo} id={`g-${p.repo.replace(/[^A-Za-z0-9-]/g, "-")}`} icon={L.ListChecks}
               action={<span className="muted small">{projectLine(p.goals)}</span>}>
-              <ul className="plain-list findings">{p.goals.map((g) => <Goal key={g.key} g={g} />)}</ul>
+              <ul className="plain-list findings">{p.goals.map((g) => <Goal key={g.key} g={g} flow={flowOf(g)} />)}</ul>
             </Section>
           ))}
           {answerNotes(shown.answer).map((n) => <p className="notice small" role="status" key={n}>{n}</p>)}

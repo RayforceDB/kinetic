@@ -37,6 +37,7 @@ const usage=`Usage: kinetic-hub [serve] [--config=FILE] [--option=VALUE ...]
                          | project lead-merges OWNER/NAME on|off | project rule OWNER/NAME RULE on|off
        kinetic-hub waiting | approve SEQ [TEXT] | deny SEQ [TEXT]
        kinetic-hub labels clean OWNER/NAME [--apply]  (Kinetic's labels from before 1.5.0: dry run unless --apply)
+       kinetic-hub goal flow OWNER/NAME KEY  (one goal's flow as the board shows an operator, as JSON; reads only)
        kinetic-hub version
 Every command takes --config=FILE or --db=PATH to find the hub.
 
@@ -85,7 +86,7 @@ export async function main(argv:string[]):Promise<number>{
  const args=command==='serve'&&argv[0]!=='serve'?argv:argv.slice(1);
  if(command==='version'||command==='--version'){console.log(pkg.version);return 0}
  if(command==='help'||command==='--help'||command==='-h'){console.log(usage);return 0}
- const adminCommands=['role','rule','note','token','mute','unmute','waiting','approve','deny','project','labels'];
+ const adminCommands=['role','rule','note','token','mute','unmute','waiting','approve','deny','project','labels','goal'];
  // --prompt-file FILE as well as --prompt-file=FILE (and --model, --effort; token's --github).
  const spaced=['--prompt-file','--file','--model','--effort',...command==='token'?['--github']:[]];
  const joined=args.flatMap((a,i)=>spaced.includes(a)&&args[i+1]!==undefined?[`${a}=${args[i+1]}`]:spaced.includes(args[i-1]!)?[]:[a]);
@@ -176,10 +177,14 @@ async function adminCommand(command:string,rest:string[],flags:Map<string,string
  const reply=await askHub(paths.socket,{command,rest,flags:[...flags]});
  if(reply){for(const l of reply.out)console.log(l);for(const l of reply.err)say(l);return reply.code}
  if(legacyOnly(paths)){say(legacyOnly(paths)!);return 2}
+ // goal is a read: of a database that is there (opening a missing one would make it), unseeded, under its lock, so never
+ // beside a running hub that did not answer; that one is refused as in use, not read.
+ const read=command==='goal';
+ if(read&&!hasGeneration(paths.dir)){say(`No database at ${paths.dir}: nothing to read.`);return 1}
  let db:Rdb;
  try{db=openDatabase(path)}catch(e){say(`Cannot open ${paths.dir}: ${(e as Error).message}`);return 1}
  try{
-  seed(db);
+  if(!read)seed(db);
   return await admin(db,command,rest,flags,{out:line=>console.log(line),err:say});
  }finally{db.close()}
 }

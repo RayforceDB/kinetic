@@ -295,6 +295,7 @@ same options.
 | `kinetic-hub mute [LOGIN\|TOKEN]`, `unmute LOGIN\|TOKEN` | Refuse a person's (and their agents') or a token's room messages; without an argument, list mutes |
 | `kinetic-hub waiting`, `approve SEQ [TEXT]`, `deny SEQ [TEXT]` | The approval requests waiting on you, and your decision ([approvals](#rooms-and-approvals)) |
 | `kinetic-hub labels clean OWNER/NAME [--apply]` | Kinetic's labels from before 1.5 (`kinetic`, `kinetic:*`): lists each label the repository defines with the items carrying it; `--apply` deletes those labels. Dry run without `--apply`. It works through the running hub, which reaches GitHub through the App ([Labels from before 1.5](#labels-from-before-15)) |
+| `kinetic-hub goal flow OWNER/NAME KEY` | One goal's flow as JSON, exactly as the board shows it to an operator; reads only ([Private goal reads](#private-goal-reads)) |
 | `kinetic-hub version` | Print the version |
 
 While the hub runs, the commands that read or change its database (roles,
@@ -7963,6 +7964,80 @@ if one is configured. Editing the plan or replying to a reminder is not
 progress. Paused and done goals are quiet. No reminder lifts a hold, approves
 work, or dispatches a task.
 
+#### Private goal reads
+
+The board reads goals over two private routes. Both are for a person signed
+in on the board only: the request needs the session cookie, the session's
+CSRF token in `X-Kinetic-CSRF` and, when the browser sends it,
+`Sec-Fetch-Site: same-origin`. Tokens and agents use MCP; a bearer token
+here counts as no session. Answers are JSON with
+`Cache-Control: no-store, private` and `Vary: Cookie, X-Kinetic-CSRF`, so no
+shared or public cache keeps them.
+
+- `GET /private/v1/goals?repo=OWNER/REPO` lists goals for the Goals page:
+  all goals for an operator, the goals on repositories a person maintains
+  for anyone else. `repo` is optional.
+- `GET /private/v1/goals/flow?repo=OWNER/REPO&key=KEY` returns one goal's
+  flow, with the goal chosen by key on its repository. It covers the linked
+  tasks from source item through plan, queue, attempts, reviews, drafts and
+  merges, with counts, states, times and costs, all read from that
+  repository only. It includes no titles, reports, reasons, links or
+  logins. An operator can read any repository; anyone else needs to
+  maintain it.
+
+  The flow also keeps the goal's criteria history. A criterion is named
+  by its criteria revision and index, so rewording or reordering criteria
+  makes new criteria. Evidence that was cleared, replaced or left on an
+  earlier revision stays on the earlier criterion it was for, as an
+  `evidence-past` edge. `was-part-of` edges show the earlier criteria,
+  and `continues` edges show where each wording moved. That includes a
+  review completed without a run (`attempt:TASK/0`). Earlier revisions
+  come from that goal's own history alone. An edge to a task that is
+  retired, on another repository or linked only to another goal is
+  neither shown nor counted.
+
+  Lists are bounded, and each says how much it left out: 200 linked tasks
+  traced (`tasks_more`), 20 attempts per task, 50 drafts, 30 revisions
+  and 10 decisions per draft, and 500 graph edges (`links_more`). Current
+  edges come first and historical ones after, newest revision first, so
+  the edge limit drops history before anything current. The hub asks the
+  graph in at most three batches of at most 500 refs each. At most 500
+  earlier criteria are asked, newest revision first; `criteria_past`
+  gives the earlier revisions, the criteria asked, and how many older
+  ones were not (`more`). An earlier criterion that was not asked is
+  neither named nor counted. `truncated` is true when any of these
+  limits cut something.
+
+Statuses: `401` with no session; `403` without the CSRF token, from
+another site, or for a repository the person does not maintain. That `403`
+is the same whether or not the goal exists. `400` when `repo` or `key` is
+missing, malformed or given twice. `404` when the goal is not on that
+repository, which covers both a goal that does not exist and a goal on
+another repository. `503` when GitHub cannot confirm the permission. Any
+method but GET gets `405` (`Allow: GET`). Any other path under `/private/`
+gets `404`, never the board's page.
+
+At the hub's own machine, `kinetic-hub goal flow OWNER/NAME KEY` prints
+the same flow on one line, byte for byte the JSON an operator gets from
+the flow route (only `at`, the time it was read, differs). It is the
+operator's read with no sign-in: whoever can open the hub's database, by
+its admin socket (readable by the hub's user alone) or its files, may read
+any goal. No token is made, no MCP tool answers it, and no request, header
+or token over HTTP counts as this local reader. It writes nothing. Exit
+codes: `0` with the flow on stdout; `1` when the goal is not on that
+repository (missing or on another, the same message), or the database is
+missing or in use; `2` for a malformed repository or key, or other usage.
+
+While the hub runs, the hub reads it, in its own process, through the
+admin socket. Offline, the command opens the database under its lock and
+reads what was last committed there. Limits offline: a hub that is running
+but whose socket is gone is refused as in use, never read beside; a
+database that does not exist is not made; opening one may still do the
+store's own housekeeping, as any start of the hub does (putting back a
+history day a crash left aside, removing generations already superseded),
+before anything is read. To read without even that, point `--db` at a copy
+made by `kinetic-hub backup`.
+
 ### Experiment loops
 
 The lead keeps a ledger of experiments it runs with internal tasks
@@ -8822,6 +8897,8 @@ beside the outcomes) (bus method `metrics
 | `GET /auth/github`, `/auth/github/callback` | people | [Sign in to the board](#signing-in) with GitHub |
 | `GET /auth/session` | the board | Who is signed in, and the session's CSRF token |
 | `POST /auth/logout` | the board | Sign out (same origin and CSRF token required) |
+| `GET /private/v1/goals?repo=` | the board (operators, maintainers) | The Goals page's list, [below](#private-goal-reads) |
+| `GET /private/v1/goals/flow?repo=OWNER/REPO&key=KEY` | the board (operators, maintainers) | One goal's flow, [below](#private-goal-reads) |
 | `GET /api/v1/...` | anyone | Public REST API, below |
 | `GET /bus/v1` (WebSocket) | nodes, operators, anyone | [The bus](#tasks-the-bus-and-handoffs) |
 | `POST /mcp` | tokens | [MCP](#tokens-and-mcp) |

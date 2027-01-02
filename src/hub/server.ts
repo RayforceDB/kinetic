@@ -49,7 +49,7 @@ import {retention} from './retention';
 import {loopWakes} from './loops';
 import {goalWakes,type Goal} from './goal-wakes';
 import {goalLedger} from './goals';
-import {goalBoard,GOALS_PATH} from './goal-board';
+import {goalBoard,GOAL_FLOW_PATH,GOALS_PATH} from './goal-board';
 import {goalService} from './goal-service';
 import {sameCause} from './same-cause';
 import {drafts as makeDrafts,defaultRounds,type RoundsThen} from './drafts';
@@ -248,7 +248,7 @@ export function createHub(options:Options){
  const capacity=makeCapacity(store,coord,()=>release.latest(),{backlog:work,autofill:filler,lead:()=>bus.leadListens(),nudges:nudger,actions});
  const boardData=makeBoard(store,rooms,acl,{rules:pipeline,capacity});
  // One goal service on that ledger for the board's private read and the lead's and the advisor's MCP tools (goal-service.ts).
- const goals=goalService({ledger,viewers:acl});
+ const goals=goalService({store,ledger,viewers:acl});
  const goalPage=goalBoard({goals,web});
  // Web Push: what is for a person, to their browsers, with no board open (push.ts).
  const push=makePushes(store,boardData,{origin,log,access:acl,...options.push?{fetch:options.push.fetch,allowed:options.push.allowed}:{}});
@@ -301,7 +301,9 @@ export function createHub(options:Options){
    if(!server)return plain(426,{upgrade:'websocket'});
    return bus.upgrade(req,server,address);
   }
-  if(path===GOALS_PATH)return (await goalPage(req,path))!;
+  if(path===GOALS_PATH||path===GOAL_FLOW_PATH)return (await goalPage(req,path))!;
+  // Private reads are only those above: any other path under /private/ is not found, never the board's public page.
+  if(path.startsWith('/private/'))return plain(404);
   if(path==='/mcp')return agentMcp(req,server?()=>server.timeout(req,0):undefined);
   if(path==='/github/webhook')return github.handle(req);
   if(path.startsWith('/auth/'))return web.handle(req,path);

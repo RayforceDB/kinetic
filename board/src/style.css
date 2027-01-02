@@ -833,6 +833,49 @@ button.choice:disabled { opacity: 0.6; cursor: default; }
 .goal-card .goal-mark.hot { color: var(--no); background: color-mix(in srgb, var(--no) 13%, transparent); }
 .goal-card .goal-mark-partial .goal-mark, .goal-card .goal-mark-unchecked .goal-mark { color: var(--accent); background: var(--accent-dim); }
 .goal-card .goal-finding { display: block; margin: 2px 0 0; color: var(--ink2); }
+/* A goal's flow, on its card (views/goal-flow.tsx): each task's steps, past, now and not reached; holds, evidence, limits. */
+.goal-card .goal-flow-toggle { margin-top: 6px; }
+.goal-flow { margin: 8px 0 2px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); min-width: 0; }
+/* Keep the outer card list flex rules off nested task, evidence and attempt rows. */
+.goal-flow li:not(.goal-step) { display: block; }
+.goal-flow li.goal-step { align-items: stretch; flex-wrap: nowrap; gap: 2px; }
+.goal-flow.goal-flow-bare { padding: 8px 14px; }
+.goal-flow p { margin: 4px 0; }
+.goal-flow h4 { margin: 12px 0 4px; font: 600 0.875rem/1.4 var(--sans); color: var(--strong); }
+.goal-flow ol.plain, .goal-flow ul.plain { list-style: none; margin: 4px 0; padding: 0; }
+.goal-flow ol.plain > li, .goal-flow ul.plain > li { margin: 3px 0; overflow-wrap: anywhere; }
+.goal-flow ul.plain ul.plain { margin-left: 14px; }
+.goal-flow-totals { color: var(--ink2); }
+.goal-flow-stale { padding: 4px 10px; border-radius: 8px; color: var(--accent); background: var(--accent-dim); }
+.goal-flow-limit { color: var(--mute); }
+.goal-flow-foot { margin-top: 8px; }
+.goal-flow-tasks { list-style: none; margin: 8px 0; padding: 0; }
+.goal-flow-task { padding: 8px 0; border-top: 1px solid var(--line); min-width: 0; }
+.goal-flow-task:first-child { border-top: 0; }
+.goal-flow-task-head { overflow-wrap: anywhere; }
+.goal-flow-hold { color: var(--ink2); overflow-wrap: anywhere; }
+.goal-flow-hold.held { color: var(--accent); }
+.goal-flow-steps { list-style: none; margin: 6px 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 6px; }
+.goal-step { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 6px 8px; border: 1px solid var(--line); border-left-width: 3px; border-radius: 8px; font-size: 0.8125rem; overflow-wrap: anywhere; }
+.goal-step-label { font-weight: 600; color: var(--strong); }
+.goal-step-phase { margin-left: 4px; font-weight: 450; color: var(--mute); }
+.goal-step-text { color: var(--ink2); }
+.goal-step.step-past { border-left-color: var(--ok); }
+.goal-step.step-current { border-color: var(--blue); border-left-color: var(--blue); background: var(--blue-dim); }
+.goal-step.step-current .goal-step-phase { color: var(--blue); }
+.goal-step.step-ahead { border-style: dashed; border-left-style: solid; }
+.goal-step.step-none, .goal-step.step-na, .goal-step.step-unknown { opacity: 0.75; border-style: dashed; }
+.goal-step.step-hot { border-left-color: var(--accent); }
+.goal-flow-attempts summary, .goal-flow-evidence summary, .goal-flow-links summary, .goal-flow-drafts summary { cursor: pointer; color: var(--ink2); }
+.goal-flow-attempts .attempt-failed, .goal-flow-attempts .attempt-lost { color: var(--no); }
+.goal-flow-evidence, .goal-flow-links { margin: 8px 0; }
+.goal-flow .edge-past { color: var(--mute); }
+.goal-flow .edge-past .badge { opacity: 0.8; }
+@media (max-width: 560px) {
+  .goal-flow { padding: 8px 10px; margin-left: -4px; margin-right: -4px; }
+  .goal-flow-steps { grid-template-columns: 1fr; }
+  .goal-step { flex-direction: row; flex-wrap: wrap; column-gap: 8px; }
+}
 .filters { display: inline-flex; gap: 8px; }
 .findings > li.note { display: block; }
 .note-text { white-space: pre-wrap; overflow-wrap: anywhere; }
