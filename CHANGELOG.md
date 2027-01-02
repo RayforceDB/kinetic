@@ -5,6 +5,21 @@ format `## X.Y.Z` (or `## Unreleased` until tagging).
 
 ## Unreleased
 
+## 1.17.1
+
+- **The lead sees what it settled before it opens the next loop round (#547).**
+  Before, a settled round's outcome and reason were stored but only shown in
+  each round's record, so after a restart nothing pointed the lead back to why
+  a trial was inconclusive or which round the next prior rested on. Now, where
+  `loop_get`, `loop_settle` or a replayed `loop_register` offers `next.register`, it also gives
+  `feedback`: the latest settlement, the evidence round the next prior names,
+  and the rounds passed over since (failed, cancelled, report missing, stale
+  prior or inconclusive validation), with reasons clipped to 300 characters. It is lead-only and read-only:
+  the register step is unchanged, and no event, `loop_list`, `task_open` reply or
+  task context carries it. Terminal and stale loops have none. `loop_get`'s
+  description tells the lead to read it after a restart before continuing.
+  Nothing is opened, woken or adopted, and budgets do not change.
+
 ## 1.17.0
 
 - **Long decisions selected for an agent reach it whole (#544).** Before, a
