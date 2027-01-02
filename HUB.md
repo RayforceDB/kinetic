@@ -2719,7 +2719,7 @@ claude mcp add --transport http kinetic https://kinetic.example.org/mcp \
 | `pr_status {repo, number}`, `prs_status {repo?, state?}` | One pull request's way to a merge at its current head, or every pull request Kinetic has a part in (see Pull request status) |
 | `pr_hold {repo, number, why}`, `pr_release {repo, number, why?, word?}` | Hold a pull request's merge on the hub, or release the hold; nothing goes to GitHub (see [Holding a merge](#holding-a-merge)) |
 | `metrics {repo?, since?, until?}` | Merged fixes, lead times between stages, queue wait, rework, waste and cost per merged change (see Metrics) |
-| `findings_list {repo?, state?, limit?}`, `finding_file {id, why?}`, `finding_dismiss {id, why}`, `finding_merge {id, into}` | Problems agents reported outside their task; file one as an issue, dismiss or merge one (see [Findings](#findings)) |
+| `findings_list {repo?, state?, limit?, page?, cursor?}`, `finding_file {id, why?}`, `finding_dismiss {id, why}`, `finding_merge {id, into}` | Problems agents reported outside their task; file one as an issue, dismiss or merge one (see [Findings](#findings)) |
 | `recommendations {repo?, state?, limit?}`, `recommendation_decide {id, state, note?, into?}` | What retrospectives recommend, ranked by how many items said it; mark one adopted, dismissed, open or merged (see [Retrospective](#retrospective)) |
 | `task_republish {task, force?}` | Publish a finished task again from the start (see Publishing) |
 | `task_scope_correct {task, pull_url, scope, head?, review?, why}` | Record a legacy pull request a person confirmed is partial work, so it no longer blocks the issue's fix (one with corrections pushed: `part` at its reviewed `head`, with the approving `review`) (see Publishing) |
@@ -3131,7 +3131,8 @@ is kept from its start (`Go on with since: N`). In an object the task's journal
 goes first, then whatever is largest; comments, reviews, attempts and journals
 keep their newest. The lead's notes on the item (`your_notes`) and its playbook
 (`guide`) are never cut, and a page of `task_patch_read` is at most 30 KiB for
-it, always exact. Answers to operators and agents are whole.
+it, always exact. So is a page of `findings_list` (`page: true`, see
+[Reading findings in pages](#reading-findings-in-pages)). Answers to operators and agents are whole.
 
 ### The lead's memory
 
@@ -7596,10 +7597,49 @@ FINDING: medium src/io.ts:88 — read() ignores a short read
   saying why ([Who controls the hub](#who-controls-the-hub)). Or they dismiss it with a reason (`finding_dismiss`, kept
   as `why`; the lead may too), and a person may reopen a dismissed one.
 - **Where they show.** The board's Findings view (maintainers see their
-  projects', operators every project's), `findings_list` for the lead.
+  projects', operators every project's), `findings_list` for the lead
+  (read all of them in pages: see below).
   Events: `finding.reported`, `finding.checking`, `finding.lowered`,
   `finding.filed`, `finding.dismissed`,
   `finding.reopened`, `finding.merged` (private).
+
+#### Reading findings in pages
+
+`findings_list` without `page` or `cursor` answers as it always did:
+`{findings}`, the first `limit` (default 200, at most 500), which an answer
+to the lead cuts to what fits ([What an answer to the lead
+holds](#what-an-answer-to-the-lead-holds)). To read every finding of a
+query, page through them (from 1.19.0):
+
+- **Pages.** Call with `page: true` and the `repo` and `state` you want,
+  then, while `next_cursor` is not null, again with the same `repo` and
+  `state` and `cursor: <next_cursor>`. Each answer is
+  `{findings, next_cursor}`. A page holds at most `limit` findings and at
+  most what fits one answer to the lead (45,000 characters of JSON), at least
+  one: it is never cut, for anyone. `next_cursor: null` means that page was
+  the last; a page that ends the list exactly is not followed by an empty one.
+  `limit` may differ from page to page.
+- **Order.** The list's order, the same as without pages: open findings
+  first, then `high`, `medium`, `low`, then most reports, then most
+  recently updated, then lowest id. The id last means no two findings tie,
+  so on findings that do not change, the pages joined are exactly the
+  unpaged list: none skipped, none twice.
+- **Scope.** Pages list what the unpaged answer lists for the same `repo`
+  and `state` (no `repo`: every project's), with the same fields.
+- **Cursors.** A cursor is opaque: it holds the last finding's place in the
+  order and which `state` and `repo` it is of, not the finding itself. One
+  not returned by the hub, changed, or given with another `state` or
+  `repo` is refused (start again with `page: true`). So is `cursor` with
+  `page: false`. A cursor does not expire.
+- **Changes while you page.** Each page reads the findings as they are when
+  it is asked for; nothing is held between pages. A finding whose place
+  moves while you read (reported again, its severity changed, filed,
+  dismissed, reopened or merged, which changes its update time and maybe its
+  state) can come twice or not at all; one that leaves the `state` asked
+  for is not listed after; a new finding comes only if its place is after
+  your cursor. Every finding that stays as it was comes exactly once. To be
+  sure of the current list, read it again from the start, or follow the
+  `finding.*` events.
 
 ### Internal tasks
 

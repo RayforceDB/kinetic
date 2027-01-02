@@ -135,3 +135,127 @@ test('the lead opens an issue itself, once: not a second with the same title, no
   await expect(open({title:' '})).rejects.toThrow('title is');
  }finally{await h.stop()}
 });
+
+// Paged findings_list (HUB.md, Reading findings in pages), on findings written straight into the store: many that tie on
+// everything but their id, in two projects and all states, with evidence long enough that pages end on size.
+function seed(h:StartedHub,n:number){
+ const states=['open','open','open','filed','dismissed','merged'],severities=['high','medium','low'];
+ for(let i=0;i<n;i++){
+  const r=i%5===4?'octo/other':repo,state=states[i%states.length]!;
+  h.db.insert('finding',{repo:r,key:`p${i}\nt${i}`,path:`src/f${i%7}.ts`,line:i,severity:severities[i%3]!,title:`Synthetic finding ${i}`,
+   evidence:`${'e'.repeat(1900)} ${i}`,state,merged_into:null,issue_url:state==='filed'?`https://github.com/${r}/issues/${i}`:null,why:null,decided_by:null,
+   reports:1+(i%4===0?1:0),first_task:null,last_task:null,created_at:1000,updated_at:i%10<5?2000:3000});
+ }
+}
+// Every page from the first, raw: its text as the lead's client gets it.
+async function pages(h:StartedHub,token:string,args:Record<string,unknown>){
+ const out:{text:string,value:any}[]=[];
+ for(let cursor:string|undefined;;){
+  const r=await h.mcp(token,'tools/call',{name:'findings_list',arguments:cursor===undefined?{...args,page:true}:{...args,cursor}});
+  if(r.result.isError)throw Error(r.result.content[0].text);
+  const text=r.result.content[0].text,value=JSON.parse(text);
+  out.push({text,value});
+  if(value.next_cursor===null)return out;
+  expect(out.length).toBeLessThan(1000);
+  cursor=value.next_cursor;
+ }
+}
+const ids=(l:{id:number}[])=>l.map(f=>f.id);
+
+test('findings_list pages: whole pages under the lead\'s limit, in the list\'s order, each finding exactly once',async()=>{
+ const {h}=await world();
+ try{
+  seed(h,260);
+  const op=createToken(h.db,'anna'),lead=createToken(h.db,'morsel',Date.now(),'lead');
+  for(const q of [{},{repo},{state:'all'},{repo:'OCTO/Other',state:'all'},{state:'filed'}] as Record<string,unknown>[]){
+   // The unpaged answer to an operator is whole: the order pages keep.
+   const whole=await h.tool(op,'findings_list',{...q,limit:500});
+   expect(Object.keys(whole)).toEqual(['findings']);
+   const got=await pages(h,lead,q);
+   for(const p of got){
+    expect(p.text.length).toBeLessThanOrEqual(45_000);
+    expect(Object.keys(p.value)).toEqual(['findings','next_cursor']);
+    expect(p.value.findings.length).toBeGreaterThan(0);
+   }
+   const seen=got.flatMap(p=>ids(p.value.findings));
+   expect(seen).toEqual(ids(whole.findings));
+   expect(new Set(seen).size).toBe(seen.length);
+   // Each page is what the unpaged list holds there, field for field.
+   expect(got.flatMap(p=>p.value.findings)).toEqual(whole.findings);
+  }
+  // The order: open first, severity, most reports, newest, then the id; ties on all but the id are many.
+  const all=(await h.tool(op,'findings_list',{state:'all',limit:500})).findings as any[];
+  expect(all.length).toBe(260);
+  const sev=(s:string)=>['high','medium','low'].indexOf(s);
+  expect(all.map(f=>f.id)).toEqual([...all].sort((a,b)=>Number(b.state==='open')-Number(a.state==='open')||sev(a.severity)-sev(b.severity)||b.reports-a.reports||b.updated_at-a.updated_at||a.id-b.id).map(f=>f.id));
+  // The unpaged answer to the lead is still cut where it does not fit, and says so, as before.
+  const cut=await h.mcp(lead,'tools/call',{name:'findings_list',arguments:{state:'all',limit:500}});
+  const body=JSON.parse(cut.result.content[0].text);
+  expect(body.left_out).toContain('findings: first');
+  expect(body.next_cursor).toBeUndefined();
+  // limit narrows a page; a last page that ends the list exactly has next_cursor null, with no empty page after it.
+  const narrow=await pages(h,lead,{state:'all',limit:7});
+  expect(narrow.every(p=>p.value.findings.length<=7)).toBe(true);
+  expect(narrow.flatMap(p=>ids(p.value.findings))).toEqual(ids(all));
+  const few=all.filter(f=>f.state==='filed'&&f.repo==='octo/other');
+  expect(few.length).toBeGreaterThan(1);
+  const exact=await pages(h,lead,{repo:'octo/other',state:'filed',limit:few.length});
+  expect(exact.length).toBe(1);
+  expect(ids(exact[0]!.value.findings)).toEqual(ids(few));
+  // Nothing matches: one empty last page.
+  expect(await h.tool(lead,'findings_list',{repo:'octo/none',page:true})).toEqual({findings:[],next_cursor:null});
+ }finally{await h.stop()}
+});
+
+test('findings_list cursors: refused when made up, changed or of another query; page false is the unpaged answer',async()=>{
+ const {h}=await world();
+ try{
+  seed(h,40);
+  const lead=createToken(h.db,'morsel',Date.now(),'lead');
+  const first=await h.tool(lead,'findings_list',{repo,state:'all',limit:5,page:true});
+  const cursor=first.next_cursor as string;
+  expect(typeof cursor).toBe('string');
+  expect((await h.tool(lead,'findings_list',{repo:'Octo/Project',state:'all',limit:5,cursor})).findings[0].id).not.toBe(first.findings[0].id);
+  const other=/another query/;
+  await expect(h.tool(lead,'findings_list',{repo,limit:5,cursor})).rejects.toThrow(other);
+  await expect(h.tool(lead,'findings_list',{state:'all',limit:5,cursor})).rejects.toThrow(other);
+  await expect(h.tool(lead,'findings_list',{repo:'octo/other',state:'all',cursor})).rejects.toThrow(other);
+  const decoded=JSON.parse(Buffer.from(cursor,'base64url').toString());
+  const made=(v:unknown)=>Buffer.from(JSON.stringify(v)).toString('base64url');
+  for(const bad of ['', 'not a cursor!', cursor+'x', 'x'.repeat(300), made({...decoded,v:2}), made({...decoded,k:decoded.k.slice(1)}), made({...decoded,k:[2,0,0,0,1]}),
+   made({...decoded,k:[0,0,0,0,1.5]}), made({...decoded,extra:1}), made([1,2]), Buffer.from('{').toString('base64url')])
+   await expect(h.tool(lead,'findings_list',{repo,state:'all',cursor:bad})).rejects.toThrow(/cursor/);
+  await expect(h.tool(lead,'findings_list',{repo,state:'all',cursor:7})).rejects.toThrow(/cursor/);
+  await expect(h.tool(lead,'findings_list',{repo,state:'all',cursor,page:false})).rejects.toThrow(/cursor/);
+  await expect(h.tool(lead,'findings_list',{repo,page:'yes'})).rejects.toThrow(/page/);
+  expect(Object.keys(await h.tool(lead,'findings_list',{repo,page:false,limit:3}))).toEqual(['findings']);
+ }finally{await h.stop()}
+});
+
+test('findings_list pages while findings change: what did not change comes once; what moved may not',async()=>{
+ const {h}=await world();
+ try{
+  seed(h,60);
+  const op=createToken(h.db,'anna'),lead=createToken(h.db,'morsel',Date.now(),'lead');
+  const before=ids((await h.tool(op,'findings_list',{state:'all',limit:500})).findings);
+  expect(before.length).toBe(60);
+  const first=await h.tool(lead,'findings_list',{state:'all',limit:10,page:true});
+  const rest=before.slice(10);
+  // A finding still ahead is reported again and moves to the top, behind the cursor; another is decided and its update
+  // time moves; a new one sorts first. None of them is a reason to refuse the cursor.
+  const moved=rest[20]!,decided=rest[5]!;
+  h.db.update('finding',{id:moved},{reports:50,severity:'high',state:'open',updated_at:9000});
+  h.db.update('finding',{id:decided},{updated_at:9000});
+  const fresh=h.db.insert('finding',{repo,key:'new\nnew',path:null,line:null,severity:'high',title:'New',evidence:null,state:'open',reports:9,created_at:9000,updated_at:9000}).id;
+  const seen=[...ids(first.findings)];
+  for(let cursor=first.next_cursor;cursor;){
+   const p=await h.tool(lead,'findings_list',{state:'all',limit:10,cursor});
+   seen.push(...ids(p.findings));cursor=p.next_cursor;
+  }
+  expect(seen).not.toContain(moved);
+  expect(seen).not.toContain(fresh);
+  const stayed=before.filter(i=>i!==moved&&i!==decided);
+  for(const i of stayed)expect(seen.filter(s=>s===i).length).toBe(1);
+  expect(seen.filter(s=>s!==decided)).toEqual(stayed);
+ }finally{await h.stop()}
+});
