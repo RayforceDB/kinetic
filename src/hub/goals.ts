@@ -94,6 +94,14 @@ export type Goal={
  blocker:string,
  updated_at:number,progress_at:number,revision:number,
 };
+/** A goal's private history, as the lineage projection answers it (internal: no tool or view reads it). */
+export type GoalHistory={key:string,repo:string,status:GoalStatus,tasks:number[],criteria_revision:number,
+ /** Every effective criteria revision, oldest first; previous: the index of the same exact wording in the revision before, or null. */
+ revisions:{criteria_revision:number,criteria:{text:string,previous:number|null}[]}[],
+ /** One record per attachment per criteria revision it applied to, oldest first. current: the live attachment only; stale: as goal_get has it, for the current only. */
+ evidence:{criteria_revision:number,index:number,task:number,attempt:number,sha256:string,current:boolean,stale:string|null}[]};
+/** Goals' histories: keys (any of them) and tasks (linked to any of them), both when both are given; an empty list matches none. */
+export type GoalLineage=(q?:{keys?:readonly string[],tasks?:readonly number[]})=>GoalHistory[];
 type By={token:string,scope:string};
 type Recorded=Omit<GoalEvidence,'stale'>;
 type State={key:string,repo:string,title:string,criteria:string[],criteria_revision:number,priority:number,budget:number,tasks:number[],evidence:(Recorded|null)[],
@@ -225,10 +233,18 @@ export function goalLedger(store:Store){
  // then the fold starts over. Folded states are the ledger's own; what it hands out is built from them anew.
  let seen:readonly Row[]|undefined,folded=0;
  const goals=new Map<string,State>();
+ // The committed rows by goal key, kept with the fold: what lineage replays, without reading other goals' histories.
+ const byKey=new Map<string,Row[]>();
  function committed():ReadonlyMap<string,State>{
   const rows=all().all;
-  if(rows!==seen){seen=rows;folded=0;goals.clear()}
-  while(folded<rows.length)foldRow(goals,rows[folded++]!,false);
+  if(rows!==seen){seen=rows;folded=0;goals.clear();byKey.clear()}
+  while(folded<rows.length){
+   const r=rows[folded++]!,key=r.subject.slice('goal:'.length);
+   let list=byKey.get(key);
+   if(!list)byKey.set(key,list=[]);
+   list.push(r);
+   foldRow(goals,r,false);
+  }
   return goals;
  }
  // Folds a row into a map of states; cow: copy a state before changing it (the committed fold is not changed for a row
@@ -243,16 +259,18 @@ export function goalLedger(store:Store){
   into.set(key,to);
  }
  const open=openGoalEvents(store);
- function states():ReadonlyMap<string,State>{
+ /** What is committed, and the goal events of the transaction open now that it does not hold yet: each read once. */
+ function snapshot():{base:ReadonlyMap<string,State>,extra:readonly Row[],states:ReadonlyMap<string,State>}{
   const base=committed(),rows=open.current();
-  if(!rows.length)return base;
+  if(!rows.length)return {base,extra:[],states:base};
   // Where the history takes an event as it is written (a database in memory), what is kept holds it already.
   const newest=db.newestEvent,extra=rows.filter(r=>r.seq>newest);
-  if(!extra.length)return base;
+  if(!extra.length)return {base,extra,states:base};
   const out=new Map(base);
   for(const r of extra)foldRow(out,r,true);
-  return out;
+  return {base,extra,states:out};
  }
+ const states=()=>snapshot().states;
 
  const task=(id:number)=>db.get<TaskRow>('task',{id},{cols:['id','repo','state','attempts','output']});
  /** Why a recorded report does not hold now, or null. full: also the retirement marker (a read of the log); retiring clears the report, so the digest shows it too. */
@@ -421,8 +439,60 @@ export function goalLedger(store:Store){
   });
  }
 
+ /** A goal's history, replayed with the fold from its own rows into a state of its own: nothing kept is changed. */
+ function history(key:string,rows:readonly Row[]):GoalHistory|null{
+  const into=new Map<string,State>();
+  const revisions:GoalHistory['revisions']=[];
+  // One record per attachment (the recorded object, which the fold carries as it is) per criteria revision, in order.
+  const records:{e:Recorded,rev:number,index:number}[]=[],had=new Map<Recorded,Set<number>>();
+  for(const r of rows){
+   foldRow(into,r,false);
+   const s=into.get(key);
+   if(!s)continue;
+   const last=revisions[revisions.length-1];
+   if(!last||last.criteria_revision!==s.criteria_revision){
+    const before=last?last.criteria.map(c=>c.text):[];
+    revisions.push({criteria_revision:s.criteria_revision,criteria:s.criteria.map(text=>{const i=before.indexOf(text);return {text,previous:i<0?null:i}})});
+   }
+   // Looked at once the whole event is taken: a carry replaced or cleared in the same event leaves no record.
+   s.evidence.forEach((e,index)=>{
+    if(!e)return;
+    let revs=had.get(e);
+    if(!revs)had.set(e,revs=new Set());
+    if(revs.has(s.criteria_revision))return;
+    revs.add(s.criteria_revision);
+    records.push({e,rev:s.criteria_revision,index});
+   });
+  }
+  const s=into.get(key);
+  if(!s)return null;
+  const live=new Set(s.evidence.filter((e):e is Recorded=>!!e));
+  return {key:s.key,repo:s.repo,status:s.status,tasks:[...s.tasks],criteria_revision:s.criteria_revision,revisions,
+   evidence:records.map(({e,rev,index})=>{
+    const current=rev===s.criteria_revision&&live.has(e);
+    return {criteria_revision:rev,index,task:e.task,attempt:e.attempt,sha256:e.sha256,current,stale:current?staleness(e,true):null};
+   })};
+ }
+ const lineage:GoalLineage=(q={})=>{
+  const {base,extra,states:now}=snapshot();
+  const keys=q.keys?new Set(q.keys):null,tasks=q.tasks?new Set(q.tasks):null;
+  if(keys?.size===0||tasks?.size===0)return [];
+  // Chosen on where each goal stands now (a task linked stays linked), before any history is read.
+  const chosen=(keys?[...keys].flatMap(k=>{const s=now.get(k);return s?[s]:[]}):[...now.values()])
+   .filter(s=>!tasks||s.tasks.some(t=>tasks.has(t)))
+   .sort(goalOrder);
+  return chosen.flatMap(s=>{
+   const subject=`goal:${s.key}`,own=extra.filter(r=>r.subject===subject);
+   const rows=base.has(s.key)?byKey.get(s.key)??[]:[];
+   const h=history(s.key,own.length?[...rows,...own]:rows);
+   return h?[h]:[];
+  });
+ };
+
  return {
   create,update,
+  /** Internal: goals' private histories (criteria revisions, every attachment), read with the open transaction. */
+  lineage,
   /** A goal as it stands, evidence checked now (retirement included); null when there is none. */
   get(key:unknown):Goal|null{const s=states().get(goalKey(key));return s?view(s,true):null},
   /** goal_get's answer: the goal with criteria_met, budget_left, finishable, and the missing and stale criteria. */
