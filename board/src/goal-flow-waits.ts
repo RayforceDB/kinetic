@@ -10,6 +10,15 @@ import type { FlowHoldCondition, FlowRef, FlowSourceHold, FlowWait, FlowWaitRole
 import { count } from "./format";
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+/** The widest time a Date holds (ECMAScript: ±8.64e15 ms); past it toISOString throws. */
+const MAX_TIME = 8.64e15;
+/** A time as ms the board can say, or null: a number that is not finite or lies outside a Date's range is not readable. */
+const readableTime = (v: unknown): number | null => typeof v === "number" && Number.isFinite(v) && Math.abs(v) <= MAX_TIME ? v : null;
+/** A time in words (ISO, whole seconds without ".000"), or null when it is not readable. */
+const iso = (ms: number | null): string | null => {
+  const t = readableTime(ms);
+  return t === null ? null : new Date(t).toISOString().replace(/\.000Z$/, "Z");
+};
 const ROLES: readonly FlowWaitRole[] = ["lead", "operators", "maintainers", "advisor"];
 
 /** A wait as this board reads it, or null for one it does not know. */
@@ -20,7 +29,7 @@ function wait(v: unknown): FlowWait | null {
   const responsible = Array.isArray(v.responsible) && v.responsible.length && v.responsible.every((r) => ROLES.includes(r as FlowWaitRole))
     ? (v.responsible as FlowWaitRole[]) : null;
   const next = v.next_action === "answer" || v.next_action === "wait_until" ? v.next_action : null;
-  const until = typeof v.until === "number" && Number.isFinite(v.until) ? v.until : null;
+  const until = readableTime(v.until);
   if (v.kind === "question") return { ref: v.ref, kind: "question", holds, holds_more, next_action: next === "answer" ? "answer" : null, responsible, until: null };
   return { ref: v.ref, kind: "time", holds, holds_more, next_action: next === "wait_until" && until !== null ? "wait_until" : null, responsible: null, until: next === "wait_until" ? until : null };
 }
@@ -34,8 +43,10 @@ export function flowWaits(f: GoalFlow, task?: FlowRef): FlowWait[] {
 const roleWords: Record<FlowWaitRole, string> = { lead: "the lead", operators: "operators", maintainers: "maintainers", advisor: "the advisor" };
 const either = (words: string[]) => words.length <= 1 ? words.join("") : `${words.slice(0, -1).join(", ")} or ${words[words.length - 1]}`;
 
-/** A wait in words: what it waits for, and from whom only as recorded. */
-export function waitLine(w: FlowWait): string {
+/** A wait in words: what it waits for, and from whom only as recorded. The waits are as the hub listed them when the flow
+ * was read; a time gate whose time has passed since (by now, the reader's clock) is said as passed, never as lifted: only
+ * the hub lifts it, and the board learns that on the next read. */
+export function waitLine(w: FlowWait, now: number = Date.now()): string {
   if (w.kind === "question") {
     const id = /^question:(\d+)$/.exec(w.ref)?.[1] ?? w.ref;
     if (w.next_action !== "answer") return `Question ${id} holds it`;
@@ -43,7 +54,11 @@ export function waitLine(w: FlowWait): string {
       ? `Question ${id} waits for an answer from ${either(w.responsible.map((r) => roleWords[r]))}`
       : `Question ${id} waits for an answer; who is to answer is not recorded as a role`;
   }
-  if (w.next_action === "wait_until" && w.until !== null) return `Waits until ${new Date(w.until).toISOString().replace(/\.000Z$/, "Z")}`;
+  const at = w.next_action === "wait_until" ? iso(w.until) : null;
+  if (at !== null && w.until !== null) {
+    return w.until > now ? `Waits until ${at}`
+      : `Its time ${at} has passed; it still held when this was read, and whether it holds now is known only when it is read again`;
+  }
   return "A time gate holds it; its time is not readable, so it holds until someone removes it";
 }
 
@@ -66,44 +81,53 @@ export const WAIT_LIMITS = "Only questions and time gates this view can show you
 // with the hold still there is said as such (the time has come, it stands until the hub releases it). Only the conditions
 // the hub could show are listed, in the same words whatever it left out.
 
+/** A source hold as this board reads it: gates_task_start is false only when the hub sent exactly false, else null (not
+ * said in a form this board reads), so that the card never says a hold does not gate the task unless the hub said so. */
+export type BoardSourceHold = Omit<FlowSourceHold, "gates_task_start"> & { gates_task_start: false | null };
+
 /** A hold as this board reads it, or null for one it does not know. */
-function sourceHold(v: unknown): FlowSourceHold | null {
+function sourceHold(v: unknown): BoardSourceHold | null {
   if (!isObj(v) || typeof v.ref !== "string" || typeof v.source !== "string" || !Array.isArray(v.tasks) || !Array.isArray(v.conditions)) return null;
   const kinds = ["time", "task", "item", "checks"];
   const conditions = v.conditions.filter((c): c is FlowHoldCondition => isObj(c) && typeof c.ref === "string" && kinds.includes(c.kind as string) && typeof c.met === "boolean")
-    .map((c) => ({ ref: c.ref, kind: c.kind, met: c.met, until: typeof c.until === "number" && Number.isFinite(c.until) ? c.until : null }));
+    .map((c) => ({ ref: c.ref, kind: c.kind, met: c.met, until: readableTime(c.until) }));
   const whole = (n: unknown) => typeof n === "number" && Number.isSafeInteger(n) && n > 0 ? n : 0;
   return {
     ref: v.ref, source: v.source, tasks: v.tasks.filter((t): t is FlowRef => typeof t === "string"), tasks_more: whole(v.tasks_more),
-    stops: v.stops === "merge" || v.stops === "draft_and_new_work" ? v.stops : null, gates_task_start: false,
+    stops: v.stops === "merge" || v.stops === "draft_and_new_work" ? v.stops : null, gates_task_start: v.gates_task_start === false ? false : null,
     conditions, conditions_more: whole(v.conditions_more), release: v.release === "hub_when_all_met" && conditions.length > 0 ? "hub_when_all_met" : null,
   };
 }
 
 /** The flow's source holds as this board reads them; those on task's source when it is given. An older hub sends none. */
-export function flowHolds(f: GoalFlow, task?: FlowRef): FlowSourceHold[] {
-  const all = Array.isArray((f as { holds?: unknown }).holds) ? (f.holds as unknown[]).map(sourceHold).filter((h): h is FlowSourceHold => h !== null) : [];
+export function flowHolds(f: GoalFlow, task?: FlowRef): BoardSourceHold[] {
+  const all = Array.isArray((f as { holds?: unknown }).holds) ? (f.holds as unknown[]).map(sourceHold).filter((h): h is BoardSourceHold => h !== null) : [];
   return task === undefined ? all : all.filter((h) => h.tasks.includes(task));
 }
 
-const iso = (ms: number) => new Date(ms).toISOString().replace(/\.000Z$/, "Z");
-/** A condition in words, and whether it is met. */
-export function conditionLine(c: FlowHoldCondition): string {
+/** A condition in words, and whether it is met, as the hub judged it when the flow was read. A time not met then whose
+ * time has passed since (by now) is said as such: met or not stays the hub's word until it is read again. */
+export function conditionLine(c: FlowHoldCondition, now: number = Date.now()): string {
   const n = /#(\d+)$/.exec(c.ref)?.[1] ?? "";
-  const what = c.kind === "time" ? (c.until !== null ? `the time ${iso(c.until)}` : "a time that cannot be read")
+  const at = c.kind === "time" ? iso(c.until) : null;
+  if (at !== null && c.until !== null && !c.met && c.until <= now) return `the time ${at}: not met when read; that time has passed since`;
+  const what = c.kind === "time" ? (at !== null ? `the time ${at}` : "a time that cannot be read")
     : c.kind === "task" ? `task #${/^task:(\d+)$/.exec(c.ref)?.[1] ?? c.ref}` : c.kind === "checks" ? `checks on #${n}` : `item #${n}`;
   return `${what}: ${c.met ? (c.kind === "time" ? "the time has come" : "met") : "not met"}`;
 }
 
-/** A hold in lines: what it stops (and that it does not stop this task starting), what lifts it, and how it stands. */
-export function holdLines(h: FlowSourceHold): string[] {
+/** A hold in lines: what it stops (and that it does not stop this task starting, only when the hub said so), what lifts it,
+ * and how it stands as read; times passed since (by now) are said as passed, never as released. */
+export function holdLines(h: BoardSourceHold, now: number = Date.now()): string[] {
   const n = /#(\d+)$/.exec(h.source)?.[1] ?? "";
   const stops = h.stops === "merge" ? "it stops the merge through Kinetic"
     : h.stops === "draft_and_new_work" ? "it stops its draft's publication, its automatic rounds and new work the hub would open on it"
       : "what it stops is not recorded";
-  const out = [`Its item #${n} is held on the hub: ${stops}. It is not a condition for this task to start.`];
+  const gate = h.gates_task_start === false ? "It is not a condition for this task to start."
+    : "Whether it is a condition for this task to start is not said in a form this board reads.";
+  const out = [`Its item #${n} is held on the hub: ${stops}. ${gate}`];
   if (h.conditions.length) {
-    out.push(`Waits for ${h.conditions.map(conditionLine).join("; ")}${h.conditions_more > 0 ? `; and ${count(h.conditions_more, "more condition")}` : ""}.`);
+    out.push(`Waits for ${h.conditions.map((c) => conditionLine(c, now)).join("; ")}${h.conditions_more > 0 ? `; and ${count(h.conditions_more, "more condition")}` : ""}.`);
     out.push(h.conditions.every((c) => c.met) && h.conditions_more === 0
       ? "Every condition shown is met; the hold stands until the hub releases it."
       : "The hub releases it by itself once everything it waits for is met.");
