@@ -12,7 +12,8 @@
 // for a client to draw.
 //
 // Private, like the goal ledger (goals.ts): whoever calls goalFlow has authorized the goal, its repository and its linked
-// task ids already, and names the gates (question:, time:) it may show. What leaves is refs, counts, ids, states, times
+// task ids already, and names the gates (question:, time:) it may show, or gives the authority that proves which are
+// visible (goal-flow-waits.ts: waits). What leaves is refs, counts, ids, states, times
 // and amounts: never a title, body, report, reason, note, instruction, an edge's why, URL, node, login, account or token.
 // In scope: the goal's linked tasks that are on its repository and not retired (retire-content.ts), their attempts (and
 // attempt:TASK/0, a report completed without a run, where the graph names it; having no run, it is never in attempts), the
@@ -46,6 +47,10 @@
 // - Cost: the hub stores 0 both when an attempt's agent reported no cost and when it reported zero, so 0 is unreported
 //   (usd null), never $0. Totals add what was reported and count the attempts that were not: a total with unreported > 0
 //   is a lower bound.
+// - Readiness (FlowReadiness) is the hub's own evaluation, readiness.ts, the one the board, capacity and lead_actions show:
+//   whether a record is asked of a task, its own latest record (number, time, legacy), which record each attempt started
+//   under, and, for a writer in the queue, whether a confirmation is needed and who acts next. It never says a task may,
+//   will or did start beyond what attempts record: other things hold a queued task too (holds, nodes, shares).
 // - Lists are bounded (GOAL_FLOW_LIMITS); each says how many in-scope entries it left out (more), and `truncated` says whether anything was.
 
 export const GOAL_FLOW_VERSION=1;
@@ -66,8 +71,12 @@ export const GOAL_FLOW_LIMITS=Object.freeze({
  /** Criterion refs of the goal's earlier criteria revisions asked of the graph, newest revision first, each in index order:
   * one slice, as the private reader takes at most 500 refs at once. Those past it are counted in criteria_past.more. */
  past_criteria:500,
- /** Refs per blocked_by. */
+ /** Refs per blocked_by, and tasks per wait (holds). */
  blockers:20,
+ /** Source holds sent (live holds on the traced tasks' source items). */
+ holds:100,
+ /** Waits sent (question and time gates visible to the reader that hold traced tasks). */
+ waits:100,
  /** The largest cost one attempt may record, in USD: above it (or not finite) it is unreported. */
  attempt_usd:10_000,
  /** The longest one attempt may take, in ms (30 days): above it, or ending before it started, its duration is unknown. */
@@ -89,6 +98,55 @@ export type FlowAttemptOutcome='running'|'done'|'yield'|'lost'|'failed'|'cancell
  * visible: empty refs means no visible blocker, NOT that the vertex is clear to run (something out of scope may hold it,
  * and is neither named, counted nor flagged). Whether work runs is its state. */
 export type FlowBlockers={refs:FlowRef[],more:number};
+
+/** Who a question is addressed to, as its message recorded it: the roles it names, never a person. */
+export type FlowWaitRole='lead'|'operators'|'maintainers'|'advisor';
+/** An open question or a time gate that holds traced tasks now (the graph's held_by), shown only where it is proven visible
+ * to the reader (goal-flow-waits.ts): a question asked in an item's room on the goal's repository or in the thread of a task
+ * in scope; a time gate on a task in scope. One not proven visible is left out with no trace: not named, counted or hinted
+ * at, so no wait is NOT a sign that nothing holds the work. An answered question and an elapsed time gate hold nothing and
+ * are absent. Never a question's text, author, room or time.
+ * - next_action: answer (an open question), wait_until (a time gate, until its time, ms), null (a time gate whose time the
+ *   hub cannot read: it holds until someone removes it).
+ * - responsible: the roles a question is addressed to, only when its message names roles alone and no hand-over (the lead
+ *   first until a time, or passed on) is recorded; else null. Always null for a time gate. It is the gate's, never the
+ *   goal's: a goal's next_actor is the ledger's alone and nothing here is read into it. */
+export type FlowWait={
+ ref:FlowRef,
+ kind:'question'|'time',
+ /** The traced tasks it holds, in link order: at most limits.blockers, the rest counted in holds_more. */
+ holds:FlowRef[],
+ holds_more:number,
+ next_action:'answer'|'wait_until'|null,
+ responsible:FlowWaitRole[]|null,
+ until:number|null,
+};
+
+/** A condition a hold waits for (its until, gates.ts), as the graph judges it now: met or not. until: a time's, ms. */
+export type FlowHoldCondition={ref:FlowRef,kind:'time'|'task'|'item'|'checks',met:boolean,until:number|null};
+/** A hold (pr_hold) that stands now on the source item of traced tasks, and what would lift it. It is not a condition for
+ * those tasks to start (gates_task_start is always false): an open task is given to a node whether its item is held or not.
+ * - stops: what it stops, by the item's kind: merge (a pull request: nothing merges it through Kinetic), draft_and_new_work
+ *   (an issue: its draft is not published, gets no automatic rounds, and the hub opens no new writer or triage work on it by
+ *   itself), null (the item's kind is not recorded).
+ * - conditions: those the reader may see (a time, the goal repository's items and checks, the goal's linked tasks in
+ *   scope), at most limits.blockers (conditions_more: visible ones past it). Others are left out with no trace: the list
+ *   may not be all of them, and an empty one says nothing of whether there are any.
+ * - release: hub_when_all_met when a condition is shown: the hub releases it by itself once every condition it waits for
+ *   is met. null: not said. A person or the lead may release any hold at any time. A condition met while the hold stands
+ *   (a time gone by, with others not met, or before the hub came round to it) is met: true, and the hold is still here. */
+export type FlowSourceHold={
+ ref:FlowRef,
+ source:FlowRef,
+ /** The traced tasks that work on its item, in link order: at most limits.blockers, the rest in tasks_more. */
+ tasks:FlowRef[],
+ tasks_more:number,
+ stops:'merge'|'draft_and_new_work'|null,
+ gates_task_start:false,
+ conditions:FlowHoldCondition[],
+ conditions_more:number,
+ release:'hub_when_all_met'|null,
+};
 
 /** What a task works on (its part-of edge to an item): an issue or pull request of the goal's repository, or the project as
  * a whole (internal, item number 0). unknown: the graph gave no such edge. */
@@ -138,6 +196,10 @@ export type FlowAttempt={
  tokens:{input:number,output:number},
  /** The node could not check the task out (its checkout failed) and it was put back to be retried. */
  checkout_failed:boolean,
+ /** The number of the task's readiness record this attempt started under (readiness.ts; attempt.readiness), so a retry
+  * shows whether it went on under the same confirmation. null: it started under none: no record was asked of it (a
+  * reading role, a subtask, the setting off then), or it started before the hub kept records. */
+ readiness:number|null,
 };
 
 export type FlowAttempts={
@@ -208,6 +270,40 @@ export type FlowDecision={
  by:'person'|'operator'|'lead'|'hub'|'unknown',
 };
 
+/** Where a task's readiness record stands (readiness.ts, HUB.md Readiness), as the hub's own evaluation says: nothing here
+ * decides or predicts whether it is dispatched. Names and numbers only: never the record's outcome, constraints,
+ * verification, the issue text or its digest, the question or its answer, nor who was asked.
+ * requirement, as the project is set now:
+ *  required        a writer that is no subtask, in a project with the setting readiness on: an attempt starts only under
+ *                  a current record;
+ *  off             such a writer in a project with the setting off: it starts without one;
+ *  not_applicable  a reading role or a subtask: no record is ever asked of it;
+ *  unknown         not read (a flow built without it). */
+export type FlowReadinessRequirement='required'|'off'|'not_applicable'|'unknown';
+/** current: its next start needs nothing more. missing: no record was agreed for its item. outdated: the one there is was
+ * agreed for another version (changed names what). question: the record's question is open. answered: it was answered,
+ * and the record waits to be confirmed again. */
+export type FlowReadinessState='current'|'missing'|'outdated'|'question'|'answered';
+export type FlowReadiness={
+ requirement:FlowReadinessRequirement,
+ /** For a required writer in the queue (state open), where its start stands: what the board, capacity and lead_actions
+  * say (readiness.ts, unready). null otherwise: not required, running (an agent at work goes on under what it started
+  * with, and whether a next attempt would wait is not evaluated here), waiting, or ended. */
+ state:FlowReadinessState|null,
+ /** Whether a confirmation, or first an answer, is needed before it starts: state is not current. null where state is. */
+ needed:boolean|null,
+ /** The parts of its basis that changed since the record it would start from was agreed, by name (commit, draft revision,
+  * issue title or text, answers in the item's room, ...; task: the record is another task's): never what they are. */
+ changed:string[],
+ /** Who acts next where state says one does: the lead or an operator confirms; or whoever was asked answers (not named). */
+ next:{act:'confirm',by:'lead_or_operator'}|{act:'answer',by:'asked'}|null,
+ /** Two versions of the item's title or text have the same time: which one holds is not known, so none can be confirmed. */
+ unsettled:boolean,
+ /** The task's own latest record: its number and when it was confirmed. legacy: confirmed before the hub kept the text
+  * that was agreed (#561): it is never current again, and the writer needs one new confirmation. null: it has none. */
+ record:{n:number,at:number,legacy:boolean}|null,
+};
+
 export type FlowTask={
  ref:FlowRef,
  id:number,
@@ -232,6 +328,7 @@ export type FlowTask={
  /** What became of the pull request Kinetic opened with this task's own result (not a draft's: see drafts). */
  merge:FlowMerge,
  delivery:FlowDelivery,
+ readiness:FlowReadiness,
 };
 
 export type FlowRevision={ref:FlowRef,n:number,
@@ -300,7 +397,19 @@ export type GoalFlow={
   named_in_release_notes:number,
   /** Always null: the hub records no delivery of a specific merge, so none is counted or claimed. */
   delivered:null,
+  /** Of the traced required writers in the queue, how many wait for a confirmation or an answer (readiness.needed). */
+  readiness_needed:number,
  },
- /** Whether any list was cut (tasks_more, drafts_more, links_more, criteria_past.more, an attempts.more, revisions_more or decisions_more above 0). */
+ /** What holds the traced tasks that the reader may see: open questions and time gates (FlowWait), at most limits.waits;
+  * waits_more: visible ones past it. Empty never says that nothing holds the work. */
+ waits:FlowWait[],
+ waits_more:number,
+ /** The live holds on the traced tasks' source items and what would lift them (FlowSourceHold), at most limits.holds;
+  * holds_more: those past it. Not conditions for the tasks to start. */
+ holds:FlowSourceHold[],
+ holds_more:number,
+ /** Whether any list was cut, nested ones included: tasks_more, drafts_more, links_more, criteria_past.more, waits_more,
+  * holds_more, or any task's attempts.more, blocked_by.more or source.blocked_by.more, any draft's revisions_more or
+  * decisions_more, any wait's holds_more, or any hold's tasks_more or conditions_more above 0. */
  truncated:boolean,
 };

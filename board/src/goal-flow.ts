@@ -7,10 +7,11 @@
 // an attempt started). An empty list of holds is "no visible hold", never "clear to run". Unknown stays unknown.
 
 import type {
-  FlowAttempt, FlowBlockers, FlowDecision, FlowDelivery, FlowDraft, FlowLink, FlowMerge, FlowRef, FlowReview, FlowReviewOutcome,
-  FlowStage, FlowTask, FlowTaskState, GoalFlow,
+  FlowAttempt, FlowBlockers, FlowDecision, FlowDelivery, FlowDraft, FlowLink, FlowMerge, FlowReadiness, FlowReadinessState, FlowRef, FlowReview, FlowReviewOutcome,
+  FlowStage, FlowTask, FlowTaskState, FlowWait, GoalFlow,
 } from "../../src/hub/goal-flow-contract";
 import { cost, count, span, tokens } from "./format";
+import { type BoardSourceHold, flowHolds, flowWaits, waitLimitNotes } from "./goal-flow-waits";
 import type { GoalView } from "./goals";
 
 export type { GoalFlow, FlowTask, FlowDraft, FlowLink, FlowAttempt } from "../../src/hub/goal-flow-contract";
@@ -150,7 +151,7 @@ export const isLive = (s: FlowTaskState) => LIVE.includes(s);
 
 /** What holds a vertex, as the graph says. Nothing visible is not "clear": out of scope it may still be held. */
 export function holdLine(b: FlowBlockers): { held: boolean; text: string } {
-  if (b.refs.length === 0 && b.more === 0) return { held: false, text: "No visible hold: not a sign that it may run. This view omits open questions, time gates and holds outside the goal." };
+  if (b.refs.length === 0 && b.more === 0) return { held: false, text: "No visible hold: not a sign that it may run. Holds outside the goal, and questions or time gates this view cannot show you, are left out." };
   const names = b.refs.map((r) => refLabel(r).text);
   if (b.more > 0) names.push(`${b.more} more`);
   return { held: true, text: `Held by ${names.join(", ")}` };
@@ -195,6 +196,7 @@ export const outcomeLabel: Record<FlowAttempt["outcome"], string> = {
 export function attemptLine(a: FlowAttempt): string {
   const parts = [`Attempt ${a.n}${a.retry > 0 ? ` (retry ${a.retry})` : " (first)"}`, outcomeLabel[a.outcome] ?? a.outcome];
   if (a.checkout_failed) parts.push("checkout failed, put back to retry");
+  if (typeof a.readiness === "number") parts.push(`under readiness record ${a.readiness}`);
   parts.push(a.outcome === "running" ? "still running" : a.duration_ms === null ? "duration unknown" : span(0, a.duration_ms));
   parts.push(a.cost.usd === null ? "cost unreported" : cost(a.cost.usd));
   if (a.tokens.input || a.tokens.output) parts.push(`${tokens(a.tokens.input)} in / ${tokens(a.tokens.output)} out`);
@@ -278,7 +280,7 @@ export function taskSteps(t: FlowTask, f: GoalFlow): Step[] {
     key: "queue", label: "Queue",
     text: queued ? (a.total > 0 ? `${queueText}; queued again for another attempt` : `${queueText}; no attempt has started`) : queueText,
     phase: queued ? "current" : started || !unknown ? "past" : "unknown",
-    hot: queued && held,
+    hot: queued && (held || t.readiness?.needed === true),
   });
 
   const last = a.list[a.list.length - 1];
@@ -455,6 +457,52 @@ export function linkSummary(f: GoalFlow): { kind: string; past: boolean; n: numb
   return [...m.values()].sort((a, b) => Number(a.past) - Number(b.past) || b.n - a.n || a.kind.localeCompare(b.kind));
 }
 
+// ---- Readiness ------------------------------------------------------------------------------------------------------
+
+/** What the hub says of a queued writer's readiness record (readiness.ts): why it waits, never that it will start. */
+export const readinessStateLabel: Record<FlowReadinessState, string> = {
+  current: "Its readiness record is current: no confirmation is needed before it starts (other things may still hold it)",
+  missing: "Waits for a readiness record: none was agreed for this item",
+  outdated: "Waits: its readiness record is outdated",
+  question: "Waits for an answer to the readiness record's open question",
+  answered: "Waits: the readiness record's question was answered, and an answer starts nothing by itself",
+};
+
+function readinessNext(r: FlowReadiness): string {
+  if (!r.next) return "";
+  return r.next.act === "answer"
+    ? " Next: whoever was asked answers it; then the lead or an operator confirms the record."
+    : r.state === "missing" ? " Next: the lead or an operator confirms one." : " Next: the lead or an operator confirms it for this version.";
+}
+function recordWords(rec: NonNullable<FlowReadiness["record"]>): string {
+  return `readiness record ${rec.n}${rec.legacy ? " was confirmed before the hub kept the agreed text: it is never current again" : ""}`;
+}
+
+/** A task's readiness in a line, or null when there is nothing to say: no record is asked of it (a reading role, a
+ * subtask, the setting off, with no record of its own), or an older hub did not send it. needed: it waits for a
+ * confirmation or an answer. Nothing here says it was or will be dispatched. */
+export function readinessLine(t: Pick<FlowTask, "state" | "attempts"> & { readiness?: FlowReadiness }): { text: string; needed: boolean } | null {
+  const r = t.readiness;
+  if (!r || !isObj(r)) return null;
+  const rec = r.record;
+  if (r.requirement === "unknown") return { text: "Readiness not read for this task.", needed: false };
+  if (r.requirement === "not_applicable") return null;
+  if (r.requirement === "off") return rec ? { text: `The project's readiness setting is off now; ${recordWords(rec)}.`, needed: false } : null;
+  if (r.state !== null) {
+    const changed = r.changed.length ? ` Changed since it was agreed: ${r.changed.join(", ")}.` : "";
+    const unsettled = r.unsettled ? " Two versions of the title or text have the same time, so which one holds is not known." : "";
+    const own = rec ? ` Its latest: ${recordWords(rec)}.` : "";
+    return { text: `${readinessStateLabel[r.state] ?? r.state}.${changed}${unsettled}${readinessNext(r)}${own}`, needed: r.needed === true };
+  }
+  // Required, not queued: running, waiting or ended. What it ran under is what its attempts say.
+  const last = t.attempts.list[t.attempts.list.length - 1];
+  // An older hub sends no readiness of an attempt: then nothing is said of it.
+  const under = !last || last.readiness === undefined ? "" : last.readiness !== null ? `attempt ${last.n} started under readiness record ${last.readiness}` : `attempt ${last.n} started under no readiness record`;
+  const running = isLive(t.state) ? " Whether a next attempt would need a new confirmation is not evaluated here." : "";
+  const parts = [under, rec ? `its latest ${recordWords(rec)}` : "it has no readiness record"].filter(Boolean);
+  return { text: `Readiness required: ${parts.join("; ")}.${running}`, needed: false };
+}
+
 // ---- Totals and limits ----------------------------------------------------------------------------------------------
 
 /** The whole flow in a few lines; merged is counted, delivered is never claimed. */
@@ -465,6 +513,8 @@ export function totalsLines(f: GoalFlow): string[] {
   if (stages.length) out.push(`By stage: ${stages.join(", ")}`);
   const reviews = (Object.keys(reviewLabel) as FlowReviewOutcome[]).filter((o) => t.reviews?.[o]).map((o) => `${t.reviews[o]} ${shortReview[o]}`);
   if (reviews.length) out.push(`Reviews: ${reviews.join(", ")}`);
+  if (isNum(t.readiness_needed) && t.readiness_needed > 0)
+    out.push(`Readiness: ${count(t.readiness_needed, "queued writer")} ${t.readiness_needed === 1 ? "waits" : "wait"} for a confirmation or an answer`);
   out.push(`${count(t.merged, "pull request")} merged${t.named_in_release_notes ? `, ${t.named_in_release_notes} of them named in this hub's release notes` : ""} · delivered: not recorded (merged is not delivered)`);
   return out;
 }
@@ -487,6 +537,7 @@ export function limitNotes(f: GoalFlow): string[] {
   if (att) out.push(`${count(att, "task")} with older attempts not shown.`);
   const rev = f.drafts.filter((d) => d.revisions_more > 0 || d.decisions_more > 0).length;
   if (rev) out.push(`${count(rev, "draft")} with older revisions or decisions not shown.`);
+  out.push(...waitLimitNotes(f), ...cutNotes(f));
   if (f.truncated && out.length === 0) out.push("The hub says part of this flow was left out.");
   return out;
 }
@@ -494,3 +545,73 @@ export function limitNotes(f: GoalFlow): string[] {
 /** The limits of what delivery can say here, always shown with the flow. */
 export const DELIVERY_LIMITS =
   "Merged is not delivered: the hub keeps no record that a specific merge shipped. At most, its release notes name an item's number, and only on Kinetic's own repository.";
+
+// ---- Cuts inside a wait or a hold -------------------------------------------------------------------------------------
+// A wait lists at most limits.blockers of the tasks it holds (holds_more: the rest), and a source hold at most as many of
+// the tasks on its item (tasks_more). A task left out of such a list is still held: the card must not read its absence as
+// "nothing holds it". Only what the hub sent places it: a task's own held-by (blocked_by) names every visible wait that
+// holds it unless that list is cut too, and a source hold stands on every traced task whose source is its item. Where
+// neither settles it, the card says the task may be held, never that it is not.
+
+/** At most this many waits, and as many holds, are named in the limit notes or a task's warning; the rest are counted. */
+export const CUT_NAMED = 3;
+
+const positive = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n > 0;
+const gateName = (w: FlowWait) => {
+  const q = /^question:(\d+)$/.exec(w.ref)?.[1];
+  return q !== undefined ? `Question ${q}` : "A time gate";
+};
+const itemName = (h: BoardSourceHold) => `#${/#(\d+)$/.exec(h.source)?.[1] ?? "?"}`;
+const and = (words: string[]) => words.length <= 1 ? words.join("") : `${words.slice(0, -1).join(", ")} and ${words[words.length - 1]}`;
+
+/** What a task waits on and the holds that stand on its item, unlisted ones included, and what may hold it that the card
+ * cannot settle (unsure: each a sentence). */
+export type TaskGates = { waits: FlowWait[]; holds: BoardSourceHold[]; unsure: string[] };
+export function taskGates(f: GoalFlow, t: Pick<FlowTask, "ref" | "blocked_by" | "source">): TaskGates {
+  const allWaits = flowWaits(f);
+  const by = t.blocked_by ?? { refs: [], more: 0 };
+  const waits = allWaits.filter((w) => w.holds.includes(t.ref) || by.refs.includes(w.ref));
+  // A wait that left tasks out and is not among this task's held-by, when that list was cut as well: it may hold it.
+  const maybe = by.more > 0 ? allWaits.filter((w) => w.holds_more > 0 && !waits.includes(w)) : [];
+  const src = t.source?.ref ?? null;
+  const holds = flowHolds(f).filter((h) => h.tasks.includes(t.ref) || src !== null && h.source.toLowerCase() === src.toLowerCase());
+  const unsure: string[] = [];
+  if (maybe.length) {
+    const one = maybe.length === 1, named = maybe.slice(0, CUT_NAMED).map(gateName), rest = maybe.length - named.length;
+    const list = and(rest > 0 ? [...named, count(rest, "more wait")] : named);
+    unsure.push(`${list} ${one ? "lists" : "list"} only part of the tasks ${one ? "it holds" : "they hold"}, and this task's own held-by list is cut too: ${one ? "it" : "they"} may hold this task.`);
+  }
+  const heldMore = (f as { holds_more?: unknown }).holds_more;
+  if (holds.length === 0 && src !== null && !/#0$/.test(src) && positive(heldMore))
+    unsure.push(`Its item may be held on the hub too: ${count(heldMore, "more held item")} ${heldMore === 1 ? "was" : "were"} not sent.`);
+  return { waits, holds, unsure };
+}
+
+/** A wait's own cut in words, or null: how many tasks it holds that it does not list. */
+export const waitCutLine = (w: FlowWait): string | null =>
+  w.holds_more > 0 ? `It holds ${count(w.holds_more, "more task")} not listed with it.` : null;
+
+/** A hold's own cut in words, or null: how many tasks on its item it does not list. */
+export const holdCutLine = (h: BoardSourceHold): string | null =>
+  h.tasks_more > 0 ? `It stands on ${count(h.tasks_more, "more task")} on ${itemName(h)} not listed with it; every traced task on ${itemName(h)} shows it.` : null;
+
+/** The cuts inside waits and holds, for the flow's limit notes: at most CUT_NAMED of each named, the rest counted. */
+export function cutNotes(f: GoalFlow): string[] {
+  const out: string[] = [];
+  const waits = flowWaits(f).filter((w) => w.holds_more > 0);
+  for (const w of waits.slice(0, CUT_NAMED))
+    out.push(`${gateName(w)} holds ${count(w.holds_more, "more task")} not listed with it: a task shows it where its own held-by names it, and says so where that cannot be told.`);
+  const wr = waits.length - CUT_NAMED;
+  if (wr > 0) out.push(`${count(wr, "more wait")} also ${wr === 1 ? "holds" : "hold"} more tasks than ${wr === 1 ? "it lists" : "they list"}.`);
+  const holds = flowHolds(f).filter((h) => h.tasks_more > 0);
+  for (const h of holds.slice(0, CUT_NAMED))
+    out.push(`The hold on ${itemName(h)} stands on ${count(h.tasks_more, "more task")} not listed with it: every traced task on ${itemName(h)} shows it.`);
+  const hr = holds.length - CUT_NAMED;
+  if (hr > 0) out.push(`${count(hr, "more hold")} also ${hr === 1 ? "stands" : "stand"} on more tasks than ${hr === 1 ? "it lists" : "they list"}.`);
+  return out;
+}
+
+/** Whether a task's hold line is shown: always when its held-by names something; the generic "No visible hold" line only
+ * for a live task with no wait or source hold shown on its card, as it would read as contradicting them. */
+export const showHoldLine = (t: Pick<FlowTask, "state" | "blocked_by">, g: Pick<TaskGates, "waits" | "holds">): boolean =>
+  holdLine(t.blocked_by).held || isLive(t.state) && g.waits.length === 0 && g.holds.length === 0;

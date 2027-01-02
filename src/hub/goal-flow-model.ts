@@ -1,6 +1,6 @@
 import {GOAL_FLOW_LIMITS,GOAL_FLOW_VERSION,type FlowAttempt,type FlowAttemptOutcome,type FlowAttempts,type FlowBlockers,type FlowCost,
  type FlowCostTotal,type FlowDecision,type FlowDelivery,type FlowDraft,type FlowLink,type FlowMerge,type FlowPlan,type FlowReview,
- type FlowReviewOutcome,type FlowSource,type FlowStage,type FlowTask,type FlowTaskState,type FlowTimeTotal,type GoalFlow} from './goal-flow-contract';
+ type FlowReadiness,type FlowReadinessState,type FlowSourceHold,type FlowWait,type FlowReviewOutcome,type FlowSource,type FlowStage,type FlowTask,type FlowTaskState,type FlowTimeTotal,type GoalFlow} from './goal-flow-contract';
 import {itemOf,itemRef,planOf,planRef,revisionRef,taskRef,type Ref} from './graph';
 
 // The goal flow's read model (goal-flow-contract.ts): pure. It takes an authorized slice of the work graph (graph.ts) and
@@ -48,7 +48,9 @@ export type FlowTaskRow={id:number,repo:string,number:number,kind:string,role:st
  created_at:number,ended_at:number|null,pull_url:string|null,published_at:number|null,merged_at:number|null,closed_at:number|null,
  verdict:string|null,stale_at:number|null,findings:boolean};
 export type FlowAttemptRow={n:number,assigned_at:number,ended_at:number|null,outcome:string|null,input_tokens:number,output_tokens:number,
- cost_usd:number,checkout_failed_at:number|null};
+ cost_usd:number,checkout_failed_at:number|null,
+ /** The readiness record (its n) the attempt started under; null or absent: none. */
+ readiness?:number|null};
 export type FlowPlanRow={repo:string,state:string,created_at:number,ended_at:number|null};
 export type FlowItemRow={kind:string,state:string,merged:number};
 /** What result.merged said of a task's pull request (item-events.ts): the branch it went into, and the default branch. */
@@ -78,6 +80,10 @@ export type FlowInput={
  at:number,
  /** The gates (question:N, time:ISO) the caller put in scope: no other question or time ref is ever named. */
  gates?:ReadonlySet<Ref>,
+ /** The waits (goal-flow-waits.ts) on the traced tasks, of gates in gates only, as built; none given: none. */
+ waits?:{list:readonly FlowWait[],more:number},
+ /** The live holds on the traced tasks' source items (goal-flow-waits.ts), as built; none given: none. */
+ holds?:{list:readonly FlowSourceHold[],more:number},
  /** The linked task ids, in link order, as the caller authorized them. */
  linked:readonly number[],
  /** The linked tasks' attributes (any repository: the model keeps to the goal's). With scoped, only the traced ones'. */
@@ -100,8 +106,18 @@ export type FlowInput={
  drafts:ReadonlyMap<number,FlowDraftRow>,
  /** Whether a record says the change for item number is in effect: true, false, or null when the hub keeps no such record for the repository. */
  shipped:(number:number)=>boolean|null,
+ /** Readiness as the adapter read it (readiness.ts): on, whether the goal's project has the setting on now; tasks, of the
+  * traced writers, by id. Not given: every task's readiness requirement is unknown. */
+ readiness?:{on:boolean,tasks:ReadonlyMap<number,FlowReadinessRow>},
  limits?:Partial<Limits>,
 };
+
+/** A traced writer's readiness, as read. top: no subtask (readiness.ts, recorded). waits: for a queued one whose record is
+ * not current, the hub's own evaluation (readiness.ts, unready), its labels only; null: it is not among those. record: its
+ * own latest record (legacy: one without the agreed text, from before #561); null: none. */
+export type FlowReadinessRow={top:boolean,
+ waits:{state:string,changed:readonly string[],next:{act:string}|null,unsettled?:boolean}|null,
+ record:{n:number,at:number,legacy:boolean}|null};
 
 // ---- Values ----
 
@@ -150,7 +166,8 @@ function attemptOfRow(task:number,r:FlowAttemptRow,L:Limits):FlowAttempt{
  const outcome:FlowAttemptOutcome=ended===null&&r.outcome==null?'running':oneOf(OUTCOMES,r.outcome)??'unknown';
  return {ref:flowRefs.attempt(task,n),n,retry:Math.max(0,n-1),started_at:started,ended_at:ended,outcome,
   duration_ms:span!==null&&span>=0&&span<=L.attempt_ms?span:null,
-  cost:costOf(r.cost_usd,L),tokens:{input:count(r.input_tokens),output:count(r.output_tokens)},checkout_failed:time(r.checkout_failed_at)!==null};
+  cost:costOf(r.cost_usd,L),tokens:{input:count(r.input_tokens),output:count(r.output_tokens)},checkout_failed:time(r.checkout_failed_at)!==null,
+  readiness:whole(r.readiness,1)};
 }
 const emptyCost=():FlowCostTotal=>({usd:0,reported:0,unreported:0});
 const emptyTime=():FlowTimeTotal=>({ms:0,known:0,running:0,unknown:0});
@@ -201,6 +218,30 @@ function decisionOf(d:FlowDecisionRow):FlowDecision{
  const who=by.kind==='person'||by.kind==='operator'||by.kind==='lead'||by.kind==='hub'?by.kind
   :by.kind==='brain'?'lead':typeof by.login==='string'?'person':'unknown';
  return {kind:d.kind,at:time(d.ts)??0,choice:d.kind==='draft'?oneOf(CHOICES,d.choice):null,revision:d.kind==='draft'?whole(d.revision,1):null,by:who};
+}
+
+const READINESS_STATES:readonly FlowReadinessState[]=['current','missing','outdated','question','answered'];
+const NOT_EVALUATED={state:null,needed:null,changed:[],next:null,unsettled:false} as const;
+/** A task's readiness from what the adapter read: nothing is worked out here. A queued required writer absent from the
+ * hub's waiting writers is current, as readiness.ts's unready lists every one that is not; any other task's state is not
+ * evaluated (null). next never names who was asked, only that someone was. */
+export function readinessFor(t:Pick<FlowTaskRow,'id'|'writes'|'state'>,r:FlowInput['readiness']):FlowReadiness{
+ if(!r)return {requirement:'unknown',...NOT_EVALUATED,changed:[],record:null};
+ if(!t.writes)return {requirement:'not_applicable',...NOT_EVALUATED,changed:[],record:null};
+ const row=r.tasks.get(t.id);
+ if(!row)return {requirement:'unknown',...NOT_EVALUATED,changed:[],record:null};
+ if(!row.top)return {requirement:'not_applicable',...NOT_EVALUATED,changed:[],record:null};
+ const n=whole(row.record?.n,1);
+ const record=n===null?null:{n,at:time(row.record!.at)??0,legacy:row.record!.legacy===true};
+ if(!r.on||t.state!=='open')return {requirement:r.on?'required':'off',...NOT_EVALUATED,changed:[],record};
+ const w=row.waits;
+ if(!w)return {requirement:'required',state:'current',needed:false,changed:[],next:null,unsettled:false,record};
+ const state=oneOf(READINESS_STATES,w.state);
+ // Said to wait, in a state this contract does not name: not evaluated, rather than guessed.
+ if(state===null||state==='current')return {requirement:'required',...NOT_EVALUATED,changed:[],record};
+ const act=w.next?.act;
+ return {requirement:'required',state,needed:true,changed:w.changed.filter((x):x is string=>typeof x==='string'),
+  next:act==='confirm'?{act:'confirm',by:'lead_or_operator'}:act==='answer'?{act:'answer',by:'asked'}:null,unsettled:w.unsettled===true,record};
 }
 
 /** The goal's earlier criteria revisions as given: whole, below the current one, each once (the first given wins), newest
@@ -388,7 +429,7 @@ export function buildGoalFlow(input:FlowInput):GoalFlow{
    queue:{created_at:created,priority:Number.isSafeInteger(t.priority)?t.priority:0,plan,first_started_at:firstAt,wait_ms:firstAt!==null&&firstAt>=created?firstAt-created:null},
    attempts,blocked_by:blockers(ref),review,
    draft:d?{id:d.id,revision,starts_from:t.writes?p.continues:null,in_published:revision===null?null:published===null?false:revision<=published}:null,
-   merge,delivery:deliveryOf(merge,kind==='internal'?null:number,input.shipped)};
+   merge,delivery:deliveryOf(merge,kind==='internal'?null:number,input.shipped),readiness:readinessFor(t,input.readiness)};
  });
 
  // The slice's edges with both ends in scope, as they are; the others are not sent, nor counted. The current ones first,
@@ -420,8 +461,16 @@ export function buildGoalFlow(input:FlowInput):GoalFlow{
  const merged=prs.size,named_in_release_notes=[...prs.values()].filter(Boolean).length;
  const drafts_more=draftIds.length-drafts.length,links_more=mineEdges.length-links.length;
  const criteria_past={revisions:past.length,asked:pastAsked,more:pastTotal-pastAsked};
- const truncated=beyond>0||drafts_more>0||links_more>0||criteria_past.more>0||tasks.some(x=>x.attempts.more>0)||drafts.some(d=>d.revisions_more>0||d.decisions_more>0);
+ const waits=[...input.waits?.list??[]].filter(w=>gates.has(w.ref)),waits_more=input.waits?.more??0;
+ const holds=[...input.holds?.list??[]].filter(h=>allowed(h.ref)),holds_more=input.holds?.more??0;
+  // Nested cuts count too: a wait that lists only some of the tasks it holds, a hold only some of its tasks or conditions,
+ // a task or its source only some of what holds it. A flow that lists every top-level entry can still be cut inside one.
+ const truncated=beyond>0||drafts_more>0||links_more>0||criteria_past.more>0||waits_more>0||holds_more>0
+  ||tasks.some(x=>x.attempts.more>0||x.blocked_by.more>0||x.source.blocked_by.more>0)
+  ||drafts.some(d=>d.revisions_more>0||d.decisions_more>0)
+  ||waits.some(w=>w.holds_more>0)||holds.some(h=>h.tasks_more>0||h.conditions_more>0);
  return {v:GOAL_FLOW_VERSION,goal:{key,repo,ref:flowRefs.goal(key),criteria_revision:revision},at:input.at,tasks,tasks_more:beyond,drafts,drafts_more,
-  links,links_more,criteria_past,
-  totals:{tasks:tasks.length,attempts:attemptsN,retries,cost,time:t,by_stage,reviews,merged,named_in_release_notes,delivered:null},truncated};
+  links,links_more,criteria_past,waits,waits_more,holds,holds_more,
+  totals:{tasks:tasks.length,attempts:attemptsN,retries,cost,time:t,by_stage,reviews,merged,named_in_release_notes,delivered:null,
+   readiness_needed:tasks.filter(x=>x.readiness.needed===true).length},truncated};
 }

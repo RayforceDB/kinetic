@@ -227,10 +227,10 @@ function world(publisherAs:'in'|'retired'|'foreign'='in'){
 }
 const goalOf=(w:ReturnType<typeof world>)=>({key:'speed',repo,tasks:[w.design,w.fix,w.review,w.other,w.internal,w.retired,12345],criteria_revision:4,criteria:1,gates:['question:77']});
 
-test('goalFlow asks the injected batch at most twice, each in-scope ref once, and never about out-of-scope vertices',()=>{
+test('goalFlow asks the injected batch at most twice, each in-scope ref once (a source item with its hold), and never about out-of-scope vertices',()=>{
  const w=world();
  goalFlow(w.s,goalOf(w),{graph:w.g});
- expect(w.g.calls).toEqual([[`task:${w.design}`,`task:${w.fix}`,`task:${w.review}`,`task:${w.internal}`,'goal:speed','criterion:speed/4/0'],[`item:${repo}#7`]]);
+ expect(w.g.calls).toEqual([[`task:${w.design}`,`task:${w.fix}`,`task:${w.review}`,`task:${w.internal}`,'goal:speed','criterion:speed/4/0'],[`item:${repo}#7`,`hold:${repo}#7`]]);
  const asked=w.g.calls.flat();
  expect(new Set(asked).size).toBe(asked.length);
  for(const never of [`task:${w.other}`,`task:${w.retired}`,`task:${w.unlinked}`,`item:${repo}#0`,'item:octo/other#1'])expect(asked).not.toContain(never);

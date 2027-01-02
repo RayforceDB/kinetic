@@ -5,9 +5,10 @@ import { taskPath } from "../route";
 import type { GoalView } from "../goals";
 import {
   ATTACHMENT_NOTE, DELIVERY_LIMITS, attemptLine, criteriaBinding, costLine, decisionLine, deliveryLine, draftLine, evidenceEdgeLabel, flowAnswered,
-  flowEmpty, flowFor, flowLoading, holdLine, isLive, limitNotes, linkSummary, loadFlow, mergeLine, phaseLabel, refLabel, shownFlow,
-  stageLabel, staleNotes, taskStateLabel, taskSteps, totalsLines, type FlowState, type FlowTask, type GoalFlow,
+  flowEmpty, flowFor, flowLoading, holdCutLine, holdLine, isLive, showHoldLine, limitNotes, linkSummary, loadFlow, mergeLine, phaseLabel, readinessLine, refLabel, shownFlow,
+  stageLabel, staleNotes, taskGates, taskStateLabel, taskSteps, totalsLines, waitCutLine, type FlowState, type FlowTask, type GoalFlow,
 } from "../goal-flow";
+import { holdLines, WAIT_LIMITS, waitLine } from "../goal-flow-waits";
 import { Link } from "../ui";
 
 // One goal's flow, on its card (goal-flow.ts for the rules): asked of the hub only once somebody opens it, with the
@@ -66,6 +67,7 @@ export function GoalFlowPanel({ id, csrf, goal, domId }: { id: string; csrf: str
 }
 
 export function FlowBody({ f, goal }: { f: GoalFlow; goal: GoalView }) {
+  const now = Date.now();
   const limits = limitNotes(f);
   return (
     <>
@@ -73,7 +75,7 @@ export function FlowBody({ f, goal }: { f: GoalFlow; goal: GoalView }) {
       {flowEmpty(f) ? (
         <p className="quiet">No linked task on {f.goal.repo} has been traced yet. Tasks linked on another project, retired, or not on this hub are not shown.</p>
       ) : (
-        <ol className="goal-flow-tasks">{f.tasks.map((t) => <FlowTaskItem key={t.id} t={t} f={f} />)}</ol>
+        <ol className="goal-flow-tasks">{f.tasks.map((t) => <FlowTaskItem now={now} key={t.id} t={t} f={f} />)}</ol>
       )}
       {(f.drafts.length > 0 || f.drafts_more > 0) && <Drafts f={f} />}
       <Evidence f={f} goal={goal} />
@@ -89,11 +91,14 @@ function TaskRef({ at: r }: { at: string }) {
   return l.task !== null && r.startsWith("task:") ? <Link to={taskPath(l.task)}>{l.text}</Link> : <>{l.text}</>;
 }
 
-function FlowTaskItem({ t, f }: { t: FlowTask; f: GoalFlow }) {
+function FlowTaskItem({ t, f, now }: { now: number; t: FlowTask; f: GoalFlow }) {
   const steps = taskSteps(t, f);
   const hold = holdLine(t.blocked_by);
   const srcHold = holdLine(t.source.blocked_by);
+  // Waits and holds that do not list this task but do hold it (a cut list) are shown too; what cannot be told is said.
+  const { waits, holds, unsure } = taskGates(f, t);
   const live = isLive(t.state);
+  const ready = readinessLine(t);
   return (
     <li className={`goal-flow-task state-${t.state}`}>
       <p className="goal-flow-task-head">
@@ -103,12 +108,29 @@ function FlowTaskItem({ t, f }: { t: FlowTask; f: GoalFlow }) {
         {t.parent !== null && <span className="muted small"> · subtask of <Link to={taskPath(t.parent)}>#{t.parent}</Link></span>}
         {t.ended_at !== null && !live && <span className="muted small"> · ended {ago(t.ended_at)}</span>}
       </p>
-      {(live || hold.held) && (
+      {showHoldLine(t, { waits, holds }) && (
         <p className={`small goal-flow-hold${hold.held ? " held" : ""}`}>
           {hold.held ? <>Held by {t.blocked_by.refs.map((r, i) => <span key={r}>{i ? ", " : ""}<TaskRef at={r} /></span>)}{t.blocked_by.more > 0 && <> and {t.blocked_by.more} more</>}</> : hold.text}
         </p>
       )}
       {srcHold.held && <p className="small goal-flow-hold held">Its source {srcHold.text.replace(/^Held/, "is held")}</p>}
+      {ready && <p className={`small goal-flow-readiness${ready.needed ? " needed" : ""}`} role={ready.needed ? "status" : undefined}>{ready.text}</p>}
+      {waits.length > 0 && (
+        <ul className="small plain goal-flow-waits" aria-label="What it waits on">
+          {waits.map((w) => {
+            const cut = waitCutLine(w);
+            return <li key={w.ref}>{waitLine(w, now)}{cut && <span className="muted goal-flow-cut"> · {cut}</span>}</li>;
+          })}
+          <li className="muted">{WAIT_LIMITS}</li>
+        </ul>
+      )}
+      {holds.map((h) => (
+        <div key={h.ref} role="group" className="small goal-flow-source-hold" aria-label="A hold on its item">
+          {holdLines(h, now).map((l, i) => <p key={i} className={i ? "muted" : undefined}>{l}</p>)}
+          {holdCutLine(h) && <p className="muted goal-flow-cut">{holdCutLine(h)}</p>}
+        </div>
+      ))}
+      {unsure.map((u) => <p key={u} className="small goal-flow-unsure goal-flow-stale" role="note">{u}</p>)}
       <ol className="goal-flow-steps">
         {steps.map((s) => (
           <li key={s.key} className={`goal-step step-${s.phase}${s.hot ? " step-hot" : ""}`} aria-current={s.phase === "current" ? "step" : undefined}>

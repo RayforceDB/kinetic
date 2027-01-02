@@ -283,8 +283,10 @@ test('reconnect on disk with a scoped reader: the same flow after reopening, not
   try{expect(v.flow('speed',[repo],ref)).toEqual(scoped)}finally{warm.restore()}
   const extra=cold.calls.filter(c=>!warm.calls.some(x=>x.how===c.how&&x.what===c.what));
   console.log('reconnect: cold engine queries',cold.engine(),'| warm',warm.engine(),'| cold only',JSON.stringify(extra),'| cold digests',digests);
-  // Cold, the new ledger reads the goal history once (its fold); otherwise the same reads as warm, and the two reports hashed once.
-  expect(cold.engine()).toBe(warm.engine()+1);
+  // Cold, the new ledger reads the goal history once (its fold), and which projects have the setting readiness on is read
+  // once (settings.ts keeps it); otherwise the same reads as warm, and the two reports hashed once.
+  expect(extra).toEqual([{how:'historyAfter',what:'?'},{how:'find',what:'project_setting'}]);
+  expect(cold.engine()).toBe(warm.engine()+2);
   expect(digests).toBe(2);
   // After the reconnect, a bare reattachment keeps the verdict in the ledger; the flow gains only the past copy of the same
   // attempt's evidence (the gap in the bare-attachment test above).

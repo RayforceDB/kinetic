@@ -14,20 +14,21 @@ import {goalView} from './goal-board';
 const T=1_800_000_000_000,repo='octo/alpha',key='g-flow';
 const noMerge=(state:FlowMerge['state']='not_applicable'):FlowMerge=>({state,pull:null,published_at:null,merged_at:null,closed_at:null,base:null,to_default:null});
 const attempt=(task:number,n:number,o:Partial<FlowAttempt>={}):FlowAttempt=>({ref:`attempt:${task}/${n}`,n,retry:n-1,started_at:T+n*1000,ended_at:T+n*1000+60_000,
- outcome:'done',duration_ms:60_000,cost:{usd:0.5,state:'reported'},tokens:{input:2000,output:300},checkout_failed:false,...o});
+ outcome:'done',duration_ms:60_000,cost:{usd:0.5,state:'reported'},tokens:{input:2000,output:300},checkout_failed:false,readiness:null,...o});
 function task(id:number,o:Partial<FlowTask>={}):FlowTask{
  return {ref:`task:${id}`,id,role:'develop',stage:'execution',writes:true,parent:null,origin:'lead',state:'done',ended_at:T,
   source:{ref:`item:${repo}#12`,kind:'issue',number:12,item_state:'open',item_merged:null,blocked_by:{refs:[],more:0}},
   queue:{created_at:T-10_000,priority:1,plan:null,first_started_at:T,wait_ms:10_000},
   attempts:{total:0,retries:0,failures:0,list:[],more:0,cost:{usd:0,reported:0,unreported:0},time:{ms:0,known:0,running:0,unknown:0}},
-  blocked_by:{refs:[],more:0},review:null,draft:null,merge:noMerge('unknown'),delivery:{state:'not_recorded'},...o};
+  blocked_by:{refs:[],more:0},review:null,draft:null,merge:noMerge('unknown'),delivery:{state:'not_recorded'},
+  readiness:{requirement:'off',state:null,needed:null,changed:[],next:null,unsettled:false,record:null},...o};
 }
 function goalFlow(o:Partial<GoalFlow>={}):GoalFlow{
- return {v:1,goal:{key,repo,ref:`goal:${key}`,criteria_revision:2},at:T,tasks:[],tasks_more:0,drafts:[],drafts_more:0,links:[],links_more:0,criteria_past:{revisions:0,asked:0,more:0},
+ return {v:1,goal:{key,repo,ref:`goal:${key}`,criteria_revision:2},at:T,tasks:[],tasks_more:0,drafts:[],drafts_more:0,links:[],links_more:0,criteria_past:{revisions:0,asked:0,more:0},waits:[],waits_more:0,holds:[],holds_more:0,
   totals:{tasks:0,attempts:0,retries:0,cost:{usd:0,reported:0,unreported:0},time:{ms:0,known:0,running:0,unknown:0},
    by_stage:{plan:0,execution:0,review:0,verification:0,audit:0,retro:0,other:0},
    reviews:{pending:0,not_completed:0,stale:0,approved:0,changes_requested:0,findings_reported:0,no_new_findings:0,commented:0,no_verdict:0},
-   merged:0,named_in_release_notes:0,delivered:null},truncated:false,...o};
+   merged:0,named_in_release_notes:0,delivered:null,readiness_needed:0},truncated:false,...o};
 }
 /** Every step that says "now", not only the first: a task is in one place at a time. */
 const current=(t:FlowTask,f=goalFlow({tasks:[t]}))=>flow.taskSteps(t,f).filter(s=>s.phase==='current').map(s=>s.key);
@@ -134,7 +135,7 @@ test('a queued, held task: current step is the queue, no attempt started, holds 
  const free=flow.holdLine({refs:[],more:0});
  expect(free.held).toBe(false);
  expect(free.text).toContain('not a sign that it may run');
- expect(free.text).toContain("open questions, time gates and holds outside the goal");
+ expect(free.text).toContain('questions or time gates this view cannot show you, are left out');
  // No step ever says dispatched, accepted or delivered.
  expect(words(f).replace(/merged is not delivered|delivered: not recorded/gi,'')).not.toMatch(/dispatch|accept|deliver(ed|y\b(?! record))/i);
  // A cancelled task never reached what lies after where it stopped.
