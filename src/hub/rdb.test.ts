@@ -263,7 +263,7 @@ describe('rdb on disk', () => {
       db.insert('attempt', { ...attempt, n: 2, readiness: 1 });
       db.close();
       db = new Rdb({ dir });
-      expect(db.get('readiness', { task: 5 })).toMatchObject({ n: 1, constraints: '', question: null });
+      expect(db.get('readiness', { task: 5 })).toMatchObject({ n: 1, constraints: '', question: null, title: null, body: null });
       db.close();
       // The backup, restored, under the tables it was made with.
       db = new Rdb({ dir: backup, tables: before });

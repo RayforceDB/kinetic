@@ -4,6 +4,7 @@ import {LEAD_WIRE} from '../shared/bus';
 import {Refused,type By,type Task} from './coordinator';
 import {settledAt} from './decisions';
 import {delivers,draftById,pinned,repliedTo} from './drafts';
+import {knownText,textDigest,type ItemText,type Known} from './item-text';
 import {keptEvents} from './kept-events';
 import {mentionList} from './messages';
 import {acceptanceSaid,triageOf} from './quality';
@@ -22,6 +23,10 @@ import type {Emit,Store} from './store';
 // A record is current while the basis it was agreed for is the task's basis now: a hash of each input of its assignment.
 // Nothing is filled in for older tasks, as the basis is read from what the hub has. Records are only added: n is the latest.
 //
+// The record holds the item's title and text it was agreed for (item-text.ts), and those are what its writer is sent
+// (coordinator.ts, sentText), not the task's, which stay as it opened. So what is confirmed and what is sent are one copy.
+// While the hub does not know the text, or not which of two is the later, no record is current and none can be confirmed.
+//
 // task.readiness  subject the task id, data {n, digest, by, question?, clarifies?}: a record was added
 // task.unready    subject the task id, data {key, state, changed, next}: the item's room was told, once per key
 
@@ -31,13 +36,15 @@ export type Basis=Record<keyof typeof labels,string|number|null>;
 const labels={item:'item',role:'role',commit:'commit',base:'base branch',revision:'draft revision',issue:'issue title or text',instructions:'instructions',context:'attached context',
  scope:'scope',consolidation:'consolidation mark',triage:'triage',answers:'answers in the item\'s room'};
 type Content={outcome:string,constraints:string,verification:string,question:number|null,answer_by:string|null};
-export type Agreement=Content&{task:number,n:number,repo:string,number:number,basis:string,digest:string,by:string,at:number};
+export type Agreement=Content&{task:number,n:number,repo:string,number:number,basis:string,digest:string,by:string,at:number,title:string|null,body:string|null};
 // current: a writer may start. missing: no record for its item yet. outdated: the one there is was agreed for another version
 // (changed). question: the record's question is open. answered: it was answered since, and the record waits to be confirmed again.
 export type State='current'|'missing'|'outdated'|'question'|'answered';
 export type Readiness={state:State,digest:string,basis:Basis,changed:string[],next:{act:'confirm'|'answer',who:string}|null,
  // The task's own record, and the one a confirmation starts from: its own, else the item's latest writer's.
- record:Agreement|null,previous:Agreement|null};
+ record:Agreement|null,previous:Agreement|null,
+ // Two edits of the item's text have no order, so the hub does not know which one holds.
+ unsettled?:true};
 export const confirms='the lead or an operator';
 
 const sha=(...parts:unknown[])=>createHash('sha256').update(JSON.stringify(parts)).digest('hex');
@@ -48,19 +55,16 @@ export const recorded=(t:{role:string,parent:number|null})=>delivers(t)&&isWrite
 /** Whether it starts only under a current record: one of those, in a project with the setting on. */
 export const gated=(db:Rdb,t:{repo:string,role:string,parent:number|null})=>recorded(t)&&readinessRepos(db).has(t.repo.toLowerCase());
 
-// The newest edit of an item's title or text: a task keeps those it opened with.
-const edited=(db:Rdb,repo:string,number:number)=>keptEvents(db,'item.text',['item.updated'],e=>{
- const d=JSON.parse(e.data);
- return Array.isArray(d.changes)&&(d.changes.includes('title')||d.changes.includes('body'))?e.seq:null;
-}).by.get(`${repo}#${number}`)?.at(-1)??0;
+// The item's text as the hub knows it: by what it says, so an edit taken back is none. Not settled, it is like no other.
+const textBasis=(k:Known|null)=>!k?null:k.settled?textDigest(k):`unsettled ${k.at}`;
 
 /** The inputs of a task's assignment that an agreement is about. Not among them: its saved patch (every checkpoint changes
  * it), priority, requirements and placement, and where the base branch is now while the task keeps its commit. */
-export function basisOf(db:Rdb,t:Of):Basis{
+export function basisOf(db:Rdb,t:Of,text=knownText(db,t.repo,t.number)):Basis{
  const issue=t.kind==='issue',tr=issue?triageOf(db,t.repo,t.number):null;
  const d=issue&&t.draft!=null?draftById(db,t.draft):null,mark=d?pinned(db,d):null;
  return {item:`${t.repo.toLowerCase()}#${t.number} ${t.kind}`,role:t.role,commit:t.ref,base:t.target??t.base??null,revision:t.draft!=null?`${t.draft}:${t.draft_rev??0}`:null,
-  issue:sha(t.title,t.body??'',edited(db,t.repo,t.number)),instructions:sha(t.instructions??''),context:sha(t.context??''),scope:t.scope_given??null,
+  issue:textBasis(text),instructions:sha(t.instructions??''),context:sha(t.context??''),scope:t.scope_given??null,
   consolidation:mark?sha(mark.sources):null,triage:tr?`${tr.id}:${tr.attempts}:${sha(acceptanceSaid(tr.output))}`:null,
   answers:issue?settledAt(db,t.repo,t.number).join(':'):null};
 }
@@ -72,7 +76,11 @@ export const recordOf=(db:Rdb,task:number)=>db.get<Agreement>('readiness',{task}
 const answered=(db:Rdb,r:Agreement)=>r.question===null||repliedTo(db,{seq:r.question,subject:itemRoom(r.repo,r.number)});
 
 export function readinessOf(db:Rdb,t:Of):Readiness{
- const basis=basisOf(db,t),digest=digestOf(basis),record=recordOf(db,t.id);
+ const text=knownText(db,t.repo,t.number),r=stateOf(db,t,text);
+ return text&&!text.settled?{...r,unsettled:true}:r;
+}
+function stateOf(db:Rdb,t:Of,text:Known|null):Readiness{
+ const basis=basisOf(db,t,text),digest=digestOf(basis),record=recordOf(db,t.id);
  const previous=record??db.get<Agreement>('readiness',{repo:ci(t.repo),number:t.number},{order:[['at','desc'],['task','desc'],['n','desc']]})??null;
  const confirm={act:'confirm' as const,who:confirms};
  if(!previous)return {state:'missing',digest,basis,changed:[],next:confirm,record,previous};
@@ -80,7 +88,7 @@ export function readinessOf(db:Rdb,t:Of):Readiness{
  if(!record)return {state:'outdated',digest,basis,changed:changed.length?changed:['task'],next:confirm,record,previous};
  if(record.question!==null)return answered(db,record)?{state:'answered',digest,basis,changed,next:confirm,record,previous}
   :{state:'question',digest,basis,changed,next:{act:'answer',who:record.answer_by??'an operator'},record,previous};
- return record.digest===digest?{state:'current',digest,basis,changed:[],next:null,record,previous}:{state:'outdated',digest,basis,changed,next:confirm,record,previous};
+ return record.digest===digest&&record.title!==null?{state:'current',digest,basis,changed:[],next:null,record,previous}:{state:'outdated',digest,basis,changed:changed.length?changed:[labels.issue],next:confirm,record,previous};
 }
 /** Whether a queued task may start as far as its readiness goes: the one check for the queue, its nodes and its attempts. */
 export const startable=(db:Rdb,t:Of&{role:string,parent:number|null})=>!gated(db,t)||readinessOf(db,t).state==='current';
@@ -88,7 +96,7 @@ export const startable=(db:Rdb,t:Of&{role:string,parent:number|null})=>!gated(db
 /** The open writers that wait for a record, by task id. Asked for with each item of a project, so kept until something it
  * is read from changes; never changed by who asks. */
 export const unready=(db:Rdb,repo?:string|null):ReadonlyMap<number,Task&{readiness:Readiness}>=>
- !readinessRepos(db).size?none:db.memo(`unready ${repo?.toLowerCase()??''}`,['project_setting','readiness','task','draft','draft_revision','message','event'],()=>readUnready(db,repo));
+ !readinessRepos(db).size?none:db.memo(`unready ${repo?.toLowerCase()??''}`,['project_setting','readiness','task','draft','draft_revision','message','event','item_text'],()=>readUnready(db,repo));
 const none:ReadonlyMap<number,Task&{readiness:Readiness}>=new Map();
 function readUnready(db:Rdb,repo?:string|null):Map<number,Task&{readiness:Readiness}>{
  const on=readinessRepos(db),out=new Map<number,Task&{readiness:Readiness}>();
@@ -102,7 +110,11 @@ function readUnready(db:Rdb,repo?:string|null):Map<number,Task&{readiness:Readin
 
 const list=(xs:string[])=>xs.length<2?xs.join(''):`${xs.slice(0,-1).join(', ')} and ${xs.at(-1)}`;
 /** Why a writer waits and who acts next, for people: the names of what changed, never its text. asked: with the question's message and who answers it. */
-export function readinessText(r:Pick<Readiness,'state'|'changed'|'next'|'record'>,asked=true):string{
+export function readinessText(r:Pick<Readiness,'state'|'changed'|'next'|'record'|'unsettled'>,asked=true):string{
+ const text=stateText(r,asked);
+ return r.unsettled?`${text} Two different versions of the title or text have the same time, so which one holds is not known: readiness_confirm without digest reads it again.`:text;
+}
+function stateText(r:Pick<Readiness,'state'|'changed'|'next'|'record'>,asked:boolean):string{
  const q=asked&&r.record?`the question in message ${r.record.question}`:'an open question';
  const since=r.changed.length?` Changed since it was agreed: ${list(r.changed)}.`:'';
  switch(r.state){
@@ -130,9 +142,23 @@ export function agreedText(r:Agreement):string{
   `Outcome: ${r.outcome}`,...r.constraints?['',`Constraints: ${r.constraints}`]:[],'',`Verification: ${r.verification}`].join('\n');
 }
 
+/** The text a record of this task is for now. Refused while there is none to agree on. */
+function settledText(db:Rdb,t:Of):ItemText{
+ const k=knownText(db,t.repo,t.number),of=`${t.repo}#${t.number}`;
+ if(!k)throw new Refused('invalid',`Nothing was recorded: the hub does not know the title and text of ${of}. readiness_confirm without digest reads them`);
+ if(!k.settled)throw new Refused('invalid',`Nothing was recorded: two different versions of the title or text of ${of} have the same time, and which one holds is not known. readiness_confirm without digest reads it again`);
+ return k;
+}
+/** An agreement given with an edit (item_give, task_instruct) names the title and text its caller read by their textDigest:
+ * nobody is shown the text in that call, and it may have been edited since. */
+export function readText(db:Rdb,t:Of,digest:string|undefined):void{
+ const of=`the title and text of ${t.repo}#${t.number}`,how='Read them with readiness_confirm without digest (or item_get) and give the text_digest in that answer';
+ if(digest===undefined)throw new Refused('invalid',`Nothing was changed: readiness does not say which version of ${of} was read. ${how}`);
+ if(digest!==textDigest(settledText(db,t)))throw new Refused('stale',`Nothing was changed: ${of} are not those of that text_digest any more. ${how}`);
+}
 export type Confirmation={outcome?:string,constraints?:string,verification?:string,question?:number|null,answer_by?:string};
 function add(emit:Emit,store:Store,t:Of,r:Readiness,c:Content,by:By,more:Record<string,unknown>={}):Agreement{
- const n=(r.record?.n??0)+1,row:Agreement={task:t.id,n,repo:t.repo,number:t.number,...c,basis:JSON.stringify(r.basis),digest:r.digest,by:JSON.stringify(by),at:store.now()};
+ const {title,body}=settledText(store.db,t),n=(r.record?.n??0)+1,row:Agreement={task:t.id,n,repo:t.repo,number:t.number,...c,basis:JSON.stringify(r.basis),digest:r.digest,by:JSON.stringify(by),at:store.now(),title,body};
  store.db.insert('readiness',row);
  emit('task.readiness',String(t.id),{n,digest:r.digest,by,...c.question!==null?{question:c.question}:{},...more},false);
  return row;
@@ -145,6 +171,7 @@ export function confirm(emit:Emit,store:Store,t:Of&{state:string},digest:string,
  if(!['open','assigned','waiting'].includes(t.state))throw new Refused('invalid',`Task ${t.id} is ${t.state}; a readiness record is for live tasks`);
  const r=readinessOf(db,t),was=r.previous;
  if(digest!==r.digest)throw new Refused('stale',`Nothing was recorded: task ${t.id} is not at the version of that digest any more${was&&r.changed.length?` (changed since its latest record: ${list(r.changed)})`:''}. Read it again with readiness_confirm without digest`);
+ settledText(db,t);
  const text=(k:'outcome'|'constraints'|'verification')=>{
   const v=a[k]??was?.[k]??'';
   if(typeof v!=='string'||v.trim().length>maxReadiness)throw new Refused('invalid',`${k} is at most ${maxReadiness} characters`);

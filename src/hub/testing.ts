@@ -441,7 +441,7 @@ export function fakeGitHub(){
    if(!i)return json({message:'Not Found'},404);
    const named=()=>i.labels.map(n=>({name:n}));
    if(!m[2]&&method==='GET')return json({number:i.number,title:i.title,body:i.body??null,state:i.state??'open',labels:named(),user:i.user,...i.pr?{pull_request:{html_url:`https://github.com/${name}/pull/${i.number}`,merged_at:i.pr.merged?'2026-12-02T00:00:00Z':null}}:{},
-    html_url:`https://github.com/${name}/${i.pr?'pull':'issues'}/${i.number}`,comments:(comments.get(`${name}#${i.number}`)??[]).length,created_at:'2026-11-30T00:00:00Z',updated_at:'2026-12-01T00:00:00Z'});
+    html_url:`https://github.com/${name}/${i.pr?'pull':'issues'}/${i.number}`,comments:(comments.get(`${name}#${i.number}`)??[]).length,created_at:'2026-11-30T00:00:00Z',updated_at:i.updated??'2026-12-01T00:00:00Z'});
    if(m[2]&&!m[3]&&method==='POST'){for(const l of body.labels)if(!i.labels.includes(l))i.labels.push(l);return json(named())}
    if(m[3]&&method==='DELETE'){const l=decodeURIComponent(m[3]);if(!i.labels.includes(l))return json({message:'Label does not exist'},404);i.labels=i.labels.filter(x=>x!==l);return json(named())}
   }
@@ -658,7 +658,7 @@ export function fakeGitHub(){
    const repo=repoOf(repoName)!,i=items.get(repo.full_name)!.find(x=>x.number===number)!;
    const installation=[...installations].find(([,rs])=>rs.includes(repo))![0];
    const base={action,installation:{id:installation},repository:{id:repo.id,full_name:repo.full_name,private:!!repo.private,default_branch:repo.default_branch??'main'},...extra};
-   return i.pr?{...base,pull_request:pullJson(repo,i)}:{...base,issue:{number:i.number,title:i.title,body:i.body??null,state:i.state??'open',labels:i.labels.map(n=>({name:n})),user:i.user}};
+   return i.pr?{...base,pull_request:pullJson(repo,i)}:{...base,issue:{number:i.number,title:i.title,body:i.body??null,state:i.state??'open',labels:i.labels.map(n=>({name:n})),user:i.user,updated_at:i.updated??'2026-12-01T00:00:00Z'}};
   },
   fileAt(repoName:string,branch:string,path:string){
    const c=commits.get(refs.get(`${repoName} ${branch}`)??'');

@@ -1,6 +1,7 @@
 import {observePR} from './outcomes';
 import {isRepo,LEAD_WIRE} from '../shared/bus';
 import {itemRoom} from './room-names';
+import {noteText,type Observed} from './item-text';
 import type {Coordinator,Task} from './coordinator';
 import type {GitHubApp} from './github-app';
 import type {Emit,Store} from './store';
@@ -34,6 +35,9 @@ export function excerpt(text:unknown,max=excerptMax){
  const s=typeof text==='string'?text.replace(/\r\n/g,'\n'):'';
  return s.length>max?{excerpt:s.slice(0,max),truncated:true,length:s.length}:{excerpt:s,truncated:false,length:s.length};
 }
+// An issue's or a pull request's title and text as GitHub gives them, in a webhook or an answer; null when it does not.
+export const observed=(i:Record<string,any>):Observed|null=>typeof i.title==='string'&&(typeof i.body==='string'||i.body===null)
+ ?{title:i.title,body:i.body,at:typeof i.updated_at==='string'?Date.parse(i.updated_at):null}:null;
 // Conclusions that fail a check, and those that pass it.
 export const failing=new Set(['failure','timed_out','cancelled','action_required','error','startup_failure','stale']);
 export type Checks={sha:string,runs:Record<string,string>};
@@ -376,9 +380,12 @@ export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:
    if(!isRepo(repo))return 'ignored';
    if(name==='check_suite'||name==='status')return checks(repo,p,name);
    return store.write(emit=>{
+    // Whatever a webhook is about, it says what the item's text is, and that a read under way may be older (item-text.ts).
+    const hear=(i:Record<string,any>)=>{const text=observed(i);if(text)noteText(emit,store,repo,i.number,text)};
     if(name==='issues'||name==='pull_request'){
      const i=record(name==='pull_request'?p.pull_request:p.issue);
      if(!i||!posInt(i.number))return 'ignored';
+     hear(i);
      const actions=name==='issues'?['opened','reopened','edited','closed','labeled','unlabeled']
       :['opened','reopened','edited','closed','labeled','unlabeled','synchronize','ready_for_review','converted_to_draft','review_requested','review_request_removed'];
      if(name==='pull_request'&&action==='dequeued')return dequeued(emit,repo,i.number,p,i);
@@ -386,6 +393,7 @@ export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:
     }
     if(name==='issue_comment'){
      const i=record(p.issue),c=record(p.comment);
+     if(i&&posInt(i.number))hear(i);
      if(action!=='created'||!i||!c||!posInt(i.number))return 'ignored';
      const kind=i.pull_request?'pr':'issue';
      const s=keep(summary(repo,kind,i),null,kind==='pr'?updatedAt(i):null).s;
@@ -395,6 +403,7 @@ export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:
     }
     if(name==='pull_request_review'){
      const i=record(p.pull_request),r=record(p.review);
+     if(i&&posInt(i.number))hear(i);
      if(action!=='submitted'||!i||!r||!posInt(i.number))return 'ignored';
      const s=keep(summary(repo,'pr',i),typeof i.head?.sha==='string'?i.head.sha:null,updatedAt(i),false,i,action).s;
      const review={id:r.id,author:login(r.user),state:String(r.state??'').toLowerCase().slice(0,40),...excerpt(r.body),url:typeof r.html_url==='string'?r.html_url:s.url,

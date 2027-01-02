@@ -4,7 +4,8 @@ import {Refused,type Coordinator,type Opening,type Task} from './coordinator';
 import type {GitHubApp} from './github-app';
 import {readText} from './http';
 import {applyRepos,dropInstallation,isPaused,listProjects,syncProjects,type ProjectsDefault} from './registry';
-import {ITEM_EVENTS,itemEvents} from './item-events';
+import {ITEM_EVENTS,itemEvents,observed} from './item-events';
+import {noteText,textRev} from './item-text';
 import type {Store} from './store';
 import {ci,ne,notNull,oneOf} from './rdb';
 import {isReview,type Told,type Rules,type RuleItem} from './rules';
@@ -351,7 +352,11 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
    // The head the hub knew before asking: a webhook about the item while the answer is awaited knows more than it.
    const knew=items.head(project.fullName,t.number);
    const overtaken=watch(t.number);
+   const rev=textRev(db,project.fullName,t.number);
    const c=await current(inst,project.fullName,project.repoId,t);
+   // An edit whose webhook was missed: what a writer's readiness record was confirmed for is not the text any more.
+   const text=c&&'item' in c?observed(c.item):null;
+   if(text)store.write(emit=>noteText(emit,store,project.fullName,t.number,text,rev));
    // Asked again after the await: the task may have ended or been superseded meanwhile.
    if(!c||!isLive(id)||overtaken()||items.head(project.fullName,t.number)!==knew)continue;
    if('why' in c){coord.cancel(id,c.why);cancelled++;continue}

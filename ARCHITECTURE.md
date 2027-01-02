@@ -84,6 +84,7 @@ Event types (the `data` field is JSON):
 | `task.usage` | task id | `{attempt, input_tokens, output_tokens, cost_usd?, agent?, models?, model?, tier?, effort?, effort_unsupported?}` (model: the one with the most tokens; tier, effort: what the node ran it with) |
 | `task.spawned` | task id | `{parent, role, title, by:{login, task}}` |
 | `task.handoff` | task id | `{attempt, from, to:'queue'\|'agent:TASK', note}` |
+| `item.text` | `OWNER/REPO#N` | `{repo, number, settled}` (private): what the hub knows of an item's title and text changed, or is not settled; only in a project with the setting `readiness` on (HUB.md, Readiness) |
 | `item.opened` / `item.updated` / `item.closed` | `OWNER/REPO#N` | `{repo, number, kind, title, author, labels, state, merged?, draft?, url, action, by, ...}` (private): any issue or pull request of a project; a label opens or cancels nothing |
 | `item.commented` / `item.reviewed` / `item.checks` | `OWNER/REPO#N` | the same, with `comment`, `review`, or `check, checks, failing` (private) |
 | `result.merged` / `result.closed` / `result.reviewed` / `result.checks` | task id | `{task, repo, number, url, role, item, item_kind, ...}` (private): what became of the pull request Kinetic opened for the task; `recorded` points to the event it was repaired from (`outcome-repair.ts`) |
@@ -324,7 +325,12 @@ socket that misses two pings is closed. A closed socket is the event
 - **Readiness** (`readiness.ts`, HUB.md Readiness), where a project has the
   setting on. A record in the append-only table `readiness` says what was
   agreed for a writer, with its `basis`, the inputs of the assignment it was
-  agreed for, and their `digest`. `startable(t)` compares that with the basis
+  agreed for, and their `digest`. It also holds the item's title and text it
+  was agreed for, which `prepareAssignment` and `spawn` send (`sentText`).
+  `item-text.ts` keeps the latest text of each item (table `item_text`) from
+  webhooks and reads, knows nothing of GitHub, and takes any `TextSource`;
+  reads happen outside the write, and a row's `rev` tells inside it whether
+  something came meanwhile. `startable(t)` compares that with the basis
   now. The queue, the nodes kept for exclusive tasks (`drained`) and `handOff`
   ask it, and `assignTo`, the only place that creates an attempt, asks it in
   the same write. `instruct`, `setContext` and `explain` tell an agent at work

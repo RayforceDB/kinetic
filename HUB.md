@@ -2715,6 +2715,7 @@ claude mcp add --transport http kinetic https://kinetic.example.org/mcp \
 | `item_merge {repo, number, method?, sha?, title?, message?, force?}`, `item_close {repo, number, comment?}`, `item_reopen {repo, number}`, `item_review {repo, number, event, body?}`, `item_labels {repo, number, add?, remove?}`, `item_update_branch {repo, number}` | Merge, close, reopen, review, label and update items through the App (see The lead) |
 | `task_prioritize {id, priority}`, `task_cancel {id, reason?}`, `task_reopen {id}` | Steer tasks; higher priority is assigned first |
 | `readiness_confirm {task, digest?, outcome?, constraints?, verification?, question?, answer_by?}` | What is agreed before one writer starts: read without `digest`, confirmed with it, by the lead or an operator ([Readiness](#readiness)) |
+| `readiness_text {task, digest, from?}` | The whole title and text that a digest of `readiness_confirm` names, in pages, to read before confirming |
 | `task_instruct {task, instructions?, append?, requires?, context?, clarifies?, readiness?}` | What one live task needs past its role's reusable prompt and the work it refers to (see [Instructions and context](#instructions-and-context)), and on a node (see What a task requires) |
 | `rooms_list`, `room_read`, `room_post`, `room_create` | Rooms; `room_post` with kind `approval.reply` decides an approval |
 | `ask {who, text, room? \| task, options?, passes?, question?, wait_seconds?}` | Ask a person (a login, `operators` or `maintainers`): a question on their "Needs you". With `task`, in that task's room, and the task waits on the answer; `question` keeps waiting on an earlier one |
@@ -3246,6 +3247,7 @@ anyone else. Long texts are cut to an excerpt of 1000 characters
 | --- | --- | --- |
 | `item.opened` | `OWNER/REPO#N` | the item (below), `action` (`opened` or `reopened`), `by`, `body {excerpt, truncated, length}`, for a pull request `head`, `base` |
 | `item.updated` | `OWNER/REPO#N` | the item, `action` (`edited`, `labeled`, `unlabeled`, `synchronize`, `ready_for_review`, `converted_to_draft`, `review_requested`, `review_request_removed`), `by`, `label?`, `reviewer?`, `changes?`, `body?` (edited), `head?`, `base?` |
+| `item.text` | `OWNER/REPO#N` | `repo`, `number`, `settled`: the title or text the hub knows changed, or two versions have no order; only with the setting `readiness` on ([Readiness](#readiness)) |
 | `item.closed` | `OWNER/REPO#N` | the item (`merged` for a pull request), `action`, `by`, `reason?` (an issue's `completed`, `not_planned`) |
 | `item.commented` | `OWNER/REPO#N` | the item, `action`, `by`, `comment {id, author, excerpt, truncated, length, url, kinetic}`; `kinetic` is true for the App's own comments |
 | `item.reviewed` | `OWNER/REPO#N` | the item, `action`, `by`, `review {id, author, state, excerpt, truncated, length, url}`; `state` is `approved`, `changes_requested`, `commented` or `dismissed` |
@@ -6185,8 +6187,8 @@ instructions.
 
 **What it is tied to.** The record is current while all of these are what they
 were when it was confirmed: the commit, the base branch, the draft revision,
-the issue's title and text, the instructions, the attached context, the scope,
-the consolidation mark, the triage, and the answers and decisions in the item's
+the title and text of the issue or pull request, the instructions, the attached
+context, the scope, the consolidation mark, the triage, and the answers and decisions in the item's
 room that the assignment adds. The hub cannot tell whether an answer changes
 the scope, so every new one counts. Anything else leaves the record current: a
 retry, the work saved so far, a label or a comment, priority, `requires`,
@@ -6216,9 +6218,39 @@ People and the lead see it on the board, in `task_get`, in `capacity`
 (`queue.unready`) and in `lead_actions` (`writer-unready`). The item's room
 gets one note for each state and version, however often the queue runs.
 
+**The text that is agreed is the text that is sent.** The record keeps the
+title and text it was confirmed for, and the writer's assignment has exactly
+those, not the ones its task opened with. A subtask gets the text of its
+parent's attempt. As everywhere, a title is kept up to 1,024 bytes and a text
+up to 60 KB (61,440 bytes). Where a text is longer, `readiness_confirm`,
+`readiness_text` and `item_get` say so in `cut`: the rest is not confirmed and
+not sent, and an edit there is not noticed.
+
+The hub learns of an edit from any webhook about the item, from the read `item_give` makes,
+from the check of live tasks at start-up, and from `readiness_confirm`. An
+older text that arrives late replaces nothing, and an edit that is taken back
+leaves the record current. GitHub times edits by the second. Two different
+texts of one second have no order, and which arrived first says nothing: no
+writer starts on either until `readiness_confirm {task}` (or another of these
+reads) finds which one GitHub has, or a later edit comes. A read decides only
+when no webhook about the item came while it was under way, whatever that one
+said: a text may be edited and edited back within the second.
+
+A record from before the hub kept the text (#561) is outdated: its writer
+waits for one confirmation. With the setting off, writers are sent what their
+task opened with, as before.
+
 **Confirming.** `readiness_confirm {task}` reads: the state, `changed`, who
 acts `next`, the `digest` of the version the task is at now, and `record`, the
 item's latest one (an automatic round shows the one of the writer before it).
+It reads the item from GitHub first, and shows in `issue` the title and the
+first 1,000 characters of the text that the digest names. `readiness_text
+{task, digest, from?}` reads all of that text, in pages, and is refused once
+the task is at another version. When GitHub cannot be read, `issue.note` says
+so and the text is the last the hub learned. When the hub knows no text, or not
+which of two holds, the answer has no `digest`, and nothing can be confirmed.
+`issue.text_digest` names the title and text alone, for an agreement in one
+call (below).
 `readiness_confirm {task, digest, ...}` confirms it for that version, and what
 is left out is taken from `record`. If the task moved on since, it is refused
 and nothing is written. An open question stays until `question` names it again
@@ -6228,10 +6260,21 @@ agents and maintainers cannot confirm. Records are kept and never changed
 record can be prepared while the setting is off.
 
 `item_give` may carry the agreement of a writer in `readiness {commit,
-revision?, outcome, constraints?, verification, question?, answer_by?}`:
-`commit` is the one the work starts from, and `revision` its draft revision if
-it has one. At another version the whole call is refused. A planned step
-(`item_plan`) carries none: its writer opens and waits.
+revision?, text_digest, outcome, constraints?, verification, question?,
+answer_by?}`, and so may `task_instruct`. `commit` is the one the work starts
+from, `revision` its draft revision if it has one, and `text_digest` names the
+title and text its caller read. `readiness_confirm` (in `issue`),
+`readiness_text` and `item_get` give it with the text; `item_get` does not
+where it shows the text shortened: one of more than 60,000 characters, or one
+cut to fit an answer to the lead (`left_out` names `body`). Read such a text
+with `readiness_text`. Compared
+in the same write, at another version the whole call is refused and nothing is
+changed, also when the text was edited since it was read. Without `text_digest`
+the call is refused too, with the setting on or off. Only where `item_give`
+opens a writer with none live before it, that writer opens without it: nothing
+is recorded, the answer says `not_confirmed`, and with the setting on the
+writer waits for `readiness_confirm`. A planned step (`item_plan`) carries no
+agreement: its writer opens and waits.
 
 **Edits while a writer works.** What is given to a writer at work, with
 `task_instruct` or with `item_give` on its item, has to be agreed to reach it:
@@ -6241,6 +6284,11 @@ it has one. At another version the whole call is refused. A planned step
 | `clarifies: true`: it makes the agreement clearer and adds no scope | stays current for the task as edited; it must be current before | is told, and goes on under it |
 | `readiness {...}`: a new agreement in the same call | is the new one | is told, also what was kept from it before, and goes on under it |
 | neither | is outdated | is not told, by a note to it or in the room; the answer says `withheld` |
+
+When the title or text of the issue changed since the agent started, the first
+two are refused and nothing is changed: the agent has the text it was sent, and
+is never moved to an agreement for another. Let it finish, then confirm the
+next attempt.
 
 The third is kept for the next attempt, which waits. The agent finishes what it
 started, and its result counts. `readiness_confirm` while an agent works agrees
@@ -6271,7 +6319,8 @@ there, as a step of its own after the release:
    [Backups](#backups)).
 2. Check that the running version handles edits of instructions:
    `hub_update_status` names a version whose release notes have readiness
-   records (#556), and `task_instruct` takes `clarifies`. Do not go on before.
+   records (#556) and the text they are confirmed for (#561), and
+   `task_instruct` takes `clarifies`. Do not go on before.
 3. List the queued writers (`tasks_list`), and prepare the record of each:
    `readiness_confirm {task}`, then with its `digest`.
 4. `project_set {repo: "RayforceDB/kinetic", readiness: "on", why: "..."}`, or
@@ -6283,8 +6332,9 @@ To turn it off again: `project_set {repo: "RayforceDB/kinetic", readiness:
 Waiting writers then start.
 
 Private events: `task.readiness {n, digest, by, question?, clarifies?}` when a
-record is added, and `task.unready {key, state, changed, next}` when the item's
-room is told.
+record is added, `task.unready {key, state, changed, next}` when the item's
+room is told, and `item.text {repo, number, settled}` when the text the hub
+knows of an item changed, or is not settled.
 
 ### Drafts
 
