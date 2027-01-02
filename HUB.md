@@ -2272,6 +2272,19 @@ part of every handoff. Operators and the lead may create more rooms
   connecting) lists the newest 30, so a lead that starts again knows them;
   `decisions {room?, limit?}` over MCP gives the rest to the lead, and
   `decisions.list {room?}` on the bus those of the rooms a person may read.
+  A top-level task on an issue is also told what was settled in that issue's
+  own room ("Settled in this item's room": its newest 10 decisions and 10
+  answers people gave to questions asked there, newest first, in at most
+  5 KB of its instructions). That section is bounded and says so: an entry
+  cut at 900 characters ends `[cut at 900 of N characters; whole in message
+  SEQ]`. A last line says what is not shown, by each limit on its own: the
+  entries listed that had no room in the section, the decisions past the
+  newest 10 (both counted), and, when there are answers before the newest
+  10, that those were not looked at (uncounted: only the newest 10 answers'
+  questions are read, as before). The limits are independent, so nothing
+  left out is said to be older than what is shown. The line names the room,
+  and the agent reads them whole there with `room_read`, since that room is
+  its own (#544).
 - **What the lead learned** besides, it keeps as notes: see
   [The lead's memory](#the-leads-memory).
 - **Asking a person** is explicit: `room.ask {room, who, text, options?}` on
@@ -2874,6 +2887,8 @@ tools: `rooms_list`, `room_read`, `room_post`, `room_ask` (returns when the
 question is answered, or after its wait; with `who`, a person's answer, and
 the task waits meanwhile), `task_note`, `context_report` (the whole report of
 a review cut in its related work; see Instructions and context),
+`context_message` (the whole text of a room message cut in its related work;
+see Instructions and context),
 `migration_notes` (what the first
 commit of the draft it works on would tell users to migrate; see
 Publishing), `draft_comparison` (for a review of a draft revision after an
@@ -4965,7 +4980,47 @@ else, and the work they refer to travels with them.
   that the source task is still done with that attempt and that report: a
   list replaced or cleared, a source reopened or run again since, or another
   attempt or digest asked is refused, and no other attempt's report is given
-  in its place (ask the lead, or select the task again). Private rooms are
+  in its place (ask the lead, or select the task again). A room message (a
+  decision, an answer) longer than the 1.5 KiB excerpt comes the same way
+  (#544): its excerpt starts with `Cut to fit:`, the message's size and
+  `context_message {message, sha256}`, then the start of its text. Only the
+  excerpt the hub generates counts as a pointer: a message short enough to be
+  quoted whole cannot pass for one with a first line of its own (its size
+  rules that shape out, on the node too), and the hub reads or gives a
+  message for a pointer only while the entry is exactly the excerpt it would
+  generate from that message now. The
+  agent of the task it is selected for reads it whole with that tool, in
+  pages of at most 8 KiB, though it cannot read the message's room. Each page
+  checks again that the task's related work still has that excerpt and that
+  the message is still on the hub, not retired and the same text (by
+  digest). A list replaced or cleared, or a message retired, removed or
+  changed since, is refused with nothing of it given. The tool reads nothing
+  else of that room. Retiring a message does not take back what was already
+  given of it: the excerpt saved with a task's related work (`task.context`)
+  stays until that context is replaced or cleared, and prompts and journals
+  already sent keep what they had. What retirement stops is reading the
+  message whole, by `context_message` or `context_whole`, from then on.
+  Only the messages the lead or a person selected are given so, as related
+  work of the task they were selected for (`item_give`, `task_open`,
+  `task_instruct` `context`): the hub looks for no decision by itself, in a
+  task's own `#task/ID` room or elsewhere, to add to it.
+  A node that says `context_whole: true` in `ready` is given such messages
+  whole at assignment, with no call: `task.assign` `context_whole [{ref,
+  sha256, text}]`, each checked on the hub as `context_message` would check
+  it, in the order selected, as far as the related work stays within what a
+  full selection of excerpts could hold (10 × 2 KiB; a whole text takes its
+  excerpt's place). No entry is left out or shortened for it. The node renders
+  a whole text in place of its excerpt only when its ref, digest and text
+  agree with the entry's pointer. A cut message not given whole (no room,
+  retired, removed or changed since, or a node that does not say
+  `context_whole`) keeps its excerpt and pointer and is said to be unread,
+  outside the quote, naming `context_message`. Each attempt is checked
+  again, retries included, and `context_fit.whole {delivered, unread}` on
+  `task.assigned` (shown per attempt by `task_get`) records how many went
+  whole. Subtasks (`task_spawn`) get no related work. The project-wide
+  `requirements`, `requirements-review` and `measurement-review` reads
+  render none but their review target: they are given no whole text, and
+  `context_message` refuses them. Private rooms are
   fine: the lead sees everything. `task_instruct {context}` replaces a live
   task's context (`[]` clears it). The task keeps it (`task.context`), and a
   private `task.context` event records each change, with `selected`: whether

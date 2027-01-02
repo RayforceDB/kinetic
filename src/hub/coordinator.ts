@@ -11,6 +11,7 @@ import {consolidationText,coverageFor,eventsOf,type CreditSources,creditSourcesT
 import {acceptanceLeftOut,acceptanceSaid,acceptanceSnapshot,type AcceptancePin,evidenceSaid,maxAccept,triageOf} from './quality';
 import {failedIntegration,runsSaid} from './integration-evidence';
 import {AUDIT,kindOf} from './catalog';
+import {wholeMessages} from './context';
 import {givenOnly,isAuditIssue,waitsToBeGiven} from './settings';
 import {scopeSaid} from './scope';
 import {carriedTo,dispositionsOf,roleExists} from './carried';
@@ -18,7 +19,7 @@ import {isPaused,pausedRepos} from './registry';
 import {aboutMacos,LEAD_WIRE,onMacos,REQUIREMENTS as REQ} from '../shared/bus';
 import {tokenSender} from './tokens';
 import type {Emit,HubEvent,Store} from './store';
-import {contextLimits,contextNames,fitContextDetails,isContext,renderContext,type ContextEntry} from '../shared/context';
+import {contextLimits,contextNames,fitContextDetails,focusedRead,isContext,messagePointer,renderContext,type ContextEntry} from '../shared/context';
 import {omittedPaths,omittedText,withoutGitlinks} from '../shared/omitted';
 import {verdictOf,type Verdict} from '../shared/verdict';
 import {additions,isCopy,withAddition} from '../shared/role-adds';
@@ -406,6 +407,7 @@ export function eligibility<N extends Parameters<typeof takes>[0]&{pin:string}>(
 export const draftsOf=(detail:string|null|undefined):boolean=>{try{return JSON.parse(detail||'{}')?.drafts===true}catch{return false}};
 // Whether a node said in ready that it renders context and scope itself (detail.context, 1.5.0).
 export const contextOf=(detail:string|null|undefined):boolean=>{try{return JSON.parse(detail||'{}')?.context===true}catch{return false}};
+export const contextWholeOf=(detail:string|null|undefined):boolean=>{try{return JSON.parse(detail||'{}')?.context_whole===true}catch{return false}};
 // Whether a node said in ready that it takes work on a project as a whole (detail.project_work, 1.13.12).
 export const projectWorkOf=(detail:string|null|undefined):boolean=>{try{return JSON.parse(detail||'{}')?.project_work===true}catch{return false}};
 // The toolchains a node reported in ready (detail.tools), or null when it did not say.
@@ -617,7 +619,7 @@ export function coordinator(store:Store,origin?:string){
  // Prepare both packings from the same task and triage before listeners hear of the assignment.
  function prepareAssignment(id:number,n:number,token:string){
   const t=task(id)!,r=role(t.role,t.repo)!;
-  const node=attempt(id,n)?.node,context=contextOf(node?db.get<{detail:string}>('node',{pin:node},{cols:['detail']})?.detail:null);
+  const node=attempt(id,n)?.node,detail=node?db.get<{detail:string}>('node',{pin:node},{cols:['detail']})?.detail:null,context=contextOf(detail);
   const missing=inherited(t,n),{sections,plan}=sectionsOf(t,missing,context);
   const initial=packedFor(t,sections,context,r);
   // assignTo makes no attempt of such a task.
@@ -653,6 +655,11 @@ export function coordinator(store:Store,origin?:string){
    // The reviews that asked for changes and still stand, first in a round's context: no notice of what is left out displaces them.
    ({text:related,included,notice}=fitContextDetails(ctx,null,Math.max(0,limits.instructions-Buffer.byteLength(text(initial))-2),standing(t,ctx)));
   }
+  // Cut messages given whole where the context's budget has room, to a node that renders them (context.ts); never to the
+  // focused internal reads, which are given no related work but their review target.
+  const focused=focusedRead({parent:t.parent!==null,number:t.number,kind:kindOf(t.role),role:t.role}),cut=focused?0:ctx.filter(e=>messagePointer(e)).length;
+  const whole=cut&&context&&contextWholeOf(detail)?wholeMessages(db,ctx).whole:[];
+  if(whole.length)assign.context_whole=whole;
   // A review of a draft revision past an approved one: what changed since (revision-compare.ts), last, in what room the
   // sections and the related work left, never in place of any of them; context_fit is of the related work alone.
   // The same text goes with or without the criterion references below, which leave room for it first.
@@ -674,7 +681,8 @@ export function coordinator(store:Store,origin?:string){
   const more=joined([symptoms,settled,ran,since?.text??''].filter(Boolean)),withSince=(s:string)=>more?joined([s,more].filter(Boolean)):s;
   // The key is optional. Repack the criteria whole, keeping even the room already used by
   // reviews on older nodes and by the comparison. Never record refs for a key that didn't go out.
-  const context_fit={selected:ctx.length,included,omitted:ctx.length-included,notice};
+  // whole: of the cut messages, how many went whole and how many are unread but for their excerpt and pointer.
+  const context_fit={selected:ctx.length,included,omitted:ctx.length-included,notice,...cut?{whole:{delivered:whole.length,unread:cut-whole.length}}:{}};
   let optional:{prompt:string,instructions:string,acceptance:AcceptancePin}|undefined;
   if(plan){
    const {tr,over}=plan,refs=acceptanceSnapshot(tr.id,tr.attempts,tr.output).map(c=>c.ref);
