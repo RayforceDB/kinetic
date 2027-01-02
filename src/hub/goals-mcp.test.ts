@@ -68,16 +68,32 @@ test('the lead keeps goals on real tasks; operators and the advisor cannot; noth
 
   const a=await w.run('alice',7,'PRIVATE: p50 is 8ms and every result is the same.');
   const sha=reportDigest('PRIVATE: p50 is 8ms and every result is the same.');
-  await expect(h.tool(lead,'goal_update',{key:'join-speed',revision:2,status:'done',next:''})).rejects.toThrow('every criterion needs evidence that holds now');
-  g=(await h.tool(lead,'goal_update',{key:'join-speed',revision:2,evidence:[{criterion:0,task:t.task,reason:'8ms',sha256:sha},{criterion:1,task:t.task,reason:'same results'}]}));
-  expect(g).toMatchObject({progress:true,goal:{revision:3,criteria_met:2,finishable:true,evidence:[{task:Number(t.task),attempt:a.attempt,sha256:sha,stale:null},{sha256:sha}]}});
+  // Where the lead takes a verdict's pins: task_get report_from:0, as it reads the report.
+  const read=await h.tool(lead,'task_get',{id:t.task,report_from:0});
+  expect(read).toMatchObject({attempt:a.attempt,sha256:sha});
+  await expect(h.tool(lead,'goal_update',{key:'join-speed',revision:2,evidence:[{criterion:0,task:t.task,reason:'8ms',sha256:sha,verdict:'accepted'}]})).rejects.toThrow(`missing attempt: reread it with task_get {id: ${t.task}, report_from: 0}`);
+  await expect(h.tool(lead,'goal_update',{key:'join-speed',revision:2,status:'done',next:''})).rejects.toThrow('every criterion needs accepted evidence that holds now');
+  // Bad assessments: refused, nothing written.
+  await expect(h.tool(lead,'goal_update',{key:'join-speed',revision:2,evidence:[{criterion:0,task:t.task,reason:'8ms',verdict:'fine'}]})).rejects.toThrow('verdict is accepted, partial, rejected');
+  await expect(h.tool(lead,'goal_update',{key:'join-speed',revision:2,evidence:[{criterion:0,task:t.task,reason:'8ms',finding:'fast'}]})).rejects.toThrow('goes with a verdict');
+  await expect(h.tool(lead,'goal_update',{key:'join-speed',revision:2,evidence:[{criterion:0,task:t.task,reason:'8ms',verdict:'accepted',finding:'two\nlines'}]})).rejects.toThrow('one line');
+  // Criterion 0 accepted with a finding; criterion 1 attached, unassessed: not met.
+  g=(await h.tool(lead,'goal_update',{key:'join-speed',revision:2,next:'Check the results',next_actor:'worker',
+   evidence:[{criterion:0,task:t.task,reason:'8ms',attempt:read.attempt,sha256:read.sha256,verdict:'accepted',finding:'p50 measured under 10ms'},{criterion:1,task:t.task,reason:'same results'}]}));
+  expect(g).toMatchObject({progress:true,goal:{revision:3,criteria_met:1,unaccepted:[1],finishable:false,next_actor:'worker',
+   evidence:[{task:Number(t.task),attempt:a.attempt,sha256:sha,verdict:'accepted',finding:'p50 measured under 10ms',stale:null},{sha256:sha,verdict:null,finding:null}]}});
+  await expect(h.tool(lead,'goal_update',{key:'join-speed',revision:3,status:'done',next:''})).rejects.toThrow('criterion 1 (no result changes): its evidence is unassessed, not accepted');
+  // Assessed on the same digest: recorded, no progress, nothing else reset; a new next clears next_actor.
+  g=(await h.tool(lead,'goal_update',{key:'join-speed',revision:3,next:'Finish it',evidence:[{criterion:1,task:t.task,reason:'same results',attempt:a.attempt,sha256:sha,verdict:'accepted'}]}));
+  expect(g).toMatchObject({progress:false,goal:{revision:4,criteria_met:2,finishable:true,next_actor:null,evidence:[{verdict:'accepted',revision:3},{verdict:'accepted',revision:4}]}});
+  expect(g.goal).not.toHaveProperty('unaccepted');
   // Still active: nothing finishes a goal but the lead.
   expect((await h.tool(lead,'goal_get',{key:'join-speed'}))).toMatchObject({status:'active',finishable:true});
-  const done=await h.tool(lead,'goal_update',{key:'join-speed',revision:3,status:'done',next:'',blocker:''});
-  expect(done).toMatchObject({progress:true,goal:{status:'done',revision:4}});
+  const done=await h.tool(lead,'goal_update',{key:'join-speed',revision:4,status:'done',next:'',blocker:''});
+  expect(done).toMatchObject({progress:true,goal:{status:'done',revision:5}});
   // The same call again: a replay, nothing written.
   const n=goalEvents(h.db).length;
-  expect(await h.tool(lead,'goal_update',{key:'join-speed',revision:3,status:'done',next:'',blocker:''})).toMatchObject({replayed:true,goal:{revision:4}});
+  expect(await h.tool(lead,'goal_update',{key:'join-speed',revision:4,status:'done',next:'',blocker:''})).toMatchObject({replayed:true,goal:{revision:5}});
   expect(goalEvents(h.db)).toHaveLength(n);
   await h.tool(lead,'goal_update',{key:'join-memory',revision:2,status:'blocked',blocker:'no profiler on the nodes'});
   const list=(await h.tool(lead,'goal_list',{})).goals;
@@ -125,7 +141,9 @@ test('on a database on disk, the hub restarts with its goals as they were, evide
   await w.h.tool(w.lead,'goal_update',{key:'cache',revision:1,link:[t.task]});
   db.checkpoint();
   await w.run('alice',7,'PRIVATE: 93%.');
-  await w.h.tool(w.lead,'goal_update',{key:'cache',revision:2,evidence:[{criterion:0,task:t.task,reason:'93%'}]});
+  const read=await w.h.tool(w.lead,'task_get',{id:t.task,report_from:0});
+  const pinned={criterion:0,task:t.task,reason:'93%',attempt:read.attempt,sha256:read.sha256,verdict:'accepted'};
+  await w.h.tool(w.lead,'goal_update',{key:'cache',revision:2,evidence:[pinned]});
   const before=await w.h.tool(w.lead,'goal_get',{key:'cache'});
   expect(before).toMatchObject({revision:3,finishable:true,evidence:[{stale:null}]});
   await w.h.stop();db.close();
@@ -134,7 +152,7 @@ test('on a database on disk, the hub restarts with its goals as they were, evide
   w=await world(db,'2');
   const lead=w.lead;
   expect(await w.h.tool(lead,'goal_get',{key:'cache'})).toEqual(before);
-  expect(await w.h.tool(lead,'goal_update',{key:'cache',revision:2,evidence:[{criterion:0,task:t.task,reason:'93%'}]})).toMatchObject({replayed:true});
+  expect(await w.h.tool(lead,'goal_update',{key:'cache',revision:2,evidence:[pinned]})).toMatchObject({replayed:true});
   // Reopened after the restart and done again: the evidence is stale, told, and the goal does not finish on it.
   await w.h.tool(lead,'task_reopen',{id:t.task});
   const now=await w.h.tool(lead,'goal_get',{key:'cache'});
@@ -162,7 +180,8 @@ test('the advisor reads goals (goal_get, goal_list) as the lead does, changes no
   const t=await w.open('Measure the join');
   await h.tool(lead,'goal_update',{key:'join-speed',revision:1,link:[t.task]});
   await w.run('alice',7,'PRIVATE: p50 is 8ms.');
-  await h.tool(lead,'goal_update',{key:'join-speed',revision:2,evidence:[{criterion:0,task:t.task,reason:'8ms'}]});
+  const pin=async(id:unknown)=>{const r=await h.tool(lead,'task_get',{id,report_from:0});return {attempt:r.attempt as number,sha256:r.sha256 as string}};
+  await h.tool(lead,'goal_update',{key:'join-speed',revision:2,evidence:[{criterion:0,task:t.task,reason:'8ms',...await pin(t.task),verdict:'accepted'}]});
   const events=()=>goalEvents(h.db).length,before=events();
 
   // Invoked: the same answers as the lead's, and reading writes nothing.
@@ -192,3 +211,44 @@ test('the advisor reads goals (goal_get, goal_list) as the lead does, changes no
   expect(await h.tool(advisor,'goal_get',{key:'join-speed'})).toMatchObject({status:'done',revision:4});
  }finally{await w.h.stop()}
 },30000);
+
+test('#559: a review the lead completed with review_complete is done at attempt 0, and its report is evidence a goal accepts at attempt 0',async()=>{
+ const number=27,erin={id:5,login:'erin'},A='a'.repeat(40);
+ const gh=fakeGitHub();
+ gh.addRepo(9,{id:100,full_name:repo});
+ gh.items.get(repo)!.push({number,title:'Parallel joins',labels:[],user:erin,pr:{head:A,headRef:'joins',mergeableState:'clean'}});
+ gh.checkRuns.set(A,[{name:'ci',status:'completed',conclusion:'success'}]);
+ gh.permissions.set(`${repo} maint`,'maintain');
+ const h=await startHub({fake:gh,prStatus:{delayMs:0},backlog:{refreshMs:0,minMs:0},autofill:false});
+ h.hub.coord.defineRole('review','Read it.');
+ await h.hub.start();
+ try{
+  const lead=createToken(h.db,'morsel',Date.now(),'lead','morsel-ray');
+  // The goal_update schema takes an attempt of 0 and no less.
+  const update=((await h.mcp(lead,'tools/list')).result.tools as any[]).find(x=>x.name==='goal_update');
+  expect(update.inputSchema.properties.evidence.items.properties.attempt).toMatchObject({type:'integer',minimum:0});
+  // Only the author's node would take the review: the lead takes it over and completes it with a GitHub review.
+  const mine=await h.connect(h.pairNode({login:'erin',id:erin.id}));
+  await mine.request('ready',{agents:1,projects:'all',name:'atlas',version:'1.0.0',agents_detail:[{name:'claude',state:'ready',running:0}]});
+  const id=h.hub.coord.open({repo,kind:'pr',number,ref:A,role:'review',title:'Parallel joins',authorId:erin.id}).id;
+  await h.tool(lead,'review_claim',{task:String(id),head:A});
+  gh.reviews.set(`${repo}#${number}`,[{id:20,user:{login:'maint'},state:'APPROVED',body:'Ran the probe: no hang.',commit_id:A,
+   submitted_at:new Date().toISOString(),html_url:`https://github.com/${repo}/pull/${number}#pullrequestreview-20`}]);
+  expect(await h.tool(lead,'review_complete',{task:String(id),review_id:20})).toMatchObject({state:'done',verdict:'approve'});
+  expect(h.db.get<{attempts:number}>('task',{id})!.attempts).toBe(0);
+  // The lead reads the report for its pins: attempt 0.
+  const read=await h.tool(lead,'task_get',{id:String(id),report_from:0});
+  expect(read.attempt).toBe(0);
+  expect(read.sha256).toBe(reportDigest(h.db.get<{output:string}>('task',{id})!.output));
+  await h.tool(lead,'goal_create',{key:'review-joins',repo,title:'Review the joins',criteria:['reviewed independently'],budget:1,next:'Review'});
+  await h.tool(lead,'goal_update',{key:'review-joins',revision:1,link:[String(id)]});
+  // A negative attempt stays refused, nothing written.
+  await expect(h.tool(lead,'goal_update',{key:'review-joins',revision:2,evidence:[{criterion:0,task:String(id),reason:'approved',attempt:-1,sha256:read.sha256,verdict:'accepted'}]})).rejects.toThrow('attempt is a whole number from 0');
+  expect((await h.tool(lead,'goal_get',{key:'review-joins'})).revision).toBe(2);
+  // A pin of another attempt is still compared and refused.
+  await expect(h.tool(lead,'goal_update',{key:'review-joins',revision:2,evidence:[{criterion:0,task:String(id),reason:'approved',attempt:1,sha256:read.sha256,verdict:'accepted'}]})).rejects.toThrow('is of attempt 0 now, not 1');
+  const g=await h.tool(lead,'goal_update',{key:'review-joins',revision:2,evidence:[{criterion:0,task:String(id),reason:'approved',attempt:read.attempt,sha256:read.sha256,verdict:'accepted'}]});
+  expect(g).toMatchObject({progress:true,goal:{revision:3,criteria_met:1,finishable:true,evidence:[{task:id,attempt:0,sha256:read.sha256,verdict:'accepted',stale:null}]}});
+  expect(await h.tool(lead,'goal_update',{key:'review-joins',revision:3,status:'done',next:''})).toMatchObject({goal:{status:'done',revision:4}});
+ }finally{await h.stop()}
+});

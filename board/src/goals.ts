@@ -4,13 +4,18 @@
 export const GOALS_PATH = "/private/v1/goals";
 
 export type GoalStatus = "active" | "blocked" | "paused" | "done";
-/** One criterion's evidence: whether it holds, and the task and attempt it rests on (null when missing). No reasons, reports or digests. */
+/** One criterion's evidence: whether it holds, and the task and attempt it rests on (null when missing). No reasons, reports or digests.
+ * verdict and finding are optional: a hub without them sends neither, and then valid only means a current report exists, not
+ * that anyone checked it. finding is the reviewer's note in a line, never the report. */
 export type EvidenceState = "missing" | "valid" | "stale";
-export type CriterionEvidence = { state: EvidenceState; task: number | null; attempt: number | null };
+export type Verdict = "accepted" | "partial" | "rejected";
+export type CriterionEvidence = { state: EvidenceState; task: number | null; attempt: number | null; verdict?: Verdict | null; finding?: string | null };
+/** Who acts next on a goal; null or absent when the hub has not recorded it. */
+export type NextActor = "lead" | "advisor" | "person" | "worker";
 export type GoalView = {
   key: string; repo: string; title: string; criteria: string[]; criteria_more: number; priority: number;
   evidence: CriterionEvidence[]; evidence_count: Record<EvidenceState, number>; done_stale: boolean;
-  status: GoalStatus; next: string; blocker: string;
+  status: GoalStatus; next: string; blocker: string; next_actor?: NextActor | null;
   tasks: number[]; tasks_more: number; budget: number; used: number; full: boolean;
   updated_at: number; progress_at: number | null; revision: number;
 };
@@ -153,3 +158,74 @@ export function doneStaleLine(g: GoalView): string | null {
 }
 
 export const statusLabel: Record<GoalStatus, string> = { active: "Active", blocked: "Blocked", paused: "Paused", done: "Done" };
+
+// Verdicts, findings and who acts next (all optional in the hub's answer). What a criterion shows, in order of precedence:
+// missing or stale evidence first, whatever verdict came with it; then the verdict on the current report. A current report
+// without a verdict (or from a hub that sends none) is reported, not accepted. Only an accepted criterion counts as met.
+
+export type CriterionMark = "accepted" | "partial" | "rejected" | "unchecked" | "stale" | "missing";
+export const markLabel: Record<CriterionMark, string> = {
+  accepted: "Accepted", partial: "Partial", rejected: "Rejected", unchecked: "Reported, not checked", stale: "Stale", missing: "Missing",
+};
+const verdicts: readonly Verdict[] = ["accepted", "partial", "rejected"];
+export const FINDING_MAX = 280;
+
+/** A finding as shown: one line, no control characters, at most FINDING_MAX characters (a cut one ends in an ellipsis). */
+export function findingText(v: unknown): string {
+  if (typeof v !== "string") return "";
+  const c = [...v.replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g, " ").replace(/\s+/g, " ").trim()];
+  return c.length > FINDING_MAX ? c.slice(0, FINDING_MAX - 1).join("").trimEnd() + "…" : c.join("");
+}
+
+/** What one criterion shows: its mark, and a finding only when it is about the current report (never for stale or missing). */
+export function criterionMark(e: CriterionEvidence): { mark: CriterionMark; finding: string } {
+  if (e.state !== "valid" && e.state !== "stale") return { mark: "missing", finding: "" };
+  if (e.state === "stale") return { mark: "stale", finding: "" };
+  return { mark: verdicts.find((x) => x === e.verdict) ?? "unchecked", finding: findingText(e.finding) };
+}
+
+/** Accepted criteria against all of them, and what is left. Missing and stale are counted over every criterion (the hub
+ * counts them); verdicts are known only for the criteria sent, so when a reported criterion is left out the count says
+ * it is of those shown. */
+export function acceptance(g: GoalView): { accepted: number; total: number; exact: boolean; gaps: string[] } {
+  const c = g.evidence_count ?? { missing: 0, valid: 0, stale: 0 };
+  const total = c.missing + c.valid + c.stale;
+  const n: Record<CriterionMark, number> = { accepted: 0, partial: 0, rejected: 0, unchecked: 0, stale: 0, missing: 0 };
+  for (let i = 0; i < g.criteria.length; i++) n[criterionMark(evidenceAt(g, i)).mark]++;
+  const expected = g.criteria.length + g.criteria_more;
+  if (total !== expected || ![c.valid, c.missing, c.stale].every(x => Number.isSafeInteger(x) && x >= 0) ||
+      n.missing > c.missing || n.stale > c.stale || g.criteria.length - n.missing - n.stale > c.valid) {
+    return { accepted: 0, total: expected, exact: false, gaps: ["inconsistent evidence counts"] };
+  }
+  const hidden = Math.max(0, c.valid - (n.accepted + n.partial + n.rejected + n.unchecked));
+  const gaps: string[] = [];
+  if (c.missing) gaps.push(`${c.missing} missing`);
+  if (c.stale) gaps.push(`${c.stale} stale`);
+  if (n.rejected) gaps.push(`${n.rejected} rejected`);
+  if (n.partial) gaps.push(`${n.partial} partial`);
+  if (n.unchecked) gaps.push(`${n.unchecked} not checked`);
+  if (hidden) gaps.push(`${hidden} not shown, verdict unknown`);
+  return { accepted: n.accepted, total, exact: hidden === 0, gaps };
+}
+
+/** "2 of 5 criteria accepted", or with reported criteria left out: "At least 2 of 20 criteria accepted". */
+export function acceptedLine(g: GoalView): string {
+  const a = acceptance(g);
+  return `${a.exact ? "" : "At least "}${a.accepted} of ${a.total} ${a.total === 1 ? "criterion" : "criteria"} accepted`;
+}
+
+/** What is left, in a line: "Left: 1 missing · 1 rejected"; "Nothing left" once every criterion is accepted. */
+export function gapsLine(g: GoalView): string {
+  const a = acceptance(g);
+  if (a.total === 0) return "No criteria recorded";
+  return a.gaps.length ? `Left: ${a.gaps.join(" · ")}` : "Nothing left: every criterion is accepted";
+}
+
+export const actorLabel: Record<NextActor, string> = { lead: "Lead", advisor: "Advisor", person: "A person", worker: "A worker" };
+const actors = Object.keys(actorLabel) as NextActor[];
+
+/** Who acts next on the goal. A value the board does not know counts as not recorded, never as a guess. */
+export function nextActor(g: GoalView): { actor: NextActor | null; who: string } {
+  const actor = g.status === "done" ? null : actors.find((a) => a === g.next_actor) ?? null;
+  return { actor, who: actor ? actorLabel[actor] : "not recorded" };
+}

@@ -6,8 +6,9 @@ import type {GitHubApp} from './github-app';
 import {webAuth,SESSION_COOKIE} from './web-auth';
 import {store} from './store';
 import {reportDigest} from './context';
-import {goalLedger} from './goals';
-import {ACL_REPOS,GOALS_PATH,goalBoard,goalOrder,goalView,limits,sameToken,type GoalLedger,type GoalsAnswer,type LedgerGoal} from './goal-board';
+import {goalLedger,goalLimits} from './goals';
+import {ACL_REPOS,GOALS_PATH,goalBoard,goalView,viewLimits as limits,viewOrder as goalOrder,sameToken,type GoalsAnswer,type LedgerGoal} from './goal-board';
+import {goalService} from './goal-service';
 import * as page from '../../board/src/goals';
 import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
@@ -51,8 +52,9 @@ function world(goals:readonly unknown[]=fixtures,o:{operators?:string[],maintain
  }} as unknown as GitHubApp;
  const acl=access(db,app,new Set(o.operators??['boss']),{now:()=>T,log:()=>{}});
  const web=webAuth(db,{origin,now:()=>T});
- const ledger:GoalLedger={list:()=>goals as LedgerGoal[]};
- const route=goalBoard({ledger,web,access:acl,now:()=>T});
+ // The route over the goal service, as the hub wires it, on a ledger that only lists these goals.
+ const svc=goalService({ledger:{list:()=>goals} as never,viewers:acl,now:()=>T});
+ const route=goalBoard({goals:svc,web});
  for(const l of ['boss','maya','carl'])person(l);
  const get=async(login:string|null,q='',h:Record<string,string>={})=>{
   const who=login?sids.get(login)!:null;
@@ -113,7 +115,7 @@ test('what leaves the hub is the projection, checked and clipped, never the ledg
   tasks:[5,5,6,-1,1.5,'7',8],status:'active',next:'go\u2028on',blocker:'hidden unless blocked',updated_at:T,progress_at:0,revision:1,
   token:'ghs_secret',prompt:'private prompt',owner_email:'x@example.test'};
  const v=goalView(secret)!;
- expect(Object.keys(v).sort()).toEqual(['blocker','budget','criteria','criteria_more','done_stale','evidence','evidence_count','full','key','next','priority','progress_at','repo','revision','status','tasks','tasks_more','title','updated_at','used'].sort());
+ expect(Object.keys(v).sort()).toEqual(['blocker','budget','criteria','criteria_more','criteria_revision','next_actor','done_stale','evidence','evidence_count','full','key','next','priority','progress_at','repo','revision','status','tasks','tasks_more','title','updated_at','used'].sort());
  expect(JSON.stringify(v)).not.toMatch(/ghs_secret|private prompt|example\.test|hidden unless/);
  expect(v.title.length).toBe(limits.title);
  // Cut, and it shows: the title ends in an ellipsis; the criteria past the limit are counted, not dropped unsaid.
@@ -291,10 +293,10 @@ test('each criterion\'s evidence leaves as missing, valid or stale with its task
  const v=goalView(g)!;
  // The control-character criterion is dropped with its own evidence: b keeps null, c keeps task 22.
  expect(v.criteria).toEqual(['a','b','c']);
- expect(v.evidence).toEqual([{state:'stale',task:21,attempt:2},{state:'missing',task:null,attempt:null},{state:'valid',task:22,attempt:1}]);
+ expect(v.evidence).toEqual([{state:'stale',task:21,attempt:2,verdict:null,finding:null},{state:'missing',task:null,attempt:null,verdict:null,finding:null},{state:'valid',task:22,attempt:1,verdict:null,finding:null}]);
  expect(v.evidence_count).toEqual({missing:1,valid:1,stale:1});
  expect(v.done_stale).toBe(false);
- for(const e of v.evidence)expect(Object.keys(e).sort()).toEqual(['attempt','state','task']);
+ for(const e of v.evidence)expect(Object.keys(e).sort()).toEqual(['attempt','finding','state','task','verdict']);
  const body=await (await world([g]).get('boss')).text();
  expect(body).not.toMatch(/lead-only|cdcd|report body|attempt 3 now|sha256|reason/);
  expect(body).toContain('"state":"stale"');
@@ -303,20 +305,35 @@ test('each criterion\'s evidence leaves as missing, valid or stale with its task
  expect(odd.evidence.map(e=>e.state)).toEqual(['missing','stale','stale']);
  // No evidence array at all: every criterion missing.
  expect(goalView({...goal(),evidence:undefined})!.evidence_count).toEqual({missing:2,valid:0,stale:0});
- // Clipped criteria: evidence is sent for those sent, and counted over all of them.
- const many=goalView(goal({criteria:[...Array(20)].map((_,i)=>`c${i}`),evidence:[...Array(20)].map((_,i)=>({task:i+1,attempt:1,stale:i===19?'gone':null}))}))!;
- expect([many.criteria.length,many.evidence.length,many.criteria_more]).toEqual([limits.criteria,limits.criteria,20-limits.criteria]);
- expect(many.evidence[limits.criteria-1]).toEqual({state:'valid',task:limits.criteria,attempt:1});
- expect(many.evidence_count).toEqual({missing:0,valid:19,stale:1});
- expect(page.evidenceSummary(many as page.GoalView)).toBe('19 of 20 criteria hold · 1 stale');
+ // Every criterion the ledger may keep fits: as many as goalLimits.criteria, each as long as goalLimits.criterion, all sent whole.
+ const full=goalView(goal({criteria:[...Array(goalLimits.criteria)].map((_,i)=>`${i}`.padEnd(goalLimits.criterion,'x')),
+  evidence:[...Array(goalLimits.criteria)].map((_,i)=>({task:i+1,attempt:1,stale:null}))}))!;
+ expect([full.criteria.length,full.evidence.length,full.criteria_more]).toEqual([goalLimits.criteria,goalLimits.criteria,0]);
+ expect(full.criteria.every((c,i)=>c===`${i}`.padEnd(goalLimits.criterion,'x'))).toBe(true);
+ expect(full.evidence.every(e=>e.state==='valid')).toBe(true);
+ expect(full.evidence_count).toEqual({missing:0,valid:goalLimits.criteria,stale:0});
+ expect(page.evidenceSummary(full as page.GoalView)).toBe(`${goalLimits.criteria} of ${goalLimits.criteria} criteria hold`);
+ // A criterion longer than the view's limit (from before the ledger bounded it) is cut, and it shows.
+ const long=goalView(goal({criteria:['y'.repeat(limits.criterion+1)],evidence:[null]}))!;
+ expect([...long.criteria[0]!]).toHaveLength(limits.criterion);
+ expect(long.criteria[0]).toEndWith('…');
+ // Clipped criteria: one past the limit, its evidence stale; evidence is sent for those sent, and counted over all of them.
+ const n=limits.criteria+1;
+ const many=goalView(goal({criteria:[...Array(n)].map((_,i)=>`c${i}`),evidence:[...Array(n)].map((_,i)=>({task:i+1,attempt:1,stale:i===n-1?'gone':null}))}))!;
+ expect([many.criteria.length,many.evidence.length,many.criteria_more]).toEqual([limits.criteria,limits.criteria,1]);
+ expect(many.evidence[limits.criteria-1]).toEqual({state:'valid',task:limits.criteria,attempt:1,verdict:null,finding:null});
+ expect(many.evidence.every(e=>e.state==='valid')).toBe(true);
+ expect(many.evidence_count).toEqual({missing:0,valid:limits.criteria,stale:1});
+ expect(page.evidenceSummary(many as page.GoalView)).toBe(`${limits.criteria} of ${n} criteria hold · 1 stale`);
  expect(page.evidenceAt(v as page.GoalView,5)).toEqual({state:'missing',task:null,attempt:null});
 });
 
 test('a done goal whose evidence no longer holds is flagged, also when the stale criterion is past the clip',()=>{
  const fine=goalView(goal({key:'g-fine',status:'done',next:'',evidence:[{task:11,attempt:1,stale:null},{task:12,attempt:1,stale:null}]}))!;
  const stale=goalView(goal({key:'g-stale',status:'done',next:'',evidence:[{task:11,attempt:1,stale:null},{task:12,attempt:1,stale:'task 12 is open, not done'}]}))!;
- const hidden=goalView(goal({key:'g-hidden',status:'done',next:'',criteria:[...Array(14)].map((_,i)=>`c${i}`),
-  evidence:[...Array(14)].map((_,i)=>({task:i+1,attempt:1,stale:i===13?'retired':null}))}))!;
+ const n=limits.criteria+1;
+ const hidden=goalView(goal({key:'g-hidden',status:'done',next:'',criteria:[...Array(n)].map((_,i)=>`c${i}`),
+  evidence:[...Array(n)].map((_,i)=>({task:i+1,attempt:1,stale:i===n-1?'retired':null}))}))!;
  const active=goalView(goal({evidence:[{task:11,attempt:1,stale:'x'},null]}))!;
  expect([fine.done_stale,stale.done_stale,hidden.done_stale,active.done_stale]).toEqual([false,true,true,false]);
  expect(hidden.evidence.every(e=>e.state==='valid')).toBe(true);
@@ -338,25 +355,30 @@ test('the board reads the integrated goal ledger: its order, evidence states and
   const n=db.get<{attempts:number}>('task',{id},{cols:['attempts']})!.attempts+1;
   db.insert('attempt',{task:id,n,node:'p1',account:1,login:'ann',assigned_at:1,ended_at:2,outcome:'done'});
   db.update('task',{id},{state:'done',attempts:n,output});
-  return reportDigest(output);
+  return {attempt:n,sha256:reportDigest(output)};
  };
  for(const [key,priority] of [['low',-2],['high',9],['mid',3]] as const)
   ledger.create({key,repo,title:key,criteria:['one','two'],priority,budget:3,next:'go'},by);
  const [t1,t2]=[task(),task()];
- finish(t1!,'secret report one');finish(t2!,'secret report two');
- ledger.update({key:'high',revision:1,link:[t1,t2],evidence:[{criterion:0,task:t1,reason:'hidden reason'},{criterion:1,task:t2,reason:'hidden reason'}]},by);
+ const p1=finish(t1!,'secret report one'),p2=finish(t2!,'secret report two');
+ ledger.update({key:'high',revision:1,link:[t1,t2],evidence:[{criterion:0,task:t1,reason:'hidden reason',...p1,verdict:'accepted'},{criterion:1,task:t2,reason:'hidden reason',...p2,verdict:'accepted'}]},by);
  ledger.update({key:'high',revision:2,status:'done',next:''},by);
- ledger.update({key:'mid',revision:1,link:[t1],evidence:[{criterion:0,task:t1,reason:'hidden reason'}]},by);
+ ledger.update({key:'mid',revision:1,link:[t1],next_actor:'worker',evidence:[{criterion:0,task:t1,reason:'hidden reason',...p1,verdict:'partial',finding:'reads only, writes unmeasured'}]},by);
+ ledger.update({key:'low',revision:1,criteria:['one','two, reworded'],next:'go on',next_actor:'advisor'},by);
  // t2 is done again with another report: high is done on evidence that no longer holds.
  db.update('task',{id:t2},{state:'open'});finish(t2!,'secret report three');
- const route=goalBoard({ledger,web:{lookup:()=>({login:'boss',account:1,csrf:'tok'} as never)},access:{operator:()=>true} as never,now:()=>T});
+ const route=goalBoard({goals:goalService({ledger,viewers:{operator:()=>true} as never,now:()=>T}),web:{lookup:()=>({login:'boss',account:1,csrf:'tok'} as never)}});
  const r=(await route(new Request(origin+GOALS_PATH,{headers:{'x-kinetic-csrf':'tok'}}),GOALS_PATH))!;
  const text=await r.text();
  expect(text).not.toMatch(/secret report|hidden reason|sha256|reason|[0-9a-f]{64}|attempt \d now/);
  const a=JSON.parse(text) as GoalsAnswer;
  expect(a.goals.map(g=>g.key)).toEqual(['mid','low','high']);
  const [mid,low,high]=a.goals;
- expect(mid!.evidence).toEqual([{state:'valid',task:t1,attempt:1},{state:'missing',task:null,attempt:null}]);
+ // The ledger's verdict, finding, next_actor and criteria_revision as it keeps them now; a done goal waits on nobody.
+ expect(mid).toMatchObject({next_actor:'worker',criteria_revision:1});
+ expect(mid!.evidence).toEqual([{state:'valid',task:t1,attempt:1,verdict:'partial',finding:'reads only, writes unmeasured'},{state:'missing',task:null,attempt:null,verdict:null,finding:null}]);
+ expect(low).toMatchObject({next_actor:'advisor',criteria_revision:2,criteria:['one','two, reworded']});
  expect(low!.evidence_count).toEqual({missing:2,valid:0,stale:0});
- expect(high).toMatchObject({status:'done',done_stale:true,evidence:[{state:'valid',task:t1,attempt:1},{state:'stale',task:t2,attempt:1}]});
+ expect(high).toEqual(expect.objectContaining({status:'done',done_stale:true,next_actor:null,criteria_revision:1,
+  evidence:[{state:'valid',task:t1,attempt:1,verdict:'accepted',finding:null},{state:'stale',task:t2,attempt:1,verdict:null,finding:null}]}));
 });

@@ -331,6 +331,58 @@ Next:
    ready tasks; the backlog becomes a view of the frontier; then the per-case
    derivation in `backlog.ts` goes.
 
+## The private reader
+
+The goal view needs the links around many tasks, goals and criteria at once.
+`privateGraph(store, {scope, goals}).slice(refs)` (`src/hub/private-graph.ts`)
+gives them for at most 500 different refs: the edges one link away in both
+directions, whether each vertex is `open`, and what holds each vertex asked
+for (`held_by`). It is internal: no tool or route gives it, and the `graph`,
+`link` and `recall` tools still refuse the three refs it adds, `goal:KEY`,
+`criterion:KEY/CRITERIA_REVISION/INDEX` (index from 0) and `attempt:TASK/N`.
+
+| Edge | Kind |
+| --- | --- |
+| task to goal, attempt to task, current criterion to goal | `part-of` |
+| criterion of an earlier criteria revision to goal | `was-part-of` |
+| criterion to the one with the same words in the revision before | `continues` |
+| attempt to criterion: recorded, and it holds (whatever its verdict) | `evidence` |
+| attempt to criterion: recorded, but it no longer holds | `evidence-stale` |
+| attempt to criterion: cleared, replaced, or for an earlier criteria revision | `evidence-past` |
+
+- **Attached is not met.** An evidence edge says a report was attached to a
+  criterion, not that the lead accepted it. A criterion of the current
+  revision is closed only when its current evidence holds (not stale) and its
+  verdict is `accepted`, as `goal_get` counts it; unassessed, `partial` or
+  `rejected` evidence leaves it open, and so does accepted evidence gone
+  stale. The verdict comes from the ledger's `lineage`, recorded with each
+  attachment and carried with it to every revision it applies to. A
+  criterion of an earlier revision is closed.
+
+- **Attempt 0** is a report completed without a run (`review_complete`), which
+  has no row in `attempt`. `attempt:TASK/0` is there while its task is done
+  with 0 attempts and has a report, and once a goal recorded it, also after the
+  task is reopened. It is closed, and `part-of` its task like any attempt. A
+  task that waits for its first run has none.
+- **Two sources, no second copy.** The work graph's own links come from
+  `hop` (`graph.ts`), which reads rows in batches and applies the same rules
+  as `around`; the goals come from the ledger's `lineage` (`goals.ts`), which
+  alone says what is stale. Nothing is stored.
+- **More than `around` finds.** Each link is found from either end: a
+  question from the task that asked it, a pull request's item from the pull
+  request, an item's revisions and subtasks from the item. Number 0, the
+  project as a whole, is no item and never appears.
+- **Scope.** The caller passes the repositories its reader may see, in lower
+  case, or `all`. A link shows only when both ends may be seen, and one that
+  may not is not evaluated. A ref out of scope is absent, like one that does
+  not exist. Notes and topics belong to no repository: only `all` sees them.
+- **`held_by` is not readiness.** It names the holders the reader may see, so
+  an empty list never says that work may start. Goals, criteria and attempts
+  have no entry.
+- **Cost.** The number of fetches does not grow with the refs, each `blocks`
+  edge is evaluated at most once, no Datalog runs, and `lineage` is called at
+  most twice.
+
 ## Open questions
 
 - `blocks` across projects where one project is paused: wait, or tell the lead?

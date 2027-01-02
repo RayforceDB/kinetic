@@ -27,7 +27,7 @@ export function observePR(previous:string|null,pr:Record<string,any>,at:number|n
  return JSON.stringify(next);
 }
 
-export function outcome(db:Rdb,e:Edge,item:{repo:string,number:number}|null,plan:boolean,{now=0,hold=false}:{now?:number,hold?:boolean}={}):Outcome{
+export function outcome(db:Pick<Rdb,'get'>,e:Edge,item:{repo:string,number:number}|null,plan:boolean,{now=0,hold=false}:{now?:number,hold?:boolean}={}):Outcome{
  const path:Outcome['path']=[e.from,e.to];
  const row=item?db.get('item',{repo:ci(item.repo),number:item.number},{cols:['kind','state','merged','pr_observation']}):null;
  const condition=e.condition??(plan&&row?.kind==='pr'?'plan_merge':'closure');

@@ -3,6 +3,7 @@ import {codes} from '../shared/bus';
 import {admin} from './admin';
 import {overlapsWith} from './quality';
 import {loads} from './share';
+import {answerLimit} from './fit';
 import {createToken} from './tokens';
 import {knownText,noteText,readItemText,textDigest} from './item-text';
 import {fakeGitHub,startHub,type BusClient,type StartedHub} from './testing';
@@ -981,5 +982,60 @@ test('a text over 60 KB: who reads it is told that it was cut and where, and the
   await w.rewrite({body:'x'.repeat(60_001)});
   expect(await w.h.tool(w.op,'item_get',{repo,number:6})).not.toHaveProperty('text_digest');
   expect((await w.read(id)).issue).not.toHaveProperty('cut');
+ }finally{await w.h.stop()}
+});
+
+test('item_get gives no digest of a text it shortened to fit the lead\'s answer, and gives it with one shown whole',async()=>{
+ const w=await world({on:true});
+ try{
+  const id=await w.give(),get=(token:string)=>w.h.tool(token,'item_get',{repo,number:6});
+  const body='x'.repeat(50_004);await w.rewrite({body});
+  const lead=await get(w.lead),op=await get(w.op);
+  expect(lead.left_out).toContain('body: first');expect(lead.body.length).toBeLessThan(body.length);
+  expect(lead).not.toHaveProperty('text_digest');
+  expect(op).toMatchObject({body,text_digest:await w.text(id)});
+  // Other parts are left out, and the text is whole.
+  await w.rewrite({body:'Short.'});
+  w.gh.comments.set(`${repo}#6`,Array.from({length:30},(_,i)=>({id:i+1,body:'c'.repeat(5000),user:{login:'ann'}})) as any);
+  const cut=await get(w.lead);
+  expect(cut.left_out).toContain('comments');
+  expect(cut).toMatchObject({body:'Short.',text_digest:await w.text(id)});
+ }finally{await w.h.stop()}
+});
+
+for(const limit of ['more characters than item_get shows','more than fits an answer to the lead'])test(`just under and just over ${limit}: a shortened item_get names no text to confirm, a complete read of the same version does`,async()=>{
+ const w=await world({on:true});
+ try{
+  const id=await w.give(),task=String(id),token=limit.startsWith('more than')?w.lead:w.op;
+  const get=(by=token)=>w.h.tool(by,'item_get',{repo,number:6});
+  // The longest text that is shown whole: 60,000 characters, or what leaves the lead's answer at its 45,000.
+  await w.rewrite({body:'x'});
+  const most=token===w.op?60_000:answerLimit-JSON.stringify(await get()).length+1;
+  const agree=(text_digest?:string)=>({commit:w.task(id).ref,...said,...text_digest?{text_digest}:{}});
+  const whole=async()=>{
+   const {digest}=await w.h.tool(token,'readiness_confirm',{task});
+   let text='',from:number|null=0,text_digest='';
+   while(from!==null){const p:any=await w.h.tool(token,'readiness_text',{task,digest,from});text+=p.text;from=p.next;text_digest=p.text_digest}
+   return {text,text_digest};
+  };
+  // Under: whole, and its digest confirms it.
+  const under='x'.repeat(most);await w.rewrite({body:under});
+  const a=await get();
+  expect(a.body).toBe(under);expect(a).not.toHaveProperty('left_out');
+  expect(await whole()).toEqual({text:under,text_digest:a.text_digest});
+  expect(await w.h.tool(w.op,'task_instruct',{task,instructions:'One.',readiness:agree(a.text_digest)})).toMatchObject({readiness:{state:'current'}});
+  // Over, by one character: shortened, with nothing in the answer that confirms.
+  const over=under+'x';await w.rewrite({body:over});
+  const b=await get(),read=await whole();
+  expect(b.body).not.toBe(over);expect(b).not.toHaveProperty('text_digest');
+  expect(read.text).toBe(over);
+  expect(JSON.stringify(b)).not.toContain(read.text_digest);
+  for(const named of JSON.stringify(b).match(/\b[0-9a-f]{64}\b/g)??[])await expect(w.h.tool(w.op,'task_instruct',{task,instructions:'Two.',readiness:agree(named)})).rejects.toThrow('Nothing was changed');
+  await expect(w.h.tool(w.op,'task_instruct',{task,instructions:'Two.',readiness:agree()})).rejects.toThrow('does not say which version');
+  expect(w.h.hub.coord.readiness(id)!.state).toBe('outdated');
+  // The same version read whole: its digest confirms, and that text is sent.
+  if(token===w.lead)expect((await get(w.op)).text_digest).toBe(read.text_digest);
+  expect(await w.h.tool(w.op,'item_give',{repo,number:6,role:'fix',readiness:agree(read.text_digest)})).toMatchObject({readiness:{state:'current'}});
+  expect((await assigned(await w.node(),id)).body).toBe(over);
  }finally{await w.h.stop()}
 });
