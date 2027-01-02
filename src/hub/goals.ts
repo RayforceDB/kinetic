@@ -1,6 +1,7 @@
 import {keptEvents} from './kept-events';
 import {contentRetired} from './retire-content';
 import {reportDigest} from './context';
+import {followUpsRoom} from './room-names';
 import type {Store} from './store';
 
 // The goal ledger: the lead keeps several named, durable goals at once, each on one project, with the
@@ -9,19 +10,28 @@ import type {Store} from './store';
 // It opens, gives, dispatches and publishes nothing; what a goal's status and next say is for the lead to act on.
 //
 // goal.created subject goal:KEY, data {key, repo, title, criteria, priority, budget, next, status, revision: 1, by}
+//              repo: as the board names a project (/p/OWNER/NAME), and short enough that the project's follow-up room
+//              (#lead/follow-ups/owner/name, room-names.ts) is at most 140 characters, as the board opens rooms.
 // goal.updated subject goal:KEY, data {key, base, revision, set?, link?, clear?, evidence?, progress, by}
 //              base: the revision the change was made on (optimistic: refused unless it is the goal's current one).
 //              set: the fields given a new value (title, criteria, priority, budget, next, blocker, status), as stored.
 //              link: task ids newly linked. clear: criteria (indexes, after set.criteria) whose evidence the lead cleared.
 //              evidence: [{criterion, text, task, attempt, sha256, reason}], the report's digest as it was when recorded,
-//              never the report. progress: whether the change was progress (below), as the fold takes it.
+//              never the report. progress: whether the change was progress (below), for the record: the fold works
+//              it out again from the history, and that is what moves progress_at.
 //
-// Both are private (public 0): lead tokens alone are given them (leadsAlone, loops.ts; bus-server.ts, mcp.ts), never a
-// board, a node, an operator's token or the advisor, and no REST or board view reads them.
+// Both are private (public 0). On the bus only a lead token may be given them (leadsAlone, loops.ts; bus-server.ts), and
+// only when it subscribes to all or to goal: they are not on the lead topic (their family is goal), so the lead's own
+// program, subscribed to lead and not to all, is not sent them as they happen. The lead reads goals with goal_get and
+// goal_list (mcp.ts), as does the advisor, which changes none and has no event log; the lead's events_since has the
+// events. No board, node or operator's token is given them, and no REST or board view reads them.
 //
-// Progress is not planning. updated_at moves with every change; progress_at only when a criterion gains evidence it did
-// not have (another task, attempt or report) or the goal is finished. Editing the title, criteria, priority, budget, next
-// or blocker, linking tasks, clearing evidence, pausing, blocking or resuming is planning: it leaves progress_at.
+// Progress is not planning. updated_at moves with every change; progress_at only when the goal is given a report it
+// never had: a (task, attempt, sha256) recorded as evidence for the first time in the goal's whole history, whatever
+// criterion it is for. The same report recorded again, after it was cleared, after its criterion was reworded, or for
+// another criterion, is not progress, and neither is anything else the lead changes, but finishing the goal the first
+// time: finishing it again after it was reopened is not. Editing the title, criteria, priority, budget, next or blocker,
+// linking tasks, clearing evidence, pausing, blocking, resuming and reopening are planning: they leave progress_at.
 //
 // Evidence goes stale: a report recorded for a criterion holds while its task is done at that attempt with that report,
 // not retired. Each read tells, per criterion, whether it holds now (stale: why not, or null); nothing is dropped for
@@ -32,7 +42,11 @@ export const GOAL_TYPES=['goal.created','goal.updated'];
 export const GOAL_STATUSES=['active','blocked','paused','done'] as const;
 export type GoalStatus=typeof GOAL_STATUSES[number];
 export const goalLimits=Object.freeze({key:64,title:200,criteria:20,criterion:500,next:1000,blocker:1000,reason:1000,budget:200,priority:1000,link:50,list:500});
-const KEY=/^[a-z0-9][a-z0-9._-]{0,63}$/,SHA=/^[0-9a-f]{64}$/,REPO=/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const KEY=/^[a-z0-9][a-z0-9._-]{0,63}$/,SHA=/^[0-9a-f]{64}$/;
+// A project as the board names one (board/src/route.ts, /p/; access.ts): a GitHub owner and repository name.
+const REPO=/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/;
+/** The longest room name the board opens (board/src/route.ts, /r/). */
+const ROOM_MAX=140;
 
 /** The report a criterion rests on: its task, attempt and the sha256 of its report, with the lead's reason. stale: why it no longer holds, or null. */
 export type GoalEvidence={criterion:string,task:number,attempt:number,sha256:string,reason:string,recorded_at:number,revision:number,stale:string|null};
@@ -50,7 +64,9 @@ export type Goal={
 type By={token:string,scope:string};
 type Recorded=Omit<GoalEvidence,'stale'>;
 type State={key:string,repo:string,title:string,criteria:string[],priority:number,budget:number,tasks:number[],evidence:(Recorded|null)[],
- status:GoalStatus,next:string,blocker:string,created_at:number,updated_at:number,progress_at:number,revision:number,last:Row|null};
+ status:GoalStatus,next:string,blocker:string,created_at:number,updated_at:number,progress_at:number,revision:number,last:Row|null,
+ /** Every report the goal was ever given as evidence (pointerKey), and whether it was ever finished: what progress counts once. */
+ counted:Set<string>,finished:boolean};
 type Row={seq:number,ts:number,type:string,subject:string,data:any};
 type TaskRow={id:number,repo:string,state:string,attempts:number,output:string|null};
 
@@ -75,15 +91,30 @@ function criteriaArg(v:unknown):string[]{
 }
 const taskArg=(v:unknown,name:string)=>whole(v,name,1,Number.MAX_SAFE_INTEGER);
 const same=(a:unknown,b:unknown)=>JSON.stringify(a)===JSON.stringify(b);
+/** A report, as progress counts it: the same task, attempt and digest are one report, whatever criterion it is for. */
+const pointerKey=(e:{task:number,attempt:number,sha256:string})=>`${e.task}/${e.attempt}/${e.sha256}`;
+/** Pure: whether a change is progress on a goal in state s: a report it never had, or its first finish. */
+function isProgress(s:{counted:ReadonlySet<string>,finished:boolean},evidence:readonly {task:number,attempt:number,sha256:string}[],status:unknown){
+ return evidence.some(e=>!s.counted.has(pointerKey(e)))||(status==='done'&&!s.finished);
+}
+function repoArg(v:unknown):string{
+ if(typeof v!=='string'||!REPO.test(v))throw new GoalError('repo is owner/name, the goal\'s project as GitHub and the board name it: an owner of 1 to 39 letters, digits and "-", a name of 1 to 100 letters, digits, ".", "_" and "-"');
+ const room=followUpsRoom(v);
+ if(room.length>ROOM_MAX)throw new GoalError(`repo ${v} is too long for a goal: its follow-up room, ${room}, would be ${room.length} characters, and the board opens rooms of at most ${ROOM_MAX}`);
+ return v;
+}
 
 function fresh(row:Row):State{
  const d=row.data;
  return {key:d.key,repo:d.repo,title:d.title,criteria:[...d.criteria],priority:d.priority,budget:d.budget,tasks:[],evidence:d.criteria.map(()=>null),
-  status:d.status??'active',next:d.next??'',blocker:d.blocker??'',created_at:row.ts,updated_at:row.ts,progress_at:row.ts,revision:d.revision??1,last:row};
+  status:d.status??'active',next:d.next??'',blocker:d.blocker??'',created_at:row.ts,updated_at:row.ts,progress_at:row.ts,revision:d.revision??1,last:row,
+  counted:new Set(),finished:false};
 }
 /** One goal.updated on a goal's state: what it set, then its links, cleared criteria and evidence, in that order. Mutates s. */
 function apply(s:State,row:Row){
  const d=row.data,set=d.set??{};
+ // Worked out from the goal's history, not taken from the event: a report counts once, ever.
+ const progress=isProgress(s,d.evidence??[],set.status);
  if(set.criteria){
   // Evidence follows its criterion's words: one reworded or new has none.
   const was=new Map(s.criteria.map((c,i)=>[c,s.evidence[i]??null]));
@@ -95,10 +126,12 @@ function apply(s:State,row:Row){
  for(const i of d.clear??[])if(i<s.evidence.length)s.evidence[i]=null;
  for(const e of d.evidence??[])if(e.criterion<s.evidence.length)
   s.evidence[e.criterion]={criterion:e.text,task:e.task,attempt:e.attempt,sha256:e.sha256,reason:e.reason,recorded_at:row.ts,revision:d.revision};
+ for(const e of d.evidence??[])s.counted.add(pointerKey(e));
+ if(set.status==='done')s.finished=true;
  s.revision=d.revision;s.updated_at=row.ts;s.last=row;
- if(d.progress)s.progress_at=row.ts;
+ if(progress)s.progress_at=row.ts;
 }
-const copy=(s:State):State=>({...s,criteria:[...s.criteria],tasks:[...s.tasks],evidence:s.evidence.map(e=>e&&{...e})});
+const copy=(s:State):State=>({...s,criteria:[...s.criteria],tasks:[...s.tasks],evidence:s.evidence.map(e=>e&&{...e}),counted:new Set(s.counted)});
 
 // Goal events emitted in a transaction still open. On a hub's database on disk the history takes an event only when its
 // transaction commits (rdb.ts, putRows), so what is kept does not hold them yet, and a second change in the same
@@ -210,8 +243,7 @@ export function goalLedger(store:Store){
 
  function create(a:Record<string,unknown>,by:By){
   const key=goalKey(a.key);
-  if(typeof a.repo!=='string'||!REPO.test(a.repo))throw new GoalError('repo is owner/name, the goal\'s project');
-  const repo=a.repo,title=text(a.title,'title',goalLimits.title),criteria=criteriaArg(a.criteria);
+  const repo=repoArg(a.repo),title=text(a.title,'title',goalLimits.title),criteria=criteriaArg(a.criteria);
   const priority=a.priority===undefined?0:whole(a.priority,'priority',-goalLimits.priority,goalLimits.priority);
   const budget=whole(a.budget,'budget',1,goalLimits.budget),next=text(a.next,'next',goalLimits.next);
   const def={key,repo,title,criteria,priority,budget,next,status:'active' as const,blocker:''};
@@ -308,8 +340,8 @@ export function goalLedger(store:Store){
     const gaps=to.criteria.flatMap((c,i)=>{const e=to.evidence[i];const why=e?staleness(e,true):'no evidence';return why?[`criterion ${i} (${c.slice(0,80)}): ${why}`]:[]});
     if(gaps.length)throw new GoalError(`Goal ${key} is not done: every criterion needs evidence that holds now. ${gaps.join('; ')}`);
    }
-   const gained=recorded.some(r=>{const at=s.criteria.indexOf(r.text),e=at<0?null:s.evidence[at];return !e||e.task!==r.task||e.attempt!==r.attempt||e.sha256!==r.sha256});
-   const progress=gained||(to.status==='done'&&s.status!=='done');
+   // As the fold will take it (apply): a report never given to this goal, or its first finish.
+   const progress=isProgress(s,recorded,changed.status);
    // Asked for what it is already: nothing is written, and the revision stays.
    if(!Object.keys(changed).length&&!linked.length&&!cleared.length&&!recorded.length)return {replayed:false,unchanged:true,goal:told(s)};
    emit('goal.updated',`goal:${key}`,{key,base,revision:s.revision+1,

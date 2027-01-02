@@ -350,3 +350,106 @@ test('one transaction listener per store, however many ledgers are made on it',(
  goalLedger(store(db));
  expect(within).toBe(1);
 });
+
+const progressFlags=(w:ReturnType<typeof world>)=>w.events().filter(e=>e.type==='goal.updated').map(e=>JSON.parse(e.data).progress as boolean);
+
+test('progress counts a report once, ever: not again when cleared and re-added, its criterion reworded, or given to another criterion',()=>{
+ const w=world();
+ w.create({criteria:['a','b']});
+ const t=w.task(),u=w.task();
+ w.update({revision:1,link:[t,u]});
+ const p=w.finish(t,'report one');
+ const step=(at:number,a:Record<string,unknown>)=>{w.clock.t=at;const rev=w.g.get('speed')!.revision;return w.update({revision:rev,...a})};
+ expect(step(2000,{evidence:[{criterion:0,task:t,reason:'first'}]})).toMatchObject({progress:true,goal:{progress_at:2000}});
+ // Cleared, then the same report again: planning both times.
+ expect(step(3000,{clear_evidence:[0]})).toMatchObject({progress:false,goal:{progress_at:2000,evidence:[null,null]}});
+ expect(step(4000,{evidence:[{criterion:0,task:t,reason:'back'}]})).toMatchObject({progress:false,goal:{progress_at:2000,evidence:[{task:t,sha256:p.sha256,recorded_at:4000},null]}});
+ // The same report for another criterion.
+ expect(step(5000,{evidence:[{criterion:1,task:t,reason:'also b'}]})).toMatchObject({progress:false,goal:{progress_at:2000}});
+ // Its criterion reworded (its evidence goes), then the same report for the new words.
+ expect(step(6000,{criteria:['a, reworded','b']}).goal).toMatchObject({progress_at:2000,evidence:[null,{task:t}]});
+ const last={evidence:[{criterion:0,task:t,reason:'reworded'}]};
+ expect(step(7000,last)).toMatchObject({progress:false,goal:{progress_at:2000,revision:8}});
+ // The same call again: a replay, nothing written, no progress.
+ const n=w.events().length;
+ w.clock.t=7500;
+ expect(w.update({revision:7,...last})).toMatchObject({replayed:true,goal:{revision:8,progress_at:2000}});
+ expect(w.events()).toHaveLength(n);
+ // Another task's report, and another attempt of the same task: each counts, once.
+ w.finish(u,'report two');
+ expect(step(8000,{evidence:[{criterion:0,task:u,reason:'u'}]})).toMatchObject({progress:true,goal:{progress_at:8000}});
+ w.db.update('task',{id:t},{state:'open'});
+ w.finish(t,'report one, again');
+ expect(step(9000,{evidence:[{criterion:0,task:t,reason:'t, attempt 2'}]})).toMatchObject({progress:true,goal:{progress_at:9000,evidence:[{attempt:2},{attempt:1}]}});
+ // Finishing the first time is progress, though its report counted already; after a reopen, finishing again is not.
+ expect(step(10000,{status:'done',evidence:[{criterion:1,task:t,reason:'t, attempt 2'}]})).toMatchObject({progress:true,goal:{status:'done',progress_at:10000}});
+ expect(step(11000,{status:'active',next:'Once more'})).toMatchObject({progress:false,goal:{progress_at:10000}});
+ expect(step(12000,{status:'done'})).toMatchObject({progress:false,goal:{status:'done',progress_at:10000,updated_at:12000}});
+ // As recorded, and as a ledger folding the history from the start takes it.
+ expect(progressFlags(w)).toEqual([false,true,false,false,false,false,false,true,true,true,false,false]);
+ expect(goalLedger(w.s).get('speed')).toEqual(w.g.get('speed'));
+});
+
+// A report recorded in an undone write was never given: recorded after, it is progress. In one write, the second time is not.
+function rollbackCounts(db:Db){
+ const w=world(db);
+ w.create({criteria:['a','b']});
+ const t=w.task();
+ w.update({revision:1,link:[t]});
+ w.finish(t,'report');
+ w.clock.t=2000;
+ expect(()=>w.s.write(()=>{expect(w.update({revision:2,evidence:[{criterion:0,task:t,reason:'r'}]}).progress).toBe(true);throw Error('undone')})).toThrow('undone');
+ expect(w.g.get('speed')).toMatchObject({revision:2,progress_at:1000,evidence:[null,null]});
+ w.clock.t=3000;
+ w.s.write(()=>{
+  expect(w.update({revision:2,evidence:[{criterion:0,task:t,reason:'r'}]})).toMatchObject({progress:true,goal:{progress_at:3000}});
+  w.clock.t=3500;
+  expect(w.update({revision:3,evidence:[{criterion:1,task:t,reason:'r'}]})).toMatchObject({progress:false,goal:{progress_at:3000}});
+ });
+ expect(w.g.get('speed')).toMatchObject({revision:4,progress_at:3000,updated_at:3500});
+ expect(progressFlags(w)).toEqual([false,true,false]);
+ return {w,t};
+}
+
+test('progress across an undone write and two changes in one write: in memory',()=>{rollbackCounts(new Rdb())});
+
+test('progress on a database on disk: an undone write counts nothing, and after a restart a report given before is not progress again',()=>onDisk((db0,path)=>{
+ db0.checkpoint();
+ db0.insert('event',{ts:1,type:'hub.started',subject:'hub',data:'{}',public:0});
+ db0.checkpoint();
+ const {w,t}=rollbackCounts(db0);
+ w.clock.t=4000;
+ w.update({revision:4,clear_evidence:[0,1]});
+ const before=w.g.get('speed')!;
+ expect(before).toMatchObject({revision:5,progress_at:3000,evidence:[null,null]});
+ db0.close();
+ // Restarted: folded from the history alone, it knows the report was given.
+ const db=openDatabase(path);
+ try{
+  const again=world(db);
+  expect(again.g.get('speed')).toEqual(before);
+  again.clock.t=5000;
+  expect(again.update({revision:5,evidence:[{criterion:0,task:t,reason:'again'}]})).toMatchObject({progress:false,goal:{revision:6,progress_at:3000,updated_at:5000}});
+  // The same call again after another restart: a replay.
+  db.close();
+  const db2=openDatabase(path);
+  try{
+   const third=world(db2);
+   expect(third.update({revision:5,evidence:[{criterion:0,task:t,reason:'again'}]})).toMatchObject({replayed:true,goal:{revision:6,progress_at:3000}});
+   expect(progressFlags(third)).toEqual([false,true,false,false,false]);
+  }finally{db2.close()}
+ }finally{try{db.close()}catch{/* closed above */}}
+}));
+
+test('a goal\'s repo is a project as the board names it, with a follow-up room the board opens (at most 140 characters)',()=>{
+ const w=world();
+ for(const bad of ['nope','octo/','/lab','octo/lab/x','oc to/lab','octo/la b','octo_org/lab','octo/lab+1','a'.repeat(40)+'/lab','octo/'+'b'.repeat(101)])
+  refuses(()=>w.create({key:'x',repo:bad}),'repo is owner/name');
+ // #lead/follow-ups/ is 17 characters: a repo of 123 fits, one of 124 does not.
+ const fits='o'.repeat(23)+'/'+'n'.repeat(99),over='o'.repeat(23)+'/'+'n'.repeat(100);
+ expect(`#lead/follow-ups/${fits}`.length).toBe(140);
+ refuses(()=>w.create({key:'long',repo:over}),`its follow-up room, #lead/follow-ups/${over}, would be 141 characters`);
+ expect(w.events()).toHaveLength(0);
+ expect(w.create({key:'long',repo:fits}).goal.repo).toBe(fits);
+ expect(w.create({key:'named',repo:'Octo-Org/my.repo_x-1'}).goal.repo).toBe('Octo-Org/my.repo_x-1');
+});
