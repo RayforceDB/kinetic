@@ -79,6 +79,7 @@ test('replay writes nothing; another task, kind or prior for a round that stands
  const hp=w.finish(h,'hyp');
  w.settle({round:0,task:h,outcome:'stated'});
  expect(w.settle({round:0,task:h,outcome:'stated'})).toMatchObject({replayed:true});
+ expect(w.reg({round:0,kind:"hypothesis",task:h,max_trials:2})).toMatchObject({replayed:true,feedback:{latest:{round:0,outcome:"stated"}},next:{register:{round:1,prior:hp}}});
  refuses(()=>w.settle({round:0,task:h,outcome:'rejected'}),'settled already (stated');
  refuses(()=>w.settle({round:0,task:h,outcome:'stated',reason:'other words'}),'settled already');
  const t=w.trial(1,hp);
@@ -199,6 +200,7 @@ test('a correctness stop ends the loop; a candidate takes only a validation, and
  expect(v.settle({round:2,task:val,outcome:'inconclusive',reason:'same account'})).toMatchObject({status:'pending_validation',rounds:[{},{},{settled:{independent:false}}]});
  // Two more validations at most; a refuted one ends it.
  const v2=v.task();v.give(v2,t);v.reg({round:3,kind:'validation',task:v2,prior:cp});v.end(v2,'abandoned');v.settle({round:3,task:v2});
+ expect(v.l.get('speed')).toMatchObject({feedback:{latest:{round:3,outcome:'failed'},evidence:{round:1,outcome:'candidate'},passed_over:{inconclusive:1,failed:1}}});
  const v3=v.task();v.give(v3,t);v.reg({round:4,kind:'validation',task:v3,prior:cp});v.finish(v3,'slower here',4,'dee');
  const end=v.settle({round:4,task:v3,outcome:'refuted'}) as any;
  expect(end).toMatchObject({status:'refuted',terminal:true,adopted:false,totals:{reconciled:true,validations:{max:3,registered:3,inconclusive:1,failed:1,refuted:1,confirmed:0}}});

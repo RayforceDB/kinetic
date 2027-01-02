@@ -211,3 +211,30 @@ test('a round whose task ended reaches the lead on its own topics and in lead_ac
   expect(h.db.count('event',{type:'loop.round_ended'})).toBe(1);
  }finally{await w.h.stop()}
 },30000);
+
+test('settlement feedback (#547): the lead reads it in loop_get and loop_settle; task_open\'s reply and the next task carry no reason',async()=>{
+ const w=await world(),{h,lead}=w;
+ try{
+  const loop=(tool:string,a:object={})=>h.tool(lead,tool,{key:'fb',...a});
+  const hyp=await w.open('Why is the join slow?',{loop:{key:'fb',round:0,kind:'hypothesis',pin:w.pin,max_trials:2}});
+  await w.run('alice',7,'The hash table is rebuilt per row.');
+  await loop('loop_settle',{round:0,task:hyp.task,outcome:'stated',reason:'plausible'});
+  const p0=(await loop('loop_get')).next.register.prior;
+  const trial=await w.open('Try a shared table',{context:[{task:hyp.task}],loop:{key:'fb',round:1,kind:'trial',pin:w.pin,prior:p0}});
+  expect(JSON.stringify(trial)).not.toContain('plausible');
+  expect(trial.loop).not.toHaveProperty('feedback');
+  await w.run('bob',8,'Numbers: 10, 13, 7.');
+  const settled=await loop('loop_settle',{round:1,task:trial.task,outcome:'inconclusive',reason:'PRIVATE-REASON: noisy'});
+  expect(settled.feedback).toMatchObject({latest:{round:1,outcome:'inconclusive',reason:'PRIVATE-REASON: noisy'},latest_is_evidence:true});
+  expect(settled.next.register).toEqual({round:2,kind:'trial',prior:{task:Number(trial.task),attempt:1,sha256:expect.any(String)}});
+  expect(await loop('loop_get')).toMatchObject({feedback:settled.feedback});
+  const next=await w.open('Try again with n=10',{context:[{task:trial.task}],loop:{key:'fb',round:2,kind:'trial',pin:w.pin,prior:settled.next.register.prior}});
+  expect(JSON.stringify(next)).not.toContain('PRIVATE-REASON');
+  expect(JSON.stringify(await h.tool(lead,'task_get',{id:next.task}))).not.toContain('PRIVATE-REASON');
+  expect(JSON.stringify(await h.tool(lead,'loop_list',{}))).not.toContain('PRIVATE-REASON');
+  await expect(h.tool(w.op,'loop_get',{key:'fb'})).rejects.toThrow();
+  // The guidance: read loop_get after a restart, before going on.
+  const tools=(await h.mcp(lead,'tools/list')).result.tools as {name:string,description:string}[];
+  expect(tools.find(t=>t.name==='loop_get')!.description).toContain('After a restart or in a new session, read loop_get before you continue a loop');
+ }finally{await w.h.stop()}
+},30000);
