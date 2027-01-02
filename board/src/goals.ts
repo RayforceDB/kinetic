@@ -4,8 +4,12 @@
 export const GOALS_PATH = "/private/v1/goals";
 
 export type GoalStatus = "active" | "blocked" | "paused" | "done";
+/** One criterion's evidence: whether it holds, and the task and attempt it rests on (null when missing). No reasons, reports or digests. */
+export type EvidenceState = "missing" | "valid" | "stale";
+export type CriterionEvidence = { state: EvidenceState; task: number | null; attempt: number | null };
 export type GoalView = {
   key: string; repo: string; title: string; criteria: string[]; criteria_more: number; priority: number;
+  evidence: CriterionEvidence[]; evidence_count: Record<EvidenceState, number>; done_stale: boolean;
   status: GoalStatus; next: string; blocker: string;
   tasks: number[]; tasks_more: number; budget: number; used: number; full: boolean;
   updated_at: number; progress_at: number | null; revision: number;
@@ -74,7 +78,7 @@ export async function loadGoals(id: string, csrf: string, repo: string | null, g
   return { kind: "ready", id, answer };
 }
 
-/** The goals by project, in the hub's order (blocked, active, paused, done; then priority). */
+/** The goals by project, in the hub's order (blocked, active, paused, done; then priority, the higher first). */
 export function byProject(goals: GoalView[]): { repo: string; goals: GoalView[] }[] {
   const out = new Map<string, { repo: string; goals: GoalView[] }>();
   for (const g of goals) {
@@ -95,6 +99,8 @@ export function projectLine(goals: GoalView[]): string {
   if (n("blocked")) parts.push(`${n("blocked")} blocked`);
   if (n("paused")) parts.push(`${n("paused")} paused`);
   if (n("done")) parts.push(`${n("done")} done`);
+  const stale = goals.filter((g) => g.done_stale).length;
+  if (stale) parts.push(`${stale} done on evidence that no longer holds`);
   if (full) parts.push(`${full} at ${full === 1 ? "its" : "their"} linked-task budget`);
   return parts.join(" · ");
 }
@@ -122,6 +128,28 @@ export function nowLine(g: GoalView): { label: string; text: string } {
   if (g.status === "paused") return { label: "Paused", text: g.blocker || g.next || "No reason given" };
   if (g.status === "done") return { label: "Done", text: g.next };
   return { label: "Next", text: g.next || "Nothing planned yet" };
+}
+
+/** A criterion's evidence; one the hub did not send is missing. */
+export const evidenceAt = (g: GoalView, i: number): CriterionEvidence => g.evidence?.[i] ?? { state: "missing", task: null, attempt: null };
+export const evidenceLabel: Record<EvidenceState, string> = { missing: "Missing", valid: "Valid", stale: "Stale" };
+
+/** How many criteria hold: "1 of 3 criteria hold · 1 stale · 1 missing". */
+export function evidenceSummary(g: GoalView): string {
+  const c = g.evidence_count ?? { missing: 0, valid: 0, stale: 0 };
+  const total = c.missing + c.valid + c.stale;
+  const parts = [`${c.valid} of ${total} ${total === 1 ? "criterion holds" : "criteria hold"}`];
+  if (c.stale) parts.push(`${c.stale} stale`);
+  if (c.missing) parts.push(`${c.missing} missing`);
+  return parts.join(" · ");
+}
+
+/** The warning a done goal carries when its evidence no longer holds; null for any other goal. */
+export function doneStaleLine(g: GoalView): string | null {
+  if (!g.done_stale) return null;
+  const c = g.evidence_count ?? { missing: 0, valid: 0, stale: 0 };
+  const bad = c.stale + c.missing;
+  return `Done, but the evidence for ${bad} ${bad === 1 ? "criterion no longer holds" : "criteria no longer hold"}: check the tasks below before relying on it.`;
 }
 
 export const statusLabel: Record<GoalStatus, string> = { active: "Active", blocked: "Blocked", paused: "Paused", done: "Done" };

@@ -12,14 +12,18 @@ import type {Session} from './web-auth';
 // Tokens and agents never come here: they have MCP. The answer is never stored by anyone (no-store, private, Vary).
 //
 // Only what goalView names leaves the hub: an explicit projection, each field checked and clipped, never the ledger's
-// goal passed along as it is.
+// goal passed along as it is. Of each criterion's evidence only whether it holds (missing, valid or stale) and the task
+// and attempt it rests on leave: never the lead's reason, the report, its digest or why it went stale.
 
 export const GOALS_PATH='/private/v1/goals';
 
 // What the goal ledger (./goals, goalLedger(store)) keeps of a goal; only the fields read here. Stated here, not
 // imported, so this route does not depend on the ledger's other fields or its module.
+export type LedgerEvidence={task:number,attempt:number,stale:string|null};
 export type LedgerGoal={
  key:string,repo:string,title:string,criteria:string[],priority:number,budget:number,tasks:number[],
+ /** Per criterion, in order: the report it rests on, or null; stale says why it no longer holds, or null. */
+ evidence:(LedgerEvidence|null)[],
  status:'active'|'blocked'|'paused'|'done',next:string,blocker:string,updated_at:number,progress_at:number,revision:number,
 };
 export type GoalLedger={list():readonly LedgerGoal[]};
@@ -27,9 +31,17 @@ export type GoalLedger={list():readonly LedgerGoal[]};
 export const goalStatuses=['active','blocked','paused','done'] as const;
 export type GoalStatus=typeof goalStatuses[number];
 
+export const evidenceStates=['missing','valid','stale'] as const;
+export type EvidenceState=typeof evidenceStates[number];
+/** One criterion's evidence as the board sees it: whether it holds, and on which task and attempt (null when missing). */
+export type CriterionEvidence={state:EvidenceState,task:number|null,attempt:number|null};
+
 // What the board gets of one goal.
 export type GoalView={
  key:string,repo:string,title:string,criteria:string[],priority:number,
+ evidence:CriterionEvidence[],   // one per criterion sent, in the same order
+ evidence_count:Record<EvidenceState,number>,   // over every criterion, sent or not
+ done_stale:boolean,   // done, yet some criterion's evidence no longer holds (stale, or none): the page flags it
  status:GoalStatus,next:string,blocker:string,
  criteria_more:number,   // criteria past limits.criteria, not sent: the page says how many
  tasks:number[],tasks_more:number,   // linked task ids past limits.tasks, not sent
@@ -51,6 +63,14 @@ const text=(v:unknown,max:number)=>{
  return c.length>max?c.slice(0,max-1).join('').trimEnd()+'…':c.join('');
 };
 const whole=(v:unknown,min=0)=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=min?v:null;
+/** A criterion's evidence, reduced to its state, task and attempt. Only a record that says plainly it holds (stale null)
+ * is valid; one without a whole task and attempt is missing; anything else recorded is stale. */
+function evidenceView(e:unknown):CriterionEvidence{
+ if(!e||typeof e!=='object')return {state:'missing',task:null,attempt:null};
+ const x=e as Record<string,unknown>,task=whole(x.task,1),attempt=whole(x.attempt,0);
+ if(task===null||attempt===null)return {state:'missing',task:null,attempt:null};
+ return {state:x.stale===null?'valid':'stale',task,attempt};
+}
 
 /** The one place a goal is turned into what leaves the hub; null for one that is not whole enough to show. */
 export function goalView(g:unknown):GoalView|null{
@@ -64,10 +84,17 @@ export function goalView(g:unknown):GoalView|null{
  if(!status||updated===null||revision===null)return null;
  const tasks=Array.isArray(x.tasks)?[...new Set(x.tasks.filter(t=>whole(t,1)!==null) as number[])]:[];
  const budget=whole(x.budget,0)??0,progress=whole(x.progress_at,1);
- const criteria=(Array.isArray(x.criteria)?x.criteria:[]).map(c=>text(c,limits.criterion)).filter(Boolean);
+ // Each criterion kept with its own evidence (by index, as the ledger keeps them), so dropping or clipping one never
+ // shifts another's evidence onto it.
+ const ev=Array.isArray(x.evidence)?x.evidence:[];
+ const pairs=(Array.isArray(x.criteria)?x.criteria:[]).map((c,i)=>({c:text(c,limits.criterion),e:evidenceView(ev[i])})).filter(p=>p.c);
+ const count:Record<EvidenceState,number>={missing:0,valid:0,stale:0};
+ for(const p of pairs)count[p.e.state]++;
+ const sent=pairs.slice(0,limits.criteria);
  return {
   key,repo:x.repo,title:text(x.title,limits.title)||key,
-  criteria:criteria.slice(0,limits.criteria),criteria_more:Math.max(0,criteria.length-limits.criteria),
+  criteria:sent.map(p=>p.c),criteria_more:Math.max(0,pairs.length-limits.criteria),
+  evidence:sent.map(p=>p.e),evidence_count:count,done_stale:status==='done'&&count.valid<pairs.length,
   priority:typeof x.priority==='number'&&Number.isFinite(x.priority)?x.priority:0,
   status,next:text(x.next,limits.text),blocker:status==='blocked'||status==='paused'?text(x.blocker,limits.text):'',
   tasks:tasks.slice(0,limits.tasks),tasks_more:Math.max(0,tasks.length-limits.tasks),budget,used:tasks.length,full:tasks.length>=budget,
@@ -76,9 +103,10 @@ export function goalView(g:unknown):GoalView|null{
 }
 
 const statusOrder:Record<GoalStatus,number>={blocked:0,active:1,paused:2,done:3};
-/** By repository, then blocked before active before paused before done, then priority (the smaller first), then key. */
+/** By repository, then blocked before active before paused before done, then priority (the higher first, as the goal ledger
+ * orders it), then key. */
 export const goalOrder=(a:GoalView,b:GoalView)=>
- a.repo.toLowerCase().localeCompare(b.repo.toLowerCase())||statusOrder[a.status]-statusOrder[b.status]||a.priority-b.priority||a.key.localeCompare(b.key);
+ a.repo.toLowerCase().localeCompare(b.repo.toLowerCase())||statusOrder[a.status]-statusOrder[b.status]||b.priority-a.priority||a.key.localeCompare(b.key);
 
 // Compared as bytes: two strings of as many characters may differ in length as UTF-8, and timingSafeEqual throws on that.
 export const sameToken=(a:string,b:string)=>{const x=Buffer.from(a,'utf8'),y=Buffer.from(b,'utf8');return x.length===y.length&&timingSafeEqual(x,y)};

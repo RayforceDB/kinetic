@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { signInUrl, useHub } from "../hub";
 import { ago } from "../format";
 import { projectPath, taskPath } from "../route";
-import { answerNotes, budgetLine, byProject, goalsMount, initialGoals, loadGoals, moreLine, nowLine, projectLine, shownFor, statusLabel, type GoalView, type GoalsState } from "../goals";
+import { answerNotes, budgetLine, byProject, doneStaleLine, evidenceAt, evidenceLabel, evidenceSummary, goalsMount, initialGoals, loadGoals, moreLine, nowLine, projectLine, shownFor, statusLabel, type GoalView, type GoalsState } from "../goals";
 import { Empty, Link, Section, useTick } from "../ui";
 
 // Goals (src/hub/goal-board.ts): each project's goals side by side, read only. What each does next or why it is blocked,
@@ -15,17 +15,29 @@ const REFRESH_MS = 60_000;
 
 function Goal({ g }: { g: GoalView }) {
   const now = nowLine(g);
+  const stale = doneStaleLine(g);
   return (
-    <li className={`finding note goal goal-${g.status}`}>
+    <li className={`finding note goal goal-${g.status}${stale ? " goal-done-stale" : ""}`}>
       <p>
-        <strong>{g.title}</strong> <span className={`badge${g.status === "blocked" ? " hot" : ""}`}>{statusLabel[g.status]}</span>{" "}
+        <strong>{g.title}</strong> <span className={`badge${g.status === "blocked" || stale ? " hot" : ""}`}>{statusLabel[g.status]}</span>{" "}
+        {stale && <><span className="badge hot">Evidence stale</span>{" "}</>}
         <span className="muted small">{g.key} · priority {g.priority}</span>
       </p>
+      {stale && <p className="notice" role="alert">{stale}</p>}
       {now.text && <p><span className="muted">{now.label}:</span> {now.text}</p>}
       {g.criteria.length > 0 && (
-        <details className="small">
-          <summary>Done when ({g.criteria.length + g.criteria_more})</summary>
-          <ul>{g.criteria.map((c, i) => <li key={i}>{c}</li>)}</ul>
+        <details className="small" open={!!stale}>
+          <summary>Done when ({g.criteria.length + g.criteria_more}) · {evidenceSummary(g)}</summary>
+          <ul>{g.criteria.map((c, i) => {
+            const e = evidenceAt(g, i);
+            return (
+              <li key={i} className={`evidence-${e.state}`}>
+                {c}{" "}
+                <span className={`badge${e.state === "stale" ? " hot" : ""}`}>{evidenceLabel[e.state]}</span>
+                {e.task !== null && <span className="muted"> · <Link to={taskPath(e.task)}>#{e.task}</Link>, attempt {e.attempt}</span>}
+              </li>
+            );
+          })}</ul>
           {g.criteria_more > 0 && <p className="muted">{moreLine(g.criteria_more, "criterion", "criteria")}</p>}
         </details>
       )}

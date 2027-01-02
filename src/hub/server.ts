@@ -239,11 +239,12 @@ export function createHub(options:Options){
  const loopWake=loopWakes(store,log);
  // A goal of the lead's that stopped moving, told to the lead, then put to the advisor (goal-wakes.ts). Its first look is in
  // start(), after the reconciliation ended the tasks that were over while the hub was down; then every everyMs.
- const goalWake=options.goalWakes===false?null:goalWakes(store,{...options.goalWakes,list:options.goalWakes?.list??(()=>goalLedger(store).list()),
+ const ledger=goalLedger(store);
+ const goalWake=options.goalWakes===false?null:goalWakes(store,{...options.goalWakes,list:options.goalWakes?.list??ledger.activity,
   advisor:()=>store.db.exists('token',{scope:'advisor',revoked_at:null}),atStart:false,log});
  const capacity=makeCapacity(store,coord,()=>release.latest(),{backlog:work,autofill:filler,lead:()=>bus.leadListens(),nudges:nudger,actions});
  const boardData=makeBoard(store,rooms,acl,{rules:pipeline,capacity});
- const goalPage=goalBoard({ledger:goalLedger(store),web,access:acl});
+ const goalPage=goalBoard({ledger,web,access:acl});
  // Web Push: what is for a person, to their browsers, with no board open (push.ts).
  const push=makePushes(store,boardData,{origin,log,access:acl,...options.push?{fetch:options.push.fetch,allowed:options.push.allowed}:{}});
  const measure=makeMetrics(options.db,now);

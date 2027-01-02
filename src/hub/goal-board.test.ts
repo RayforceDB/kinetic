@@ -4,7 +4,10 @@ import {Rdb} from './rdb';
 import {access} from './access';
 import type {GitHubApp} from './github-app';
 import {webAuth,SESSION_COOKIE} from './web-auth';
-import {ACL_REPOS,GOALS_PATH,goalBoard,goalView,limits,sameToken,type GoalLedger,type GoalsAnswer,type LedgerGoal} from './goal-board';
+import {store} from './store';
+import {reportDigest} from './context';
+import {goalLedger} from './goals';
+import {ACL_REPOS,GOALS_PATH,goalBoard,goalOrder,goalView,limits,sameToken,type GoalLedger,type GoalsAnswer,type LedgerGoal} from './goal-board';
 import * as page from '../../board/src/goals';
 import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
@@ -15,11 +18,12 @@ import {join} from 'node:path';
 const origin='https://hub.example.test',T=1_800_000_000_000;
 const goal=(o:Partial<LedgerGoal>&Record<string,unknown>={}):LedgerGoal=>({
  key:'g-ingest',repo:'octo/alpha',title:'Faster ingest',criteria:['p95 under 2 s','no lost rows'],priority:1,budget:4,tasks:[11,12],
+ evidence:[{criterion:'p95 under 2 s',task:11,attempt:2,sha256:'ab'.repeat(32),reason:'lead-only reason',recorded_at:T,revision:2,stale:null},null],
  status:'active',next:'Profile the parser',blocker:'',updated_at:T-60_000,progress_at:T-3_600_000,revision:3,...o} as LedgerGoal);
 const fixtures:LedgerGoal[]=[
  goal(),
  goal({key:'g-docs',title:'Docs for the API',status:'blocked',blocker:'Waiting on the schema decision',next:'Write the reference',priority:2,tasks:[13,14,15],budget:3}),
- goal({key:'g-old',title:'Drop legacy flags',status:'done',next:'',priority:0,tasks:[9]}),
+ goal({key:'g-old',title:'Drop legacy flags',status:'done',next:'',priority:0,tasks:[9],evidence:[{task:9,attempt:1,stale:null},{task:9,attempt:1,stale:null}]}),
  goal({key:'g-beta',repo:'octo/beta',title:'Beta goal',priority:1,tasks:[]}),
  goal({key:'g-gamma',repo:'other/gamma',title:'Gamma goal',status:'paused',blocker:'Operator paused it'}),
 ];
@@ -109,7 +113,7 @@ test('what leaves the hub is the projection, checked and clipped, never the ledg
   tasks:[5,5,6,-1,1.5,'7',8],status:'active',next:'go\u2028on',blocker:'hidden unless blocked',updated_at:T,progress_at:0,revision:1,
   token:'ghs_secret',prompt:'private prompt',owner_email:'x@example.test'};
  const v=goalView(secret)!;
- expect(Object.keys(v).sort()).toEqual(['blocker','budget','criteria','criteria_more','full','key','next','priority','progress_at','repo','revision','status','tasks','tasks_more','title','updated_at','used'].sort());
+ expect(Object.keys(v).sort()).toEqual(['blocker','budget','criteria','criteria_more','done_stale','evidence','evidence_count','full','key','next','priority','progress_at','repo','revision','status','tasks','tasks_more','title','updated_at','used'].sort());
  expect(JSON.stringify(v)).not.toMatch(/ghs_secret|private prompt|example\.test|hidden unless/);
  expect(v.title.length).toBe(limits.title);
  // Cut, and it shows: the title ends in an ellipsis; the criteria past the limit are counted, not dropped unsaid.
@@ -133,7 +137,7 @@ test('what leaves the hub is the projection, checked and clipped, never the ledg
  const w=world([secret,{oops:true},goal()]);
  const body=await (await w.get('boss')).text();
  expect(body).not.toMatch(/ghs_secret|private prompt|example\.test|oops/);
- expect(((JSON.parse(body)) as GoalsAnswer).goals.map(g=>g.key)).toEqual(['g-x','g-ingest']);
+ expect(((JSON.parse(body)) as GoalsAnswer).goals.map(g=>g.key)).toEqual(['g-ingest','g-x']);   // priority 1 before 0 (NaN shown as 0)
 });
 
 test('the board shows each project\'s parallel goals, what is next or why blocked, last progress and the budget',()=>{
@@ -272,4 +276,87 @@ test('the board has a page for goals, all of them or one project\'s',async()=>{
  expect(parse('/goals/octo/alpha')).toEqual({view:'goals',repo:'octo/alpha'});
  expect(parse('/goals/../x')).toEqual({view:'missing'});
  expect(goalsPath('octo/alpha')).toBe('/goals/octo/alpha');
+});
+
+test('within a status the higher priority comes first, as the goal ledger orders it; blocked still leads',()=>{
+ const vs=[goal({key:'g-lo',priority:-3}),goal({key:'g-hi',priority:7}),goal({key:'g-mid',priority:1}),goal({key:'g-b',priority:1}),
+  goal({key:'g-blk',status:'blocked',blocker:'x',priority:-100}),goal({key:'g-done',status:'done',priority:1000})].map(g=>goalView(g)!);
+ expect(vs.sort(goalOrder).map(g=>g.key)).toEqual(['g-blk','g-hi','g-b','g-mid','g-lo','g-done']);
+});
+
+test('each criterion\'s evidence leaves as missing, valid or stale with its task and attempt, never a reason, report or digest',async()=>{
+ const reason='lead-only reason',sha='cd'.repeat(32),why='task 21\'s report is of attempt 3 now, not 2';
+ const g=goal({key:'g-ev',criteria:['a','\u0000','b','c'],
+  evidence:[{task:21,attempt:2,sha256:sha,reason,stale:why,recorded_at:T,revision:2},{task:99,attempt:1,stale:null,sha256:sha,reason},null,{task:22,attempt:1,stale:null,sha256:sha,reason,output:'the report body'}] as unknown as LedgerGoal['evidence']});
+ const v=goalView(g)!;
+ // The control-character criterion is dropped with its own evidence: b keeps null, c keeps task 22.
+ expect(v.criteria).toEqual(['a','b','c']);
+ expect(v.evidence).toEqual([{state:'stale',task:21,attempt:2},{state:'missing',task:null,attempt:null},{state:'valid',task:22,attempt:1}]);
+ expect(v.evidence_count).toEqual({missing:1,valid:1,stale:1});
+ expect(v.done_stale).toBe(false);
+ for(const e of v.evidence)expect(Object.keys(e).sort()).toEqual(['attempt','state','task']);
+ const body=await (await world([g]).get('boss')).text();
+ expect(body).not.toMatch(/lead-only|cdcd|report body|attempt 3 now|sha256|reason/);
+ expect(body).toContain('"state":"stale"');
+ // Malformed records: no whole task or attempt is missing; stale not plainly null is stale, never valid.
+ const odd=goalView(goal({criteria:['a','b','c'],evidence:[{task:'21',attempt:1,stale:null},{task:3,attempt:1},{task:3,attempt:1,stale:''}] as unknown as LedgerGoal['evidence']}))!;
+ expect(odd.evidence.map(e=>e.state)).toEqual(['missing','stale','stale']);
+ // No evidence array at all: every criterion missing.
+ expect(goalView({...goal(),evidence:undefined})!.evidence_count).toEqual({missing:2,valid:0,stale:0});
+ // Clipped criteria: evidence is sent for those sent, and counted over all of them.
+ const many=goalView(goal({criteria:[...Array(20)].map((_,i)=>`c${i}`),evidence:[...Array(20)].map((_,i)=>({task:i+1,attempt:1,stale:i===19?'gone':null}))}))!;
+ expect([many.criteria.length,many.evidence.length,many.criteria_more]).toEqual([limits.criteria,limits.criteria,20-limits.criteria]);
+ expect(many.evidence[limits.criteria-1]).toEqual({state:'valid',task:limits.criteria,attempt:1});
+ expect(many.evidence_count).toEqual({missing:0,valid:19,stale:1});
+ expect(page.evidenceSummary(many as page.GoalView)).toBe('19 of 20 criteria hold · 1 stale');
+ expect(page.evidenceAt(v as page.GoalView,5)).toEqual({state:'missing',task:null,attempt:null});
+});
+
+test('a done goal whose evidence no longer holds is flagged, also when the stale criterion is past the clip',()=>{
+ const fine=goalView(goal({key:'g-fine',status:'done',next:'',evidence:[{task:11,attempt:1,stale:null},{task:12,attempt:1,stale:null}]}))!;
+ const stale=goalView(goal({key:'g-stale',status:'done',next:'',evidence:[{task:11,attempt:1,stale:null},{task:12,attempt:1,stale:'task 12 is open, not done'}]}))!;
+ const hidden=goalView(goal({key:'g-hidden',status:'done',next:'',criteria:[...Array(14)].map((_,i)=>`c${i}`),
+  evidence:[...Array(14)].map((_,i)=>({task:i+1,attempt:1,stale:i===13?'retired':null}))}))!;
+ const active=goalView(goal({evidence:[{task:11,attempt:1,stale:'x'},null]}))!;
+ expect([fine.done_stale,stale.done_stale,hidden.done_stale,active.done_stale]).toEqual([false,true,true,false]);
+ expect(hidden.evidence.every(e=>e.state==='valid')).toBe(true);
+ expect(page.doneStaleLine(fine as page.GoalView)).toBeNull();
+ expect(page.doneStaleLine(active as page.GoalView)).toBeNull();
+ expect(page.doneStaleLine(stale as page.GoalView)).toBe('Done, but the evidence for 1 criterion no longer holds: check the tasks below before relying on it.');
+ expect(page.projectLine([fine,stale,active] as page.GoalView[])).toBe('1 goal under way · 2 done · 1 done on evidence that no longer holds');
+ // The page draws it: a badge, an alert, and the criteria opened.
+ const src=readFileSync(join(import.meta.dir,'../../board/src/views/goals.tsx'),'utf8');
+ expect(src).toContain('Evidence stale');
+ expect(src).toContain('role="alert">{stale}');
+ expect(src).toContain('open={!!stale}');
+});
+
+test('the board reads the integrated goal ledger: its order, evidence states and stale done goals',async()=>{
+ const db=new Rdb(),s=store(db,()=>T),ledger=goalLedger(s),by={token:'lead',scope:'lead'},repo='octo/alpha';
+ const task=()=>db.insert('task',{repo,kind:'issue',number:0,ref:'main',role:'design',title:'t',state:'open',created_at:1}).id as number;
+ const finish=(id:number,output:string)=>{
+  const n=db.get<{attempts:number}>('task',{id},{cols:['attempts']})!.attempts+1;
+  db.insert('attempt',{task:id,n,node:'p1',account:1,login:'ann',assigned_at:1,ended_at:2,outcome:'done'});
+  db.update('task',{id},{state:'done',attempts:n,output});
+  return reportDigest(output);
+ };
+ for(const [key,priority] of [['low',-2],['high',9],['mid',3]] as const)
+  ledger.create({key,repo,title:key,criteria:['one','two'],priority,budget:3,next:'go'},by);
+ const [t1,t2]=[task(),task()];
+ finish(t1!,'secret report one');finish(t2!,'secret report two');
+ ledger.update({key:'high',revision:1,link:[t1,t2],evidence:[{criterion:0,task:t1,reason:'hidden reason'},{criterion:1,task:t2,reason:'hidden reason'}]},by);
+ ledger.update({key:'high',revision:2,status:'done',next:''},by);
+ ledger.update({key:'mid',revision:1,link:[t1],evidence:[{criterion:0,task:t1,reason:'hidden reason'}]},by);
+ // t2 is done again with another report: high is done on evidence that no longer holds.
+ db.update('task',{id:t2},{state:'open'});finish(t2!,'secret report three');
+ const route=goalBoard({ledger,web:{lookup:()=>({login:'boss',account:1,csrf:'tok'} as never)},access:{operator:()=>true} as never,now:()=>T});
+ const r=(await route(new Request(origin+GOALS_PATH,{headers:{'x-kinetic-csrf':'tok'}}),GOALS_PATH))!;
+ const text=await r.text();
+ expect(text).not.toMatch(/secret report|hidden reason|sha256|reason|[0-9a-f]{64}|attempt \d now/);
+ const a=JSON.parse(text) as GoalsAnswer;
+ expect(a.goals.map(g=>g.key)).toEqual(['mid','low','high']);
+ const [mid,low,high]=a.goals;
+ expect(mid!.evidence).toEqual([{state:'valid',task:t1,attempt:1},{state:'missing',task:null,attempt:null}]);
+ expect(low!.evidence_count).toEqual({missing:2,valid:0,stale:0});
+ expect(high).toMatchObject({status:'done',done_stale:true,evidence:[{state:'valid',task:t1,attempt:1},{state:'stale',task:t2,attempt:1}]});
 });

@@ -86,7 +86,7 @@ test('each goal is told apart, lead first and privately, with why it waits; runn
  w.stop();
 });
 
-test('a task waiting on an approval is no running work: the goal is told stalled, and nothing is approved for it',()=>{
+test('a task waiting for an answer is no running work: the goal is told stalled, and nothing is approved for it',()=>{
  const w=setup();
  const waits=w.task('waiting');
  w.attempt(waits);
@@ -94,10 +94,10 @@ test('a task waiting on an approval is no running work: the goal is told stalled
  w.state.goals=[w.goal('appr',{tasks:[waits]})];
  w.advance(H);
  expect(w.check()).toEqual([expect.objectContaining({key:'appr',reason:'approval',waiting:[waits]})]);
- expect(w.messages(followUpsRoom(repo))[0].text).toContain(`#${waits} waits on an approval`);
+ expect(w.messages(followUpsRoom(repo))[0].text).toContain(`#${waits} waits for an answer`);
  w.advance(2*H);w.check();
  const [q]=w.messages(CONTROL_ROOM);
- expect(q.text).toContain('a task of it waits on an approval');
+ expect(q.text).toContain('a task of it waits for an answer');
  // The hub approved, denied and released nothing: the task still waits, and nobody answered its request.
  expect(w.db.get<{state:string}>('task',{id:waits})!.state).toBe('waiting');
  expect(w.db.count('message',{kind:'approval.reply'})).toBe(0);
@@ -366,7 +366,7 @@ test('goalIdle: what moved is the goal\'s progress, its tasks opening, attempts 
  w.attempt(t,{assigned_at:start-2*H,ended_at:start-90*MIN});
  expect(goalIdle(w.s,g,start,H)).toMatchObject({episode:start-90*MIN,idle_ms:90*MIN});
  expect(goalIdle(w.s,g,start,2*H)).toBeNull();
- // Waiting on an approval since its attempt began: stalled, and named before the queue.
+ // Waiting for an answer since its attempt began: stalled, and named before the queue.
  const a=w.task('waiting',{created_at:start-5*H});
  expect(goalIdle(w.s,{...g,tasks:[t,a]},start,H)).toMatchObject({reason:'approval',waiting:[a],open:[t]});
  // No progress recorded yet: when it was written stands in.

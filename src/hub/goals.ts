@@ -328,6 +328,9 @@ export function goalLedger(store:Store){
    if(!s)throw new GoalError(`No goal ${k}: create it with goal_create`);
    return told(s);
   },
+  /** The timer does not need to fetch and hash reports. */
+  activity(){return Array.from(states().values(),s=>({key:s.key,repo:s.repo,title:s.title,priority:s.priority,budget:s.budget,
+   tasks:[...s.tasks],status:s.status,next:s.next,blocker:s.blocker,updated_at:s.updated_at,progress_at:s.progress_at,revision:s.revision}))},
   /** Every goal, evidence checked by its report's digest (a retired report is cleared, so it shows): active, blocked, paused, done; then by priority, highest first; then key. */
   list(filter:{status?:GoalStatus,repo?:string}={}):Goal[]{
    return [...states().values()]

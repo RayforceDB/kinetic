@@ -146,6 +146,11 @@ test('evidence is a linked done task\'s report digest, with a reason; it moves p
  const r2=w.finish(t,'PRIVATE report: p50 is 9ms.');
  expect(w.g.get('speed')!.evidence[0]!.stale).toBe(`task ${t}'s report is of attempt 2 now, not 1`);
  expect(w.g.told('speed')).toMatchObject({criteria_met:1,stale:[0],finishable:false});
+ const activity=w.g.activity()[0]!;
+ expect(activity).not.toHaveProperty("evidence");
+ expect(activity.tasks).toEqual([t,u]);
+ activity.tasks.length=0;
+ expect(w.g.activity()[0]!.tasks).toEqual([t,u]);
  expect(w.g.list()[0]!.evidence[0]!.stale).toContain('attempt 2 now');
  refuses(()=>w.update({revision:6,status:'done',next:''}),'criterion 0 (p50 under 10ms): task');
  // Fresh evidence and done in one change: taken, progress.

@@ -25,7 +25,7 @@ import type {Emit,Store} from './store';
 //
 // Why it waits, from its tasks (the goal's `tasks`), at the time of the look:
 //  - running: a task of it is assigned: work is going on, so it is not idle whatever its age.
-//  - approval: a task of it waits on an approval and none runs: stalled on someone's decision. Told, never decided here.
+//  - approval: a task of it waits for an answer and none runs: stalled on someone's decision. Told, never decided here.
 //  - queued: tasks of it are open and none runs: stuck in the queue (no node may take them, or held back).
 //  - tasks-done: every task of it ended and nothing follows: the lead gives the next step or closes the goal.
 //  - no-tasks: it has no task at all.
@@ -78,7 +78,7 @@ const clip=(s:string,n:number)=>{const t=String(s??'').replace(/\s+/g,' ').trim(
 const hours=(ms:number)=>{const h=Math.round(ms/3600_000);return h>=1?`${h} hour${h===1?'':'s'}`:`${Math.max(1,Math.round(ms/60_000))} minutes`};
 const ids=(xs:number[])=>xs.slice(0,10).map(x=>`#${x}`).join(', ')+(xs.length>10?` and ${xs.length-10} more`:'');
 // What the question in #control may say of why: no word of the goal's own.
-const REASON:Record<IdleReason,string>={approval:'a task of it waits on an approval',queued:'its tasks wait in the queue',
+const REASON:Record<IdleReason,string>={approval:'a task of it waits for an answer',queued:'its tasks wait in the queue',
  'tasks-done':'its tasks ended and nothing follows','no-tasks':'it has no task',blocked:'it is marked blocked'};
 
 /** Whether a goal is idle now, and why: null while it is held (paused, done), a task of it runs, or it moved within idleMs.
@@ -147,7 +147,7 @@ export function goalWakes(store:Store,o:GoalWakeOptions){
   // No private room for that name (not a valid OWNER/REPO): nothing is told, and it is tried again at the next look.
   if(!room){warn(`no follow-ups room for ${clip(g.repo,120)}`,g.key);return}
   const why={
-   approval:`its task${idle.waiting.length===1?'':'s'} ${ids(idle.waiting)} ${idle.waiting.length===1?'waits':'wait'} on an approval and nothing of it runs`,
+   approval:`its task${idle.waiting.length===1?'':'s'} ${ids(idle.waiting)} ${idle.waiting.length===1?'waits':'wait'} for an answer and nothing of it runs`,
    queued:`its open task${idle.open.length===1?'':'s'} ${ids(idle.open)} ${idle.open.length===1?'has':'have'} waited in the queue and nothing of it runs`,
    'tasks-done':`every task of it (${ids(idle.ended)}) ended and nothing follows`,
    'no-tasks':'it has no task',
