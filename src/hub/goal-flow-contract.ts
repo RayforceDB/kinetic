@@ -408,6 +408,8 @@ export type GoalFlow={
   * holds_more: those past it. Not conditions for the tasks to start. */
  holds:FlowSourceHold[],
  holds_more:number,
- /** Whether any list was cut (tasks_more, drafts_more, links_more, criteria_past.more, waits_more, holds_more, an attempts.more, revisions_more or decisions_more above 0). */
+ /** Whether any list was cut, nested ones included: tasks_more, drafts_more, links_more, criteria_past.more, waits_more,
+  * holds_more, or any task's attempts.more, blocked_by.more or source.blocked_by.more, any draft's revisions_more or
+  * decisions_more, any wait's holds_more, or any hold's tasks_more or conditions_more above 0. */
  truncated:boolean,
 };

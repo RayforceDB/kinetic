@@ -463,7 +463,12 @@ export function buildGoalFlow(input:FlowInput):GoalFlow{
  const criteria_past={revisions:past.length,asked:pastAsked,more:pastTotal-pastAsked};
  const waits=[...input.waits?.list??[]].filter(w=>gates.has(w.ref)),waits_more=input.waits?.more??0;
  const holds=[...input.holds?.list??[]].filter(h=>allowed(h.ref)),holds_more=input.holds?.more??0;
- const truncated=beyond>0||drafts_more>0||links_more>0||criteria_past.more>0||waits_more>0||holds_more>0||tasks.some(x=>x.attempts.more>0)||drafts.some(d=>d.revisions_more>0||d.decisions_more>0);
+  // Nested cuts count too: a wait that lists only some of the tasks it holds, a hold only some of its tasks or conditions,
+ // a task or its source only some of what holds it. A flow that lists every top-level entry can still be cut inside one.
+ const truncated=beyond>0||drafts_more>0||links_more>0||criteria_past.more>0||waits_more>0||holds_more>0
+  ||tasks.some(x=>x.attempts.more>0||x.blocked_by.more>0||x.source.blocked_by.more>0)
+  ||drafts.some(d=>d.revisions_more>0||d.decisions_more>0)
+  ||waits.some(w=>w.holds_more>0)||holds.some(h=>h.tasks_more>0||h.conditions_more>0);
  return {v:GOAL_FLOW_VERSION,goal:{key,repo,ref:flowRefs.goal(key),criteria_revision:revision},at:input.at,tasks,tasks_more:beyond,drafts,drafts_more,
   links,links_more,criteria_past,waits,waits_more,holds,holds_more,
   totals:{tasks:tasks.length,attempts:attemptsN,retries,cost,time:t,by_stage,reviews,merged,named_in_release_notes,delivered:null,

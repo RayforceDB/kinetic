@@ -8,10 +8,10 @@
 
 import type {
   FlowAttempt, FlowBlockers, FlowDecision, FlowDelivery, FlowDraft, FlowLink, FlowMerge, FlowReadiness, FlowReadinessState, FlowRef, FlowReview, FlowReviewOutcome,
-  FlowStage, FlowTask, FlowTaskState, GoalFlow,
+  FlowStage, FlowTask, FlowTaskState, FlowWait, GoalFlow,
 } from "../../src/hub/goal-flow-contract";
 import { cost, count, span, tokens } from "./format";
-import { waitLimitNotes } from "./goal-flow-waits";
+import { type BoardSourceHold, flowHolds, flowWaits, waitLimitNotes } from "./goal-flow-waits";
 import type { GoalView } from "./goals";
 
 export type { GoalFlow, FlowTask, FlowDraft, FlowLink, FlowAttempt } from "../../src/hub/goal-flow-contract";
@@ -537,7 +537,7 @@ export function limitNotes(f: GoalFlow): string[] {
   if (att) out.push(`${count(att, "task")} with older attempts not shown.`);
   const rev = f.drafts.filter((d) => d.revisions_more > 0 || d.decisions_more > 0).length;
   if (rev) out.push(`${count(rev, "draft")} with older revisions or decisions not shown.`);
-  out.push(...waitLimitNotes(f));
+  out.push(...waitLimitNotes(f), ...cutNotes(f));
   if (f.truncated && out.length === 0) out.push("The hub says part of this flow was left out.");
   return out;
 }
@@ -545,3 +545,73 @@ export function limitNotes(f: GoalFlow): string[] {
 /** The limits of what delivery can say here, always shown with the flow. */
 export const DELIVERY_LIMITS =
   "Merged is not delivered: the hub keeps no record that a specific merge shipped. At most, its release notes name an item's number, and only on Kinetic's own repository.";
+
+// ---- Cuts inside a wait or a hold -------------------------------------------------------------------------------------
+// A wait lists at most limits.blockers of the tasks it holds (holds_more: the rest), and a source hold at most as many of
+// the tasks on its item (tasks_more). A task left out of such a list is still held: the card must not read its absence as
+// "nothing holds it". Only what the hub sent places it: a task's own held-by (blocked_by) names every visible wait that
+// holds it unless that list is cut too, and a source hold stands on every traced task whose source is its item. Where
+// neither settles it, the card says the task may be held, never that it is not.
+
+/** At most this many waits, and as many holds, are named in the limit notes or a task's warning; the rest are counted. */
+export const CUT_NAMED = 3;
+
+const positive = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n > 0;
+const gateName = (w: FlowWait) => {
+  const q = /^question:(\d+)$/.exec(w.ref)?.[1];
+  return q !== undefined ? `Question ${q}` : "A time gate";
+};
+const itemName = (h: BoardSourceHold) => `#${/#(\d+)$/.exec(h.source)?.[1] ?? "?"}`;
+const and = (words: string[]) => words.length <= 1 ? words.join("") : `${words.slice(0, -1).join(", ")} and ${words[words.length - 1]}`;
+
+/** What a task waits on and the holds that stand on its item, unlisted ones included, and what may hold it that the card
+ * cannot settle (unsure: each a sentence). */
+export type TaskGates = { waits: FlowWait[]; holds: BoardSourceHold[]; unsure: string[] };
+export function taskGates(f: GoalFlow, t: Pick<FlowTask, "ref" | "blocked_by" | "source">): TaskGates {
+  const allWaits = flowWaits(f);
+  const by = t.blocked_by ?? { refs: [], more: 0 };
+  const waits = allWaits.filter((w) => w.holds.includes(t.ref) || by.refs.includes(w.ref));
+  // A wait that left tasks out and is not among this task's held-by, when that list was cut as well: it may hold it.
+  const maybe = by.more > 0 ? allWaits.filter((w) => w.holds_more > 0 && !waits.includes(w)) : [];
+  const src = t.source?.ref ?? null;
+  const holds = flowHolds(f).filter((h) => h.tasks.includes(t.ref) || src !== null && h.source.toLowerCase() === src.toLowerCase());
+  const unsure: string[] = [];
+  if (maybe.length) {
+    const one = maybe.length === 1, named = maybe.slice(0, CUT_NAMED).map(gateName), rest = maybe.length - named.length;
+    const list = and(rest > 0 ? [...named, count(rest, "more wait")] : named);
+    unsure.push(`${list} ${one ? "lists" : "list"} only part of the tasks ${one ? "it holds" : "they hold"}, and this task's own held-by list is cut too: ${one ? "it" : "they"} may hold this task.`);
+  }
+  const heldMore = (f as { holds_more?: unknown }).holds_more;
+  if (holds.length === 0 && src !== null && !/#0$/.test(src) && positive(heldMore))
+    unsure.push(`Its item may be held on the hub too: ${count(heldMore, "more held item")} ${heldMore === 1 ? "was" : "were"} not sent.`);
+  return { waits, holds, unsure };
+}
+
+/** A wait's own cut in words, or null: how many tasks it holds that it does not list. */
+export const waitCutLine = (w: FlowWait): string | null =>
+  w.holds_more > 0 ? `It holds ${count(w.holds_more, "more task")} not listed with it.` : null;
+
+/** A hold's own cut in words, or null: how many tasks on its item it does not list. */
+export const holdCutLine = (h: BoardSourceHold): string | null =>
+  h.tasks_more > 0 ? `It stands on ${count(h.tasks_more, "more task")} on ${itemName(h)} not listed with it; every traced task on ${itemName(h)} shows it.` : null;
+
+/** The cuts inside waits and holds, for the flow's limit notes: at most CUT_NAMED of each named, the rest counted. */
+export function cutNotes(f: GoalFlow): string[] {
+  const out: string[] = [];
+  const waits = flowWaits(f).filter((w) => w.holds_more > 0);
+  for (const w of waits.slice(0, CUT_NAMED))
+    out.push(`${gateName(w)} holds ${count(w.holds_more, "more task")} not listed with it: a task shows it where its own held-by names it, and says so where that cannot be told.`);
+  const wr = waits.length - CUT_NAMED;
+  if (wr > 0) out.push(`${count(wr, "more wait")} also ${wr === 1 ? "holds" : "hold"} more tasks than ${wr === 1 ? "it lists" : "they list"}.`);
+  const holds = flowHolds(f).filter((h) => h.tasks_more > 0);
+  for (const h of holds.slice(0, CUT_NAMED))
+    out.push(`The hold on ${itemName(h)} stands on ${count(h.tasks_more, "more task")} not listed with it: every traced task on ${itemName(h)} shows it.`);
+  const hr = holds.length - CUT_NAMED;
+  if (hr > 0) out.push(`${count(hr, "more hold")} also ${hr === 1 ? "stands" : "stand"} on more tasks than ${hr === 1 ? "it lists" : "they list"}.`);
+  return out;
+}
+
+/** Whether a task's hold line is shown: always when its held-by names something; the generic "No visible hold" line only
+ * for a live task with no wait or source hold shown on its card, as it would read as contradicting them. */
+export const showHoldLine = (t: Pick<FlowTask, "state" | "blocked_by">, g: Pick<TaskGates, "waits" | "holds">): boolean =>
+  holdLine(t.blocked_by).held || isLive(t.state) && g.waits.length === 0 && g.holds.length === 0;
