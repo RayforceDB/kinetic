@@ -579,3 +579,15 @@ test('criteria_revision over a legacy history: worked out by the fold, a set.cri
  expect(goalLedger(w.s).get('old')).toMatchObject({revision:5,criteria:['a','c'],criteria_revision:3});
  expect(w.g.get('old')).toEqual(goalLedger(w.s).get('old'));
 });
+
+test('retry of the last legacy evidence request across upgrade is a replay, not an assessment',()=>{
+ const w=world(),t=w.task(),r=w.finish(t,'prior');
+ const entry={criterion:0,task:t,reason:'old'};
+ w.s.write(emit=>{
+  emit('goal.created','goal:speed',{key:'speed',repo,title:'Old',criteria:['a'],priority:0,budget:2,next:'go',status:'active',blocker:'',revision:1,by},false);
+  emit('goal.updated','goal:speed',{key:'speed',base:1,revision:2,link:[t],evidence:[{...entry,text:'a',attempt:1,sha256:r.sha256}],progress:true,asked:{set:{},links:[t],clears:[],asked:[entry]},by},false);
+ });
+ const g=goalLedger(w.s),a={key:'speed',revision:1,link:[t],evidence:[entry]};
+ expect(g.update(a,by)).toMatchObject({replayed:true,goal:{revision:2,criteria_met:0}});
+ refuses(()=>g.update({...a,evidence:[{...entry,verdict:'accepted'}]},by),'changed since');
+});

@@ -336,6 +336,7 @@ export function goalLedger(store:Store){
   };
   const links=[...new Set(list(a.link,'link').map((t,i)=>taskArg(t,`link[${i}]`)))];
   const clears=[...new Set(list(a.clear_evidence,'clear_evidence').map((c,i)=>whole(c,`clear_evidence[${i}]`,0,goalLimits.criteria-1)))];
+  // Preserve the serialized request shape for idempotent retries from before assessments.
   const asked=list(a.evidence,'evidence').map((v,i)=>{
    if(!v||typeof v!=='object'||Array.isArray(v))throw new GoalError(`evidence[${i}] is {criterion, task, reason, sha256?, verdict?, finding?}`);
    const x=v as Record<string,unknown>,extra=Object.keys(x).filter(k=>!['criterion','task','reason','sha256','verdict','finding'].includes(k));
@@ -347,7 +348,7 @@ export function goalLedger(store:Store){
    const sha=x.sha256===undefined?undefined:typeof x.sha256==='string'?x.sha256.toLowerCase():'';
    if(sha!==undefined&&!SHA.test(sha))throw new GoalError(`evidence[${i}].sha256 is the report's sha256, 64 hex digits`);
    return {criterion:whole(x.criterion,`evidence[${i}].criterion`,0,goalLimits.criteria-1),task:taskArg(x.task,`evidence[${i}].task`),
-    reason:text(x.reason,`evidence[${i}].reason`,goalLimits.reason),sha256:sha,verdict,finding};
+    reason:text(x.reason,`evidence[${i}].reason`,goalLimits.reason),sha256:sha,...verdict?{verdict,finding}:{}};
   });
   if(new Set(asked.map(e=>e.criterion)).size!==asked.length)throw new GoalError('evidence names each criterion once');
   if(asked.some(e=>clears.includes(e.criterion)))throw new GoalError('A criterion is either cleared or given evidence, not both');
@@ -391,10 +392,10 @@ export function goalLedger(store:Store){
     if(e.sha256!==undefined&&e.sha256!==sha)throw new GoalError(`Task ${e.task}'s report is not the one with sha256 ${e.sha256} now (it is ${sha}, attempt ${t.attempts}): read it again`);
     const had=to.evidence[e.criterion];
     // The same report, reason and assessment, holding: nothing to record. A new verdict or finding on the same digest is recorded again.
-    if(had&&had.task===e.task&&had.attempt===t.attempts&&had.sha256===sha&&had.reason===e.reason&&had.verdict===e.verdict&&had.finding===e.finding&&!staleness(had,true))continue;
+    if(had&&had.task===e.task&&had.attempt===t.attempts&&had.sha256===sha&&had.reason===e.reason&&had.verdict===(e.verdict??null)&&had.finding===(e.finding??null)&&!staleness(had,true))continue;
     recorded.push({criterion:e.criterion,text:to.criteria[e.criterion]!,task:e.task,attempt:t.attempts,sha256:sha,reason:e.reason,
-     ...e.verdict?{verdict:e.verdict}:{},...e.finding!==null?{finding:e.finding}:{}});
-    to.evidence[e.criterion]={criterion:to.criteria[e.criterion]!,task:e.task,attempt:t.attempts,sha256:sha,reason:e.reason,verdict:e.verdict,finding:e.finding,recorded_at:0,revision:0};
+     ...e.verdict?{verdict:e.verdict}:{},...e.finding!=null?{finding:e.finding}:{}});
+    to.evidence[e.criterion]={criterion:to.criteria[e.criterion]!,task:e.task,attempt:t.attempts,sha256:sha,reason:e.reason,verdict:e.verdict??null,finding:e.finding??null,recorded_at:0,revision:0};
    }
    coherent(to);
    // Reopened: what came next before it was finished is not what comes next now.
