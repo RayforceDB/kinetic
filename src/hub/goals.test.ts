@@ -591,3 +591,12 @@ test('retry of the last legacy evidence request across upgrade is a replay, not 
  expect(g.update(a,by)).toMatchObject({replayed:true,goal:{revision:2,criteria_met:0}});
  refuses(()=>g.update({...a,evidence:[{...entry,verdict:'accepted'}]},by),'changed since');
 });
+
+test('responsibility cannot survive a changed blocker or completion; findings are display-safe',()=>{
+ const w=world(),task=w.task();w.finish(task,'ok');w.create({criteria:['one'],next_actor:'worker'});
+ expect(w.update({revision:1,status:'blocked',blocker:'decision'}).goal.next_actor).toBeNull();
+ expect(w.update({revision:2,blocker:'another',next_actor:'person'}).goal.next_actor).toBe('person');
+ const entry={criterion:0,task,reason:'ok',verdict:'accepted'};
+ for(const c of ['\u0085','\u2028','\u202e','\u2066'])refuses(()=>w.update({revision:3,link:[task],evidence:[{...entry,finding:'a'+c+'b'}]}),'control characters');
+ expect(w.update({revision:3,status:'done',blocker:'',link:[task],evidence:[entry]}).goal.next_actor).toBeNull();
+});

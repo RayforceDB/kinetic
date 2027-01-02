@@ -168,12 +168,12 @@ export const markLabel: Record<CriterionMark, string> = {
   accepted: "Accepted", partial: "Partial", rejected: "Rejected", unchecked: "Reported, not checked", stale: "Stale", missing: "Missing",
 };
 const verdicts: readonly Verdict[] = ["accepted", "partial", "rejected"];
-export const FINDING_MAX = 200;
+export const FINDING_MAX = 280;
 
 /** A finding as shown: one line, no control characters, at most FINDING_MAX characters (a cut one ends in an ellipsis). */
 export function findingText(v: unknown): string {
   if (typeof v !== "string") return "";
-  const c = [...v.replace(/[\u0000-\u001f\u007f\u2028\u2029]/g, " ").replace(/\s+/g, " ").trim()];
+  const c = [...v.replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g, " ").replace(/\s+/g, " ").trim()];
   return c.length > FINDING_MAX ? c.slice(0, FINDING_MAX - 1).join("").trimEnd() + "…" : c.join("");
 }
 
@@ -226,6 +226,6 @@ const actors = Object.keys(actorLabel) as NextActor[];
 
 /** Who acts next on the goal. A value the board does not know counts as not recorded, never as a guess. */
 export function nextActor(g: GoalView): { actor: NextActor | null; who: string } {
-  const actor = actors.find((a) => a === g.next_actor) ?? null;
+  const actor = g.status === "done" ? null : actors.find((a) => a === g.next_actor) ?? null;
   return { actor, who: actor ? actorLabel[actor] : "not recorded" };
 }

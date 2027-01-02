@@ -141,7 +141,7 @@ function actorArg(v:unknown):GoalActor|null{
 /** A finding: one line, no control characters, at most goalLimits.finding: it is meant to be shown to the project's maintainers. */
 function findingArg(v:unknown,name:string):string{
  const t=text(v,name,goalLimits.finding);
- if(/[\u0000-\u001f\u007f]/.test(t))throw new GoalError(`${name} is one line, no control characters`);
+ if(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/.test(t))throw new GoalError(`${name} is one line, no control characters`);
  return t;
 }
 function repoArg(v:unknown):string{
@@ -369,7 +369,8 @@ export function goalLedger(store:Store){
    const changed:Record<string,unknown>={};
    for(const [f,v] of Object.entries(set))if(!same((s as any)[f],v))changed[f]=v;
    // A new next step waits on no one in particular unless next_actor is given with it: the old one goes, recorded.
-   if(changed.next!==undefined&&set.next_actor===undefined&&s.next_actor!==null)changed.next_actor=null;
+   if(set.status==='done'&&set.next_actor)throw new GoalError('A done goal has no next_actor');
+   if((changed.next!==undefined||changed.status!==undefined||changed.blocker!==undefined)&&set.next_actor===undefined&&s.next_actor!==null)changed.next_actor=null;
    if(changed.criteria){const was=new Map(s.criteria.map((c,i)=>[c,s.evidence[i]??null]));to.criteria=[...changed.criteria as string[]];to.evidence=to.criteria.map(c=>was.get(c)??null)}
    for(const f of FIELDS)if(changed[f]!==undefined)(to as any)[f]=changed[f];
    for(const i of clears)if(i>=to.criteria.length)throw new GoalError(`clear_evidence: goal ${key} has ${to.criteria.length} criteria (0 to ${to.criteria.length-1})`);

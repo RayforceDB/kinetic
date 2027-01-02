@@ -28,7 +28,7 @@ function Goal({ g }: { g: GoalView }) {
       </p>
       {stale && <p className="notice" role="alert">{stale}</p>}
       {now.text && <p><span className="muted">{now.label}:</span> {now.text}</p>}
-      {(g.status !== "done" || actor.actor) && (
+      {g.status !== "done" && (
         <p className="goal-actor"><span className="muted">Who acts next:</span> <span className={actor.actor ? "" : "muted"}>{actor.who}</span></p>
       )}
       {total > 0 && <p className="goal-gaps small"><strong>{acceptedLine(g)}</strong> · {gapsLine(g)}</p>}

@@ -134,3 +134,9 @@ test('unknown evidence or inconsistent counts cannot imply acceptance',()=>{
  g.evidence_count={missing:0,valid:0,stale:0};
  expect(page.gapsLine(g)).toContain('inconsistent');
 });
+
+test('completed cards ignore stale actors and display a full safe finding',()=>{
+ expect(page.nextActor(card([],{status:'done',next_actor:'worker'})).actor).toBeNull();
+ expect(page.findingText('a\u202eb\u0085c')).toBe('a b c');
+ expect(page.findingText('x'.repeat(280))).toBe('x'.repeat(280));
+});
