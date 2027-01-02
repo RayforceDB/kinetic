@@ -239,7 +239,8 @@ test('a brain-scoped token has every operator tool but those for tokens, and the
   const access=['token_create','token_github','token_revoke'];
   expect(await names(op)).toEqual(expect.arrayContaining(access));
   // The experiment ledger (loops.ts) is the lead's alone: an operator's token does not have it.
-  const loops=['loop_get','loop_list','loop_register','loop_settle'];
+  // So is the goal ledger (goals.ts).
+  const loops=['goal_create','goal_get','goal_list','goal_update','loop_get','loop_list','loop_register','loop_settle'];
   expect((await names(op)).filter((n:string)=>loops.includes(n))).toEqual([]);
   expect(await names(brain)).toEqual([...(await names(op)).filter((n:string)=>!access.includes(n)),...loops].sort());
   for(const n of ['mute','unmute','project_items','item_get','item_give','item_withdraw','item_comment','item_merge','item_close','item_reopen','item_review','item_labels','item_update_branch'])expect(await names(brain)).toContain(n);

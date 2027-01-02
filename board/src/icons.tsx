@@ -2,7 +2,7 @@
 // agent CLIs stay as they are (ui.tsx, AgentMark). Views take their icons from here, so one meaning has one icon everywhere.
 import {
   Activity, ArrowRightLeft, Bot, Bug, CircleCheck, CircleDot, CircleSlash, CircleX, Coins, Columns3, Compass, FileText, FolderGit2, GitPullRequest, Hand, Hash, Hourglass,
-  LayoutGrid, Lightbulb, Lock, MessageSquare, MessagesSquare, NotebookPen, ScrollText, Server, Tag, Users, Wrench,
+  LayoutGrid, Lightbulb, ListChecks, Lock, MessageSquare, MessagesSquare, NotebookPen, ScrollText, Server, Tag, Users, Wrench,
   type Icon,
 } from "./icon-set";
 
@@ -20,6 +20,7 @@ export const NavIcon = {
   findings: Bug,
   recommendations: Lightbulb,
   memory: NotebookPen,
+  goals: ListChecks,
 } satisfies Record<string, Icon>;
 
 /** Each task state's icon (and the board's column icons). */

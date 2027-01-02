@@ -36,8 +36,9 @@ function useViews(): { front: Item[]; more: Item[] } {
     { to: "/rooms", label: "All rooms", icon: NavIcon.rooms, views: ["rooms", "room"], count: c.rooms || undefined, unit: countUnit.rooms },
     { to: "/people", label: "Agents & people", icon: NavIcon.people, views: ["people", "person"] },
     { to: "/roles", label: "Roles", icon: NavIcon.roles, views: ["roles", "role"] },
-    // Findings for maintainers and operators; recommendations of retrospectives for operators.
-    ...(signedIn && (s.viewer.operator || s.viewer.maintains.length) ? [{ to: "/findings", label: "Findings", icon: NavIcon.findings, views: ["findings"] as Route["view"][] }] : []),
+    // Findings and goals for maintainers and operators; recommendations of retrospectives for operators.
+    ...(signedIn && (s.viewer.operator || s.viewer.maintains.length) ? [{ to: "/findings", label: "Findings", icon: NavIcon.findings, views: ["findings"] as Route["view"][] },
+      { to: "/goals", label: "Goals", icon: NavIcon.goals, views: ["goals"] as Route["view"][] }] : []),
     ...(s.viewer.operator ? [{ to: "/recommendations", label: "Recommendations", icon: NavIcon.recommendations, views: ["recommendations"] as Route["view"][] },
       { to: "/memory", label: "Lead's memory", icon: NavIcon.memory, views: ["memory"] as Route["view"][] }] : []),
   ];

@@ -28,6 +28,7 @@ const RoleView = view(() => import("./views/roles"), "RoleView");
 const FindingsView = view(() => import("./views/learn"), "FindingsView");
 const RecommendationsView = view(() => import("./views/learn"), "RecommendationsView");
 const MemoryView = view(() => import("./views/memory"), "MemoryView");
+const GoalsView = view(() => import("./views/goals"), "GoalsView");
 
 /** A newer board is there and the page could not take it by itself yet (fresh.ts): something is typed here. */
 function NewBoard() {
@@ -67,7 +68,7 @@ export function App() {
       home: "", everything: "Overview", tasks: "Work", projects: "Projects", project: (route as { repo?: string }).repo ?? "",
       rooms: "Rooms", room: (route as { room?: string }).room ?? "", task: `Task ${(route as { id?: number }).id}`,
       people: "Agents and people", person: `@${(route as { login?: string }).login}`, waiting: "Needs you", lead: "The lead", missing: "Not found",
-      roles: "Roles", role: `Role ${(route as { name?: string }).name}`, nodes: "Nodes", node: "Node", findings: "Findings", recommendations: "Recommendations", memory: "Lead's memory",
+      roles: "Roles", role: `Role ${(route as { name?: string }).name}`, nodes: "Nodes", node: "Node", findings: "Findings", recommendations: "Recommendations", memory: "Lead's memory", goals: (route as { repo?: string }).repo ? `Goals in ${(route as { repo?: string }).repo}` : "Goals",
     };
     const n = names[route.view];
     setBaseTitle(n ? `${n} - Kinetic board` : `Kinetic board - ${location.host}`);
@@ -102,6 +103,7 @@ export function App() {
             {route.view === "findings" && <FindingsView />}
             {route.view === "recommendations" && <RecommendationsView />}
             {route.view === "memory" && <MemoryView />}
+            {route.view === "goals" && <GoalsView repo={route.repo} />}
             {route.view === "nodes" && <Nodes />}
             {route.view === "node" && <NodeView pin={route.pin} />}
           </Suspense>
