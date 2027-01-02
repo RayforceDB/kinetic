@@ -540,8 +540,8 @@ export function loopWakes(store:Store,log:(line:Record<string,unknown>)=>void=()
  return {stop:off};
 }
 
-/** Events only a lead token is given: an operator's token reads the rest of the log, not these (bus-server.ts, mcp.ts). */
-export const leadsAlone=(type:string)=>type.startsWith('loop.');
+/** Events only a lead token is given: an operator's token reads the rest of the log, not these (bus-server.ts, mcp.ts). The goal ledger's too (goals.ts). */
+export const leadsAlone=(type:string)=>type.startsWith('loop.')||type.startsWith('goal.');
 
 /** task_open's loop argument (mcp.ts): the round its task is opened as, checked before it is opened. */
 export const loopOpenSchema={type:'object',additionalProperties:false,required:['key','round','kind','pin'],

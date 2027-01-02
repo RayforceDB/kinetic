@@ -46,6 +46,9 @@ import {prStatus,type Later} from './prs';
 import {metrics as makeMetrics} from './metrics';
 import {retention} from './retention';
 import {loopWakes} from './loops';
+import {goalWakes,type Goal} from './goal-wakes';
+import {goalLedger} from './goals';
+import {goalBoard,GOALS_PATH} from './goal-board';
 import {sameCause} from './same-cause';
 import {drafts as makeDrafts,defaultRounds,type RoundsThen} from './drafts';
 import {repairOutcomes} from './outcome-repair';
@@ -97,6 +100,9 @@ export type Options={
  leadActions?:{settleMs?:number,everyMs?:number},
  // What waits on someone while agents are free, asked about (nudges.ts): tests make the times short.
  nudges?:{holdMs?:number,waitMs?:number,everyMs?:number,mergeWaitMs?:number},
+ // Goals that stopped moving, told to the lead and then the advisor (goal-wakes.ts): list stands in for goals.ts in tests;
+ // false turns it off.
+ goalWakes?:{idleMs?:number,escalateMs?:number,everyMs?:number,remindMs?:number,list?:()=>Goal[]}|false,
  // The backlog reads a project's open items from GitHub again at most every refreshMs, and no sooner
  // than minMs after a webhook changed them (backlog.ts).
  backlog?:{refreshMs?:number,minMs?:number},
@@ -231,8 +237,14 @@ export function createHub(options:Options){
  const actions=leadActions(store,coord,work,log,options.leadActions);
  // A loop's round whose task ended, told to the lead alone until it is settled (loops.ts, loopWakes).
  const loopWake=loopWakes(store,log);
+ // A goal of the lead's that stopped moving, told to the lead, then put to the advisor (goal-wakes.ts). Its first look is in
+ // start(), after the reconciliation ended the tasks that were over while the hub was down; then every everyMs.
+ const ledger=goalLedger(store);
+ const goalWake=options.goalWakes===false?null:goalWakes(store,{...options.goalWakes,list:options.goalWakes?.list??ledger.activity,
+  advisor:()=>store.db.exists('token',{scope:'advisor',revoked_at:null}),atStart:false,log});
  const capacity=makeCapacity(store,coord,()=>release.latest(),{backlog:work,autofill:filler,lead:()=>bus.leadListens(),nudges:nudger,actions});
  const boardData=makeBoard(store,rooms,acl,{rules:pipeline,capacity});
+ const goalPage=goalBoard({ledger,web,access:acl});
  // Web Push: what is for a person, to their browsers, with no board open (push.ts).
  const push=makePushes(store,boardData,{origin,log,access:acl,...options.push?{fetch:options.push.fetch,allowed:options.push.allowed}:{}});
  const measure=makeMetrics(options.db,now);
@@ -284,6 +296,7 @@ export function createHub(options:Options){
    if(!server)return plain(426,{upgrade:'websocket'});
    return bus.upgrade(req,server,address);
   }
+  if(path===GOALS_PATH)return (await goalPage(req,path))!;
   if(path==='/mcp')return agentMcp(req,server?()=>server.timeout(req,0):undefined);
   if(path==='/github/webhook')return github.handle(req);
   if(path.startsWith('/auth/'))return web.handle(req,path);
@@ -343,7 +356,7 @@ export function createHub(options:Options){
  };
  return Object.assign(handle,{
   websocket:bus.websocket,
-  store,coord,rooms,gates:gateKeeper,audits:auditor,bus,publish,prs,pipeline:flow,settings:projectSettings,metrics:measure,drafts:draftsApi,releases:release,github,app,access:acl,web,board:boardData,items,capacity,backlog:work,idleWatch,answered,actions,nudges:nudger,push,behind,rules:pipeline,projects:switcher,pullRounds:githubRounds,findings:found,retro:retros,memory:notes,
+  store,coord,rooms,gates:gateKeeper,audits:auditor,bus,publish,prs,pipeline:flow,settings:projectSettings,metrics:measure,drafts:draftsApi,releases:release,github,app,access:acl,web,board:boardData,items,capacity,backlog:work,idleWatch,answered,actions,nudges:nudger,goalWakes:goalWake,push,behind,rules:pipeline,projects:switcher,pullRounds:githubRounds,findings:found,retro:retros,memory:notes,
   // Once the listener is up: repair what an older hub's records say of its pull requests (outcome-repair.ts, no GitHub), reconcile
   // with GitHub, then publish what was left unpublished.
   async start(){
@@ -358,9 +371,10 @@ export function createHub(options:Options){
    if(!shutdown.signal.aborted)await publish.pending();
    if(!shutdown.signal.aborted)flow.sweep();
    if(!shutdown.signal.aborted)githubRounds.recheckAll();
+   if(!shutdown.signal.aborted)goalWake?.check();
   },
   async stop(){
-   stopDrain?.();peerNotes.stop();bus.stop();push.stop();actions.stop();loopWake.stop();idleWatch.stop();answered.stop();nudger.stop();behind.stop();gateKeeper.stop();auditor.stop();stopRetention();release.stop();publish.stop();prs.stop();githubRounds.stop();shutdown.abort();
+   stopDrain?.();peerNotes.stop();bus.stop();push.stop();actions.stop();loopWake.stop();goalWake?.stop();idleWatch.stop();answered.stop();nudger.stop();behind.stop();gateKeeper.stop();auditor.stop();stopRetention();release.stop();publish.stop();prs.stop();githubRounds.stop();shutdown.abort();
    await publish.idle().catch(()=>{});
   },
  });

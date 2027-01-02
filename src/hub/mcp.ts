@@ -52,6 +52,7 @@ import {RETRO} from './catalog';
 import type {Pipeline} from './pipeline';
 import type {PullRounds} from './pull-rounds';
 import {reviewClaims} from './review-claim';
+import {GOAL_STATUSES,GoalError,goalLedger,goalLimits} from './goals';
 import {KINDS as LOOP_KINDS,leadsAlone,LoopError,loopLedger,loopLimits,loopOpenSchema,OUTCOMES as LOOP_OUTCOMES} from './loops';
 
 // MCP at /mcp: Streamable HTTP, answered as plain JSON (no server-initiated
@@ -1436,12 +1437,44 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
   'loop_list':{description:'The experiment loops, newest first, each with its status and trials used.',
    inputSchema:obj({}),run:(_a,c)=>{leadOnly(c);return {loops:ledger.list()}}},
  };
- const leadTools={...without(brainTools,accessTools),...loopTools};
+ // The goal ledger (goals.ts): the lead's to change, like the loops; the advisor reads it (goal_get, goal_list) and
+ // changes nothing. It records; it dispatches nothing.
+ const goals=goalLedger(store);
+ const goalBy=(c:Caller):{token:string,scope:string}=>{if(c.kind!=='brain'||c.scope!=='lead')throw new ToolError('Only the lead keeps goals');return {token:c.name,scope:c.scope}};
+ const goalReader=(c:Caller)=>{if(c.kind!=='brain'||(c.scope!=='lead'&&c.scope!=='advisor'))throw new ToolError('Only the lead and the advisor read goals')};
+ const goalWriters=['goal_create','goal_update'];
+ const goaled=<T>(f:()=>T)=>{try{return f()}catch(e){if(e instanceof GoalError)throw new ToolError(e.message);throw e}};
+ const goalFields={title:{type:'string',maxLength:goalLimits.title},criteria:{type:'array',minItems:1,maxItems:goalLimits.criteria,items:{type:'string',maxLength:goalLimits.criterion},description:'What shows the goal met, one sentence each, each different'},
+  priority:{...I,minimum:-goalLimits.priority,maximum:goalLimits.priority,description:'Higher first; default 0'},budget:{...I,minimum:1,maximum:goalLimits.budget,description:'The most distinct tasks the goal may ever link'},
+  next:{type:'string',maxLength:goalLimits.next,description:'The next step, in your words: required while active or paused'}};
+ const goalTools:Record<string,Tool>={
+  'goal_create':{description:`Start a durable goal on one project: a key unique on this hub, its repo, a title, the criteria that show it met, a priority and a budget (the most distinct tasks it may ever link, 1 to ${goalLimits.budget}), and next, your next step. It starts active, at revision 1. Several goals may be on one repo. Nothing is opened, given or published: the goal only records, and what to do about it stays yours. The same call again writes nothing (replayed: true); another goal under a key that stands is refused.`,
+   inputSchema:obj({key:{type:'string',description:'The goal\'s name: a-z, 0-9, ".", "_", "-", at most 64, unique on this hub'},repo:S,...goalFields},['key','repo','title','criteria','budget','next']),
+   run:(a,c)=>goaled(()=>goals.create(a,goalBy(c)))},
+  'goal_get':{description:'One goal as it stands: its criteria and, per criterion, the report recorded as evidence (task, attempt, sha256 of the report, the lead\'s reason; never the report) with stale: why it no longer holds (the task reopened, another attempt, the report changed or was retired), or null; tasks linked and budget_left; criteria_met (evidence that holds now), missing and stale criteria, and finishable (status done would be taken now). status, next and blocker are the lead\'s: nothing moves a goal on its own. revision: what goal_update takes (the lead\'s alone; the advisor reads goals, never changes them). updated_at moves with every change, progress_at only with new evidence or finishing. After a restart or in a new session, read goal_get before you continue a goal.',
+   inputSchema:obj({key:S},['key']),run:(a,c)=>{goalReader(c);return goaled(()=>goals.told(a.key))}},
+  'goal_list':{description:'The goals: active, blocked, paused, then done; highest priority first. Each as goal_get has it, its evidence checked by the report\'s digest. Optional status and repo narrow it.',
+   inputSchema:obj({status:{type:'string',enum:[...GOAL_STATUSES]},repo:S}),
+   run:(a,c)=>{
+    goalReader(c);
+    if(a.status!==undefined&&!GOAL_STATUSES.includes(a.status as never))throw new ToolError(`status is ${GOAL_STATUSES.join(', ')}`);
+    if(a.repo!==undefined&&typeof a.repo!=='string')throw new ToolError('repo is owner/name');
+    const all=goals.list({...a.status!==undefined?{status:a.status as never}:{},...a.repo!==undefined?{repo:a.repo as string}:{}});
+    return {goals:all.slice(0,goalLimits.list),...all.length>goalLimits.list?{more:all.length-goalLimits.list}:{}};
+   }},
+  'goal_update':{description:`Change a goal at the revision you read (goal_get): refused when it changed since, so read it again and decide on what it is now; the same call again writes nothing (replayed: true). Give only what changes. Planning: title, criteria (evidence follows a criterion's exact words; a reworded one has none), priority, budget (never below the tasks linked), next, blocker, status, link (task ids on the goal's repo; a task may serve several goals of that repo; each distinct task spends budget for good), clear_evidence (criteria indexes). Progress: evidence [{criterion, task, reason, sha256?}], the report of a linked, done task as it is now (sha256: the one you read, refused if it changed), and status done, taken only when every criterion has evidence that holds now. blocked needs blocker; active and paused need next, and no blocker (give blocker "" to clear it); a done goal changes only when reopened. Nothing is opened or dispatched.`,
+   inputSchema:obj({key:S,revision:{...I,minimum:1},...goalFields,blocker:{type:'string',maxLength:goalLimits.blocker,description:'What blocks it: required when blocked, "" to clear'},
+    status:{type:'string',enum:[...GOAL_STATUSES]},link:{type:'array',maxItems:goalLimits.link,items:{type:['integer','string']}},
+    evidence:{type:'array',maxItems:goalLimits.criteria,items:obj({criterion:{...I,minimum:0},task:{type:['integer','string']},reason:{type:'string',maxLength:goalLimits.reason},sha256:S},['criterion','task','reason'])},
+    clear_evidence:{type:'array',maxItems:goalLimits.criteria,items:{...I,minimum:0}}},['key','revision']),
+   run:(a,c)=>goaled(()=>goals.update(a,goalBy(c)))},
+ };
+ const leadTools={...without(brainTools,accessTools),...loopTools,...goalTools};
  // The advisor has what the lead has, a new tool too, but for: the event log and lead_actions (people's own conversations
- // with the lead are in them), a claimed review (the lead's linked account answers for it), and ask, which it has as
- // ask_person.
+ // with the lead are in them), a claimed review (the lead's linked account answers for it), ask, which it has as
+ // ask_person, the experiment loops, and changing goals: it reads them (goal_get, goal_list).
  const advisorTools:Record<string,Tool>={
-  ...without(leadTools,['events_since','lead_actions','review_claim','review_complete','ask',...Object.keys(loopTools)]),
+  ...without(leadTools,['events_since','lead_actions','review_claim','review_complete','ask',...Object.keys(loopTools),...goalWriters]),
   'ask_person':{description:'Put a question that came to you (its message, from advice_wanted) to a person: only what neither the lead nor you can settle. It goes to their "Needs you" and their answer goes to whoever asked. text: for someone who does not know the hub\'s words, in three parts: what happened, the one decision needed, your recommendation. options: the answers to pick from. who: a login, operators or maintainers; by default whom the question was for, else operators.',
    inputSchema:obj({question:I,text:S,who:S,options:optionsSchema},['question','text']),
    run:async(a,c)=>{

@@ -7663,6 +7663,39 @@ title, instructions and room (`#task/ID`):
   no other node takes them they wait until it ends, so a measurement should not
   wait on its own subtasks.
 
+### Parallel goals
+
+A project can have several goals. A busy queue does not mean each one is
+moving. The lead records them with `goal_create`, for example:
+
+```json
+{"key":"csv-parity","repo":"octo/data","title":"Check CSV import","criteria":["Imported rows match the reference"],"budget":3,"priority":2,"next":"Compare the two readers"}
+```
+
+After a restart, use `goal_list` then `goal_get` for the current revision.
+The advisor can read both; only the lead changes goals. Use `goal_update`
+with the key and revision to link existing task IDs, record evidence or
+change the next step. For example, after a completed task on that project:
+
+```json
+{"key":"csv-parity","revision":1,"link":[42],"evidence":[{"criterion":0,"task":42,"reason":"All rows matched"}]}
+```
+
+Criteria are numbered from zero. The budget counts distinct linked tasks,
+not attempts, tokens or elapsed time. Linking neither starts nor limits
+assignments outside this record. Finishing requires current evidence for
+every criterion. A reopened task or changed report can invalidate evidence;
+check it even on a previously finished goal. The lead judges whether a report
+actually meets the criterion. Keep titles, blockers and next steps suitable
+for operators and project maintainers on the signed-in Goals page.
+
+The hub checks at startup and every five minutes. After an hour without
+progress on an active or blocked goal with no running task, it notifies the
+lead. After another hour without progress it asks the advisor in `#control`
+if one is configured. Editing the plan or replying to a reminder is not
+progress. Paused and done goals are quiet. No reminder lifts a hold, approves
+work, or dispatches a task.
+
 ### Experiment loops
 
 The lead keeps a ledger of experiments it runs with internal tasks

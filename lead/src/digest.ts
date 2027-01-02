@@ -19,6 +19,11 @@ export function worth(e:HubEvent):'now'|'soon'|'kept'|null{
   case 'loop.round_ended':return 'soon';
   // Its own settlement: nothing to say, but a wake for that round in the same batch is over.
   case 'loop.settled':return 'kept';
+  // A goal of its that stopped moving (the hub's goal-wakes.ts): the note routed to it above is the wake; that the advisor was
+  // asked about it too is news; that it is over is not, but a notice of it in the same batch is then over. hub.goal_idle
+  // repeats the note, so it is left out.
+  case 'hub.goal_escalated':return 'soon';
+  case 'hub.goal_settled':return 'kept';
   case 'hub.answered':case 'hub.action_end':case 'hub.action_ack':return 'kept';
   case 'item.opened':return bot(d.by??d.author)?null:'soon';
   case 'item.commented':return d.comment?.kinetic||bot(d.by)?null:'soon';
@@ -33,7 +38,9 @@ export function pending(events:readonly HubEvent[]):HubEvent[]{
  const over=new Set(events.filter(e=>e.type==='hub.action_end'||e.type==='hub.action_ack').map(e=>e.data?.id));
  const settled=new Map(events.filter(e=>e.type==='loop.settled').map(e=>[`${e.subject}/${e.data?.round}`,e.seq]));
  const reconcile=events.filter(e=>e.type==='hub.reconcile').at(-1)?.seq;
+ const goalOver=new Map(events.filter(e=>e.type==='hub.goal_settled').map(e=>[`${e.subject}/${e.data?.episode}`,e.seq]));
  return events.flatMap(e=>{
+  if(e.type==='hub.goal_escalated'&&(goalOver.get(`${e.subject}/${e.data?.episode}`)??0)>e.seq)return [];
   if(worth(e)==='kept')return [];
   if(e.type==='hub.underused')return e.seq===newest?[{...e,data:{...e.data,top:left.get(e.seq)}}]:[];
   if(e.type==='hub.actionable'&&over.has(e.seq))return [];

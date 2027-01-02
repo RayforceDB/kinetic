@@ -124,6 +124,8 @@ export class Rdb {
   readonly dir: string | null;
   private readonly counters = new Map<string, number>();
   private depth = 0;
+  /** The running outer transaction's token (transaction), null outside one. */
+  private txToken: object | null = null;
   private ops: Op[] = [];
   private undo: (() => void)[] = [];
   private savedCounters: Map<string, number> | null = null;
@@ -420,6 +422,7 @@ export class Rdb {
 
   private txOnce<T>(fn: () => T): T {
     this.depth++;
+    this.txToken = Object.freeze(Object.create(null) as object);
     this.ops = [];
     this.undo = [];
     this.deferred = [];
@@ -438,6 +441,7 @@ export class Rdb {
       throw err;
     } finally {
       this.depth--;
+      this.txToken = null;
       this.ops = [];
       this.undo = [];
       this.deferred = [];
@@ -451,6 +455,16 @@ export class Rdb {
   /** Whether a transaction is running. */
   get inTransaction(): boolean {
     return this.depth > 0;
+  }
+
+  /**
+   * The outer transaction running now, as an opaque token: a new one for each outer transaction (its nested writes
+   * share it), null outside one. It says nothing and holds nothing; it only compares. What was written under a token
+   * that is no longer the current one was committed or undone, whichever it was: a history by day shows neither while
+   * the transaction runs (putRows), and an undone one gives its keys again, so neither a key nor a version tells it.
+   */
+  get transaction(): object | null {
+    return this.txToken;
   }
 
   /**
