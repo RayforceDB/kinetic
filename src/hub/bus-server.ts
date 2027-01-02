@@ -1,6 +1,7 @@
 import {unavailableUpdates,type UpdateControl} from './update-control';
 import type {Actor,Controls} from './controls';
-import type {ProjectSettings} from './settings';
+import {readinessRepos,type ProjectSettings} from './settings';
+import {readinessPublic} from './readiness';
 import type {Rules} from './rules';
 import type {Backlog} from './backlog';
 import type {Capacity} from './capacity';
@@ -95,10 +96,12 @@ const topicOf:Record<string,string>={task:'tasks',node:'nodes',room:'rooms',role
 // Roles and their prompts are not secret: their events reach every client that subscribes to roles.
 const roleEvents=new Set(['role.defined','role.removed']);
 // What a task's maintainers and contributors alone see of it, beside its room.
-const taskPrivate=new Set(['task.journal','task.checkpoint','task.instructed']);
+const taskPrivate=new Set(['task.journal','task.checkpoint','task.instructed','task.readiness','task.unready']);
 // Events after which an assignment may have become possible. task.instructed, task.context and draft.consolidation: what the
-// task must be told may fit now (coordinator.ts, oversize). review.released: a lead's claim of a review ended (review-claim.ts).
-const triggers=new Set(['node.checked_out','task.opened','task.released','task.reopened','task.prioritized','task.required','task.done','task.cancelled','task.superseded','node.ready','role.defined','project.resumed','project.setting','task.given','task.instructed','task.context','draft.consolidation','review.released']);
+// task must be told may fit now (coordinator.ts, oversize). task.readiness: a writer's record was confirmed (readiness.ts). review.released: a lead's claim of a review ended (review-claim.ts).
+const triggers=new Set(['node.checked_out','task.opened','task.released','task.reopened','task.prioritized','task.required','task.done','task.cancelled','task.superseded','node.ready','role.defined','project.resumed','project.setting','task.given','task.instructed','task.context','draft.consolidation','review.released','task.readiness']);
+// And, where writers wait for a readiness record: what may leave one outdated, or answer its question, so its room is told.
+const outdates=(e:HubEvent)=>e.type==='decision.recorded'||e.type==='room.message'&&e.data?.kind==='answer'||e.type==='item.updated'&&e.data?.action==='edited';
 
 export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions={}){
  const {db}=store,log=options.log??(()=>{});
@@ -215,7 +218,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
    const a=coord.attempt(Number(e.subject),e.data.attempt),ws=a&&nodes.get(a.node);
    if(ws)send(ws,notify('task.cancel',{task:e.subject,attempt:e.data.attempt,reason:String(e.data.detail??'cancelled')}));
   }
-  if(triggers.has(e.type)||(e.type==='node.held'&&!e.data.hold))pump();
+  if(triggers.has(e.type)||(e.type==='node.held'&&!e.data.hold)||outdates(e)&&readinessRepos(db).size)pump();
  });
 
  // Live delivery: a message meant for a running agent goes to its node at once, which puts it in
@@ -698,7 +701,9 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
      const done=await items.give(r.repo,n,role,undefined,{origin});
      store.write(emit=>{emit('action.item_give',`${done.repo}#${n}`,{repo:done.repo,number:n,role:done.role,task:String(done.task),opened:done.created,origin,via:'board',by:actor})});
      itemsChanged(r.repo);
-     return {...done,task:String(done.task)};
+     // A writer that waits for a readiness record: why, and who confirms it.
+     const waits=coord.gated(done.task)?readinessPublic(coord.readiness(done.task)!,coord.task(done.task)!.state):null;
+     return {...done,task:String(done.task),...waits?{readiness:waits}:{}};
     }
     const done=await items.withdraw(r.repo,n);
     store.write(emit=>{emit('action.item_withdraw',`${done.repo}#${n}`,{repo:done.repo,number:n,cancelled:done.cancelled,via:'board',by:actor})});
@@ -718,7 +723,7 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   // (with the rules that apply there); operators change them, signed in or with an operator token.
   if(method==='project.settings'||method==='project.configure'){
    const r=check[method](params) as {repo:string}&Record<string,unknown>|null;
-   if(!r||!options.settings)throw new Refused('invalid',method==='project.settings'?'project.settings takes {repo}':'project.configure takes {repo, work?, autopublish?, automerge?, review_delivery?, lead_merges_people_prs?, lead_merges_own_prs?, importance?, audit?, rules?}');
+   if(!r||!options.settings)throw new Refused('invalid',method==='project.settings'?'project.settings takes {repo}':'project.configure takes {repo, work?, autopublish?, automerge?, review_delivery?, lead_merges_people_prs?, lead_merges_own_prs?, importance?, audit?, readiness?, rules?}');
    const w=who(p),access=options.access;
    const operator=p.kind==='token'?tokenScope(db,p.name!)==='operator':p.kind==='person'&&!!access?.operator(w);
    if(method==='project.configure'){

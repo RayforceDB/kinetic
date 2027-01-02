@@ -377,6 +377,13 @@ before 1.10 kept in SQLite (`hub.db`, its `-wal` and `-shm`, and `*.db`
 backups), which 1.10 imported into `hub.rdb`. To go back by hand, stop the hub, restore the backup taken before the update, set
 `KINETIC_HUB_VERSION` in `.env` and `sudo kinetic-hub up`.
 
+Going back by hand **without that backup is not supported**, in particular
+from a hub with [readiness records](#readiness) to 1.19.0 or older. The older
+hub does not know their table. It may refuse to open the database (`no such
+table: readiness`), or open it and lose every readiness record the next time
+it writes a checkpoint. With the backup, the older hub has its tasks and
+attempts as they were when it was taken.
+
 **Without the installer** there is no updater, and the board says so:
 
 - systemd binary: repeat step 1 of [the quick start](#quick-start-systemd),
@@ -2561,7 +2568,10 @@ Maintainers of the project and operators see two actions:
   kind (`review` for a pull request, `fix` for an issue) or a role picked from
   the hub's roles. Its origin is `operator` for an operator and `maintainer`
   for a maintainer. The hub only reads GitHub (the item, its head or the
-  default branch's commit) and writes nothing there.
+  default branch's commit) and writes nothing there. In a project with the
+  setting `readiness` on, a writer given here waits like any other: the list
+  and the task's page say that it waits, why, and that the lead or an operator
+  confirms it ([Readiness](#readiness)). The board has no button to confirm.
 - **Withdraw**, on an item with live tasks, cancels them.
 
 Each give and withdrawal is an `action.item_give` or `action.item_withdraw`
@@ -2695,16 +2705,17 @@ claude mcp add --transport http kinetic https://kinetic.example.org/mcp \
 | `contributors_list`, `usage_summary {by}`, `waiting_list` | Credits, usage by task, contributor, project or role, approvals waiting |
 | `role_define {name, prompt, project?, requires?, model?, effort?}`, `role_remove {name, project?}` | Create, change or remove a role, hub-wide or one project's |
 | `token_create {name, scope?, github?}`, `token_github {name, github}`, `token_revoke {name}`, `mute {who}`, `unmute {who}` | Tokens (operator tokens only) and mutes (what the `kinetic-hub` commands use when the hub is running). `github` is a lead token's GitHub login (lead tokens only); `token_github` sets it, or clears it with `null`, on an existing lead token, ([The lead's avatar](#the-leads-avatar)) |
-| `projects_list {}`, `project_set {repo, active?, watch_ci?, autofill?, why?}` | Every project with whether Kinetic works on it (and its live and queued tasks, `watch_ci`, `autofill`); turn one on or off, with its settings (see [Projects on and off](#projects-on-and-off), [Auto-fill](#auto-fill)) |
+| `projects_list {}`, `project_set {repo, active?, watch_ci?, autofill?, readiness?, why?}` | Every project with whether Kinetic works on it (and its live and queued tasks, `watch_ci`, `autofill`); turn one on or off, with its settings (see [Projects on and off](#projects-on-and-off), [Auto-fill](#auto-fill)) |
 | `project_items {repo, state?, kind?, live?}`, `item_get {repo, number}` | A project's issues and pull requests, and one item whole (see The lead) |
-| `item_give {repo, number, role, why?, priority?, requires?, instructions?, context?, scope?, note?, trivial?, approved?, refresh_revision?}`, `item_withdraw {repo, number, role?}`, `item_comment {repo, number, text}` | Give an item to agents on the hub (`why` required from the lead; see [Instructions and context](#instructions-and-context)), withdraw it (cancel its live tasks), comment on it through the App |
+| `item_give {repo, number, role, why?, priority?, requires?, instructions?, context?, scope?, note?, trivial?, approved?, refresh_revision?, clarifies?, readiness?}`, `item_withdraw {repo, number, role?}`, `item_comment {repo, number, text}` | Give an item to agents on the hub (`why` required from the lead; see [Instructions and context](#instructions-and-context)), withdraw it (cancel its live tasks), comment on it through the App |
 | `item_create {repo, title, body}` | Open an issue in an active project through the App; refused when an open one has the same title. It starts no work: give it |
 | `task_open {repo, role, title, instructions, why?, ref?, context?, requires?, priority?, pin?, exclusive?}` | Open an internal task, without an issue and with nothing on GitHub ([Internal tasks](#internal-tasks)) |
 | `labels_cleanup {repo, apply?}` | Take Kinetic's labels from before 1.5 off a repository; a dry run unless `apply` ([Labels from before 1.5](#labels-from-before-15)) |
 | `draft_status {repo, number}`, `draft_publish {repo, number, why, supersedes?}`, `draft_round {repo, number, from, threads?, role?, why}` | An issue's draft, publishing it once it is ready (see Drafts; `supersedes` names Kinetic's own open pull requests a consolidation replaces: they stop counting as the issue's pull request and close after it opens, with a link, but one that moved since or cannot be checked stays open: the answer lists it in `not_closed {number, error, left?}`, next to `superseded`, and the lead is told), and a fix round from its pull request's reviews or failed checks (see [Reviews and checks](#reviews-and-checks-on-a-drafts-pull-request)) |
 | `item_merge {repo, number, method?, sha?, title?, message?, force?}`, `item_close {repo, number, comment?}`, `item_reopen {repo, number}`, `item_review {repo, number, event, body?}`, `item_labels {repo, number, add?, remove?}`, `item_update_branch {repo, number}` | Merge, close, reopen, review, label and update items through the App (see The lead) |
 | `task_prioritize {id, priority}`, `task_cancel {id, reason?}`, `task_reopen {id}` | Steer tasks; higher priority is assigned first |
-| `task_instruct {task, instructions?, append?, requires?, context?}` | What one live task needs past its role's reusable prompt and the work it refers to (see [Instructions and context](#instructions-and-context)), and on a node (see What a task requires) |
+| `readiness_confirm {task, digest?, outcome?, constraints?, verification?, question?, answer_by?}` | What is agreed before one writer starts: read without `digest`, confirmed with it, by the lead or an operator ([Readiness](#readiness)) |
+| `task_instruct {task, instructions?, append?, requires?, context?, clarifies?, readiness?}` | What one live task needs past its role's reusable prompt and the work it refers to (see [Instructions and context](#instructions-and-context)), and on a node (see What a task requires) |
 | `rooms_list`, `room_read`, `room_post`, `room_create` | Rooms; `room_post` with kind `approval.reply` decides an approval |
 | `ask {who, text, room? \| task, options?, passes?, question?, wait_seconds?}` | Ask a person (a login, `operators` or `maintainers`): a question on their "Needs you". With `task`, in that task's room, and the task waits on the answer; `question` keeps waiting on an earlier one |
 | `capacity {}`, `nodes_list {}`, `node_get {pin}` | What the agents online can take now, and the nodes as the board's Nodes view shows them (see The lead) |
@@ -3281,7 +3292,7 @@ closes the pull request.
 | --- | --- |
 | `project_items {repo, state?, kind?, live?}` | The project's items from GitHub (open by default, or `closed`, `all`), newest activity first, with labels, the Kinetic tasks for each and, for Kinetic's own pull requests, `result_of`. `live` keeps those with (true) or without (false) a live Kinetic task. Open items are kept for a minute, as on the board. A paused project answers `paused: true` with no items and a `note`: it is no backlog until an operator turns it on |
 | `item_get {repo, number}` | One item whole: title, body, labels, author, the newest 30 comments (oldest first; `kinetic` marks the App's); for a pull request `draft`, `merged`, `mergeable`, `head`, `base`, `diff {additions, deletions, changed_files, commits}`, `files` (up to 300), `reviews`, `inline_comments` (see Reading an inline reply below), `checks {sha, state, failing, runs}`; Kinetic's `tasks` for it, `result_of`, and any `pending_priority` and `pending_instructions` |
-| `item_give {repo, number, role, why?, priority?, requires?, instructions?, context?, scope?, note?, trivial?, approved?, refresh_revision?}` | Opens the task on the hub; nothing is written on GitHub unless `note` is given. The answer is `{repo, number, kind, role, task, opened, ...}`: `opened` false when a live task of that role at the same head was there (it gets what was given at once). The task's origin is `lead` from a lead token, `operator` from an operator token. A lead token says `why` (up to 500 characters: the request, event or draft revision the work answers); it is kept on the task (`task.why`) and said in its room. On an item with a draft, see Drafts: one writer at a time, its rounds, and a read role whose result at the current revision (on a pull request, its head) stands answers `already {task, verdict}` to the lead and opens nothing. A give is one task: a new head does not repeat it. `priority`, `requires` (see What a task requires), `instructions` (private), `context` and `scope` go to the task as it opens, or at once to a live one (see [Instructions and context](#instructions-and-context)); the answer carries `notes` when the instructions will be hard for an agent to use. `note` is public: posted on the item as a short comment, signed as Kinetic's coordinator |
+| `item_give {repo, number, role, why?, priority?, requires?, instructions?, context?, scope?, note?, trivial?, approved?, refresh_revision?, clarifies?, readiness?}` | Opens the task on the hub; nothing is written on GitHub unless `note` is given. The answer is `{repo, number, kind, role, task, opened, ...}`: `opened` false when a live task of that role at the same head was there (it gets what was given at once). The task's origin is `lead` from a lead token, `operator` from an operator token. A lead token says `why` (up to 500 characters: the request, event or draft revision the work answers); it is kept on the task (`task.why`) and said in its room. On an item with a draft, see Drafts: one writer at a time, its rounds, and a read role whose result at the current revision (on a pull request, its head) stands answers `already {task, verdict}` to the lead and opens nothing. A give is one task: a new head does not repeat it. `priority`, `requires` (see What a task requires), `instructions` (private), `context` and `scope` go to the task as it opens, or at once to a live one (see [Instructions and context](#instructions-and-context)); the answer carries `notes` when the instructions will be hard for an agent to use. `note` is public: posted on the item as a short comment, signed as Kinetic's coordinator |
 | `item_withdraw {repo, number, role?}` | Cancels the item's live tasks (or those of `role`; a retrospective only when `role` names it) on the hub, and drops what was given for a task not yet open. A writer withdrawn on a draft's pull request is cancelled on the draft's issue. Nothing is written on GitHub. Returns `{repo, number, cancelled}` |
 | `item_comment {repo, number, text}` | Comments as the App, signed as Kinetic's coordinator, to answer people there. Team mentions, and every mention when there are more than three, are neutralised. Never to hold a merge: that is `pr_hold`, on the hub |
 | `item_merge {repo, number, method?, sha?, title?, message?, force?}` | Merges a pull request: `PUT pulls/N/merge`. `method` is `merge`, `squash` or `rebase`; by default `squash` if the repository allows it, else the first it allows. `sha` is the head the caller checked: refused if the branch moved since (the hub always sends the head it read, so a push in between fails too). Refused, with the reason, when the pull request is held on the hub (`pr_hold`: only an operator token's `force: true` merges past a hold, which the `action.item_merge` event records as `past_hold {by, by_kind, why, at}` and which then goes, with `pr.released {merged: true}`; a lead's `force` does not), a draft, closed, already merged, conflicting (`mergeable` false; for a draft's pull request, with `force: true` too, also when what is published at its head conflicts with the current base by the hub's own merge, or that cannot be checked: `base-conflict` in [Pull request status](#pull-request-status)), or, unless `force: true`, its checks fail or have not finished: the base branch's required checks when GitHub names them to the App, otherwise every check at the head; a required check that has not reported counts as pending. With `force: true` too, an issue proposal of Kinetic's whose base is no longer on its target branch, or cannot be proved or checked, is refused (see [Displaced history](#displaced-history)). GitHub's own refusals (a review required by branch protection, a method the repository forbids) come back as `GitHub answered 405: ...`. Returns `{merged, sha, message, method, checks {state, failing}, forced?, past_hold?, branch_deleted?}`; a merged `kinetic/task-N` branch in the same repository is deleted. Where the base branch takes changes only through GitHub's merge queue, the pull request is put in it at that head instead (`enqueuePullRequest`): `{merged: false, queued {position, state, already?}}`, recorded once as `action.item_queue`; `force: true` is refused there. `pr_status` then has a `queued` blocker. GitHub merges it once the queue's checks pass; when it takes it out without merging, the hub tells the lead with GitHub's reason and queues nothing again by itself. If the App may not use the queue, the answer says so |
@@ -3610,7 +3621,8 @@ The lead or an operator can call `lead_actions {}` even when no agent is
 free and the backlog is empty. It lists unresolved decisions, exhausted
 rounds, possible fixes elsewhere, refused plans, otherwise green held
 pull requests, open tasks with no eligible node and open tasks whose
-instructions do not fit (`brief-too-large`, below). Each entry gives a
+instructions do not fit (`brief-too-large`, below), and writers that wait for
+a readiness record (`writer-unready`, below). Each entry gives a
 reason, a suggested next step and known upstream dependencies. A closed
 pull request counts as merged only with explicit merge evidence.
 
@@ -3842,6 +3854,13 @@ the episode that comes back is listed with `new: false` (its `earlier` as
 for `deferred-overlap`). Other sizes are told anew. While no node online may
 take the task whatever its size, it is `no-eligible-node`, told as for any
 task. It ends when the task fits.
+
+`writer-unready` is a queued writer without a current readiness record, in a
+project with the setting `readiness` on ([Readiness](#readiness)), whatever
+nodes are online. `evidence {state, digest, changed, next {act, who}}` says
+where the record stands, what changed since it was agreed and who acts next.
+Its own note, with `@lead`, is in the item's room. Each state and version is
+an entry of its own; it ends when the record is confirmed.
 
 **Reviews only the author's nodes could run.** A review never runs on a node
 of the pull request's author (account), so a review of a person's pull request
@@ -4332,7 +4351,8 @@ priority and for the backlog. Between projects loaded alike, a queued task
 goes by age, and a backlog entry by whether a person waits on it, then by age.
 No slot is kept free: while one project has nothing to do, the others use its
 share. Running work is never stopped, so shares even out as tasks end.
-Work given by hand is queued like any other.
+Work given by hand is queued like any other. A writer that waits for a
+[readiness record](#readiness) waits for no slot, so it is not in the load.
 
 ### Auto-fill
 
@@ -6126,9 +6146,9 @@ affected; operator tokens and people are not held to it.
 **Settings.** Per project, by operators: `project_set {repo, autopublish?:
 on|off, automerge?: off|kinetic, review_delivery?:
 comment|request_changes|off, lead_merges_people_prs?: on|off, lead_merges_own_prs?: on|off, importance?: low|normal|high,
-audit?: on|off, rules?:
+audit?: on|off, readiness?: on|off, rules?:
 {NAME: on|off}}`; from the shell `kinetic-hub project show OWNER/NAME`,
-`project autopublish|automerge|reviews|lead-merges|importance|audit OWNER/NAME VALUE`,
+`project autopublish|automerge|reviews|lead-merges|importance|audit|readiness OWNER/NAME VALUE`,
 `project lead-merges-own RayforceDB/kinetic on|off` and
 `project rule OWNER/NAME RULE on|off`; on the board, the Pipeline panel of a
 project's page (operators change it, the lead and the advisor with
@@ -6146,7 +6166,125 @@ change is a private `project.setting {key, value, was, by}`. Schema version
 | `lead_merges_own_prs` | `off` |
 | `importance` | `normal` |
 | `audit` | `off` |
+| `readiness` | `off` |
 | `rules` | every rule on |
+
+### Readiness
+
+With the project setting `readiness` on, a writer starts only under a
+**readiness record**: what the lead or an operator agreed before it starts,
+for the exact version it starts from. The setting is off by default, and
+nothing in this section applies while it is off. Only writers wait; triage,
+design, reviews and every other reading role start as always.
+
+A record has an `outcome`, `constraints`, `verification`, and optionally an
+open `question` (the number of a question in the item's room) with who answers
+it (`answer_by`; by default whom it was put to). The texts are at most 2000
+characters each. The writer gets them in its assignment, after its
+instructions.
+
+**What it is tied to.** The record is current while all of these are what they
+were when it was confirmed: the commit, the base branch, the draft revision,
+the issue's title and text, the instructions, the attached context, the scope,
+the consolidation mark, the triage, and the answers and decisions in the item's
+room that the assignment adds. The hub cannot tell whether an answer changes
+the scope, so every new one counts. Anything else leaves the record current: a
+retry, the work saved so far, a label or a comment, priority, `requires`,
+where the task may run, or the base branch moving on while the task keeps its
+commit.
+
+| State | The writer | Who acts next |
+| --- | --- | --- |
+| `current` | starts | |
+| `missing` | waits: nothing was agreed for this item yet | the lead or an operator confirms |
+| `outdated` | waits; `changed` names what changed, never its text | the lead or an operator confirms |
+| `question` | waits for the answer | whoever `answer_by` names |
+| `answered` | waits: an answer starts nothing by itself | the lead or an operator confirms |
+
+A waiting writer is an open task without an attempt. It holds no node, also
+not one kept for an exclusive task, does not count in its project's
+[share](#shares), and does not keep auto-fill from another fix whose paths
+overlap its own (`overlaps` still lists it, with `live: false`). This holds
+however it came to the queue: given by hand, from the board, by a plan, a rule,
+an automatic round or auto-fill, after a failure, reopened or handed on. An
+agent that hands such a task to another agent puts it in the queue, and
+`task.handoff` says `to: queue`. A retry with nothing changed, also after a
+lost node or a restart of the hub, goes on under the same record. The last
+check is made as the attempt is created, so a change just before it counts.
+
+People and the lead see it on the board, in `task_get`, in `capacity`
+(`queue.unready`) and in `lead_actions` (`writer-unready`). The item's room
+gets one note for each state and version, however often the queue runs.
+
+**Confirming.** `readiness_confirm {task}` reads: the state, `changed`, who
+acts `next`, the `digest` of the version the task is at now, and `record`, the
+item's latest one (an automatic round shows the one of the writer before it).
+`readiness_confirm {task, digest, ...}` confirms it for that version, and what
+is left out is taken from `record`. If the task moved on since, it is refused
+and nothing is written. An open question stays until `question` names it again
+or is `null`. The lead and operators confirm. The advisor only reads, and
+agents and maintainers cannot confirm. Records are kept and never changed
+(table `readiness`; `attempt.readiness` is the one an attempt ran under). A
+record can be prepared while the setting is off.
+
+`item_give` may carry the agreement of a writer in `readiness {commit,
+revision?, outcome, constraints?, verification, question?, answer_by?}`:
+`commit` is the one the work starts from, and `revision` its draft revision if
+it has one. At another version the whole call is refused. A planned step
+(`item_plan`) carries none: its writer opens and waits.
+
+**Edits while a writer works.** What is given to a writer at work, with
+`task_instruct` or with `item_give` on its item, has to be agreed to reach it:
+
+| The edit | The record | The agent at work |
+| --- | --- | --- |
+| `clarifies: true`: it makes the agreement clearer and adds no scope | stays current for the task as edited; it must be current before | is told, and goes on under it |
+| `readiness {...}`: a new agreement in the same call | is the new one | is told, also what was kept from it before, and goes on under it |
+| neither | is outdated | is not told, by a note to it or in the room; the answer says `withheld` |
+
+The third is kept for the next attempt, which waits. The agent finishes what it
+started, and its result counts. `readiness_confirm` while an agent works agrees
+the next attempt and tells the agent nothing.
+
+The limit of this: messages in rooms are not checked. What people, the lead or
+the hub write to a working agent there reaches it as always, so new scope
+belongs in an edit, not in a message. The text of open issues that share a
+cause, and reviews that ended since, are in an assignment without being part
+of the version.
+
+**Subtasks** need no record: their result goes to the task that spawned them
+and is neither published nor made a draft revision. In a project with the
+setting on, a draft begins with a writer's result only. A patch that a
+top-level reading task leaves on an issue is kept on its task
+(`draft.kept`).
+
+**Turning it on and off.** Writers at work finish, and their results count,
+also late ones of a node that was lost. Queued writers, and later attempts of
+the ones at work, wait; `project_set` answers with them (`unready`). Turned
+off, waiting writers start at once. Records are kept and compared again when it
+is turned on again.
+
+**Rollout for RayforceDB/kinetic.** The setting is turned on there, and only
+there, as a step of its own after the release:
+
+1. Update the hub. The updater takes the backup that going back needs (see
+   [Backups](#backups)).
+2. Check that the running version handles edits of instructions:
+   `hub_update_status` names a version whose release notes have readiness
+   records (#556), and `task_instruct` takes `clarifies`. Do not go on before.
+3. List the queued writers (`tasks_list`), and prepare the record of each:
+   `readiness_confirm {task}`, then with its `digest`.
+4. `project_set {repo: "RayforceDB/kinetic", readiness: "on", why: "..."}`, or
+   `kinetic-hub project readiness RayforceDB/kinetic on`.
+5. Confirm the writers the answer lists in `unready`.
+
+To turn it off again: `project_set {repo: "RayforceDB/kinetic", readiness:
+"off", why: "..."}`, or `kinetic-hub project readiness RayforceDB/kinetic off`.
+Waiting writers then start.
+
+Private events: `task.readiness {n, digest, by, question?, clarifies?}` when a
+record is added, and `task.unready {key, state, changed, next}` when the item's
+room is told.
 
 ### Drafts
 

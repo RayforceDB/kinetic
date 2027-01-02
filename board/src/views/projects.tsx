@@ -51,7 +51,7 @@ export function ProjectSwitch({ repo }: { repo: string }) {
 
 type PipelineSettings = {
   repo: string; can_change: boolean;
-  settings: { work?: "auto" | "given"; autopublish: boolean; automerge: "off" | "kinetic"; review_delivery: "comment" | "request_changes" | "off"; lead_merges_people_prs: boolean; lead_merges_own_prs: boolean; importance: "low" | "normal" | "high"; audit?: boolean; rules_off: string[] };
+  settings: { work?: "auto" | "given"; autopublish: boolean; automerge: "off" | "kinetic"; review_delivery: "comment" | "request_changes" | "off"; lead_merges_people_prs: boolean; lead_merges_own_prs: boolean; importance: "low" | "normal" | "high"; audit?: boolean; readiness?: boolean; rules_off: string[] };
   rules: { name: string; project: string | null; on: string[]; roles: string[]; builtin: boolean; off: boolean }[];
 };
 
@@ -106,6 +106,7 @@ export function PipelinePanel({ repo }: { repo: string }) {
       <dl className="stats metrics">
         <div><dt>Importance</dt><dd>{pick("importance", st.importance, [["low", "Low"], ["normal", "Normal"], ["high", "High"]], "Importance")}<span className="sub">its share of the free agents: each step up is twice as many</span></dd></div>
         <div><dt>Audit</dt><dd>{pick("audit", st.audit ? "on" : "off", [["off", "Off"], ["on", "While agents are free"]], "Audit")}<span className="sub">the code read for one kind of problem at a time; what is proved is filed as an issue</span></dd></div>
+        <div><dt>Before a writer starts</dt><dd>{pick("readiness", st.readiness ? "on" : "off", [["off", "Nothing to confirm"], ["on", "A confirmed record"]], "Readiness")}<span className="sub">when on, the lead or an operator confirms what is agreed for the exact version; until then the writer waits</span></dd></div>
         <div><dt>Publish ready drafts</dt><dd>{pick("autopublish", st.autopublish ? "on" : "off", [["on", "By the hub"], ["off", "The lead decides"]], "Auto-publish")}<span className="sub">once every required review approved the revision</span></dd></div>
         <div><dt>Merge</dt><dd>{pick("automerge", st.automerge, [["off", "People or the lead"], ["kinetic", "Kinetic's ready pull requests"]], "Auto-merge")}<span className="sub">only Kinetic's own pull requests that are ready to merge</span></dd></div>
         <div><dt>Reviews of people's pull requests</dt><dd>{pick("review_delivery", st.review_delivery, [["comment", "Posted as a comment"], ["request_changes", "Request changes when asked"], ["off", "Not posted"]], "Review delivery")}<span className="sub">one review per head, marked as Kinetic's</span></dd></div>

@@ -1,4 +1,5 @@
-import {oneOf,type Rdb,type Where} from './rdb';
+import {notNull,oneOf,type Rdb,type Where} from './rdb';
+import {keptEvents} from './kept-events';
 import {itemRoom} from './room-names';
 import {roomMessages} from './rooms';
 
@@ -62,6 +63,15 @@ export function settledText(db:Rdb,repo:string,number:number,room:number):string
  const tail=left(all.length-shown);
  if(!shown)return all.length&&Buffer.byteLength(head+tail)<=most?head.trimEnd()+tail:'';
  return Buffer.byteLength(out+tail)<=most?out+tail:out;
+}
+/** The newest decision and the newest answer settledText draws on in an item's room: [decision, answer], 0 where there is
+ * none. What it can add to an assignment changes only with them. */
+export function settledAt(db:Rdb,repo:string,number:number):[number,number]{
+ const room=itemRoom(repo,number),decided=keptEvents(db,'decision.at',['decision.recorded'],e=>e.seq).by.get(room)?.at(-1)??0;
+ const answers=db.find<{seq:number,reply_to:number}>('message',{room,kind:'answer',from_kind:'person',undecided:0,reply_to:notNull},{order:[['seq','desc']],cols:['seq','reply_to']});
+ if(!answers.length)return [decided,0];
+ const asked=new Set(db.find<{seq:number}>('message',{seq:oneOf(answers.map(a=>a.reply_to)),kind:'question',about:null},{cols:['seq']}).map(q=>q.seq));
+ return [decided,answers.find(a=>asked.has(a.reply_to))?.seq??0];
 }
 // A message's text on one line, at most most characters; cut, it says so and names the message to read it whole.
 const flat=(s:unknown,most:number,seq?:number)=>{

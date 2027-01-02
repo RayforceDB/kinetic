@@ -174,11 +174,17 @@ export type TaskDetail = {
   instructions: string | null;
   /** Why it was given, who opened it (origin), the work its instructions refer to and its scope: for those who see the thread, else null. */
   brief?: TaskBrief | null;
+  /** A writer that starts only under a readiness record (project setting readiness): where it stands. The record itself only for those who see the thread. */
+  readiness?: Readiness;
   /** Operators only: what tokens did through the App to the task's item and its pull request (action.* events). */
   actions?: Activity[];
 };
 /** One piece of referenced work attached to a task (item_give, task_instruct context). */
 export type ContextEntry = { kind: "task" | "message" | "item"; ref: string; title: string; text: string; url?: string; note?: string };
+export type Readiness = {
+  state: "current" | "missing" | "outdated" | "question" | "answered"; why: string;
+  record?: { task: string; n: number; outcome: string; constraints: string; verification: string; question: number | null; answer_by: string | null; at: number };
+};
 export type TaskBrief = { why: string | null; origin: string | null; context: ContextEntry[]; scope: "partial" | "fix" | null };
 export type Role = {
   name: string;
@@ -215,7 +221,7 @@ export type ProjectItem = {
   updated_at: string | null;
   draft: boolean;
   comments: number;
-  tasks: { id: number; role: string; state: string; pull_url?: string | null }[];
+  tasks: { id: number; role: string; state: string; pull_url?: string | null; readiness?: { state: string; why: string } }[];
   /** A pull request Kinetic opened: the item and task it came from. */
   result_of?: { task: number; number: number };
 };
