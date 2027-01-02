@@ -41,6 +41,7 @@ import {staleDrafts} from './stale-drafts';
 import {backlog as makeBacklog} from './backlog';
 import {autofill as makeAutofill} from './autofill';
 import {rules as makeRules} from './rules';
+import {noteText} from './item-text';
 import {projectItems} from './project-items';
 import {prStatus,type Later} from './prs';
 import {metrics as makeMetrics} from './metrics';
@@ -217,6 +218,7 @@ export function createHub(options:Options){
  const release=makeReleases({current:options.releases?.current??pkg.version,url:options.releases?(options.releases.url??GITHUB_LATEST):null,
   fetch:options.releases?.fetch,refreshMs:options.releases?.refreshMs,settleMs:options.releases?.settleMs,published:v=>nodeImagePublished(v,options.releases?.fetch),now,log,onChange:latest=>bus.announce(latest)});
  const items=projectItems(options.db,app,{now,log,coord,write:f=>store.write(()=>f()),push:rooms.push,seen:(repo,pr)=>github.seen(repo,pr),
+  text:(repo,number,o,rev)=>store.write(emit=>noteText(emit,store,repo,number,o,rev)),
   mergeBlocker:(repo,number,head,base)=>publish.mergeBlocker(repo,number,head,base)});
  const prs=prStatus(store,coord,app?items:null,pipeline,{delayMs:options.prStatus?.delayMs,recheckMs:options.prStatus?.recheckMs,later:options.prStatus?.later,log});
  // The real backlog (backlog.ts): what free agents could take, read from the hub, the projects' cached item
@@ -282,7 +284,7 @@ export function createHub(options:Options){
  const idleWatch=capacity.watch(options.idle);
  // What answered an exact step of hub.underused, proven by the log (answers.ts): hub.answered.
  const answered=makeAnswers(store,work);
- const agentMcp=makeMcp(store,coord,rooms,{actions,origin,deliver,onActed:bus.acted,startOf:flow.startOf,settings:projectSettings,requestNode:bus.requestNode,items,capacity,backlog:work,rules:pipeline,publish,prs,updates,metrics:measure,drafts:draftsApi,controls:control,projects:switcher,pullRounds:githubRounds,findings:found,retro:retros,memory:notes,...bus.views?{nodes:bus.views}:{}});
+ const agentMcp=makeMcp(store,coord,rooms,{actions,origin,deliver,onActed:bus.acted,startOf:flow.startOf,settings:projectSettings,requestNode:bus.requestNode,items,textSource:items.text,capacity,backlog:work,rules:pipeline,publish,prs,updates,metrics:measure,drafts:draftsApi,controls:control,projects:switcher,pullRounds:githubRounds,findings:found,retro:retros,memory:notes,...bus.views?{nodes:bus.views}:{}});
  const pair=pairing(options.db);
  const rest=api(options.db);
  const limited=rateLimiter(now);

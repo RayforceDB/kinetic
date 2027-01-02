@@ -101,7 +101,7 @@ const taskPrivate=new Set(['task.journal','task.checkpoint','task.instructed','t
 // task must be told may fit now (coordinator.ts, oversize). task.readiness: a writer's record was confirmed (readiness.ts). review.released: a lead's claim of a review ended (review-claim.ts).
 const triggers=new Set(['node.checked_out','task.opened','task.released','task.reopened','task.prioritized','task.required','task.done','task.cancelled','task.superseded','node.ready','role.defined','project.resumed','project.setting','task.given','task.instructed','task.context','draft.consolidation','review.released','task.readiness']);
 // And, where writers wait for a readiness record: what may leave one outdated, or answer its question, so its room is told.
-const outdates=(e:HubEvent)=>e.type==='decision.recorded'||e.type==='room.message'&&e.data?.kind==='answer'||e.type==='item.updated'&&e.data?.action==='edited';
+const outdates=(e:HubEvent)=>e.type==='decision.recorded'||e.type==='room.message'&&e.data?.kind==='answer'||e.type==='item.text';
 
 export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions={}){
  const {db}=store,log=options.log??(()=>{});

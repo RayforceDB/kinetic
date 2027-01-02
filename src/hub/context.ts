@@ -162,7 +162,7 @@ export function reportSlice(output:string,p:Pointer,from:number,limit:number){
  return {task:p.task,attempt:p.attempt,sha256:p.sha256,...slice(output,from,limit)};
 }
 // One page of a text's UTF-8 bytes from from, at most limit, never splitting a character.
-function slice(text:string,from:number,limit:number){
+export function slice(text:string,from:number,limit:number){
  const all=Buffer.from(text);
  if(!Number.isSafeInteger(from)||from<0||from>all.length||(from<all.length&&(all[from]!&0xc0)===0x80))throw new ContextError('from is next of the page before, or 0');
  let to=Math.min(all.length,from+limit);
