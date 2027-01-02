@@ -8,6 +8,7 @@ import {projectSwitch} from './projects';
 import {settings as makeSettings,settingsOf} from './settings';
 import {RoomError,rooms} from './rooms';
 import {store} from './store';
+import {goalService,GoalServiceError,localDbOperator} from './goal-service';
 import {createToken,createTokenLogged,listTokens,mute,revokeToken,revokeTokenLogged,setTokenGithubLogged,unmute} from './tokens';
 
 // Operator commands on a hub's database: roles, rules, projects on and off, tokens, mutes and the
@@ -22,6 +23,17 @@ export type Reach=(tool:string,args:Record<string,unknown>,token:string)=>Promis
 const when=(ms:number)=>new Date(ms).toISOString().replace('T',' ').slice(0,16);
 
 export async function admin(db:Rdb,command:string,args:string[],flags:Map<string,string>,io:Io,reach?:Reach):Promise<number>{
+ // One goal's flow, as a board operator reads it (goal-service.ts, localGoalFlow): the same JSON, on one line. A read
+ // of this database by whom can open it, in this process or in the running hub's through its admin socket; never
+ // through MCP, so no token is made. Answered before the other commands' rooms and coordinator are made, which may
+ // write: this reads the store alone and writes nothing. Refusals are the service's.
+ if(command==='goal'){
+  const [sub,repo,key]=args;
+  if(sub!=='flow'||!repo||!key||args.length!==3){io.err('Usage: kinetic-hub goal flow OWNER/NAME KEY');return 2}
+  try{io.out(JSON.stringify(goalService({store:store(db)}).localGoalFlow(localDbOperator(),{repo,key})))}
+  catch(e){if(!(e instanceof GoalServiceError))throw e;io.err(e.message);return e.code==='invalid'?2:1}
+  return 0;
+ }
  const s=store(db),coord=coordinator(s),r=rooms(s,(task,request,decision)=>coord.resumed(task,request,decision));
  const usage=(text:string)=>{io.err(`Usage: kinetic-hub ${text}`);return 2};
  // The tool's result through the running hub; null when no hub answers.
@@ -315,5 +327,5 @@ export async function admin(db:Rdb,command:string,args:string[],flags:Map<string
   if(e instanceof Refused||e instanceof RoomError||e instanceof Error){io.err(e.message);return 1}
   throw e;
  }
- return usage('role|rule|project|token|mute|unmute|waiting|approve|deny ...');
+ return usage('role|rule|project|token|mute|unmute|waiting|approve|deny|goal ...');
 }

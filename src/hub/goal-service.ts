@@ -1,4 +1,6 @@
-import {goalLimits,GOAL_STATUSES,GoalError,goalLedger,type GoalStatus} from './goals';
+import {goalKey,goalLimits,GOAL_STATUSES,GoalError,goalLedger,type GoalStatus} from './goals';
+import {goalFlow,type GoalFlow} from './goal-flow';
+import {privateGraph} from './private-graph';
 import type {Store} from './store';
 import type {Who} from './access';
 
@@ -11,7 +13,8 @@ import type {Who} from './access';
 //  - The advisor reads them (get, list) and changes none.
 //  - A person signed in on the board, operator or maintainer of a goal's repository, reads the private projection
 //    (viewerGoals): what GET /private/v1/goals answers (goal-board.ts), scope, partial and truncation as there, with
-//    verdict, finding, next_actor and criteria_revision as the ledger keeps them.
+//    verdict, finding, next_actor and criteria_revision as the ledger keeps them; and, for one goal selected on its
+//    repository, the goal's flow (goalFlow: goal-flow.ts over the private reader, private-graph.ts, scoped to that repository).
 //
 // It knows no transport: no Request, no MCP caller, no GitHub. The caller resolves who is asking (a token's scope, a
 // board session whose CSRF token it checked) into a GoalActor; whether a person maintains a repository comes from the
@@ -29,6 +32,21 @@ export type GoalActor=
  |{kind:'person',login:string,account:number|null}   // a board session, already authenticated by the transport
  |{kind:'agent'}
  |{kind:'anonymous'};
+
+/** The operator at this machine's terminal, trusted because it reaches the hub's database itself: kinetic-hub's admin
+ * commands (admin.ts), in the process that holds the database's lock or through the running hub's admin socket, which
+ * the hub's user alone can open. Not a GoalActor: no transport maps a caller to it, so no request, token, session or
+ * header can claim it, and every method that takes a GoalActor refuses anything shaped like it. Only localDbOperator()
+ * makes one, and only one it made is honoured: an object of the same shape (parsed JSON, a copy) is refused. */
+declare const localBrand:unique symbol;
+export type LocalDbOperator={readonly kind:'local-db-operator',readonly [localBrand]:true};
+const issued=new WeakSet<object>();
+/** For admin.ts alone, which the kinetic-hub command and the hub's admin socket run. */
+export function localDbOperator():LocalDbOperator{
+ const o=Object.freeze({kind:'local-db-operator'}) as LocalDbOperator;
+ issued.add(o);
+ return o;
+}
 
 export type GoalServiceCode='unauthenticated'|'forbidden'|'invalid'|'not_found'|'conflict'|'unavailable';
 export class GoalServiceError extends Error{
@@ -148,7 +166,7 @@ export type GoalViewerAuthority={
  unsure(who:Who,repo:string):boolean,
 };
 /** What the service asks of the goal ledger: the hub's goalLedger(store), or a stand-in in tests. */
-type Ledger=Pick<ReturnType<typeof goalLedger>,'create'|'update'|'told'|'list'>;
+type Ledger=Pick<ReturnType<typeof goalLedger>,'create'|'update'|'told'|'list'|'lineage'>;
 type By={token:string,scope:string};
 
 const LEAD_ONLY='Only the lead keeps goals',READERS='Only the lead and the advisor read goals';
@@ -164,11 +182,11 @@ function reader(a:GoalActor){
 const LIST_MAX=500;   // goalLimits.list
 
 export function goalService({store,ledger,viewers,now=Date.now}:{
- /** The hub's store; the ledger is made on it when not given. */
+ /** The hub's store; the ledger is made on it when not given. goalFlow reads it, with the ledger made on it. */
  store?:Store,
  /** The hub's one ledger (goalLedger(store)). */
  ledger?:Ledger,
- /** Whether a person maintains a repository; only viewerGoals asks it. */
+ /** Whether a person maintains a repository; only viewerGoals and goalFlow ask it. */
  viewers?:GoalViewerAuthority,
  now?:()=>number,
 }){
@@ -177,6 +195,24 @@ export function goalService({store,ledger,viewers,now=Date.now}:{
   ledger=goalLedger(store);
  }
  const l=ledger;
+ // goalFlow's arguments, checked before the repository is authorized.
+ const flowArgs=(q:{key?:unknown,repo?:unknown})=>{
+  if(!store)throw new Error('goal service: goalFlow reads the store; give it');
+  const repo=q.repo,key=q.key;
+  if(typeof repo!=='string'||!repoPattern.test(repo))throw fail('invalid','repo: owner/name');
+  try{goalKey(key)}catch{throw fail('invalid','key: 1 to 64 of a-z, 0-9, ".", "_" and "-", starting with a letter or a digit')}
+  return {repo,key:key as string};
+ };
+ // One goal's flow once its reader may read repo: the goal's repository alone, over the shared ledger's lineage of this
+ // goal only; a goal missing and one on another repository are the same not_found.
+ const flowOf=(repo:string,k:string):GoalFlow=>{
+  const h=l.lineage({keys:[k]})[0];
+  if(!h||h.repo.toLowerCase()!==repo.toLowerCase())throw fail('not_found',`No goal ${k} on ${repo}`);
+  const criteria=h.revisions.find(r=>r.criteria_revision===h.criteria_revision)?.criteria.length??0;
+  const linked=new Set(h.tasks); // Reuse the authorized snapshot, never reload other goals linked to these tasks.
+  const graph=privateGraph(store!,{scope:new Set([h.repo.toLowerCase()]),goals:g=>!g||g.keys?.includes(k)||g.tasks?.some(t=>linked.has(t))?[h]:[]});
+  return goalFlow(store!,{key:h.key,repo:h.repo,tasks:h.tasks,criteria_revision:h.criteria_revision,criteria},{graph});
+ };
  return {
   /** goal_create: the lead's, as the ledger answers it (a replay included). */
   create(actor:GoalActor,a:Record<string,unknown>){
@@ -232,6 +268,34 @@ export function goalService({store,ledger,viewers,now=Date.now}:{
    }
    return {scope:operator?'operator':'maintainer',repo:asked,goals:shown.sort(viewOrder).slice(0,viewLimits.goals),
     more:Math.max(0,shown.length-viewLimits.goals),partial:unsettled?{repos:unsettled}:null,at:now()};
+  },
+
+  /** One goal's flow (goal-flow.ts), for the board: the same people as viewerGoals, for one goal they select by key on
+   * the repository it is on. The repository is authorized before the goal is looked at, so whether a goal exists is told
+   * only to whom may see it: forbidden and unavailable are the repository's answers, whatever goals it has, and a goal
+   * missing and a goal on another repository are the same not_found. What is read is the goal's repository alone: the
+   * private reader (private-graph.ts) scoped to it, over the shared ledger's lineage of this goal only, so nothing of
+   * another repository or goal is named or counted. Read whole once authorized, with nothing awaited: one reading. */
+  async goalFlow(actor:GoalActor,q:{key?:unknown,repo?:unknown}):Promise<GoalFlow>{
+   if(actor.kind==='anonymous')throw fail('unauthenticated','sign in on the board');
+   if(actor.kind!=='person')throw fail('forbidden','the board\'s goals are for people signed in on it');
+   if(!viewers)throw new Error('goal service: no viewer authority given');
+   const {repo,key}=flowArgs(q);
+   const who:Who={kind:'person',login:actor.login,account:actor.account};
+   if(!viewers.operator(who)){
+    await viewers.prepare(who,[repo]);
+    if(!viewers.maintains(who,repo))throw viewers.unsure(who,repo)?fail('unavailable','GitHub did not answer; try again'):fail('forbidden','not a maintainer of this repository');
+   }
+   return flowOf(repo,key);
+  },
+
+  /** goalFlow for the operator at this machine's terminal (LocalDbOperator, above): what a board operator reads, the
+   * same projection built the same way, so the same JSON, of a goal on any repository. Synchronous: one reading of the
+   * store, nothing awaited, nothing written. Anything but a LocalDbOperator that localDbOperator() made is refused. */
+  localGoalFlow(local:LocalDbOperator,q:{key?:unknown,repo?:unknown}):GoalFlow{
+   if(!local||typeof local!=='object'||!issued.has(local))throw fail('forbidden','only the local database operator reads here');
+   const {repo,key}=flowArgs(q);
+   return flowOf(repo,key);
   },
  };
 }

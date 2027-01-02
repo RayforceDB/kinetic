@@ -1,0 +1,294 @@
+// The goal flow's contract (goal-flow.ts reads it from a hub's store, goal-flow-model.ts builds it): one goal's linked
+// tasks traced from their source item, through planning and the queue, each execution attempt (retries included), the
+// reviews and verifications with their verdicts, the decisions recorded, to what was merged and what was recorded as
+// delivered. Client neutral: plain JSON, no HTML, no links. Types only, with the limits: a client imports nothing else.
+//
+// A projection of the work graph (graph.ts, design/work-graph.md), not a second topology. Every vertex is named by its
+// graph ref (task:345, item:owner/repo#12, plan:7, revision:9/2, and the goal:KEY, criterion:KEY/CRITERIA_REVISION/INDEX
+// and attempt:TASK/N refs the graph is being given), and every relationship here (a task's item, its parent, the plan
+// that opened it, the revision it made, starts from or reviews, a draft's pull request, what blocks what) is an edge the
+// graph gave: drawn, or derived from the hub's own tables by graph.ts. Tables are read only for what a vertex
+// is (its state, times, verdict, cost), by its ref. `links` carries the in-scope part of that graph slice as it is,
+// for a client to draw.
+//
+// Private, like the goal ledger (goals.ts): whoever calls goalFlow has authorized the goal, its repository and its linked
+// task ids already, and names the gates (question:, time:) it may show. What leaves is refs, counts, ids, states, times
+// and amounts: never a title, body, report, reason, note, instruction, an edge's why, URL, node, login, account or token.
+// In scope: the goal's linked tasks that are on its repository and not retired (retire-content.ts), their attempts (and
+// attempt:TASK/0, a report completed without a run, where the graph names it; having no run, it is never in attempts), the
+// goal's repository's items, plans, drafts and holds, the goal and its criteria at its criteria revision, and the gates
+// the caller named. Nothing else is named or counted: a linked task on another repository, retired, or not on this hub
+// is simply absent (the caller knows what it linked), and so is every edge with an end out of scope; no attribute is read
+// from an out-of-scope task, a draft's publishing task included. Scope is settled from a task's id, repository and
+// retirement marker before anything else of it is read.
+// - Task ids sent are in-scope linked tasks only. Those past limits.tasks (counted in tasks_more) are in scope but not
+//   traced: they are not in tasks and nothing of them is read, but a ref or id may name one (links, parent, a revision's
+//   writer), as they are linked.
+// - Two limited reads go past the linked tasks, only of a task on the goal's repository and not retired, and never send
+//   its id or anything else of it: a draft's publishing task that is not linked has its pull request's metadata read (the
+//   number, published, merged and closed times, the merge's base and default branch), which is what drafts[].merge says;
+//   and the ancestors of a task are read (number, parent, origin) to tell whether its findings are recorded.
+//
+// Nothing is inferred. Each state is what the hub recorded; where it recorded nothing the field says unknown (or null),
+// never a default that reads as a fact:
+// - Approval is a verdict of approve, nothing else. A review that gives no verdict, or comments and reports no new finding,
+//   is not approved (review.outcome no_verdict, no_new_findings).
+// - Merged is not delivered, and nothing here says delivered. merge says what became of a pull request as GitHub's webhooks
+//   told the hub. The hub keeps no record that a specific merge was delivered: delivery is at most named_in_release_notes
+//   (this hub's release notes name the item's number, Kinetic's own repository only, shipped.ts), which does not prove
+//   that this merge is what shipped. totals.delivered is always null.
+// - A pull request is counted once: a draft writer's pull request is the draft's (its merge is via_draft), and totals count
+//   merged pull requests by number, however many tasks and drafts name one.
+// - A task on the project as a whole (item number 0, task_open) has nothing on GitHub by design: its merge and delivery
+//   are not_applicable, which is complete, not missing. So is any task that only reports.
+// - Cost: the hub stores 0 both when an attempt's agent reported no cost and when it reported zero, so 0 is unreported
+//   (usd null), never $0. Totals add what was reported and count the attempts that were not: a total with unreported > 0
+//   is a lower bound.
+// - Lists are bounded (GOAL_FLOW_LIMITS); each says how many in-scope entries it left out (more), and `truncated` says whether anything was.
+
+export const GOAL_FLOW_VERSION=1;
+
+export const GOAL_FLOW_LIMITS=Object.freeze({
+ /** Linked tasks traced, in link order: the goal ledger's largest budget. */
+ tasks:200,
+ /** Attempts per task: the newest, oldest first. */
+ attempts:20,
+ /** Drafts traced (those the traced tasks' revisions are of). */
+ drafts:50,
+ /** Revisions per draft: the newest, oldest first. */
+ revisions:30,
+ /** Decisions per draft (draft.decided) and recorded in its item's room (decision.recorded), newest first. */
+ decisions:10,
+ /** Graph edges sent in links. */
+ links:500,
+ /** Refs per blocked_by. */
+ blockers:20,
+ /** The largest cost one attempt may record, in USD: above it (or not finite) it is unreported. */
+ attempt_usd:10_000,
+ /** The longest one attempt may take, in ms (30 days): above it, or ending before it started, its duration is unknown. */
+ attempt_ms:30*24*3600*1000,
+});
+
+/** A work graph vertex, as graph.ts names it (Ref). */
+export type FlowRef=string;
+
+/** The work stage a task's role is: plan (triage, design), execution (a role that writes), review, verification (verify),
+ * audit, retro, or other (a reading role the catalog does not name and whose name says no review). */
+export type FlowStage='plan'|'execution'|'review'|'verification'|'audit'|'retro'|'other';
+export type FlowTaskState='open'|'assigned'|'waiting'|'done'|'superseded'|'abandoned'|'cancelled'|'unknown';
+/** running: not ended. unknown: ended with no outcome the hub names. */
+export type FlowAttemptOutcome='running'|'done'|'yield'|'lost'|'failed'|'cancelled'|'handoff'|'unknown';
+
+/** What holds a vertex back now, as the graph says (held_by, and the open sources of blocks edges it derives): the
+ * in-scope refs that do (at most limits.blockers), and how many more in-scope ones past that. Only what is in scope is
+ * visible: empty refs means no visible blocker, NOT that the vertex is clear to run (something out of scope may hold it,
+ * and is neither named, counted nor flagged). Whether work runs is its state. */
+export type FlowBlockers={refs:FlowRef[],more:number};
+
+/** What a task works on (its part-of edge to an item): an issue or pull request of the goal's repository, or the project as
+ * a whole (internal, item number 0). unknown: the graph gave no such edge. */
+export type FlowSource={
+ ref:FlowRef|null,
+ kind:'issue'|'pr'|'internal'|'unknown',
+ number:number|null,
+ /** The item as the hub last recorded it from GitHub; unknown when it has no record of it (and for internal). */
+ item_state:'open'|'closed'|'unknown',
+ /** A pull request item merged (true/false), as recorded; null for issues, internal, or not recorded. */
+ item_merged:boolean|null,
+ blocked_by:FlowBlockers,
+};
+
+/** The planned step (plan_*) the graph says produced the task, if one did. */
+export type FlowPlan={ref:FlowRef,id:number,state:'planned'|'opened'|'cancelled'|'refused'|'unknown',created_at:number|null,ended_at:number|null};
+
+export type FlowQueue={
+ created_at:number,
+ priority:number,
+ plan:FlowPlan|null,
+ /** When its first attempt started; null before any. */
+ first_started_at:number|null,
+ /** created_at to first_started_at, ms; null before any attempt or when the times disagree. */
+ wait_ms:number|null,
+};
+
+/** An amount in USD: usd null when none was reported (see the header). */
+export type FlowCost={usd:number|null,state:'reported'|'unreported'};
+/** A sum of costs: usd adds what was reported; unreported counts the attempts that reported none (usd is then a lower bound). */
+export type FlowCostTotal={usd:number,reported:number,unreported:number};
+/** A sum of durations: ms adds the ended attempts' known durations; running and unknown count the others. */
+export type FlowTimeTotal={ms:number,known:number,running:number,unknown:number};
+
+export type FlowAttempt={
+ /** attempt:TASK/N, the ref the graph is being given for attempts. */
+ ref:FlowRef,
+ n:number,
+ /** Its retry index: 0 for the first attempt, 1 for the second... */
+ retry:number,
+ started_at:number,
+ ended_at:number|null,
+ outcome:FlowAttemptOutcome,
+ /** ended_at - started_at; null while running or when unknown. */
+ duration_ms:number|null,
+ cost:FlowCost,
+ tokens:{input:number,output:number},
+ /** The node could not check the task out (its checkout failed) and it was put back to be retried. */
+ checkout_failed:boolean,
+};
+
+export type FlowAttempts={
+ /** Every attempt the task has, shown or not. */
+ total:number,
+ /** Attempts after the first. */
+ retries:number,
+ /** Failed attempts the hub counts against the task (task.failures). */
+ failures:number,
+ list:FlowAttempt[],
+ /** The oldest attempts not in list. */
+ more:number,
+ cost:FlowCostTotal,
+ time:FlowTimeTotal,
+};
+
+/** What a reading task said, as recorded. outcome, in order:
+ * pending      it has not finished (open, assigned, waiting);
+ * not_completed it ended without a result (cancelled, abandoned, superseded);
+ * stale        its result was marked stale (what it read changed since);
+ * approved     verdict approve;
+ * changes_requested verdict changes;
+ * findings_reported verdict comment (or none) and it reported findings new to the project;
+ * no_new_findings verdict comment and it reported none new: NOT an approval;
+ * commented    verdict comment where findings are not recorded (an internal task);
+ * no_verdict   done, with no verdict (and no new findings): NOT an approval. */
+export type FlowReviewOutcome='pending'|'not_completed'|'stale'|'approved'|'changes_requested'|'findings_reported'|'no_new_findings'|'commented'|'no_verdict';
+export type FlowReview={
+ verdict:'approve'|'changes'|'comment'|null,
+ outcome:FlowReviewOutcome,
+ /** Findings its report recorded on the project: all of them, and those it was first to report. null where findings are
+  * not recorded (internal tasks, whose findings stay in their report). */
+ findings:{reported:number,new:number}|null,
+ /** The revision it reviewed: its reviews edge. */
+ target:{ref:FlowRef,draft:number,revision:number}|null,
+};
+
+/** via_draft: the task writes on a draft (FlowTask.draft) and has no pull request of its own apart from the draft's: the
+ * merge is the draft's (GoalFlow.drafts), counted there. unpublished: a draft with no pull request (drafts only).
+ * unknown: not on record, as for a writer with no pull request and no draft edge (a correction pushed to an existing pull
+ * request, or a draft writer the graph does not link to its draft yet), or a draft whose publishing task is out of scope. */
+export type FlowMergeState='not_applicable'|'via_draft'|'unpublished'|'open'|'merged'|'closed_unmerged'|'unknown';
+export type FlowMerge={
+ state:FlowMergeState,
+ /** The pull request's number on the goal's repository; null when none, or not on that repository. */
+ pull:number|null,
+ published_at:number|null,
+ merged_at:number|null,
+ closed_at:number|null,
+ /** The branch it was merged into, and whether that is the default branch, as the merge webhook said; null: not said. */
+ base:string|null,
+ to_default:boolean|null,
+};
+export type FlowDelivery={
+ /** Never delivered: no record says a specific merge was. named_in_release_notes: merged, and this hub's release notes
+  * (Kinetic's own repository only) name the item's number: not proof that this merge is what shipped. not_recorded:
+  * nothing of the kind. not_applicable and via_draft: as the merge. */
+ state:'not_applicable'|'via_draft'|'named_in_release_notes'|'not_recorded',
+};
+
+export type FlowDecision={
+ /** draft: what becomes of a draft (draft.decided: take-over, publish, close, set-aside). room: a decision recorded in the
+  * item's room (decision.recorded), its text not included: the item's, so every draft on that item shows them. */
+ kind:'draft'|'room',
+ at:number,
+ choice:'take-over'|'publish'|'close'|'set-aside'|null,
+ revision:number|null,
+ by:'person'|'operator'|'lead'|'hub'|'unknown',
+};
+
+export type FlowTask={
+ ref:FlowRef,
+ id:number,
+ role:string,
+ stage:FlowStage,
+ writes:boolean,
+ /** The task it is a subtask of (its part-of edge to a task), when that task is the goal's; else null. */
+ parent:number|null,
+ origin:'lead'|'operator'|'maintainer'|'rule'|'label-legacy'|'hub'|null,
+ state:FlowTaskState,
+ ended_at:number|null,
+ source:FlowSource,
+ queue:FlowQueue,
+ attempts:FlowAttempts,
+ blocked_by:FlowBlockers,
+ /** For reading tasks; null for writers. */
+ review:FlowReview|null,
+ /** The draft the task's revisions are of: the newest it produced (writer), the one it starts from (continues) or reviews,
+  * and whether that revision is in what was published (revision <= the draft's published revision); null when the graph
+  * gives it no edge to a revision (a writer on a draft has none before its first revision or a continues edge). */
+ draft:{id:number,revision:number|null,starts_from:number|null,in_published:boolean|null}|null,
+ /** What became of the pull request Kinetic opened with this task's own result (not a draft's: see drafts). */
+ merge:FlowMerge,
+ delivery:FlowDelivery,
+};
+
+export type FlowRevision={ref:FlowRef,n:number,
+ /** Its writer (its produces edge), when that task is in scope; null otherwise. */
+ task:number|null,
+ attempt:number,
+ /** It only brought the draft up to its base: no writer round. */
+ refresh:boolean,
+ created_at:number};
+
+export type FlowDraft={
+ id:number,
+ /** Its item (the revisions' part-of edge). */
+ item:FlowRef|null,
+ number:number,
+ state:'open'|'published'|'closed'|'unknown',
+ /** Revisions in all, and the newest (at most limits.revisions), oldest first. */
+ revisions_total:number,
+ revisions:FlowRevision[],
+ revisions_more:number,
+ published_revision:number|null,
+ decisions:FlowDecision[],
+ decisions_more:number,
+ /** Its pull request (the fixes edge to its item) and what became of it. */
+ merge:FlowMerge,
+ delivery:FlowDelivery,
+};
+
+/** An edge of the graph slice, both ends the goal's: kind as graph.ts names it (blocks, part-of, produces, continues,
+ * reviews, fixes, supersedes, ... and those being added for goals, criteria and attempts); drawn: by the lead or an
+ * operator (link), else derived from the hub's tables. */
+export type FlowLink={from:FlowRef,to:FlowRef,kind:string,drawn:boolean};
+
+export type GoalFlow={
+ v:typeof GOAL_FLOW_VERSION,
+ /** criteria_revision: the revision of the goal's criteria its criterion refs are of, as the caller gave it. */
+ goal:{key:string,repo:string,ref:FlowRef,criteria_revision:number},
+ /** When it was read, ms. */
+ at:number,
+ tasks:FlowTask[],
+ /** In-scope linked tasks past limits.tasks, not traced: not in tasks, nothing of them read; a ref may still name one. */
+ tasks_more:number,
+ drafts:FlowDraft[],
+ drafts_more:number,
+ /** The graph slice's edges with both ends in scope; links_more: those past limits.links. */
+ links:FlowLink[],
+ links_more:number,
+ totals:{
+  tasks:number,
+  attempts:number,
+  retries:number,
+  cost:FlowCostTotal,
+  time:FlowTimeTotal,
+  by_stage:Record<FlowStage,number>,
+  reviews:Record<FlowReviewOutcome,number>,
+  /** Distinct pull requests merged (by number), the tasks' own and the drafts', each once; drafts past limits.drafts included. */
+  merged:number,
+  /** Of those, the ones whose item this hub's release notes name (FlowDelivery): not a delivery count. */
+  named_in_release_notes:number,
+  /** Always null: the hub records no delivery of a specific merge, so none is counted or claimed. */
+  delivered:null,
+ },
+ /** Whether any list was cut (tasks_more, drafts_more, links_more, an attempts.more, revisions_more or decisions_more above 0). */
+ truncated:boolean,
+};
