@@ -1,4 +1,4 @@
-import {fit} from './fit';
+import {answerLimit,fit} from './fit';
 import {unavailableUpdates,type UpdateControl} from './update-control';
 import {graph,GraphError,KINDS as GRAPH_KINDS} from './graph';
 import type {RequestNode} from './node-requests';
@@ -1036,9 +1036,18 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
     audit('action.draft_round',`${r.repo}#${r.number}`,{repo:r.repo,number:r.number,from:a.from,task:r.task,round:r.round,findings:r.findings,why:a.why.trim()},c);
     return r;
    }},
-  'findings_list':{description:'Problems agents noticed outside their task and reported on FINDING lines (severity, path and line, title, evidence), kept per project, deduplicated by path and title, with how many tasks reported each and which. state: open (default: not yet filed or dismissed), filed (with the issue\'s URL), dismissed (with why), merged (into another) or all. A finding is never work by itself: file the ones worth an issue (finding_file), dismiss the rest (finding_dismiss), merge two that are the same (finding_merge). An issue filed this way is unlabelled, like any other: give it to agents only when a person asks or it is real backlog.',
-   inputSchema:obj({repo:S,state:{type:'string',enum:['open','filed','dismissed','merged','all']},limit:{...I,minimum:1,maximum:500}}),
-   run:a=>{const f=findingsArg();return {findings:f.list({repos:a.repo===undefined?null:[repoArg(a.repo)],state:a.state as FindingState|'all'|undefined,limit:a.limit})}}},
+  'findings_list':{description:'Problems agents noticed outside their task and reported on FINDING lines (severity, path and line, title, evidence), kept per project, deduplicated by path and title, with how many tasks reported each and which. state: open (default: not yet filed or dismissed), filed (with the issue\'s URL), dismissed (with why), merged (into another) or all. A finding is never work by itself: file the ones worth an issue (finding_file), dismiss the rest (finding_dismiss), merge two that are the same (finding_merge). An issue filed this way is unlabelled, like any other: give it to agents only when a person asks or it is real backlog. Order: open first, then high to low severity, most reports, most recently updated, lowest id. To read them all, page: true, then until next_cursor is null the same repo and state with cursor: next_cursor; each page is whole (never cut), at most limit findings and what fits one answer. A cursor of another repo or state is refused. What changes while you page (a new report, a decision, a new finding) may move past your place: such a finding can come twice or not at all; the rest come exactly once.',
+   inputSchema:obj({repo:S,state:{type:'string',enum:['open','filed','dismissed','merged','all']},limit:{...I,minimum:1,maximum:500},
+    page:{type:'boolean',description:'true: answer one page with next_cursor'},cursor:{type:'string',maxLength:256,description:'next_cursor of the page before; implies page'}}),
+   run:a=>{
+    const f=findingsArg(),repos=a.repo===undefined?null:[repoArg(a.repo)],state=a.state as FindingState|'all'|undefined;
+    if(a.page!==undefined&&typeof a.page!=='boolean')throw new ToolError('page is true or false');
+    if(a.cursor!==undefined&&(typeof a.cursor!=='string'||a.page===false))throw new ToolError('cursor is the next_cursor of an earlier page, and goes without page: false');
+    // Without page or cursor, the answer it always was.
+    if(a.page!==true&&a.cursor===undefined)return {findings:f.list({repos,state,limit:a.limit})};
+    if(a.limit!==undefined&&(!Number.isInteger(a.limit)||a.limit<1||a.limit>500))throw new ToolError("limit must be an integer from 1 to 500");
+    return f.page({repos,state,limit:a.limit,cursor:a.cursor??null,budget:answerLimit});
+   }},
   'item_create':{description:'Open an issue in a project through the App: work you or people found that has none yet. Look first whether one exists (project_items, graph). It starts nothing by itself: give it (item_give), usually to triage. body: what is wrong or wanted, how to see it, and who asked, where a person did. A problem an agent reported outside its task is a finding: finding_file.',
    inputSchema:obj({repo:S,title:{type:'string',maxLength:256},body:{type:'string',description:'Markdown'}},['repo','title','body']),
    run:async(a,c)=>{

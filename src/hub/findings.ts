@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import {AUDIT} from './catalog';
 import {Refused} from './coordinator';
 import {findingsSaid,normalized,SEVERITIES,type Severity} from './quality';
@@ -106,6 +107,13 @@ export function findings(store:Store,o:{items?:ProjectItems|null}={}){
   return reports.flatMap(r=>{const t=tasks.get(r.task);return t?[{task:r.task,number:t.number,kind:t.kind,role:t.role,at:r.at}]:[]}).slice(0,20);
  };
  const severityOrder=(s:string)=>s==='high'?0:s==='medium'?1:2;
+ // The list's order as a key compared left to right: open ones first, then by severity, reports (most first) and recency
+ // (newest first), and the id last, so no two findings tie. The order list() always had: it sorted rows read by id with a
+ // stable sort.
+ const keyOf=(r:Row):PageKey=>[r.state==='open'?0:1,severityOrder(r.severity),-r.reports,-r.updated_at,r.id];
+ const sorted=(state:string,repos:string[]|null)=>db.find<Row>('finding',where(state,repos),{order:'id'})
+  .map(r=>({r,k:keyOf(r)})).sort((a,b)=>compareKeys(a.k,b.k));
+ const shown=(r:Row)=>({...view(r),reported_by:reportsOf(r.id).slice(0,5)});
 
  const api={
   record,
@@ -116,10 +124,27 @@ export function findings(store:Store,o:{items?:ProjectItems|null}={}){
    const state=o.state??'open',limit=Math.min(500,Math.max(1,o.limit??200));
    if(o.repos&&!o.repos.length)return [];
    const repos=o.repos?.map(r=>r.toLowerCase())??null;
-   // Open ones first, then by severity, reports and recency.
-   const rows=db.find<Row>('finding',where(state,repos),{order:'id'})
-    .sort((a,b)=>Number(b.state==='open')-Number(a.state==='open')||severityOrder(a.severity)-severityOrder(b.severity)||b.reports-a.reports||b.updated_at-a.updated_at).slice(0,limit);
-   return rows.map(r=>({...view(r),reported_by:reportsOf(r.id).slice(0,5)}));
+   return sorted(state,repos).slice(0,limit).map(x=>shown(x.r));
+  },
+  // The same list in pages (HUB.md, Findings, Reading findings in pages): each page its findings in list()'s order, at most
+  // limit of them and at most budget characters of JSON with its cursor, and next_cursor to go on from (null: that was the
+  // last). A cursor holds the last finding's place in the order and which query it is of; it is refused with another state
+  // or repo. Each page reads the findings as they are then: what does not change while pages are read comes exactly once.
+  page(o:{repos?:string[]|null,state?:FindingState|'all',limit?:number,cursor?:string|null,budget:number}){
+   const state=o.state??'open',limit=Math.min(500,Math.max(1,o.limit??200));
+   const repos=o.repos?.map(r=>r.toLowerCase())??null,query=queryOf(state,repos);
+   const after=o.cursor==null?null:cursorKey(o.cursor,query);
+   const rows=repos&&!repos.length?[]:sorted(state,repos).filter(x=>!after||compareKeys(x.k,after)>0);
+   const findings:ReturnType<typeof shown>[]=[];
+   let used=pageOverhead,last:PageKey|null=null;
+   for(const x of rows){
+    if(findings.length>=limit)break;
+    const f=shown(x.r),n=JSON.stringify(f).length+1;
+    // At least one a page, or reading would never go on; one finding is far below any budget given.
+    if(findings.length&&used+n>o.budget)break;
+    findings.push(f);used+=n;last=x.k;
+   }
+   return {findings,next_cursor:findings.length<rows.length&&last?cursorOf(query,last):null};
   },
   // Files an open finding as a GitHub issue of its project, through the App. The caller decided it may.
   async file(id:number,by:By,why?:string|null){
@@ -199,3 +224,27 @@ export function findings(store:Store,o:{items?:ProjectItems|null}={}){
  return api;
 }
 export type Findings=ReturnType<typeof findings>;
+
+// Cursors of findings pages: base64url of {"v":1,"q":<query>,"k":<key>}, where query is a digest of the state and
+// repositories asked for and key the last finding's place in the order (keyOf). Nothing secret is in one and it reads
+// nothing it names. Validate format and query scope, not provenance.
+type PageKey=[number,number,number,number,number];
+const compareKeys=(a:PageKey,b:PageKey)=>{for(let i=0;i<5;i++)if(a[i]!==b[i])return a[i]!<b[i]!?-1:1;return 0};
+const queryOf=(state:string,repos:string[]|null)=>createHash('sha256').update(JSON.stringify([state,repos?[...new Set(repos)].sort():null])).digest('hex').slice(0,16);
+const cursorOf=(query:string,k:PageKey)=>Buffer.from(JSON.stringify({v:1,q:query,k})).toString('base64url');
+const cursorMax=256;
+// {"findings":[],"next_cursor":""} with a cursor as long as one can be, and room to spare.
+const pageOverhead=64+cursorMax;
+function cursorKey(cursor:unknown,query:string):PageKey{
+ const bad=()=>new Refused('invalid','cursor is the next_cursor of an earlier page, unchanged: start again without cursor');
+ if(typeof cursor!=='string'||!cursor.length||cursor.length>cursorMax||!/^[A-Za-z0-9_-]+$/.test(cursor))throw bad();
+ let v:unknown;
+ try{v=JSON.parse(Buffer.from(cursor,'base64url').toString('utf8'))}catch{throw bad()}
+ if(!v||typeof v!=='object'||Array.isArray(v))throw bad();
+ const {v:version,q,k,...rest}=v as Record<string,unknown>;
+ if(version!==1||typeof q!=='string'||!/^[0-9a-f]{16}$/.test(q)||Object.keys(rest).length||!Array.isArray(k)||k.length!==5||!k.every(Number.isSafeInteger))throw bad();
+ const [open,severity,reports,updated,id]=k as PageKey;
+ if(open!==0&&open!==1||severity<0||severity>2||reports>0||updated>0||id<1)throw bad();
+ if(q!==query)throw new Refused('invalid','This cursor is of another query (state or repo): give the state and repo of its first page, or start again without cursor');
+ return [open,severity,reports,updated,id];
+}
