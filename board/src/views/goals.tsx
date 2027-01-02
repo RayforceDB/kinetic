@@ -3,11 +3,12 @@ import { useEffect, useState } from "react";
 import { signInUrl, useHub } from "../hub";
 import { ago } from "../format";
 import { projectPath, taskPath } from "../route";
-import { answerNotes, budgetLine, byProject, doneStaleLine, evidenceAt, evidenceLabel, evidenceSummary, goalsMount, initialGoals, loadGoals, moreLine, nowLine, projectLine, shownFor, statusLabel, type GoalView, type GoalsState } from "../goals";
+import { acceptedLine, answerNotes, budgetLine, byProject, criterionMark, doneStaleLine, evidenceAt, gapsLine, goalsMount, markLabel, nextActor, initialGoals, loadGoals, moreLine, nowLine, projectLine, shownFor, statusLabel, type GoalView, type GoalsState } from "../goals";
 import { Empty, Link, Section, useTick } from "../ui";
 
 // Goals (src/hub/goal-board.ts): each project's goals side by side, read only. What each does next or why it is blocked,
 // when it last moved and how many of the tasks its budget allows are linked to it. For operators and a project's maintainers.
+// Per criterion: its verdict and a one-line finding; never a link to the report, which stays private to the hub.
 // The page is mounted anew for each identity (goalsIdentity: the session, the viewer's scope and the repository), so
 // nothing loaded for one is ever drawn for another; it is asked of the hub with the session's token and kept nowhere else.
 
@@ -16,8 +17,10 @@ const REFRESH_MS = 60_000;
 function Goal({ g }: { g: GoalView }) {
   const now = nowLine(g);
   const stale = doneStaleLine(g);
+  const actor = nextActor(g);
+  const total = g.criteria.length + g.criteria_more;
   return (
-    <li className={`finding note goal goal-${g.status}${stale ? " goal-done-stale" : ""}`}>
+    <li className={`finding note goal goal-card goal-${g.status}${stale ? " goal-done-stale" : ""}`}>
       <p>
         <strong>{g.title}</strong> <span className={`badge${g.status === "blocked" || stale ? " hot" : ""}`}>{statusLabel[g.status]}</span>{" "}
         {stale && <><span className="badge hot">Evidence stale</span>{" "}</>}
@@ -25,16 +28,22 @@ function Goal({ g }: { g: GoalView }) {
       </p>
       {stale && <p className="notice" role="alert">{stale}</p>}
       {now.text && <p><span className="muted">{now.label}:</span> {now.text}</p>}
+      {(g.status !== "done" || actor.actor) && (
+        <p className="goal-actor"><span className="muted">Who acts next:</span> <span className={actor.actor ? "" : "muted"}>{actor.who}</span></p>
+      )}
+      {total > 0 && <p className="goal-gaps small"><strong>{acceptedLine(g)}</strong> · {gapsLine(g)}</p>}
       {g.criteria.length > 0 && (
         <details className="small" open={!!stale}>
-          <summary>Done when ({g.criteria.length + g.criteria_more}) · {evidenceSummary(g)}</summary>
-          <ul>{g.criteria.map((c, i) => {
+          <summary>Done when ({total})</summary>
+          <ul className="goal-criteria">{g.criteria.map((c, i) => {
             const e = evidenceAt(g, i);
+            const { mark, finding } = criterionMark(e);
             return (
-              <li key={i} className={`evidence-${e.state}`}>
-                {c}{" "}
-                <span className={`badge${e.state === "stale" ? " hot" : ""}`}>{evidenceLabel[e.state]}</span>
+              <li key={i} className={`evidence-${e.state} goal-mark-${mark}`}>
+                <span className={`badge goal-mark${mark === "accepted" ? " ok" : mark === "stale" || mark === "rejected" ? " hot" : ""}`}>{markLabel[mark]}</span>{" "}
+                {c}
                 {e.task !== null && <span className="muted"> · <Link to={taskPath(e.task)}>#{e.task}</Link>, attempt {e.attempt}</span>}
+                {finding && <span className="goal-finding">{finding}</span>}
               </li>
             );
           })}</ul>
@@ -75,7 +84,7 @@ function GoalsPage({ id, csrf, repo }: { id: string | null; csrf: string; repo: 
       <div className="page-head">
         <div>
           <h1>Goals{repo ? <> in <Link to={projectPath(repo)}>{repo}</Link></> : null}</h1>
-          <p className="lede">The goals each project works toward at once: what each does next or why it is blocked, when it last moved, and how many tasks are linked to it of the most its budget allows. Read only.</p>
+          <p className="lede">The goals each project works toward at once: what each does next or why it is blocked, when it last moved, and how many tasks are linked to it of the most its budget allows; which criteria are accepted and who acts next. Private to operators and maintainers, read only.</p>
         </div>
       </div>
       {shown.kind === "signed-out" ? (

@@ -825,6 +825,14 @@ button.choice:disabled { opacity: 0.6; cursor: default; }
 .finding .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 .finding .actions:empty { display: none; }
 .finding pre.evidence { margin: 6px 0; padding: 8px 10px; background: var(--panel2); border: 1px solid var(--line); border-radius: 10px; font: 0.8125rem/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 14em; overflow: auto; }
+/* Goal cards (views/goals.tsx): verdicts per criterion, what is left, who acts next. */
+.goal-card .goal-gaps { color: var(--ink2); }
+.goal-card .goal-criteria { margin: 6px 0; padding-left: 0; list-style: none; }
+.goal-card .goal-criteria > li { margin: 4px 0; overflow-wrap: anywhere; }
+.goal-card .goal-mark { margin-right: 2px; }
+.goal-card .goal-mark.hot { color: var(--no); background: color-mix(in srgb, var(--no) 13%, transparent); }
+.goal-card .goal-mark-partial .goal-mark, .goal-card .goal-mark-unchecked .goal-mark { color: var(--accent); background: var(--accent-dim); }
+.goal-card .goal-finding { display: block; margin: 2px 0 0; color: var(--ink2); }
 .filters { display: inline-flex; gap: 8px; }
 .findings > li.note { display: block; }
 .note-text { white-space: pre-wrap; overflow-wrap: anywhere; }
