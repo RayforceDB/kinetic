@@ -95,6 +95,41 @@ Event types (the `data` field is JSON):
 | `loop.registered` | `loop:KEY` | `{key, round, kind:'hypothesis'\|'trial'\|'validation', task, repo, pin, max_trials, prior:{round?, task, attempt, sha256}\|null, why, by}` (private, lead tokens only): the lead recorded an internal task as a round of an experiment loop (`loop_register`; HUB.md, Experiment loops) |
 | `loop.settled` | `loop:KEY` | `{key, round, kind, task, outcome, reason, task_state, attempt, attempt_outcome, sha256\|null, stale_prior?, independent?, by}` (private, lead tokens only): the round settled on its task's actual state and the digest of its report, never the report itself (`loop_settle`) |
 | `loop.round_ended` | `loop:KEY` | `{key, round, kind, task, task_state, attempt, outcome\|null, outcomes, because:'ended'\|'registered'\|'sweep', next}` (private, lead tokens only, bus topic `lead`): a round's task ended unsettled; once per round, task, attempt and state, never for a settled round (`loops.ts` `loopWakes`). No part of the ledger's state |
+| `project.identity` | project key, `OWNER/REPO` | `{key, name, repository_id?}` (private): from here on GitHub calls the project `name` (Project names, below) |
+
+## Project names
+
+A project has a fixed **key** and a **current name**. The key is the
+`OWNER/REPO` the hub stores: tasks, items, drafts, settings and rooms are kept
+by it, and it never changes. The current name is what GitHub calls the
+repository. `src/hub/project-identity.ts` is the only place that maps the two.
+It reads the `project.identity` events and nothing else, so it works without
+GitHub and for a project that is not on GitHub; an event counts from inside the
+transaction that writes it. A project without one is called by its key.
+
+- **GitHub** is asked by the current name. The hub's code names a project by
+  its key, and the App it holds (`appByKey`) puts the current name into the
+  path; GraphQL variables and a branch's `head` filter take `ownerAndName`.
+  A node is told the current name (`task.assign` `repo`), and the links the hub
+  and the board write have it. Whom GitHub lets maintain a project (`access.ts`)
+  is asked by the key.
+- **Pull requests**: an address is stored as GitHub gave it and matches under
+  every name the project has had (`pullWhere`, `samePull`, `isPull`). Where
+  another project has or had one of these names, the row's project decides.
+- **Typed names**: MCP tools and the bus take the key and the current name, in
+  the fields that name a project, an item or a room, never in text. They become
+  the key once, where the request comes in (`typedIn`). A name that fits two
+  projects is refused. The refusal names only projects the asker may see: an
+  agent its task's, a person those they maintain or had work in, a token every
+  one. Whoever sees none of them gets each method's own answer for an unknown
+  project: the request is answered under a name no project has, and the answer
+  shows the name as typed (`Unseen`). A `ref` beside a `repo` is a branch, a tag
+  or a commit, not a project. The goal tools and the node's choice of projects
+  take the key. Code that holds a key uses it as it is and never reads it as a
+  typed name: another project may be called by it now.
+- **Names in text and links**: a room of the public API, a review comment's
+  address in `draft_round` and the items a hold's reason names are found under
+  the key and the current name; a comment's address also under a former one.
 
 ## Bus: `wss://HUB/bus/v1`
 

@@ -7,8 +7,9 @@ import type {GitHubApp} from './github-app';
 import type {Emit,Store} from './store';
 import {watchesCi} from './registry';
 import {skipOver} from './turns';
-import {closeResults,mergeResults,mergeTold,pullOf} from './fixed-elsewhere';
+import {closeResults,mergeResults,mergeTold} from './fixed-elsewhere';
 import {ci,notNull,type Rdb} from './rdb';
+import {currentName,githubUrl,isNamed,pullIn} from './project-identity';
 
 // Every issue and pull request of a project, labelled or not, as the lead
 // sees it (HUB.md, The lead). The App's webhooks become private events on the
@@ -67,7 +68,7 @@ export type ItemSummary={repo:string,number:number,kind:'pr'|'issue',title:strin
 // GitHub's own limit for an item: rules look for a pull request's labels here (current), so none may be cut.
 const labelsMax=100;
 const labelsOf=(i:Record<string,any>)=>Array.isArray(i.labels)?i.labels.map((l:any)=>typeof l==='string'?l:l?.name).filter((n:unknown):n is string=>typeof n==='string').slice(0,labelsMax):[];
-const htmlUrl=(repo:string,kind:'pr'|'issue',number:number,given:unknown)=>typeof given==='string'&&given.startsWith('https://github.com/')?given:`https://github.com/${repo}/${kind==='pr'?'pull':'issues'}/${number}`;
+const htmlUrl=(db:Rdb,repo:string,kind:'pr'|'issue',number:number,given:unknown)=>typeof given==='string'&&given.startsWith('https://github.com/')?given:githubUrl(db,repo,`/${kind==='pr'?'pull':'issues'}/${number}`);
 
 // A pull request as the hub knows it now, for what a webhook or a read of it (pr, already recorded), or a task
 // done on it, may open: its title, labels, draft, state and head from the row, its base from the latest
@@ -125,7 +126,7 @@ export function toldState(db:Rdb,repo:string,number:number):Told|null{
 // does not say, or when the entry's URL is not that of its own number in repo. dated: the entry itself proves the merge.
 // made: p is GitHub's answer to the request that opened it, so what the hub was told of it came later.
 export function pullState(db:Rdb,repo:string,p:Record<string,any>,made=false):{state:PullState,dated:boolean}{
- const at=pullOf(String(p.html_url)),none={state:null,dated:false};
+ const at=pullIn(db,repo,p.html_url),none={state:null,dated:false};
  if(!at||at.repo.toLowerCase()!==repo.toLowerCase()||!made&&p.number!==at.number)return made?{state:'open',dated:false}:none;
  const told=toldState(db,repo,at.number);
  if(made)return {state:told?told.state:'open',dated:false};
@@ -155,7 +156,7 @@ export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:
   const merged=kind==='pr'?(typeof i.merged==='boolean'?i.merged:i.merged_at?true:before?before.merged===1:false):undefined;
   const draft=kind==='pr'?(typeof i.draft==='boolean'?i.draft:before?before.draft===1:false):undefined;
   return {repo,number:i.number,kind,title:String(i.title??'').slice(0,300),author:login(i.user),labels:labelsOf(i),state:i.state==='closed'?'closed':'open',
-   ...kind==='pr'?{merged,draft}:{},url:htmlUrl(repo,kind,i.number,kind==='pr'&&i.pull_request?.html_url?i.pull_request.html_url:i.html_url)};
+   ...kind==='pr'?{merged,draft}:{},url:htmlUrl(db,repo,kind,i.number,kind==='pr'&&i.pull_request?.html_url?i.pull_request.html_url:i.html_url)};
  }
  // A pull request's head only moves forward: a head is taken when GitHub's updated_at for it (at) is no
  // older than the one the known head came with. A webhook delivered late, or a read of GitHub that
@@ -299,7 +300,7 @@ export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:
  // Checks finished on a commit: every open pull request at that head hears it.
  async function pullsAt(repo:string,sha:string,given:unknown[]):Promise<number[]>{
   const numbers=new Set<number>();
-  for(const pr of given)if(posInt(record(pr)?.number)&&(record(record(pr)!.base)?.repo?.full_name??repo).toLowerCase()===repo.toLowerCase())numbers.add(record(pr)!.number);
+  for(const pr of given)if(posInt(record(pr)?.number)&&isNamed(db,repo,record(record(pr)!.base)?.repo?.full_name??currentName(db,repo)))numbers.add(record(pr)!.number);
   for(const r of db.find<{number:number}>('item',{repo:ci(repo),head:sha,kind:'pr'},{cols:['number']}))numbers.add(r.number);
   if(!numbers.size&&app){
    // A fork's pull request is not in the payload: ask GitHub which pull requests have this commit.
@@ -358,7 +359,7 @@ export function itemEvents(store:Store,coord:Coordinator,app:GitHubApp|null,log:
     const c=merge(row?.head===sha?row.checks:null);
     if(row&&current)db.update('item',{repo:row.repo,number},{checks:JSON.stringify(c),head:sha,updated_at:store.now()});
     if(row&&!row.head)pinSkips(row.repo,number,sha,null,false);
-    const s:ItemSummary=row?fromRow(row):{repo,number,kind:'pr',title:'',author:null,labels:[],state:'open',url:htmlUrl(repo,'pr',number,null)};
+    const s:ItemSummary=row?fromRow(row):{repo,number,kind:'pr',title:'',author:null,labels:[],state:'open',url:htmlUrl(db,repo,'pr',number,null)};
     const state=checksState(c)!;
     const check={name:run,conclusion,sha,...url?{url}:{},source:name};
     emit('item.checks',subject(s),{...s,action:'completed',check,checks:state.state,failing:state.failing});

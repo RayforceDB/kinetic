@@ -6,6 +6,7 @@ import {closesIssue,closingNumbers,closingDirective,scopeSaid,scopeStored} from 
 import {createRoom,itemRoom} from './rooms';
 import {Refused} from './coordinator';
 import type {Store} from './store';
+import {namesOf,pullIn,pullWhere,samePull} from './project-identity';
 
 // A scope that changes after a draft's pull request was opened (#310, HUB.md, A scope that changed). The pull request keeps
 // the title, description and commits it was opened with, which are people's to edit: given partial (item_give, a SCOPE:
@@ -36,7 +37,9 @@ export type Say='partial'|'fix';
 // from: the writer an inherited one was carried from (scope_from).
 export type Statement={seq:number,scope:Say|null,by:'given'|'report'|'lost'|'reopened'|'inherited',task:string,revision?:number,from?:string};
 export type ScopeDecision={seq:number,pull_url:string,published:Say,from:Say,scope:Say,head:string,base:string|null,revision:number,evidence:Statement|null,why:string,by:Record<string,unknown>};
-export type PullScope={draft:Draft,pull:{repo:string,number:number},published:Say,recorded:Say,revision:number,since:Statement[],decision:ScopeDecision|null,
+export type PullScope={draft:Draft,pull:{repo:string,number:number},
+ // Every name the project has had: a closing reference may use any.
+ names:readonly string[],published:Say,recorded:Say,revision:number,since:Statement[],decision:ScopeDecision|null,
  // The scope that counts now, and one that agrees with the pull request, said since and not delivered.
  newest:Statement|null,undelivered:Statement|null,
  // Whether a scope was said or decided after the pull request was opened.
@@ -110,13 +113,13 @@ function statements(db:Rdb,d:Draft):Statement[]{
 // What the record says of the scope of the pull request a draft publishes; null when no draft does. A closed draft too: its
 // pull request may still be open.
 export function draftScope(db:Rdb,d:Draft|null):PullScope|null{
- const at=/^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)$/i.exec(d?.pull_url??'');
+ const at=d&&pullIn(db,d.repo,d.pull_url);
  if(!d||!at||d.pull_task===null)return null;
  const t=db.get<{kind:string,scope:string|null}>('task',{id:d.pull_task},{cols:['kind','scope']});
  if(!t)return null;
  const recorded:Say=scopeStored(t).partial?'partial':'fix';
  const e=eventsOf(db,{type:'draft.scope_settled',data:like(`%"draft":${d.id}%`)}).filter(e=>e.data?.draft===d.id).at(-1);
- const decision=e?{seq:e.seq,...e.data} as ScopeDecision:null;
+ const decision=e?{seq:e.seq,...e.data,...samePull(db,d.repo,e.data.pull_url,d.pull_url)?{pull_url:d.pull_url}:{}} as ScopeDecision:null;
  // What nobody said again only stands against the pull request, never for it. A fix carried to a writer is no word against a
  // revision that reported partial work after that fix was given (from: when its source was last given it, 0 when not on this
  // draft), as the silent revisions after it stay partial (drafts.ts, #309).
@@ -136,12 +139,12 @@ export function draftScope(db:Rdb,d:Draft|null):PullScope|null{
   if(waits)undelivered=s;
   else{newest=s;undelivered=null}
  }
- return {draft:d,pull:{repo:at[1]!,number:Number(at[2])},published:decision?.published??recorded,recorded,revision:latestRevision(db,d.id)?.n??0,
+ return {draft:d,pull:at,names:namesOf(db,d.repo),published:decision?.published??recorded,recorded,revision:latestRevision(db,d.id)?.n??0,
   since,decision,newest,undelivered,
   later:!!decision||(all.at(-1)?.seq??0)>opened};
 }
 export const pullScope=(db:Rdb,repo:string,number:number)=>
- draftScope(db,db.get<Draft>('draft',{pull_url:ci(`https://github.com/${repo}/pull/${number}`)},{order:[['id','desc']]}));
+ draftScope(db,db.get<Draft>('draft',pullWhere(db,repo,number),{order:[['id','desc']]}));
 
 // Whether the newest decision still holds: for the head, the base and the published revision it was made at, with no newer
 // revision, no push on its way and no other scope said since. at null: GitHub was not read, and the head the hub last wrote
@@ -162,7 +165,7 @@ const partialTitle=(n:number)=>new RegExp(String.raw`^\s*(?:Part of|Docs for|Tes
 const partialBody=(n:number)=>new RegExp(String.raw`^\s*Partial work on #${n} \(`,'im');
 // Replacement evidence is stricter than linked_issues: no task origins, code examples or
 // additional numbers sharing a closing keyword. Qualified links must name this repository.
-export function replacementIssues(repo:string,live:Pick<LiveText,'title'|'body'>):number[]{
+export function replacementIssues(repo:string|readonly string[],live:Pick<LiveText,'title'|'body'>):number[]{
  if(scopeSaid(live.body)==='partial')return [];
  // A non-whitespace separator keeps the keyword and reference on opposite sides of code apart.
  let fence='';
@@ -178,7 +181,7 @@ export function replacementIssues(repo:string,live:Pick<LiveText,'title'|'body'>
 }
 // What of a pull request's title and description does not say scope, each naming the text to edit. A fix's description must
 // close the issue by itself: GitHub takes a squash's title from the commit, when there is one, and not from the pull request.
-export function textProblems(d:{repo:string,number:number},live:Pick<LiveText,'title'|'body'>,scope:Say):string[]{
+export function textProblems(d:{repo:string|readonly string[],number:number},live:Pick<LiveText,'title'|'body'>,scope:Say):string[]{
  const {repo,number}=d,out:string[]=[];
  if(scope==='partial'){
   if(closesIssue(live.title,repo,number))out.push(`its title closes #${number}`);
@@ -208,7 +211,7 @@ export function scopeConflict(s:PullScope,live:LiveText|null):ScopeConflict|null
   recovery:`check what the pull request does, then ${settle('fix')} or ${settle('partial')}`};
  // An edit that makes a fix leave the issue open is a person's own when nothing was said since it was opened. One that makes
  // partial work close it never passes unsaid.
- const text=live&&(want==='partial'||s.later)?textProblems(d,live,want):[];
+ const text=live&&(want==='partial'||s.later)?textProblems({repo:s.names,number:n},live,want):[];
  const said=(x:Statement)=>x.by==='given'?`given to task ${x.task}`:x.by==='reopened'?`task ${x.task} was reopened with it`:x.by==='inherited'?`carried to task ${x.task}`:x.revision?`said by revision ${x.revision} (task ${x.task})`:`said by task ${x.task}`;
  const from=newest&&newest.scope===want?said(newest):'as draft_scope decided';
  const stale=!!decision&&!holds;
@@ -246,7 +249,7 @@ export async function allCommits(get:(path:string)=>Promise<{status:number,body:
  return out;
 }
 const messageOf=(c:Commit)=>typeof c?.commit?.message==='string'?c.commit.message as string:'';
-export const closingCommits=(commits:Commit[],repo:string,number:number)=>commits.filter(c=>closesIssue(messageOf(c),repo,number));
+export const closingCommits=(commits:Commit[],repo:string|readonly string[],number:number)=>commits.filter(c=>closesIssue(messageOf(c),repo,number));
 // A closing keyword broken with a zero-width space, as neutralTitle breaks those of a title: read the same, closing nothing.
 const neutral=(text:string)=>text.replace(closingDirective,m=>m[0]+'\u200b'+m.slice(1));
 const credit=/^\s*co-authored-by:\s*\S/i,breaking=/^BREAKING[ -]CHANGE: \S/,trailer=/^[A-Za-z][\w-]*: \S/;
@@ -320,7 +323,7 @@ export async function settleScope(store:Store,read:ScopeRead,a:ScopeAsk){
  const pr=await read.pull(pull.repo,pull.number),live=liveText(pr);
  if(pr.merged===true||pr.state!=='open')throw invalid(`${d.pull_url} is ${pr.merged===true?'merged already: if it did part of the issue, reopen the issue and waive it (draft_waive)':'closed'}`);
  if(!live.head||a.head!==undefined&&a.head!==live.head)throw new Refused('stale',`${d.pull_url} is at ${live.head??'no known head'}, not ${a.head}: look at it again; nothing recorded`);
- const problems=textProblems(d,live,a.scope);
+ const problems=textProblems({repo:s.names,number:n},live,a.scope);
  // GitHub closes issues only from the default branch, whatever the text says.
  const main=pr.base?.repo?.default_branch,elsewhere=typeof main==='string'&&live.base!==main;
  let closing=0;
@@ -328,7 +331,7 @@ export async function settleScope(store:Store,read:ScopeRead,a:ScopeAsk){
   let commits:Commit[];
   try{commits=await read.commits(pull.repo,pull.number,pr)}
   catch(e){throw invalid(`Whether the commits of ${d.pull_url} close #${n} could not be read (${String((e as Error)?.message??e).slice(0,200)}): try again, or ${giveAgain(n)}`)}
-  closing=closingCommits(commits,pull.repo,n).length;
+  closing=closingCommits(commits,s.names,n).length;
   // Its branch's own commits are its squash's text (squash.ts), so they would close the issue whatever the description says.
   if(closing&&(rayforceDev(pull.repo,d.base)||rayforceDev(pull.repo,pr.base?.ref??null)))
    throw invalid(`${closing} commit${closing===1?'':'s'} of ${d.pull_url} close${closing===1?'s':''} #${n}, and ${pull.repo} merges them as they are: ${giveAgain(n)}`);

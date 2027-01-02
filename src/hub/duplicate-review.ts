@@ -4,6 +4,8 @@ import type {ProjectItems} from './project-items';
 import {RETRO} from './catalog';
 import {findingsSaid} from './quality';
 import {isWriter} from './rules';
+import {isNamed} from './project-identity';
+import type {Rdb} from './rdb';
 
 // An attestation for the lead to verify, never a disposition of carried findings.
 // Accept only a single literal trailer immediately before the final changes verdict.
@@ -34,9 +36,9 @@ export type Evidence=NonNullable<ReturnType<typeof duplicateReview>>;
 export function matchesReview(d:Evidence,head:unknown,branch:unknown,base:unknown){
  return d.head===head&&d.branch===branch&&d.base===base;
 }
-export async function mergedReplacement(items:ProjectItems,repo:string,d:Evidence){
+export async function mergedReplacement(db:Rdb,items:ProjectItems,repo:string,d:Evidence){
  const r=await items.call(repo,'GET',`/pulls/${d.replacement}`).catch(()=>null);
  const pr=r?.body as Record<string,any>|undefined;
  return r?.status===200&&pr?.number===d.replacement&&pr.state==='closed'&&pr.merged===true&&pr.base?.ref===d.branch
-  &&typeof pr.base?.repo?.full_name==='string'&&pr.base.repo.full_name.toLowerCase()===repo.toLowerCase();
+  &&isNamed(db,repo,pr.base?.repo?.full_name);
 }

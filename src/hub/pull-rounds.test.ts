@@ -1790,6 +1790,29 @@ test('draft_round: the lead gives a review round on named threads or a checks ro
  }finally{await h.stop()}
 });
 
+test('draft_round: a comment\'s address under a former name of the project, or the current one, names its thread',async()=>{
+ const {gh,h,lead,c}=await world();
+ try{
+  const {pull}=await published(gh,h,lead,c),now='acme/engine';
+  // GitHub answers with addresses under the project's current name.
+  const at=(id:number,body:string)=>({...comment(id,'carol',body),url:`https://github.com/${now}/pull/${pull.number}#discussion_r${id}`});
+  gh.threads.set(`${now}#${pull.number}`,[thread('T_a','src/a.ts',[at(21,'Clamp it.')]),thread('T_b','README.md',[at(22,'Say more.')])]);
+  const own=[...gh.installations.values()].flat().find(r=>r.full_name===repo)!;
+  own.full_name=now;gh.items.set(now,gh.items.get(repo)!);gh.items.delete(repo);
+  for(const [k,v] of [...gh.refs])if(k.startsWith(`${repo} `)){gh.refs.delete(k);gh.refs.set(now+k.slice(repo.length),v)}
+  h.hub.store.write(emit=>emit('project.identity',repo,{key:repo,name:now},false));
+  const ask=(url:string)=>h.tool(lead,'draft_round',{repo,number:6,from:'review',threads:[url],why:'Carol asked.'});
+  // Another pull request, another project or no comment: none of its threads.
+  for(const url of [`https://github.com/${repo}/pull/${pull.number+1}#discussion_r22`,`https://github.com/octo/other/pull/${pull.number}#discussion_r22`,`https://github.com/${repo}/pull/${pull.number}`])
+   await expect(ask(url)).rejects.toThrow();
+  const r=await ask(`https://github.com/${repo}/pull/${pull.number}#discussion_r22`);
+  expect(r).toMatchObject({number:6,kind:'review',findings:['T1']});
+  const t=h.hub.coord.task(Number(r.task))!;
+  expect(t.instructions).toContain('Say more.');
+  expect(t.instructions).not.toContain('Clamp it.');
+ }finally{await h.stop()}
+});
+
 test('the default branch\'s checks: watched per project; a red commit is one question to the maintainers and operators',async()=>{
  const {gh,h,lead}=await world();
  try{

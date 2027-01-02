@@ -3,6 +3,7 @@ import type {GitHubApp} from './github-app';
 import {overlap} from './quality';
 import {ci,ne} from './rdb';
 import type {Store} from './store';
+import {isPull} from './project-identity';
 
 // A pull request merged into a project's default branch may change what an open draft of another issue was written
 // against, without any conflict (HUB.md, Drafts behind a merge): the same files, changed underneath it. The hub
@@ -35,8 +36,7 @@ export function staleDrafts(store:Store,o:{app:GitHubApp|null,log?:(line:Record<
   const inst=db.get<{installation_id:number}>('projects',{full_name:ci(repo),active:1},{cols:['installation_id']})?.installation_id;
   if(!inst)return;
   // The live drafts of other issues: the merged pull request's own draft is closed by the merge.
-  const pull=`https://github.com/${repo}/pull/${number}`;
-  const drafts=db.find<Draft>('draft',{repo:ci(repo),state:ne('closed')}).filter(d=>(d.pull_url??'').toLowerCase()!==pull.toLowerCase());
+  const drafts=db.find<Draft>('draft',{repo:ci(repo),state:ne('closed')}).filter(d=>!isPull(db,repo,number,d.pull_url));
   if(!drafts.length)return;
   const pr=record(await o.app.installationJson(inst,`/repos/${repo}/pulls/${number}`));
   const base=record(pr?.base),def=record(base?.repo)?.default_branch;

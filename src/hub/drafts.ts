@@ -24,6 +24,7 @@ import {grantsTo} from './coordinator';
 import {readinessRepos} from './settings';
 import {comparisonOf,type Comparison} from './revision-compare';
 import {integrationOf,type Integration} from './integration-evidence';
+import {githubUrl,isPull,pullKeys,pullKeysOf,samePull} from './project-identity';
 
 // Drafts (HUB.md, Drafts): work on an issue is iterated inside Kinetic before GitHub sees it. A
 // writer's result on an issue is not published when it finishes: it becomes the next revision of the
@@ -108,17 +109,16 @@ export const countsForReview=(mark:Consolidation|null,task:number)=>!mark||task>
 export function blockingFixing(db:Rdb,d:Draft,last:Revision):FixingPull[]{
  if(d.state!=='open')return [];
  const w=reopenWaiver(db,d),mark=pinned(db,d);
- const same=(a:string,b:string)=>a.toLowerCase()===b.toLowerCase();
  return fixingPulls(db,d.repo,d.number,[Number(last.task),...d.pull_task===null?[]:[d.pull_task]])
-  .filter(p=>!(w&&same(p.pull_url,w.pull_url)&&String(p.task)===w.task)
-   &&!(mark&&p.state==='open'&&mark.sources.some(s=>same(p.pull_url,`https://github.com/${d.repo}/pull/${s.number}`))));
+  .filter(p=>!(w&&samePull(db,d.repo,p.pull_url,w.pull_url)&&String(p.task)===w.task)
+   &&!(mark&&p.state==='open'&&mark.sources.some(s=>isPull(db,d.repo,s.number,p.pull_url))));
 }
 export const sourceList=(c:Consolidation)=>c.sources.map(s=>`#${s.number}`).join(', ');
 // What a task on a marked draft is told (coordinator.assignment): the sources and their heads.
-export function consolidationText(repo:string,c:Consolidation){
+export function consolidationText(db:Rdb,repo:string,c:Consolidation){
  return [`## Consolidation (draft_consolidate)`,'',
   `This draft is marked as a consolidation: its first publication replaces these pull requests of Kinetic's, as they were when it was marked, closes them with a link and credits their writers.`,
-  ...c.sources.map(s=>`- ${repo}#${s.number} (https://github.com/${repo}/pull/${s.number}) at ${s.head}`),'',
+  ...c.sources.map(s=>`- ${repo}#${s.number} (${githubUrl(db,repo,`/pull/${s.number}`)}) at ${s.head}`),'',
   'A writer carries their work into the draft. A review checks that the draft carries the work of each of them at that head, and says so for each (RAN or CHECKED); a source the draft should not replace is a finding.'].join('\n');
 }
 // A credit selection (#116, draft_credit_sources): the Kinetic pull requests a consolidation published without them
@@ -151,10 +151,10 @@ export function covers(c:CreditSources,output:string|null){
  return c.sources.every(s=>pins.has(s.number+'@'+s.head));
 }
 // What a review on a published draft with a selection not credited yet is told (coordinator.assignment).
-export function creditSourcesText(repo:string,c:CreditSources){
+export function creditSourcesText(db:Rdb,repo:string,c:CreditSources){
  return [`## Credit sources (draft_credit_sources)`,'',
   `This draft is published as ${c.pull_url} (revision ${c.revision}, head ${c.head}) without the pull requests it replaced recorded. The lead recorded that it carries the work of these pull requests of Kinetic's, as they are now:`,
-  ...c.sources.map(s=>`- ${repo}#${s.number} (https://github.com/${repo}/pull/${s.number}) at ${s.head}`),'',
+  ...c.sources.map(s=>`- ${repo}#${s.number} (${githubUrl(db,repo,`/pull/${s.number}`)}) at ${s.head}`),'',
   'This is a focused review of coverage: check that the published revision carries the work of each of them at that head; a missing change is a finding. '+
   'To approve, include a separate line for each source exactly as follows: '+coverageFormat+'. Substitute the pull number, its full recorded head and concrete evidence (which hunks or behavior match where). A test summary alone is insufficient. '+
   'Its checks and the rest of the change were reviewed before: do not repeat them. An approval lets the lead add their writers\' co-author credit (draft_credit, a commit that changes no file); it closes nothing and merges nothing.'].join('\n');
@@ -399,9 +399,9 @@ export function migrationFixes(corrections:BreakingCorrection[]):Map<string,Migr
 const liveDrafts=(db:Rdb)=>db.memo('drafts.live',['draft'],()=>{
  const issue=new Map<string,Draft>(),pull=new Map<string,Draft>();
  for(const d of db.find<Draft>('draft',{state:ne('closed')})){
-  const k=`${d.repo.toLowerCase()}#${d.number}`,u=d.pull_url?.toLowerCase();
+  const k=`${d.repo.toLowerCase()}#${d.number}`;
   if(!issue.has(k))issue.set(k,d);
-  if(u&&!pull.has(u))pull.set(u,d);
+  if(d.pull_url)for(const u of pullKeys(d.repo,d.pull_url))if(!pull.has(u))pull.set(u,d);
  }
  return {issue,pull};
 });
@@ -506,7 +506,10 @@ export const roundsSpent=(db:Rdb,d:Pick<Draft,'id'|'granted'|'round_cap'>,budget
 // earlier revision). The hub opens none by itself then, and asks (drafts.ts, ask).
 export const roundsClosed=(db:Rdb,d:Pick<Draft,'id'|'granted'|'round_cap'|'question'>,budget:number)=>d.question!==null||roundsSpent(db,d,budget);
 // The draft a pull request publishes (its pull_url), not closed, or null.
-export const draftOfPull=(db:Rdb,repo:string,number:number)=>own(liveDrafts(db).pull.get(`https://github.com/${repo}/pull/${number}`.toLowerCase()));
+export const draftOfPull=(db:Rdb,repo:string,number:number):Draft|null=>{
+ const {pull}=liveDrafts(db);
+ return own(pullKeysOf(db,repo,number).map(u=>pull.get(u)).find(d=>d!==undefined));
+};
 // A task that reviews a draft revision: it needs a node that applies the revision first (ready drafts).
 export const reviewsDraft=(t:{kind:string,draft?:number|null,draft_rev?:number|null,role:string,parent:number|null})=>
  t.kind==='issue'&&t.draft!=null&&t.draft_rev!=null&&!isWriter(t.role);
@@ -832,7 +835,7 @@ export function drafts(store:Store,o:{rounds?:number,then?:RoundsThen,leadFirst?
   const w=reopenWaiver(db,d);
   const own=[Number(last.task),...d.pull_task===null?[]:[d.pull_task]];
   const fixing=d.state==='open'?fixingPulls(db,d.repo,d.number,own):[];
-  const waived=(url:string)=>!!w&&url.toLowerCase()===w.pull_url.toLowerCase();
+  const waived=(url:string)=>!!w&&samePull(db,d.repo,url,w.pull_url);
   for(const p of blockingFixing(db,d,last))
    blockers.push({kind:'fixed-elsewhere',detail:`${describeFixing(p)} already fixes ${d.repo}#${d.number}`,task:String(p.task),pull_url:p.pull_url,pull_state:p.state,scope:p.scope,...p.moved?{moved:p.moved}:{}});
   if(w){
@@ -843,7 +846,7 @@ export function drafts(store:Store,o:{rounds?:number,then?:RoundsThen,leadFirst?
    if(!o.timeline)blockers.push({kind:'timeline-unread',detail:`GitHub's timeline of ${d.repo}#${d.number} cannot be read here to check for another pull request fixing it`});
    else try{
     for(const p of await o.timeline(d.repo,d.number,own))
-     if(!waived(p.url)&&!fixing.some(f=>f.pull_url.toLowerCase()===p.url.toLowerCase()))
+     if(!waived(p.url)&&!fixing.some(f=>samePull(db,d.repo,f.pull_url,p.url)))
       blockers.push({kind:'fixed-elsewhere-github',detail:`${p.url} (${p.state}) already fixes ${d.repo}#${d.number}, as GitHub's timeline shows`,pull_url:p.url,pull_state:p.state});
    }catch(e){blockers.push({kind:'timeline-unread',detail:`GitHub's timeline of ${d.repo}#${d.number} could not be read to check for another pull request fixing it: ${String((e as Error)?.message??e).slice(0,200)}`})}
   }

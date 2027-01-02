@@ -58,6 +58,7 @@ import {GOAL_ACTORS,GOAL_STATUSES,GOAL_VERDICTS,goalLimits} from './goals';
 import {goalService,GoalServiceError,type GoalActor,type GoalService} from './goal-service';
 import {maxReadiness,readinessShown,unready,type Confirmation} from './readiness';
 import {KINDS as LOOP_KINDS,leadsAlone,LoopError,loopLedger,loopLimits,loopOpenSchema,OUTCOMES as LOOP_OUTCOMES} from './loops';
+import {ProjectNameError,typedIn,Unseen,type Sees} from './project-identity';
 
 // MCP at /mcp: Streamable HTTP, answered as plain JSON (no server-initiated
 // stream), stateless, bearer token. Operator, lead and advisor tokens steer the hub,
@@ -1640,6 +1641,8 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
   const room=typeof a?.room==='string'?a.room:null,task=room?taskOf(room):/^task_/.test(tool)&&/^\d{1,15}$/.test(String(a?.id??a?.task??''))?Number(a.id??a.task):null;
   return room&&itemOf(room)||(task===null?null:db.get<{repo:string,number:number}>('task',{id:task},{cols:['repo','number']})??null);
  };
+ // Whose projects a refused name may say: the lead, the operators and the advisor see every one, an agent its task's.
+ const seesProject=(c:Caller):Sees=>key=>c.kind==='brain'||coord.task(c.attempt.task)?.repo.toLowerCase()===key.toLowerCase();
  async function rpc(m:any,c:Caller):Promise<object|null>{
   const ok=(result:unknown)=>({jsonrpc:'2.0',id:m.id,result});
   const err=(code:number,message:string)=>({jsonrpc:'2.0',id:m.id??null,error:{code,message}});
@@ -1662,15 +1665,21 @@ export function mcp(store:Store,coord:Coordinator,rooms:Rooms,options:McpOptions
    case 'tools/call':{
     const tool=tools[m.params?.name];
     if(!tool)return err(-32602,`Unknown tool ${String(m.params?.name).slice(0,64)}`);
+    const byGoal=String(m.params.name).startsWith('goal_');
+    const unseen=new Unseen();
+    let args:any;
+    // By the key from here on. The goal tools read the names given to them themselves.
+    try{args=byGoal?m.params?.arguments:typedIn(db,m.params?.arguments,seesProject(c),unseen)}
+    catch(e){if(e instanceof ProjectNameError)return ok({content:[{type:'text',text:e.message}],isError:true});throw e}
     if(c.kind==='brain'&&(c.scope==='lead'||c.scope==='advisor')){
-     const a=m.params?.arguments,at=itemIn(m.params.name,a);
+     const a=args,at=itemIn(m.params.name,a);
      options.onActed?.(c.scope,String(m.params.name),typeof a?.room==='string'?a.room.slice(0,200):at?`#${at.repo.toLowerCase()}/${at.number}`:undefined);
     }
     try{
-     let value=await tool.run(m.params?.arguments??{},c);
+     let value=await unseen.answer(()=>tool.run(args??{},c));
      // What the lead noted about the item it looks at or acts on, by title.
      const page=m.params.name==='task_get'&&m.params.arguments?.report_from!==undefined;
-     const at=!standalone&&!page&&c.kind==='brain'&&options.memory&&value&&typeof value==='object'?itemIn(m.params.name,m.params.arguments):null,notes=at?options.memory!.about(at.repo,at.number):[];
+     const at=!standalone&&!page&&c.kind==='brain'&&options.memory&&value&&typeof value==='object'?itemIn(m.params.name,args):null,notes=at?options.memory!.about(at.repo,at.number):[];
      if(notes.length&&!Array.isArray(value))value={...value as object,your_notes:notes};
      // What the lead cannot read whole comes as the part that fits, and says so first (fit.ts). Never its playbook, which
      // it was given when it connected, nor a patch's page, which is exact and small enough.

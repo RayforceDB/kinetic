@@ -1,6 +1,7 @@
 import {ci,gt,notNull,oneOf,type Rdb,type Where} from './rdb';
 import {isRoom} from '../shared/bus';
 import {outcome} from './item-events';
+import {keyNamed,typed,unclear} from './project-identity';
 
 // Public, read-only REST API (v1): a thin snapshot over the materialised
 // tables for curl, caches and the site. Live updates go through the bus. It
@@ -121,7 +122,7 @@ export function api(db:Rdb){
   if(project!==null&&!repo.test(project))return fail(400,'invalid-repo');
   const where:Where={id:gt(p.cursor)};
   if(state!==null)where.state=oneOf(hubStates(state));
-  if(project!==null)where.repo=ci(project);
+  if(project!==null)where.repo=ci(keyNamed(db,project));
   const rows=db.find<Record<string,any>>('task',where,{order:'id',limit:p.limit+1,
    cols:['id','repo','number','ref','role','state','attempts','created_at','kind','title','priority','comment_url','pull_url','ended_at','merged_at','closed_at','review_state','checks']});
   const page_=rows.slice(0,p.limit);
@@ -162,7 +163,9 @@ export function api(db:Rdb){
  function room(name:string,url:URL){
   const since=Number(url.searchParams.get('since')??0),limit=Number(url.searchParams.get('limit')??100);
   if(!Number.isSafeInteger(since)||since<0||!Number.isInteger(limit)||limit<1||limit>500)return fail(400,'invalid-page');
-  const full=name.startsWith('#')?name:'#'+name;
+  const asked=name.startsWith('#')?name:'#'+name;
+  // By either name of its project; a name that fits several is only the key it is.
+  const full=unclear(db,{room:asked}).length?asked:typed(db,asked,()=>false);
   if(!isRoom(full)||!db.exists('room',{name:full,public:1}))return fail(404,'not-found');
   const rows=db.find<{seq:number,ts:number,data:string}>('event',{subject:full,type:'room.message',seq:gt(since)},{order:'seq',limit:limit+1,cols:['seq','ts','data']});
   const items=rows.slice(0,limit).map(r=>{const d=JSON.parse(r.data);return {seq:r.seq,ts:r.ts,from:d.from,kind:d.kind??'message',text:d.text,mentions:d.mentions??[],...d.reply_to?{reply_to:d.reply_to}:{},...d.decision?{decision:d.decision}:{}}});

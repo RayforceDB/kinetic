@@ -7,6 +7,7 @@ import {createHash} from 'node:crypto';
 import {kindOf} from './catalog';
 import {verdictLine,verdictOf} from '../shared/verdict';
 import type {ProjectItems} from './project-items';
+import {pullUrls} from './project-identity';
 
 // Instructions and context (HUB.md, Instructions and context): an agent sees only its own item's room,
 // so work the coordinator refers to travels with the assignment. item_give and task_instruct take
@@ -298,7 +299,7 @@ export function checkInstructions(text:string|undefined,context:readonly Context
 export function historyNotes(db:Rdb,repo:string,number:number,o:{instructions?:string,context:readonly unknown[],exclude?:number}):string[]{
  const notes:string[]=[];
  const numbers=new Set<number>([number]);
- const issue=db.get<{number:number,pull_url:string|null}>('draft',Object.assign(raw('(or (== number @n) (== (lower pull_url) @u))',{n:number,u:`https://github.com/${repo}/pull/${number}`.toLowerCase()}),{repo:ci(repo)}),
+ const issue=db.get<{number:number,pull_url:string|null}>('draft',Object.assign(raw('(or (== number @n) (in (lower pull_url) @u))',{n:number,u:pullUrls(db,repo,number)}),{repo:ci(repo)}),
   {order:[['id','desc']]});
  if(issue){numbers.add(issue.number);const p=Number(/\/pull\/(\d+)$/.exec(issue.pull_url??'')?.[1]);if(Number.isSafeInteger(p)&&p>0)numbers.add(p)}
  const list=[...numbers];

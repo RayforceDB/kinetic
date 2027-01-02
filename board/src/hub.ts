@@ -1,6 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import type { Acted, Card, Choice, Column, Counts, Delivery, HubEvent, LeadStatus, LeadTurn, Message, RoomInfo, RoomItem, Session, Snapshot, Viewer, Waiting, WorkQuery } from "./types";
-import { CONTROL_ROOM, speakerOf } from "./format";
+import { CONTROL_ROOM, callProjects, speakerOf } from "./format";
 
 // The board's one connection to its hub: the bus on this origin. The first
 // paint comes from `snapshot`; after that every change arrives as an event, so
@@ -782,6 +782,7 @@ export function useAllRooms(): boolean {
 
 function load(s: Snapshot, asked: number) {
   const b = s.board;
+  callProjects(b.projects);
   const rooms = asSeen(b.rooms, b.viewer);
   const viewer = confirmed(b.viewer);
   // A later snapshot of the same person that knows them for a maintainer of more: what that opens comes with it.

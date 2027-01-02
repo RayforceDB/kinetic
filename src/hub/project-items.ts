@@ -17,6 +17,7 @@ import {Ancestry,proposalOnTarget} from './ancestry';
 import {allCommits,closingCommits,giveAgain,liveText,neutralSquash,pullScope,scopeConflict,wanted} from './scope-conflict';
 import {closesIssue} from './scope';
 import {rayforceDev} from './squash';
+import {githubUrl,isNamed,ownerAndName,pullWhere} from './project-identity';
 
 // A project's open issues and pull requests as the board shows them (HUB.md,
 // Giving work to agents from the board): read from GitHub with the App's
@@ -134,7 +135,7 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
     items.push({number:i.number,kind:i.pull_request?'pr':'issue',title:String(i.title??'').slice(0,300),
      labels:Array.isArray(i.labels)?i.labels.map((l:any)=>typeof l==='string'?l:l?.name).filter((n:unknown):n is string=>typeof n==='string').slice(0,30):[],
      author:typeof i.user?.login==='string'?i.user.login:null,
-     url:typeof i.html_url==='string'&&i.html_url.startsWith('https://github.com/')?i.html_url:`https://github.com/${full}/${i.pull_request?'pull':'issues'}/${i.number}`,
+     url:typeof i.html_url==='string'&&i.html_url.startsWith('https://github.com/')?i.html_url:githubUrl(db,full,`/${i.pull_request?'pull':'issues'}/${i.number}`),
      updated_at:typeof i.updated_at==='string'?i.updated_at:null,created_at:typeof i.created_at==='string'?i.created_at:null,draft:i.draft===true,comments:Number.isSafeInteger(i.comments)?i.comments:0,state:i.state==='closed'?'closed':'open'});
    }
    if((r.body as unknown[]).length<perPage)break;
@@ -252,7 +253,7 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
  }
  // Puts a pull request in its base branch's merge queue at head, once. An answer that was lost is read back before anything is said of it.
  async function enqueue(inst:number,full:string,number:number,head:string,before:()=>void):Promise<{position:number|null,state:string|null,already?:true}>{
-  const [owner,name]=full.split('/'),what=`${full}#${number} was not put in GitHub's merge queue`;
+  const {owner,name}=ownerAndName(db,full),what=`${full}#${number} was not put in GitHub's merge queue`;
   const said=(b:any)=>(Array.isArray(b?.errors)?b.errors:[]).map((e:any)=>String(e?.message??e?.type??'')).filter(Boolean).join('; ').slice(0,300);
   const entry=(e:any)=>({position:Number.isSafeInteger(e?.position)?e.position as number:null,state:typeof e?.state==='string'?e.state.toLowerCase():null});
   const read=async()=>{
@@ -520,7 +521,7 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
     return said&&(said.body??'').length<=60_000?{text_digest:textDigest(fitText(full,number,said.title,said.body)),...note?{cut:note}:{}}:{};
    };
    const out:Record<string,unknown>={repo:full,number,kind,title:String(i.title??''),state:i.state==='closed'?'closed':'open',author:typeof i.user?.login==='string'?i.user.login:null,
-    labels:(i.labels??[]).map((l:any)=>typeof l==='string'?l:l?.name).filter((n:unknown)=>typeof n==='string'),url:typeof i.html_url==='string'?i.html_url:`https://github.com/${full}/${kind==='pr'?'pull':'issues'}/${number}`,
+    labels:(i.labels??[]).map((l:any)=>typeof l==='string'?l:l?.name).filter((n:unknown)=>typeof n==='string'),url:typeof i.html_url==='string'?i.html_url:githubUrl(db,full,`/${kind==='pr'?'pull':'issues'}/${number}`),
     created_at:i.created_at??null,updated_at:i.updated_at??null,closed_at:i.closed_at??null,body:clipText(i.body,60_000),...kind==='issue'?pinned(i):{},
     comments_total:total,comments:(Array.isArray(comments)?comments:[]).map(c=>({id:c.id,author:c.user?.login??null,created_at:c.created_at??null,url:c.html_url??null,
      kinetic:!!app&&c.performed_via_github_app?.id===app.appId,body:clipText(c.body,8000)}))};
@@ -560,7 +561,7 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
    out.tasks=db.find<Record<string,unknown>>('task',{repo:ci(full),number},
     {order:[['id','desc']],limit:50,cols:['id','role','state','priority','parent','pull_url','comment_url','created_at','ended_at','merged_at','closed_at','review_state']});
    const origin=db.get<{id:number,number:number,kind:string,role:string,state:string}>('task',{repo:ci(full),parent:null,
-    pull_url:ci(`https://github.com/${full}/pull/${number}`)},{cols:['id','number','kind','role','state']});
+    ...pullWhere(db,full,number)},{cols:['id','number','kind','role','state']});
    if(kind==='pr'&&origin)out.result_of={task:origin.id,number:origin.number,kind:origin.kind,role:origin.role,state:origin.state};
    const pend=db.find<{role:string,priority:number}>('pending_priority',{repo:full.toLowerCase(),number},{order:'role',cols:['role','priority']});
    if(pend.length)out.pending_priority=pend;
@@ -590,7 +591,7 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
    const b=r.body as any;
    if(!Number.isSafeInteger(b?.number))throw new ItemsError('unavailable','GitHub did not say which issue it opened');
    api.invalidate(p.full_name);
-   return {repo:p.full_name,number:b.number as number,url:typeof b?.html_url==='string'?b.html_url as string:`https://github.com/${p.full_name}/issues/${b.number}`};
+   return {repo:p.full_name,number:b.number as number,url:typeof b?.html_url==='string'?b.html_url as string:githubUrl(db,p.full_name,`/issues/${b.number}`)};
   },
   // Merges a pull request through the App (HUB.md, The lead). Refused, with the reason, when it is a draft,
   // closed, conflicting (for a draft's, by the hub's own merge too), its head moved from sha, the method is not allowed, or (unless force) its checks
@@ -663,7 +664,7 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
     const latest=await pull(inst,full,number);
     if(latest?.number!==number||latest.state!=='open'||latest.draft!==false||latest.merged!==false||
        latest.mergeable!==true||latest.mergeable_state!=='clean'||latest.head?.sha!==head||latest.base?.ref!==o.base||
-       latest.base?.repo?.full_name?.toLowerCase()!==full.toLowerCase()||typeof latest.user?.login!=='string'||latest.user.login.toLowerCase()!==o.author?.toLowerCase())
+       !isNamed(db,full,latest.base?.repo?.full_name)||typeof latest.user?.login!=='string'||latest.user.login.toLowerCase()!==o.author?.toLowerCase())
      throw new ItemsError('invalid','Self-merge requires the same clean, mergeable pull request');
     last=latest;
    }
@@ -677,15 +678,15 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
    let title=o.title,message=o.message;
    if(scope?.said){
     if(liveText(last).head!==head)throw unmerged('its head moved while it was checked. Look at it and merge it again');
-    const n=scope.s.draft.number,closing=scope.said==='partial'?closingCommits(commits,full,n).length:0;
-    if(scope.said==='partial'&&(closesIssue(title,full,n)||closesIssue(message,full,n)))throw unmerged(`it is partial work, and the title or message given closes #${n}: leave the closing words out`,false);
+    const n=scope.s.draft.number,closing=scope.said==='partial'?closingCommits(commits,scope.s.names,n).length:0;
+    if(scope.said==='partial'&&(closesIssue(title,scope.s.names,n)||closesIssue(message,scope.s.names,n)))throw unmerged(`it is partial work, and the title or message given closes #${n}: leave the closing words out`,false);
     if(closing){
      const why=`it is partial work and ${closing} of its commits still close${closing===1?'s':''} #${n}`;
      if(rayforceDev(full,last.base?.ref??null))throw unmerged(`${why}, which ${full} merges as they are: ${giveAgain(n)}`,false);
      if(!allowed.includes('squash'))throw unmerged(`${why}: only a squash leaves them out, and ${full} does not allow squash merges. Allow them, or ${giveAgain(n)}`,false);
      if(o.method!==undefined&&o.method!=='squash')throw unmerged(`${why}: a ${o.method} would close it. Merge it with method squash`,false);
      const plain=neutralSquash(commits,number,{title:title??String(last.title??''),...message!==undefined?{message}:{}});
-     if(!plain||closesIssue(`${plain.title}\n${plain.message}`,full,n))throw unmerged(`${why}, and a squash message without that and with all its credits does not fit. ${giveAgain(n).replace(/^c/,'C')}`,false);
+     if(!plain||closesIssue(`${plain.title}\n${plain.message}`,scope.s.names,n))throw unmerged(`${why}, and a squash message without that and with all its credits does not fit. ${giveAgain(n).replace(/^c/,'C')}`,false);
      method='squash';title=plain.title;message=plain.message;
     }
    }
@@ -695,7 +696,7 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
    // The base branch takes changes only through GitHub's merge queue: into it, at this head. The queue runs the checks and merges.
    if(r.status===405&&head&&/merge queue/i.test(String((r.body as any)?.message??''))){
     if(o.force===true)throw new ItemsError('invalid',`${full}#${number} was not merged: ${pr.base?.ref} takes changes only through GitHub's merge queue, and force does not go past it. Give it without force`);
-    if(message!==undefined&&scope?.said==='partial'&&closingCommits(commits,full,scope.s.draft.number).length)throw unmerged(`it is partial work whose commits close #${scope.s.draft.number}, and the merge queue takes no message without that: ${giveAgain(scope.s.draft.number)}`,false);
+    if(message!==undefined&&scope?.said==='partial'&&closingCommits(commits,scope.s.names,scope.s.draft.number).length)throw unmerged(`it is partial work whose commits close #${scope.s.draft.number}, and the merge queue takes no message without that: ${giveAgain(scope.s.draft.number)}`,false);
     const queued=await enqueue(inst,full,number,head,()=>{scopeHolds();o.beforeMerge?.()});
     api.invalidate(full);
     return {repo:full,number,merged:false,queued,sha:null,method:null,message:`${queued.already?'Already in':'Put in'} GitHub's merge queue at ${head.slice(0,12)}: not merged yet. GitHub merges it once the queue's checks pass; its merge or its removal comes as an event`,
@@ -707,7 +708,7 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
    // The branch Kinetic pushed for a task goes once its work is merged.
    const ref=typeof pr.head?.ref==='string'?pr.head.ref:'';
    let branch_deleted:string|undefined;
-   if(/^kinetic\/task-\d+$/.test(ref)&&String(pr.head?.repo?.full_name??'').toLowerCase()===full.toLowerCase()){
+   if(/^kinetic\/task-\d+$/.test(ref)&&isNamed(db,full,pr.head?.repo?.full_name)){
     const d=await call(inst,'DELETE',`/repos/${full}/git/refs/heads/${ref}`).catch(e=>{log({level:'warn',job:'project-items',repo:full,error:String((e as Error)?.message??e).slice(0,200)});return null});
     if(d&&(d.status===204||d.status===200||d.status===422))branch_deleted=ref;
    }
@@ -723,7 +724,7 @@ export function projectItems(db:Rdb,app:GitHubApp|null,options:{now?:()=>number,
    const item=await call(inst,'GET',`/repos/${full}/issues/${number}`);
    if(item.status!==200)throw new ItemsError('not-found',`No item #${number} in ${full}`);
    const i=item.body as any,kind:'pr'|'issue'=i?.pull_request?'pr':'issue';
-   if(issueOnly&&(i?.number!==number||'pull_request' in i||!['open','closed'].includes(i.state)||typeof i.html_url!=='string'||i.html_url.toLowerCase()!==`https://github.com/${full.toLowerCase()}/issues/${number}`))
+   if(issueOnly&&(i?.number!==number||'pull_request' in i||!['open','closed'].includes(i.state)||typeof i.html_url!=='string'||i.html_url.toLowerCase()!==githubUrl(db,full,`/issues/${number}`).toLowerCase()))
     throw new ItemsError('invalid',`Cannot verify that ${full}#${number} is an issue`);
    if(kind==='pr'&&i?.pull_request?.merged_at)throw new ItemsError('invalid',`${full}#${number} is merged`);
    if((i?.state==='closed'?'closed':'open')===state)throw new ItemsError('invalid',`${full}#${number} is already ${state}`);

@@ -24,6 +24,7 @@
 import {ci,like,type Rdb} from './rdb';
 import {eventsOf,revisionAt,type Draft} from './drafts';
 import {isTransient,messageOf,transientAnswer} from './github-app';
+import {isNamed,isPull,pullWhere} from './project-identity';
 
 export type AncestryKind='displaced'|'unprovable'|'unavailable';
 // transient: unavailable because GitHub did not answer, or answered a rate limit, a 429 or a 5xx (github-app.ts, isTransient):
@@ -114,7 +115,7 @@ export async function startsOn(get:Get,repo:string,number:number,first:string|nu
 // task pass unread, and it returns false. True: checked, against the target pr names.
 export async function proposalOnTarget(get:Get,db:Rdb,repo:string,number:number,pr:{head?:any,base?:any,user?:any,body?:unknown}):Promise<boolean>{
  const m=/^kinetic\/task-(\d+)$/.exec(String(pr.head?.ref??''));
- if(!m||String(pr.head?.repo?.full_name??'').toLowerCase()!==repo.toLowerCase())return false;
+ if(!m||!isNamed(db,repo,pr.head?.repo?.full_name))return false;
  const t=db.get<{id:number,repo:string,kind:string,ref:string,pull_url:string|null,target:string|null,base:string|null}>('task',{id:Number(m[1])},{cols:['id','repo','kind','ref','pull_url','target','base']});
  if(t?.kind!=='issue')return false;
  if(t.repo.toLowerCase()!==repo.toLowerCase()){
@@ -125,9 +126,8 @@ export async function proposalOnTarget(get:Get,db:Rdb,repo:string,number:number,
   if(!ours&&db.exists('projects',{full_name:ci(t.repo),active:1}))return false;
   throw unprovable(`task ${t.id} is recorded for ${t.repo}, not for ${repo} (a repository renamed or moved since?)`);
  }
- const url=`https://github.com/${repo}/pull/${number}`;
- if(t.pull_url?.toLowerCase()!==url.toLowerCase())throw unprovable(`task ${t.id} has not recorded #${number} as its pull request`);
- const d=db.get<Draft>('draft',{pull_url:ci(url)}),{bases,first}=d?draftBases(db,d,t.ref):{bases:[t.ref],first:null};
+ if(!isPull(db,repo,number,t.pull_url))throw unprovable(`task ${t.id} has not recorded #${number} as its pull request`);
+ const d=db.get<Draft>('draft',pullWhere(db,repo,number)),{bases,first}=d?draftBases(db,d,t.ref):{bases:[t.ref],first:null};
  // A revision whose push has no answer yet may be on the branch already.
  const pending=d&&d.pending_rev!==null?revisionAt(db,d.id,d.pending_rev)?.base_ref:null;
  await onTarget(get,repo,String(pr.base?.ref??''),pending?[...bases,pending]:bases,d?.base??t.target??t.base);

@@ -9,6 +9,7 @@ import {createRoom,itemRoom} from './rooms';
 import type {Store} from './store';
 import {tokenSender} from './tokens';
 import {verdictOf} from '../shared/verdict';
+import {githubUrl} from './project-identity';
 
 // A review no node may run because the only nodes that would take it are the pull request author's own (HUB.md, Reviews
 // only the author's nodes could run): the lead claims it (review_claim) and completes it (review_complete) with a review
@@ -179,7 +180,7 @@ export function reviewClaims(store:Store,coord:Coordinator,o:{items:()=>ProjectI
    if(open.length)throw new Refused('invalid',`Review ${a.review_id} approves while ${open.map(t=>`task ${t}`).join(', ')} ${open.length===1?'is':'are'} outstanding: an approval with an outstanding finding is no approval`);
    if(missing.length)throw new Refused('invalid',`Earlier findings of ${t0.role} have no disposition: ${missing.map(t=>`task ${t}`).join(', ')}. Each needs DISPOSITION: <task> addressed|obsolete — why, in the review or in dispositions`);
   }
-  const url=typeof r.html_url==='string'?r.html_url:`https://github.com/${t0.repo}/pull/${t0.number}#pullrequestreview-${a.review_id}`;
+  const url=typeof r.html_url==='string'?r.html_url:githubUrl(db,t0.repo,`/pull/${t0.number}#pullrequestreview-${a.review_id}`);
   const lines=items.filter(i=>i.d).map(i=>`DISPOSITION: ${i.prior.task} ${i.d!.outcome} — ${i.d!.why||'(no reason given)'}${lead.has(i.prior.task)&&i.d===lead.get(i.prior.task)?` (said by the lead, ${login})`:''}`);
   // The review's text, quoted so none of its lines reads as a verdict or a disposition of this result.
   const quoted=body.trim()?body.trim().slice(0,6000).split('\n').map(l=>`| ${l}`):['| (no text)'];

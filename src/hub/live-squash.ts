@@ -79,7 +79,7 @@ export async function squashHistory(items:Pick<ProjectItems,'call'>,repo:string,
   }
   const check=await items.call(repo,'GET',`/pulls/${number}`),now=check.body as typeof pr;
   if(check.status===200&&(now?.state==='closed'||now?.merged===true))
-   return {why:`https://github.com/${repo}/pull/${number} was ${now.merged?'merged':'closed'} during commit read`};
+   return {why:`${typeof pr.html_url==='string'?pr.html_url:`https://github.com/${repo}/pull/${number}`} was ${now.merged?'merged':'closed'} during commit read`};
   if(check.status!==200||now?.head?.sha!==head||now.base?.ref!=='dev'||now.base.sha!==pr.base.sha||
    now.commits!==total||now.title!==pr.title||now.body!==pr.body||now.state!=='open'||now.draft!==pr.draft)
    return {why:'pull request changed during commit read'};

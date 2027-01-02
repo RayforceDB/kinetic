@@ -7,6 +7,7 @@ import {taskRef} from './room-names';
 import {isWriter} from './rules';
 import {RETRO,supersededBy} from './catalog';
 import {ci,ne,oneOf,raw,type Rdb} from './rdb';
+import {pullWhere} from './project-identity';
 
 // Findings that stand past a new head (HUB.md, Pull request status, Findings of a role that no longer
 // exists), shared by pr_status (prs.ts), item_give's gate (drafts.ts), giving (project-items.ts) and the
@@ -78,7 +79,7 @@ export function readsOf(db:Rdb,repo:string,number:number,head:string|null,tasks?
  const reads0=(r:string)=>!isWriter(r)&&r!==RETRO;
  for(const t of tasks??db.find<Task>('task',{repo:ci(repo),number,kind:'pr',parent:null},{order:'id'}))
   if(t.state==='done'&&reads0(t.role))reads.push({t,atHead:t.ref===head&&t.stale_at===null,where:t.ref.slice(0,10)});
- const draft=db.get<{id:number,published_rev:number|null,pushed_sha:string|null}>('draft',{state:ne('closed'),pull_url:ci(`https://github.com/${repo}/pull/${number}`)});
+ const draft=db.get<{id:number,published_rev:number|null,pushed_sha:string|null}>('draft',{state:ne('closed'),...pullWhere(db,repo,number)});
  if(draft&&draft.published_rev!==null)
   for(const t of db.find<Task>('task',Object.assign(raw('(and (not (nil? draft_rev)) (<= draft_rev @rev))',{rev:draft.published_rev}),{credit_selection:null,draft:draft.id,kind:'issue',parent:null,state:'done'}),{order:'id'}))
    if(reads0(t.role))reads.push({t,atHead:!!head&&draft.pushed_sha===head&&t.draft_rev===draft.published_rev,where:`draft revision ${t.draft_rev}`});

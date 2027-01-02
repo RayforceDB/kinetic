@@ -11,7 +11,7 @@ import {clip,HeldRefused,Refused,type Coordinator,type Task} from './coordinator
 import {applyPatch,blobId,NotText,parsePatch,patchContained,PatchError} from './patch';
 import {omittedText,withoutGitlinks} from '../shared/omitted';
 import {closingDirective,closingRef,references,scopeKey,scopeStored,scopeOf,scopeWritten,type Scope} from './scope';
-import {closeResults,describeFixing,fixingPulls,listFixing,mergeResults,mergeTold,pullOf,reopenWaiver} from './fixed-elsewhere';
+import {closeResults,describeFixing,fixingPulls,listFixing,mergeResults,mergeTold,reopenWaiver} from './fixed-elsewhere';
 import {pullState,recordOutcome,type PullState} from './item-events';
 import {linkedIssues} from './prs';
 import {isWriter} from './rules';
@@ -23,6 +23,7 @@ import {changelog,changelogWrong,mergePatch,type Merged} from './merge3';
 import {proposalsOf,refusalOf,supersessionRefusal,type Proposals} from './supersession';
 import {approvedBefore,compareRevisions,type Comparison} from './revision-compare';
 import {Ancestry,draftBases,onTarget,parentIs,startsOn,type Get} from './ancestry';
+import {currentName,githubUrl,isNamed,isPull,namesOf,ownerAndName,pullIn,pullWhere,samePull} from './project-identity';
 
 // Publishing a finished task, as soon as task.done is in the log. An issue's
 // non-empty final patch becomes a branch and a pull request opened by the App,
@@ -386,7 +387,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  // no other pull request is opened; the patch stays with the task.
  // Receipt recovery only observes an earlier attempt (never writes).
  async function correct(t:Task,inst:number,people:{login:string,account:number}[]|'observe-only'):Promise<string>{
-  const repo=t.repo,url=`https://github.com/${repo}/pull/${t.number}`;
+  const repo=t.repo,url=githubUrl(db,repo,`/pull/${t.number}`);
   // Older publishers could push any role's patch. Look for its receipt, but
   // never create a commit or retry a ref update for a non-writer.
   const blocked=!isWriter(t.role)?new Skipped('not-writer',`Role ${t.role} is not a writer; Kinetic does not push its patches to pull requests.`):null;
@@ -403,7 +404,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    const project=db.get<{repo_id:number}>('projects',{full_name:ci(repo),installation_id:inst,active:1},{cols:['repo_id']});
    const sameRepo=project&&[head,base].every(side=>{
     const r=record(side?.repo);
-    return r?.id===project.repo_id&&String(r?.full_name??'').toLowerCase()===repo.toLowerCase();
+    return r?.id===project.repo_id&&isNamed(db,repo,r?.full_name);
    });
    const origin=sameRepo?coord.tasksForPull(repo,t.number).find(o=>o.id!==t.id&&branchName(o.id)===branch):undefined;
    if(!origin)throw new Skipped('not-kinetic',`${repo}#${t.number} is not a pull request Kinetic opened from this repository, so Kinetic does not push to it.`);
@@ -471,14 +472,14 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  // Look for the PR, not the ref (deleted after closing, or created without a PR).
  // Only an empty list licenses a correction. Two results already mean ambiguity.
  async function legacyPull(t:Task,inst:number):Promise<string|null>{
-  const repo=t.repo,branch=branchName(t.id),owner=repo.split('/')[0]!;
+  const repo=t.repo,branch=branchName(t.id),{owner}=ownerAndName(db,repo);
   const {body}=await call(inst,'GET',`/repos/${repo}/pulls?head=${owner}:${branch}&state=all&per_page=2`,undefined,[200]);
   if(Array.isArray(body)&&body.length===0)return null;
   const pr=Array.isArray(body)&&body.length===1?record(body[0]):null;
   const target=t.target??t.base;
-  const sameRepo=(r:unknown)=>String(record(r)?.full_name??'').toLowerCase()===repo.toLowerCase();
+  const sameRepo=(r:unknown)=>isNamed(db,repo,record(r)?.full_name);
   if(!pr||!Number.isSafeInteger(pr.number)||pr.number<=0||pr.number===t.number||
-   typeof pr.html_url!=='string'||pr.html_url.toLowerCase()!==`https://github.com/${repo.toLowerCase()}/pull/${pr.number}`||
+   !isPull(db,repo,pr.number,pr.html_url)||
    pr.head?.ref!==branch||!sameRepo(pr.head.repo)||!sameRepo(pr.base?.repo)||
    (target&&pr.base.ref!==target)||typeof pr.body!=='string'||!pr.body.includes(marker(t.id))||
    coord.tasksForPull(repo,pr.number).length)throw Error(`Cannot uniquely verify legacy pull request for ${repo}:${branch}`);
@@ -518,7 +519,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  // #284). When it was is not known from it: GitHub's merged_at is kept for people only. A merge that only another webhook of it
  // told is recorded, but is no evidence of when (fixed-elsewhere.ts): its own webhook tells it then.
  function outcomeFound(emit:Emit,t:Task,url:string,p:Record<string,any>,state:'merged'|'closed',dated:boolean){
-  const {repo,number}=pullOf(url)!,merged=state==='merged',of={id:t.id,pull_url:url};
+  const {repo,number}=pullIn(db,t.repo,url)!,merged=state==='merged',of={id:t.id,repo:t.repo,pull_url:url};
   const told=merged?!dated&&!mergeTold(db,repo,number).length||mergeResults(db,of).length>0:closeResults(db,of).length>0;
   const base=record(p.base),main=record(base?.repo)?.default_branch;
   recordOutcome(db,emit,t,{repo:t.repo,number,url},state,(merged?null:coord.task(t.id)?.closed_at)??store.now(),told?null:{by:null,found:true,
@@ -565,10 +566,9 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  // (ownPull), wherever it is in the list: which came first says nothing (#272). One that is alone is not proved Kinetic's here (asked).
  async function foundPull(t:Proposal,inst:number){
   const branch=branchName(t.id);
-  const {body}=await call(inst,'GET',`/repos/${t.repo}/pulls?head=${t.repo.split('/')[0]!}:${branch}&state=all&per_page=100`);
+  const {body}=await call(inst,'GET',`/repos/${t.repo}/pulls?head=${ownerAndName(db,t.repo).owner}:${branch}&state=all&per_page=100`);
   // Only an empty list says there is none (#264), and one that contradicts itself, or links to another repository or number, says nothing.
-  const at=`https://github.com/${t.repo}/pull/`.toLowerCase();
-  const odd=(p:any)=>!Number.isSafeInteger(p?.number)||p.number<=0||String(p.html_url).toLowerCase()!==at+p.number||typeof p.head?.ref==='string'&&p.head.ref!==branch||p.state==='open'&&(p.merged===true||p.merged_at!=null);
+  const odd=(p:any)=>!Number.isSafeInteger(p?.number)||p.number<=0||!isPull(db,t.repo,p.number,p.html_url)||typeof p.head?.ref==='string'&&p.head.ref!==branch||p.state==='open'&&(p.merged===true||p.merged_at!=null);
   if(!Array.isArray(body)||body.length>=100||body.some(odd)||new Set(body.map(p=>p.html_url)).size<body.length)throw Error(`Invalid list of the pull requests of ${branch}`);
   if(body.length&&t.revision!==undefined&&body.every(p=>p.user?.type==='User'&&!lined(t,p)&&pullState(db,t.repo,p).state==='closed'))
    throw new Others(body.map(p=>p.number),`GitHub has only pull requests of ${branch} that people opened and closed (${body.map(p=>p.html_url).join(', ')}): what became of the hub's own request is not known while ${branch} is there`);
@@ -578,7 +578,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  function ours<P extends Record<string,any>|null>(t:Task,p:P):P{
   for(const side of ['head','base'] as const){
    const repo=p?.[side]?.repo;
-   if(repo!==undefined&&String(repo?.full_name).toLowerCase()!==t.repo.toLowerCase())throw new PatchError(`the ${side} of the pull request of ${branchName(t.id)}, ${p!.html_url}, is in ${typeof repo?.full_name==='string'?repo.full_name:'a repository GitHub does not name'}, not in ${t.repo}`);
+   if(repo!==undefined&&!isNamed(db,t.repo,repo?.full_name))throw new PatchError(`the ${side} of the pull request of ${branchName(t.id)}, ${p!.html_url}, is in ${typeof repo?.full_name==='string'?repo.full_name:'a repository GitHub does not name'}, not in ${t.repo}`);
   }
   return p;
  }
@@ -610,7 +610,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  // line: that one says what became of the request.
  async function sentPull(t:Task,inst:number,gone:boolean){
   const branch=branchName(t.id);
-  const {body}=await call(inst,'GET',`/repos/${t.repo}/pulls?head=${t.repo.split('/')[0]!}:${branch}&state=all&per_page=100`);
+  const {body}=await call(inst,'GET',`/repos/${t.repo}/pulls?head=${ownerAndName(db,t.repo).owner}:${branch}&state=all&per_page=100`);
   if(!Array.isArray(body)||body.length>=100||body.some(p=>typeof p?.html_url!=='string'||p.head?.ref!==branch))throw Error(`Invalid list of the pull requests of ${branch}`);
   return body.length?ours(t,await ownPull(t,body,gone)):null;
  }
@@ -889,24 +889,24 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   const replaced=new Set(supersededBy(t)),w=waivedFor(t);
   const all=fixingPulls(db,t.repo,t.number,[t.id]).filter(p=>{
    const n=/\/pull\/(\d+)$/.exec(p.pull_url)?.[1];
-   if(w&&String(p.task)===w.task&&p.pull_url.toLowerCase()===w.pull_url.toLowerCase())return false;
+   if(w&&String(p.task)===w.task&&samePull(db,t.repo,p.pull_url,w.pull_url))return false;
    return !(p.state==='open'&&n&&replaced.has(Number(n)));
   });
   if(!all.length)return null;
   const one=all.length===1?all[0]!:null,n=one?/\/pull\/(\d+)$/.exec(one.pull_url)?.[1]:null;
   return new Skipped('fixed-elsewhere',one?`${describeFixing(one)} already fixes ${t.repo}#${t.number}`
    +(one.state==='open'?`; further work on it is given on the pull request${n?` (#${n})`:''}, which takes it as a commit on its branch`:'')
-   :`${all.length} pull requests already fix ${t.repo}#${t.number}: ${listFixing(t.repo,all)}`,true);
+   :`${all.length} pull requests already fix ${t.repo}#${t.number}: ${listFixing(db,t.repo,all)}`,true);
  }
  async function stale(t:Task,inst:number):Promise<Skipped|null>{
   if(t.stale_at!==null)return new Skipped('stale',`Done for ${t.ref.slice(0,12)}; ${t.repo}#${t.number} has moved to a newer head since`);
   // For a draft's first publication, a finished writer that made no revision of it replaced nothing (#259).
   const none=(n:{id:number,draft:number|null})=>(t as Proposal).revision!==undefined&&n.draft===t.draft&&!db.exists('draft_revision',{task:n.id});
   // Nor one whose pull request this consolidation replaces, whichever of the two a start reports first (#272).
-  const from=supersededBy(t).map(n=>`https://github.com/${t.repo}/pull/${n}`.toLowerCase());
+  const from=supersededBy(t),replaces=(url:unknown)=>from.some(n=>isPull(db,t.repo,n,url));
   const newer=db.find<Row&{state:string,published_at:number|null,publish_error:string|null,draft:number|null,pull_url:string|null}>('task',{repo:ci(t.repo),number:t.number,role:t.role,parent:null,id:gt(t.id)},
    {order:'id',cols:['id','repo','number','attempts','state','published_at','publish_error','draft','pull_url']})
-   .find(n=>!from.includes(String(n.pull_url).toLowerCase())&&(['open','assigned','waiting'].includes(n.state)||n.published_at!==null||(n.publish_error===null&&!none(n)&&reportedRow(n))));
+   .find(n=>!replaces(n.pull_url)&&(['open','assigned','waiting'].includes(n.state)||n.published_at!==null||(n.publish_error===null&&!none(n)&&reportedRow(n))));
   if(newer)return new Skipped('superseded',`Task ${newer.id}, newer ${t.role} work on ${t.repo}#${t.number}, is ${newer.state==='done'?'published':newer.state}`);
   const item=db.get<{state:string,merged:number}>('item',{repo:ci(t.repo),number:t.number},{cols:['state','merged']});
   if(item?.state==='closed')return new Skipped('item-closed',`${t.repo}#${t.number} is ${item.merged?'merged':'closed'}`);
@@ -923,7 +923,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   // one waived for this task's draft after a reopen is not another (the waiver is checked again here).
   try{
    const w=waivedFor(t);
-   const one=(await timelineFixes(t.repo,t.number,[t.id],inst)??[]).find(p=>!(w&&p.url.toLowerCase()===w.pull_url.toLowerCase())&&!from.includes(p.url.toLowerCase()));
+   const one=(await timelineFixes(t.repo,t.number,[t.id],inst)??[]).find(p=>!(w&&samePull(db,t.repo,p.url,w.pull_url))&&!replaces(p.url));
    if(one)return new Skipped('fixed-elsewhere',`${one.url} (${one.state}) already fixes ${t.repo}#${t.number}`);
   }catch(e){log({level:'warn',job:'publish',task:t.id,timeline:String((e as Error)?.message??e).slice(0,200)})}
   return null;
@@ -939,7 +939,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    const i=record(record(e?.source)?.issue);
    if(e?.event!=='cross-referenced'||!i?.pull_request||typeof i.body!=='string'&&i.body!==null)continue;
    const from=record(i.repository)?.full_name;
-   if(typeof from==='string'&&from.toLowerCase()!==repo.toLowerCase())continue;
+   if(typeof from==='string'&&!isNamed(db,repo,from))continue;
    if(own.some(id=>String(i.body??'').includes(marker(id))))continue;
    const merged=!!record(i.pull_request)?.merged_at;
    if(!merged&&i.state!=='open')continue;
@@ -1027,7 +1027,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   `The new patch was not pushed. It is kept on task ${t.id}. Start a new writer task at the current PR head to push a new correction.`));
  function saveCorrection(t:Task,sha:string){
   const id=t.id;
-  const url=`https://github.com/${t.repo}/pull/${t.number}`;
+  const url=githubUrl(db,t.repo,`/pull/${t.number}`);
   const done={pushed:true as const,sha,url:`${url}/commits/${sha}`};
   store.write(emit=>{
    const saved=db.update('task',{id,corrected_at:null},r=>({correction_sha:sha,correction:'pushed',corrected_at:store.now(),
@@ -1101,13 +1101,13 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   const project=db.get<{repo_id:number}>('projects',{full_name:ci(repo),installation_id:inst,active:1},{cols:['repo_id']});
   const tasks=new Set(db.find<{id:number}>('task',{repo:ci(repo)},{cols:['id']}).map(t=>t.id));
   for(const n of numbers){
-   const own=db.get<{id:number}>('task',{pull_url:ci(`https://github.com/${repo}/pull/${n}`)},{order:[['id','desc']],cols:['id']});
+   const own=db.get<{id:number}>('task',pullWhere(db,repo,n),{order:[['id','desc']],cols:['id']});
    if(!own)throw new Provenance(`#${n} is not a pull request Kinetic opened in ${repo}`);
    const got=await call(inst,'GET',`/repos/${repo}/pulls/${n}`,undefined,[200,404]);
    const pr=got.status===200?record(got.body):null;
    if(!pr)throw new Provenance(`${repo}#${n} is not a pull request GitHub knows`);
    const head=record(pr.head),bot=record(pr.user);
-   const sameRepo=!!project&&[head,record(pr.base)].every(side=>record(side?.repo)?.id===project.repo_id&&String(record(side?.repo)?.full_name??'').toLowerCase()===repo.toLowerCase());
+   const sameRepo=!!project&&[head,record(pr.base)].every(side=>record(side?.repo)?.id===project.repo_id&&isNamed(db,repo,record(side?.repo)?.full_name));
    if(!sameRepo||head?.ref!==branchName(own.id))throw new Provenance(`${repo}#${n} is not on ${branchName(own.id)} of ${repo}, the branch Kinetic's task ${own.id} opened it from`);
    if(typeof bot?.login!=='string'||!bot.login.endsWith('[bot]')||bot.type!=='Bot')throw new Provenance(`${repo}#${n} was not opened by Kinetic's App`);
    if(o.open&&(pr.state!=='open'||pr.merged===true))throw new Provenance(`${repo}#${n} is ${pr.merged===true?'merged':'closed'}`);
@@ -1164,7 +1164,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    const why=none??await moved(inst,d.repo,p,pins.get(p))??since();
    if(why!==null){failed.push({number:p,error:why,left:true});continue}
    try{
-    await call(inst,'POST',`/repos/${d.repo}/issues/${p}/comments`,{body:`Superseded by ${url}, which consolidates this work for ${d.repo}#${d.number}. Closed by Kinetic.`},[201],undefined,still);
+    await call(inst,'POST',`/repos/${d.repo}/issues/${p}/comments`,{body:`Superseded by ${url}, which consolidates this work for ${currentName(db,d.repo)}#${d.number}. Closed by Kinetic.`},[201],undefined,still);
     await call(inst,'PATCH',`/repos/${d.repo}/pulls/${p}`,{state:'closed'},[200],undefined,still);
     closed.push(p);
    }catch(e){failed.push({number:p,error:String((e as Error)?.message??e).slice(0,200)})}
@@ -1511,7 +1511,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    for(const r of m[1]!.matchAll(new RegExp(closingRef,'gi'))){
     const ref=r[0],local=/^(?:([\w.-]+\/[\w.-]+))?#(\d+)$/.exec(ref)??/^()gh-(\d+)$/i.exec(ref),url=/^https?:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/(\d+)\/?[.,;:]?$/i.exec(ref);
     const at=local??url,repo=at?.[1]||d.repo;
-    const own=!!at&&repo.toLowerCase()===d.repo.toLowerCase()&&Number(at[2])===d.number;
+    const own=!!at&&namesOf(db,d.repo).some(n=>n.toLowerCase()===repo.toLowerCase())&&Number(at[2])===d.number;
     if(!own||scope.partial)return `a closing directive outside the draft's scope (${m[0].trim().slice(0,80)})${own?`: the draft is partial work on #${d.number} and closes nothing`:''}`;
    }
   }
@@ -1618,7 +1618,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    // commit are for the operator's preview: never recorded, audited or said in a room (#172).
    return {...base,message:{subject:message.split('\n')[0]!.slice(0,200),length:message.length,closes:new RegExp(closingDirective.source,'i').test(message),
     credit:trailersOf(message).people?.length??0,breaking:message.split('\n').filter(l=>breakingWord.test(l)).length,text:message},
-    author:signature(c!.author),committer:signature(c!.committer),commit_url:`https://github.com/${d.repo}/commit/${child}`,
+    author:signature(c!.author),committer:signature(c!.committer),commit_url:githubUrl(db,d.repo,`/commit/${child}`),
     fingerprint:createHash('sha256').update(JSON.stringify(['successor',base.draft,base.revision,base.task,base.pull_url,base.branch,base.parent,base.child,base.tree])).digest('hex')};
   }catch(e){
    if(e instanceof Provenance||e instanceof GitHubError)no(`GitHub could not tell: ${e.message}`);
@@ -1715,7 +1715,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
    const pr=got.status===200?record(got.body):null;
    if(!pr||pr.state!=='open'||pr.merged===true)throw new Refused('stale',`${d.pull_url} is ${pr?.merged===true?'merged':pr?'closed':'gone'}: Kinetic updates only an open pull request`);
    if(record(pr.head)?.ref!==branch)throw new Refused('stale',`${d.pull_url} is not on ${branch}`);
-   if(correction&&(!rayforceDev(d.repo,d.base)||pr.base?.ref!=='dev'||pr.head.repo?.full_name?.toLowerCase()!==d.repo.toLowerCase()))
+   if(correction&&(!rayforceDev(d.repo,d.base)||pr.base?.ref!=='dev'||!isNamed(db,d.repo,pr.head.repo?.full_name)))
     throw new Refused('stale','Published corrections require the Rayforce dev draft branch');
    return {pr,live:correction?ref:await readRef(),head:String(record(pr.head)?.sha??'')};
   };
@@ -2857,7 +2857,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  function keepSeen(d:Draft,seen:{t:Proposal,pull:Opened}[]){
   const had=eventsOf(db,{subject:`${d.repo}#${d.number}`,type:'draft.pull_seen'}).map(e=>e.data);
   store.write(emit=>{
-   for(const {t,pull} of seen)if(!had.some(x=>x?.task===t.id&&x.url===pull.url&&x.head===pull.sha&&x.state===pull.state))
+   for(const {t,pull} of seen)if(!had.some(x=>x?.task===t.id&&samePull(db,d.repo,x.url,pull.url)&&x.head===pull.sha&&x.state===pull.state))
     emit('draft.pull_seen',`${d.repo}#${d.number}`,{repo:d.repo,number:d.number,draft:d.id,revision:t.revision??null,task:t.id,url:pull.url,head:pull.sha,state:pull.state},false);
   });
  }
@@ -2865,7 +2865,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  // draft's own (keepSeen), was merged after all, as the hub was told since: before the next write, or long after (#284).
  function mergedBeside(d:Draft):Refused|null{
   const own=draftById(db,d.id)?.pull_url,x=eventsOf(db,{subject:`${d.repo}#${d.number}`,type:'draft.pull_seen'}).map(e=>e.data)
-   .find(x=>x?.draft===d.id&&x.url!==own&&pullState(db,d.repo,{html_url:x.url,number:pullOf(x.url)?.number}).state==='merged');
+   .find(x=>x?.draft===d.id&&!samePull(db,d.repo,x.url,own)&&pullState(db,d.repo,{html_url:x.url,number:pullIn(db,d.repo,x.url)?.number}).state==='merged');
   return x?Object.assign(new Refused('invalid',`${x.url} of revision ${x.revision} (task ${x.task}, ${branchName(x.task)}) was merged, and the draft of ${d.repo}#${d.number} has ${own??'another pull request'} beside it: `+
    `nothing more is written to that one. Close it on GitHub, which ends the draft, and give a writer if the issue still needs work (HUB.md, Left to a person)`),{unsettled:true,beside:true}):null;
  }
@@ -3180,7 +3180,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   const t=d.pull_task===last.task?coord.task(last.task):null;
   if(t&&!t.pull_url)throw new Refused('invalid',`The first publication of the draft of ${d.repo}#${d.number} (task ${last.task}) is in progress: its sources were fixed when it started. ${anew(last.task)}`);
   for(const n of list){
-   const own=db.get<{id:number,closed_at:number|null,merged_at:number|null}>('task',{pull_url:ci(`https://github.com/${d.repo}/pull/${n}`)},
+   const own=db.get<{id:number,closed_at:number|null,merged_at:number|null}>('task',pullWhere(db,d.repo,n),
     {order:[['id','desc']],cols:['id','closed_at','merged_at']});
    if(!own)throw new Refused('invalid',`#${n} is not a pull request Kinetic opened in ${d.repo}: supersedes names Kinetic's own only`);
    if(own.merged_at||own.closed_at)throw new Refused('invalid',`#${n} is already ${own.merged_at?'merged':'closed'}`);
@@ -3262,7 +3262,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   }
   // A refused first publication waits for this: the explicit retry.
   const blocking=st.blockers.filter(b=>b.kind!=='publish-refused'&&!(b.kind==='fixed-elsewhere'&&b.pull_state==='open'&&d.state==='open'
-   &&replaced.some(n=>b.pull_url.toLowerCase()===`https://github.com/${d.repo}/pull/${n}`.toLowerCase())));
+   &&replaced.some(n=>isPull(db,d.repo,n,b.pull_url))));
   const say=(text:string)=>store.write(emit=>{
    const t=coord.task(last.task);
    const room=t?ensureRoom(emit,store,t):itemRoom(d.repo,d.number);
@@ -3280,7 +3280,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
   };
   if(replaced.length&&d.state!=='open')throw new Refused('invalid',`supersedes applies to a draft's first publication; ${d.repo}#${number} is published as ${d.pull_url}`);
   for(const n of replaced){
-   const own=db.get<{id:number,closed_at:number|null,merged_at:number|null}>('task',{pull_url:ci(`https://github.com/${d.repo}/pull/${n}`)},
+   const own=db.get<{id:number,closed_at:number|null,merged_at:number|null}>('task',pullWhere(db,d.repo,n),
     {order:[['id','desc']],cols:['id','closed_at','merged_at']});
    if(!own)throw new Refused('invalid',`#${n} is not a pull request Kinetic opened in ${d.repo}: supersedes names Kinetic's own only`);
    if(own.merged_at||own.closed_at)throw await unsent(new Refused('invalid',`#${n} is already ${own.merged_at?'merged':'closed'}`));
@@ -3432,7 +3432,7 @@ export function publisher(store:Store,coord:Coordinator,app:GitHubApp|null,log:(
  // What was found holds for a head and a base commit, so it is worked out once for both: asked again, only the base is read.
  const merges=new Map<string,Promise<string[]>>();
  async function mergeBlocker(repo:string,number:number,head:string,target:string):Promise<{kind:'base-conflict'|'mergeability-unknown',detail:string}|null>{
-  const d=db.get<Draft>('draft',{pull_url:ci(`https://github.com/${repo}/pull/${number}`)});
+  const d=db.get<Draft>('draft',pullWhere(db,repo,number));
   if(!d)return null;
   const unknown=(why:string)=>({kind:'mergeability-unknown' as const,detail:`the hub could not check that what is published at ${head.slice(0,12)} merges into ${target}: ${why}. Ask again in a moment`});
   const inst=app?installation(d.repo):null;

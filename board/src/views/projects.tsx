@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { ExternalLink } from "../icon-set";
 import { call, useCards, useHub, weekCards } from "../hub";
 import { useHubQuery } from "../query";
-import { cost, tokens, num } from "../format";
+import { cost, githubRepo, tokens, num } from "../format";
 import { projectPath, roomPath, taskPath } from "../route";
 import type { Usage } from "../types";
 import { AgentMark, Avatar, Empty, Link, Section, useTick, WaitingItem } from "../ui";
@@ -329,7 +329,7 @@ export function Project({ repo }: { repo: string }) {
           {known && s.paused.has(known.toLowerCase()) && <p className="lede">Paused: Kinetic takes in no new work here and its queued tasks wait; live tasks finish.</p>}
           {known && <WorkSwitch repo={known} />}
           <p className="head-links">
-            <a href={`https://github.com/${repo}`} rel="noopener noreferrer">On GitHub <ExternalLink aria-hidden="true" /></a>
+            <a href={githubRepo(repo)} rel="noopener noreferrer">On GitHub <ExternalLink aria-hidden="true" /></a>
             <Link to={roomPath(`#${repo}`)}>Project room</Link>
             {known && (s.viewer.operator || s.viewer.maintains.some((x) => x.toLowerCase() === known.toLowerCase())) && <a href="#p-pipeline">Settings</a>}
           </p>

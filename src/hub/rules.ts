@@ -12,6 +12,7 @@ import {ci,ne,oneOf} from './rdb';
 import {carriedFor,handCarried,type Carried} from './carried';
 import {currentPull} from './item-events';
 import {createRoom,itemRoom} from './rooms';
+import {githubUrl} from './project-identity';
 
 // Only a writer can satisfy a rule with its own correction. Whether a role writes is its kind in
 // the catalog (catalog.ts), and for roles outside it the names that meant a writer before (revise,
@@ -424,7 +425,7 @@ export function rules(store:Store,coord:Coordinator,app:GitHubApp|null,log:(line
    const item=db.get<{labels:string,url:string,author:string|null,title:string}>('item',{repo:ci(d.repo),number:d.number},{cols:['labels','url','author','title']});
    const t=coord.task(rev.task);
    return {repo:d.repo,kind:'issue',number:d.number,head:null,base:d.base,draft:false,bot:!!item?.author?.endsWith('[bot]'),labels:item?JSON.parse(item.labels):[],
-    url:item?.url??`https://github.com/${d.repo}/issues/${d.number}`,files:JSON.parse(rev.files) as string[],
+    url:item?.url??githubUrl(db,d.repo,`/issues/${d.number}`),files:JSON.parse(rev.files) as string[],
     opening:t?{repo:d.repo,kind:'issue',number:d.number,ref:d.base_ref,base:t.base,target:t.target,title:t.title,body:t.body,authorId:t.author_id}:null};
   },
  };

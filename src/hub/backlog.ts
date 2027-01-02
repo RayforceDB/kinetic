@@ -25,6 +25,7 @@ import type {Store} from './store';
 import {turns as makeTurns,type Keyed,type Seen,type Was} from './turns';
 import type {Offer} from '../shared/bus';
 import {ci,ge,gt,ne,noneOf,notNull,oneOf} from './rdb';
+import {githubUrl,namesOf,pullKeys,pullKeysOf,samePull} from './project-identity';
 
 // The real backlog (HUB.md, Backlog; design/room-first.md C and G): per active project, the items that
 // have a next step for agents and nothing in flight, with that step and why, from the hub's records
@@ -98,7 +99,7 @@ export type PartEvidence={part_pulls:number[],unclaimed_accept:string[],accept_t
  reports:PartReport[],reports_left_out?:number,criteria:ReportedCriterion[],claims_omitted?:true};
 type Part={id:number,attempts:number,role:string,state:string,pull_url:string,output:string|null,merged_at:number};
 
-function partEvidence(db:Store['db'],tr:NonNullable<ReturnType<typeof triageOf>>,parts:Part[]):PartEvidence{
+function partEvidence(db:Store['db'],tr:NonNullable<ReturnType<typeof triageOf>>,repo:string,parts:Part[]):PartEvidence{
  const snapshot=acceptanceSnapshot(tr.id,tr.attempts,tr.output),reports:PartReport[]=[];
  const criteria:ReportedCriterion[]=snapshot.map(c=>({...c,text:shownCriterion(c.text),status:'unknown',claims:[]}));
  const over=acceptanceLeftOut(tr.output),pulls=new Set<number>(),legacy:string[]=[];
@@ -112,7 +113,7 @@ function partEvidence(db:Store['db'],tr:NonNullable<ReturnType<typeof triageOf>>
   // Reopening retains the pull URL. Only a fresh publication can tie it to the new result.
   if(redone(db,p.id)&&!db.find<{data:string}>('event',{type:'task.published',subject:String(p.id)},{cols:['data']}).some(e=>{
    const pub=JSON.parse(e.data);
-   return pub.kind==='pull_request'&&pub.url===p.pull_url&&pub.attempt===p.attempts;
+   return pub.kind==='pull_request'&&samePull(db,repo,pub.url,p.pull_url)&&pub.attempt===p.attempts;
   }))continue;
   const source={task:p.id,attempt:p.attempts,pull,report:`kinetic://tasks/${p.id}`};
   if(reports.length<maxAccept)reports.push(source);else left++;
@@ -404,7 +405,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   for(const t of db.find<T>('task',{},{order:'id',cols:['id','attempts','repo','target','base','number','kind','role','state','ended_at','created_at','requires','stale_at','parent','credit_selection','pull_url']})){
    const k=pk(t.repo,t.number),of=item.get(k);
    if(of)of.push(t);else item.set(k,[t]);
-   if(t.pull_url)pull.add(t.pull_url.toLowerCase());
+   if(t.pull_url)for(const u of pullKeys(t.repo,t.pull_url))pull.add(u);
    if(t.requires!==null&&!t.requires.includes('"macos"'))needs.set(`${t.repo.toLowerCase()} ${t.role}`,t.requires);   // the newest task's
   }
   return {item,pull,needs};
@@ -836,7 +837,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
    const parts=db.find<Part>('task',{credit_selection:null,repo:ci(repo),number:i.number,kind:'issue',parent:null,
     id:gt(tr.id),scope:'part',pull_url:notNull,merged_at:notNull},{order:'id',cols:['id','attempts','role','state','pull_url','output','merged_at']});
    if(parts.length){
-    const evidence=partEvidence(db,tr,parts),{part_pulls:pulls,unclaimed_accept:unclaimed,accept_total:total,accept_left_out:over}=evidence;
+    const evidence=partEvidence(db,tr,repo,parts),{part_pulls:pulls,unclaimed_accept:unclaimed,accept_total:total,accept_left_out:over}=evidence;
     return [{account:{reason:'lead-decides',evidence,since:Math.max(...parts.map(p=>p.merged_at)),
      detail:`${pulls.map(n=>`#${n}`).join(', ')} merged as part of it (scope part, ${parts.map(p=>`task ${p.id}`).join(', ')}) and the issue is open: ${unclaimed.length} of its triage's (task ${tr.id}) ${total} ACCEPT lines unclaimed (includes legacy quotation matching)${over?` (${over} more ACCEPT line${over===1?'':'s'} past the first ${maxAccept} left out of this count)`:''}; the lead decides the rest`}}];
    }
@@ -863,7 +864,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
    {head,...base.kind==='pr'?{pull:base.number}:{},trigger:{kind:'person',task:done.id,event:p.seq,at:p.ts,by:p.who}})};
  }
  // Whether a pull request is Kinetic's to look at through its pr_status: a task's result, or an app's.
- const taskPull=(repo:string,n:number)=>taskIndex().pull.has(`https://github.com/${repo}/pull/${n}`.toLowerCase());
+ const taskPull=(repo:string,n:number)=>pullKeysOf(db,repo,n).some(u=>taskIndex().pull.has(u));
  // When the head of one of Kinetic's pull requests came to be the head as far as the hub saw: its commit's own date
  // (head_at) may be older than the push, so also the time a push made the results at older heads stale. A lead's decision
  // made before that is over (turns.ts, stands: e.since).
@@ -1130,7 +1131,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
   for(const d of db.find<{number:number}>('draft',{repo:ci(repo),state:ne('closed')},{cols:['number']}))
    if(!out.has(d.number)){
     const t=db.get<{title:string}>('task',{repo:ci(repo),number:d.number},{order:'id',cols:['title']});
-    out.set(d.number,{number:d.number,kind:'issue',title:t?.title??`${repo}#${d.number}`,url:`https://github.com/${repo}/issues/${d.number}`,author:null,created:null,draft:false});
+    out.set(d.number,{number:d.number,kind:'issue',title:t?.title??`${repo}#${d.number}`,url:githubUrl(db,repo,`/issues/${d.number}`),author:null,created:null,draft:false});
    }
   return {items:[...out.values()],source:snap&&snap.items.length?'github' as const:'hub' as const,fetched_at:snap&&snap.items.length?snap.at:null,truncated:snap?.truncated??false};
  }
@@ -1381,7 +1382,7 @@ export function backlog(store:Store,coord:Pick<Coordinator,'role'|'needs'|'runNe
  return {list,currentPull,match,still,stillWaits,drafted,report,decide,turns,peek,
   // The next status may still show the old description at the very same GitHub second.
   bodyEdited(repo:string,pr:Record<string,any>){
-   observe(pk(repo,pr.number),dated(pr.updated_at),false,new Set(replacementIssues(repo,liveText(pr))));
+   observe(pk(repo,pr.number),dated(pr.updated_at),false,new Set(replacementIssues(namesOf(db,repo),liveText(pr))));
   },
   // Whether the lead's skip or defer of this role on a pull request stands (turns.ts), as for its entry in the list.
   decidedOn:(repo:string,number:number,role:string)=>{
