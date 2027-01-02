@@ -2,11 +2,12 @@ import changelog from '../../CHANGELOG.md' with {type:'text'};
 import {kindOf} from './catalog';
 import {GOAL_FLOW_LIMITS,type GoalFlow} from './goal-flow-contract';
 import {buildGoalFlow,flowRefs,pastRevisions,revisionEdges,type FlowAttemptRow,type FlowDecisionRow,type FlowDraftRow,type FlowGraphEdge,type FlowItemRow,type FlowMergedRow,
- type FlowPlanRow,type FlowPullRow,type FlowTaskRow,type GoalGraphSlice} from './goal-flow-model';
+ type FlowPlanRow,type FlowPullRow,type FlowReadinessRow,type FlowTaskRow,type GoalGraphSlice} from './goal-flow-model';
 import {itemOf,planOf,type Ref} from './graph';
 import {itemRoom} from './room-names';
 import {ci,oneOf,type Rdb} from './rdb';
-import {leadMergeRepo} from './settings';
+import {changedNames,readinessMany} from './readiness';
+import {leadMergeRepo,readinessRepos} from './settings';
 import {shippedIssues} from './shipped';
 import type {Store} from './store';
 
@@ -33,6 +34,12 @@ export {flowRefs,type FlowGraphEdge,type GoalGraphSlice} from './goal-flow-model
 //   draft's pull request. Out of scope, nothing of it is read and the draft's merge is unknown.
 // - the ancestry findings.ts walks to tell whether a task's findings are recorded (findings.ts, internal): each ancestor's
 //   number, parent and origin. An ancestor out of scope stops the walk: the findings are then not known (sent as null).
+// Readiness is decided by readiness.ts (readinessMany: the decision readinessOf makes, read in batches) for the traced
+// queued writers only, never for the project's other writers. It reads what their basis is made of on their own items
+// (the item's text, triage, draft, answers and decisions in the item's room), their own records and, for an item of a
+// task with no record of its own, the item's latest record of any task (task, n, time, digest and basis), which is what
+// a confirmation starts from: only compared with, never sent. Only the traced tasks' state, the names of what changed
+// and the kind of the next act leave.
 
 /** The goal as the caller authorized it. criteria_revision: the revision of its criteria that criterion refs are of (a
  * reworded criterion is a new vertex); criteria: how many it has at that revision. past: its own earlier criteria
@@ -51,6 +58,8 @@ export type FlowGraphBatch={slice(refs:readonly Ref[]):GoalGraphSlice};
 const TASK_COLS=['id','repo','number','kind','role','state','origin','priority','failures','created_at','ended_at','pull_url','published_at',
  'merged_at','closed_at','verdict','stale_at'];
 type TaskCols=Omit<FlowTaskRow,'writes'|'findings'>;
+// The columns of a task's assignment its readiness is decided from (readiness.ts, basisOf): not its title or text.
+const BASIS_COLS=['id','repo','kind','number','ref','base','target','role','parent','instructions','context','scope_given','draft','draft_rev'];
 const ids=(v:readonly number[])=>[...new Set(v.filter(n=>Number.isSafeInteger(n)&&n>0))];
 const parse=(s:string):Record<string,unknown>=>{try{const d=JSON.parse(s);return d&&typeof d==='object'&&!Array.isArray(d)?d:{}}catch{return {}}};
 const taskIdOf=(ref:Ref)=>{const m=/^task:(\d{1,12})$/.exec(ref);return m?Number(m[1]):null};
@@ -143,9 +152,34 @@ export function goalFlow(store:Store,goal:GoalRef,o:{graph:FlowGraphBatch}):Goal
 
  const attempts=new Map<number,FlowAttemptRow[]>();
  if(traced.length)for(const a of db.find<FlowAttemptRow&{task:number}>('attempt',{task:oneOf(traced)},
-  {cols:['task','n','assigned_at','ended_at','outcome','input_tokens','output_tokens','cost_usd','checkout_failed_at']})){
+  {cols:['task','n','assigned_at','ended_at','outcome','input_tokens','output_tokens','cost_usd','checkout_failed_at','readiness']})){
   const {task,...rest}=a;(attempts.get(task)??attempts.set(task,[]).get(task)!).push(rest);
  }
+ // Readiness (readiness.ts), of the traced writers only, in batch reads: which of them are no subtask (the ids alone,
+ // selected by parent null: whether a record is asked of it, not how it relates to another vertex); their own records'
+ // number and time, and which have no agreed text (legacy, from before #561, selected by title null so no text is read);
+ // and, only for the queued ones in a project with the setting on, readiness.ts's own evaluation (readinessMany, the
+ // decision readinessOf makes for the queue) over the columns of their assignment it is made from, in a fixed number of
+ // batch reads whatever their number. Of that evaluation only state, the names of what changed and whether the next act
+ // is a confirmation or an answer are taken: never the record, the digest, the basis or who was asked.
+ const writers=traced.filter(id=>tasks.get(id)!.writes);
+ const top=new Set(writers.length?db.find<{id:number}>('task',{id:oneOf(writers),repo:ci(repo),parent:null},{cols:['id']}).map(r=>r.id):[]);
+ const tops=writers.filter(id=>top.has(id)),records=new Map<number,{n:number,at:number,legacy:boolean}>();
+ if(tops.length){
+  for(const r of db.find<{task:number,n:number,at:number}>('readiness',{task:oneOf(tops),repo:ci(repo)},{cols:['task','n','at']}))
+   if((records.get(r.task)?.n??0)<r.n)records.set(r.task,{n:r.n,at:r.at,legacy:false});
+  for(const r of db.find<{task:number,n:number}>('readiness',{task:oneOf(tops),repo:ci(repo),title:null},{cols:['task','n']})){
+   const x=records.get(r.task);if(x&&x.n===r.n)x.legacy=true;
+  }
+ }
+ const on=readinessRepos(db).has(lower);
+ const queued=on?tops.filter(id=>tasks.get(id)!.state==='open'):[];
+ const evaluated=queued.length?readinessMany(db,repo,db.find<Parameters<typeof readinessMany>[2][number]>('task',{id:oneOf(queued),repo:ci(repo),parent:null,state:'open'},{cols:BASIS_COLS})):new Map();
+ const readiness=new Map<number,FlowReadinessRow>(writers.map(id=>{
+  const e=evaluated.get(id),w=e&&e.state!=='current'?e:undefined;
+  return [id,{top:top.has(id),record:records.get(id)??null,
+   waits:w?{state:w.state,changed:w.changed.filter((x:string)=>changedNames.has(x)),next:w.next?{act:w.next.act}:null,...w.unsettled?{unsettled:true}:{}}:null}];
+ }));
  // Vertex attributes, by the ids the slice's refs name, on the goal's repository only.
  const planIds=ids([...refs].map(planOf).filter((p):p is number=>p!==null));
  const plans=new Map<number,FlowPlanRow>((planIds.length?db.find<FlowPlanRow&{id:number}>('plan',{id:oneOf(planIds),repo:ci(repo)},{cols:['id','repo','state','created_at','ended_at']}):[])
@@ -205,5 +239,6 @@ export function goalFlow(store:Store,goal:GoalRef,o:{graph:FlowGraphBatch}):Goal
  }
 
  return buildGoalFlow({goal:{key:goal.key,repo,criteria_revision:goal.criteria_revision,...goal.criteria===undefined?{}:{criteria:goal.criteria},past},past_asked:pastAsked.length,
-  at:store.now(),linked,tasks,retired,scoped:inScope,graph:slice,gates:new Set(goal.gates??[]),attempts,plans,items,findings,merged,drafts,shipped:shippedFor(repo)});
+  at:store.now(),linked,tasks,retired,scoped:inScope,graph:slice,gates:new Set(goal.gates??[]),attempts,plans,items,findings,merged,drafts,shipped:shippedFor(repo),
+  readiness:{on,tasks:readiness}});
 }

@@ -7,7 +7,7 @@
 // an attempt started). An empty list of holds is "no visible hold", never "clear to run". Unknown stays unknown.
 
 import type {
-  FlowAttempt, FlowBlockers, FlowDecision, FlowDelivery, FlowDraft, FlowLink, FlowMerge, FlowRef, FlowReview, FlowReviewOutcome,
+  FlowAttempt, FlowBlockers, FlowDecision, FlowDelivery, FlowDraft, FlowLink, FlowMerge, FlowReadiness, FlowReadinessState, FlowRef, FlowReview, FlowReviewOutcome,
   FlowStage, FlowTask, FlowTaskState, GoalFlow,
 } from "../../src/hub/goal-flow-contract";
 import { cost, count, span, tokens } from "./format";
@@ -195,6 +195,7 @@ export const outcomeLabel: Record<FlowAttempt["outcome"], string> = {
 export function attemptLine(a: FlowAttempt): string {
   const parts = [`Attempt ${a.n}${a.retry > 0 ? ` (retry ${a.retry})` : " (first)"}`, outcomeLabel[a.outcome] ?? a.outcome];
   if (a.checkout_failed) parts.push("checkout failed, put back to retry");
+  if (typeof a.readiness === "number") parts.push(`under readiness record ${a.readiness}`);
   parts.push(a.outcome === "running" ? "still running" : a.duration_ms === null ? "duration unknown" : span(0, a.duration_ms));
   parts.push(a.cost.usd === null ? "cost unreported" : cost(a.cost.usd));
   if (a.tokens.input || a.tokens.output) parts.push(`${tokens(a.tokens.input)} in / ${tokens(a.tokens.output)} out`);
@@ -278,7 +279,7 @@ export function taskSteps(t: FlowTask, f: GoalFlow): Step[] {
     key: "queue", label: "Queue",
     text: queued ? (a.total > 0 ? `${queueText}; queued again for another attempt` : `${queueText}; no attempt has started`) : queueText,
     phase: queued ? "current" : started || !unknown ? "past" : "unknown",
-    hot: queued && held,
+    hot: queued && (held || t.readiness?.needed === true),
   });
 
   const last = a.list[a.list.length - 1];
@@ -455,6 +456,52 @@ export function linkSummary(f: GoalFlow): { kind: string; past: boolean; n: numb
   return [...m.values()].sort((a, b) => Number(a.past) - Number(b.past) || b.n - a.n || a.kind.localeCompare(b.kind));
 }
 
+// ---- Readiness ------------------------------------------------------------------------------------------------------
+
+/** What the hub says of a queued writer's readiness record (readiness.ts): why it waits, never that it will start. */
+export const readinessStateLabel: Record<FlowReadinessState, string> = {
+  current: "Its readiness record is current: no confirmation is needed before it starts (other things may still hold it)",
+  missing: "Waits for a readiness record: none was agreed for this item",
+  outdated: "Waits: its readiness record is outdated",
+  question: "Waits for an answer to the readiness record's open question",
+  answered: "Waits: the readiness record's question was answered, and an answer starts nothing by itself",
+};
+
+function readinessNext(r: FlowReadiness): string {
+  if (!r.next) return "";
+  return r.next.act === "answer"
+    ? " Next: whoever was asked answers it; then the lead or an operator confirms the record."
+    : r.state === "missing" ? " Next: the lead or an operator confirms one." : " Next: the lead or an operator confirms it for this version.";
+}
+function recordWords(rec: NonNullable<FlowReadiness["record"]>): string {
+  return `readiness record ${rec.n}${rec.legacy ? " was confirmed before the hub kept the agreed text: it is never current again" : ""}`;
+}
+
+/** A task's readiness in a line, or null when there is nothing to say: no record is asked of it (a reading role, a
+ * subtask, the setting off, with no record of its own), or an older hub did not send it. needed: it waits for a
+ * confirmation or an answer. Nothing here says it was or will be dispatched. */
+export function readinessLine(t: Pick<FlowTask, "state" | "attempts"> & { readiness?: FlowReadiness }): { text: string; needed: boolean } | null {
+  const r = t.readiness;
+  if (!r || !isObj(r)) return null;
+  const rec = r.record;
+  if (r.requirement === "unknown") return { text: "Readiness not read for this task.", needed: false };
+  if (r.requirement === "not_applicable") return null;
+  if (r.requirement === "off") return rec ? { text: `The project's readiness setting is off now; ${recordWords(rec)}.`, needed: false } : null;
+  if (r.state !== null) {
+    const changed = r.changed.length ? ` Changed since it was agreed: ${r.changed.join(", ")}.` : "";
+    const unsettled = r.unsettled ? " Two versions of the title or text have the same time, so which one holds is not known." : "";
+    const own = rec ? ` Its latest: ${recordWords(rec)}.` : "";
+    return { text: `${readinessStateLabel[r.state] ?? r.state}.${changed}${unsettled}${readinessNext(r)}${own}`, needed: r.needed === true };
+  }
+  // Required, not queued: running, waiting or ended. What it ran under is what its attempts say.
+  const last = t.attempts.list[t.attempts.list.length - 1];
+  // An older hub sends no readiness of an attempt: then nothing is said of it.
+  const under = !last || last.readiness === undefined ? "" : last.readiness !== null ? `attempt ${last.n} started under readiness record ${last.readiness}` : `attempt ${last.n} started under no readiness record`;
+  const running = isLive(t.state) ? " Whether a next attempt would need a new confirmation is not evaluated here." : "";
+  const parts = [under, rec ? `its latest ${recordWords(rec)}` : "it has no readiness record"].filter(Boolean);
+  return { text: `Readiness required: ${parts.join("; ")}.${running}`, needed: false };
+}
+
 // ---- Totals and limits ----------------------------------------------------------------------------------------------
 
 /** The whole flow in a few lines; merged is counted, delivered is never claimed. */
@@ -465,6 +512,8 @@ export function totalsLines(f: GoalFlow): string[] {
   if (stages.length) out.push(`By stage: ${stages.join(", ")}`);
   const reviews = (Object.keys(reviewLabel) as FlowReviewOutcome[]).filter((o) => t.reviews?.[o]).map((o) => `${t.reviews[o]} ${shortReview[o]}`);
   if (reviews.length) out.push(`Reviews: ${reviews.join(", ")}`);
+  if (isNum(t.readiness_needed) && t.readiness_needed > 0)
+    out.push(`Readiness: ${count(t.readiness_needed, "queued writer")} ${t.readiness_needed === 1 ? "waits" : "wait"} for a confirmation or an answer`);
   out.push(`${count(t.merged, "pull request")} merged${t.named_in_release_notes ? `, ${t.named_in_release_notes} of them named in this hub's release notes` : ""} · delivered: not recorded (merged is not delivered)`);
   return out;
 }

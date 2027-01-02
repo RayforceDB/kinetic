@@ -855,6 +855,8 @@ button.choice:disabled { opacity: 0.6; cursor: default; }
 .goal-flow-task-head { overflow-wrap: anywhere; }
 .goal-flow-hold { color: var(--ink2); overflow-wrap: anywhere; }
 .goal-flow-hold.held { color: var(--accent); }
+.goal-flow-readiness { color: var(--ink2); overflow-wrap: anywhere; }
+.goal-flow-readiness.needed { color: var(--accent); }
 .goal-flow-steps { list-style: none; margin: 6px 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 6px; }
 .goal-step { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 6px 8px; border: 1px solid var(--line); border-left-width: 3px; border-radius: 8px; font-size: 0.8125rem; overflow-wrap: anywhere; }
 .goal-step-label { font-weight: 600; color: var(--strong); }

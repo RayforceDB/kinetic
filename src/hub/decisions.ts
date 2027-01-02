@@ -67,11 +67,25 @@ export function settledText(db:Rdb,repo:string,number:number,room:number):string
 /** The newest decision and the newest answer settledText draws on in an item's room: [decision, answer], 0 where there is
  * none. What it can add to an assignment changes only with them. */
 export function settledAt(db:Rdb,repo:string,number:number):[number,number]{
- const room=itemRoom(repo,number),decided=keptEvents(db,'decision.at',['decision.recorded'],e=>e.seq).by.get(room)?.at(-1)??0;
+ const room=itemRoom(repo,number),decided=decidedAt(db,room);
  const answers=db.find<{seq:number,reply_to:number}>('message',{room,kind:'answer',from_kind:'person',undecided:0,reply_to:notNull},{order:[['seq','desc']],cols:['seq','reply_to']});
  if(!answers.length)return [decided,0];
  const asked=new Set(db.find<{seq:number}>('message',{seq:oneOf(answers.map(a=>a.reply_to)),kind:'question',about:null},{cols:['seq']}).map(q=>q.seq));
  return [decided,answers.find(a=>asked.has(a.reply_to))?.seq??0];
+}
+const decidedAt=(db:Rdb,room:string)=>keptEvents(db,'decision.at',['decision.recorded'],e=>e.seq).by.get(room)?.at(-1)??0;
+/** settledAt of many items of one repository, by number: the same two reads for all of them at once. */
+export function settledAtMany(db:Rdb,repo:string,numbers:readonly number[]):Map<number,[number,number]>{
+ const rooms=new Map(numbers.map(n=>[itemRoom(repo,n),n])),out=new Map<number,[number,number]>();
+ for(const [room,n] of rooms)out.set(n,[decidedAt(db,room),0]);
+ if(!rooms.size)return out;
+ const answers=db.find<{seq:number,reply_to:number,room:string}>('message',{room:oneOf([...rooms.keys()]),kind:'answer',from_kind:'person',undecided:0,reply_to:notNull},
+  {order:[['seq','desc']],cols:['seq','reply_to','room']});
+ if(!answers.length)return out;
+ const asked=new Set(db.find<{seq:number}>('message',{seq:oneOf([...new Set(answers.map(a=>a.reply_to))]),kind:'question',about:null},{cols:['seq']}).map(q=>q.seq));
+ // Newest first: the first asked answer of each room is its newest, as settledAt takes it.
+ for(const a of answers){const n=rooms.get(a.room);if(n===undefined)continue;const x=out.get(n)!;if(x[1]===0&&asked.has(a.reply_to))x[1]=a.seq}
+ return out;
 }
 // A message's text on one line, at most most characters; cut, it says so and names the message to read it whole.
 const flat=(s:unknown,most:number,seq?:number)=>{

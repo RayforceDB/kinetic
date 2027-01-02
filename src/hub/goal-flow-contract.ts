@@ -46,6 +46,10 @@
 // - Cost: the hub stores 0 both when an attempt's agent reported no cost and when it reported zero, so 0 is unreported
 //   (usd null), never $0. Totals add what was reported and count the attempts that were not: a total with unreported > 0
 //   is a lower bound.
+// - Readiness (FlowReadiness) is the hub's own evaluation, readiness.ts, the one the board, capacity and lead_actions show:
+//   whether a record is asked of a task, its own latest record (number, time, legacy), which record each attempt started
+//   under, and, for a writer in the queue, whether a confirmation is needed and who acts next. It never says a task may,
+//   will or did start beyond what attempts record: other things hold a queued task too (holds, nodes, shares).
 // - Lists are bounded (GOAL_FLOW_LIMITS); each says how many in-scope entries it left out (more), and `truncated` says whether anything was.
 
 export const GOAL_FLOW_VERSION=1;
@@ -138,6 +142,10 @@ export type FlowAttempt={
  tokens:{input:number,output:number},
  /** The node could not check the task out (its checkout failed) and it was put back to be retried. */
  checkout_failed:boolean,
+ /** The number of the task's readiness record this attempt started under (readiness.ts; attempt.readiness), so a retry
+  * shows whether it went on under the same confirmation. null: it started under none: no record was asked of it (a
+  * reading role, a subtask, the setting off then), or it started before the hub kept records. */
+ readiness:number|null,
 };
 
 export type FlowAttempts={
@@ -208,6 +216,40 @@ export type FlowDecision={
  by:'person'|'operator'|'lead'|'hub'|'unknown',
 };
 
+/** Where a task's readiness record stands (readiness.ts, HUB.md Readiness), as the hub's own evaluation says: nothing here
+ * decides or predicts whether it is dispatched. Names and numbers only: never the record's outcome, constraints,
+ * verification, the issue text or its digest, the question or its answer, nor who was asked.
+ * requirement, as the project is set now:
+ *  required        a writer that is no subtask, in a project with the setting readiness on: an attempt starts only under
+ *                  a current record;
+ *  off             such a writer in a project with the setting off: it starts without one;
+ *  not_applicable  a reading role or a subtask: no record is ever asked of it;
+ *  unknown         not read (a flow built without it). */
+export type FlowReadinessRequirement='required'|'off'|'not_applicable'|'unknown';
+/** current: its next start needs nothing more. missing: no record was agreed for its item. outdated: the one there is was
+ * agreed for another version (changed names what). question: the record's question is open. answered: it was answered,
+ * and the record waits to be confirmed again. */
+export type FlowReadinessState='current'|'missing'|'outdated'|'question'|'answered';
+export type FlowReadiness={
+ requirement:FlowReadinessRequirement,
+ /** For a required writer in the queue (state open), where its start stands: what the board, capacity and lead_actions
+  * say (readiness.ts, unready). null otherwise: not required, running (an agent at work goes on under what it started
+  * with, and whether a next attempt would wait is not evaluated here), waiting, or ended. */
+ state:FlowReadinessState|null,
+ /** Whether a confirmation, or first an answer, is needed before it starts: state is not current. null where state is. */
+ needed:boolean|null,
+ /** The parts of its basis that changed since the record it would start from was agreed, by name (commit, draft revision,
+  * issue title or text, answers in the item's room, ...; task: the record is another task's): never what they are. */
+ changed:string[],
+ /** Who acts next where state says one does: the lead or an operator confirms; or whoever was asked answers (not named). */
+ next:{act:'confirm',by:'lead_or_operator'}|{act:'answer',by:'asked'}|null,
+ /** Two versions of the item's title or text have the same time: which one holds is not known, so none can be confirmed. */
+ unsettled:boolean,
+ /** The task's own latest record: its number and when it was confirmed. legacy: confirmed before the hub kept the text
+  * that was agreed (#561): it is never current again, and the writer needs one new confirmation. null: it has none. */
+ record:{n:number,at:number,legacy:boolean}|null,
+};
+
 export type FlowTask={
  ref:FlowRef,
  id:number,
@@ -232,6 +274,7 @@ export type FlowTask={
  /** What became of the pull request Kinetic opened with this task's own result (not a draft's: see drafts). */
  merge:FlowMerge,
  delivery:FlowDelivery,
+ readiness:FlowReadiness,
 };
 
 export type FlowRevision={ref:FlowRef,n:number,
@@ -300,6 +343,8 @@ export type GoalFlow={
   named_in_release_notes:number,
   /** Always null: the hub records no delivery of a specific merge, so none is counted or claimed. */
   delivered:null,
+  /** Of the traced required writers in the queue, how many wait for a confirmation or an answer (readiness.needed). */
+  readiness_needed:number,
  },
  /** Whether any list was cut (tasks_more, drafts_more, links_more, criteria_past.more, an attempts.more, revisions_more or decisions_more above 0). */
  truncated:boolean,

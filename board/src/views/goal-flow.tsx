@@ -5,7 +5,7 @@ import { taskPath } from "../route";
 import type { GoalView } from "../goals";
 import {
   ATTACHMENT_NOTE, DELIVERY_LIMITS, attemptLine, criteriaBinding, costLine, decisionLine, deliveryLine, draftLine, evidenceEdgeLabel, flowAnswered,
-  flowEmpty, flowFor, flowLoading, holdLine, isLive, limitNotes, linkSummary, loadFlow, mergeLine, phaseLabel, refLabel, shownFlow,
+  flowEmpty, flowFor, flowLoading, holdLine, isLive, limitNotes, linkSummary, loadFlow, mergeLine, phaseLabel, readinessLine, refLabel, shownFlow,
   stageLabel, staleNotes, taskStateLabel, taskSteps, totalsLines, type FlowState, type FlowTask, type GoalFlow,
 } from "../goal-flow";
 import { Link } from "../ui";
@@ -94,6 +94,7 @@ function FlowTaskItem({ t, f }: { t: FlowTask; f: GoalFlow }) {
   const hold = holdLine(t.blocked_by);
   const srcHold = holdLine(t.source.blocked_by);
   const live = isLive(t.state);
+  const ready = readinessLine(t);
   return (
     <li className={`goal-flow-task state-${t.state}`}>
       <p className="goal-flow-task-head">
@@ -109,6 +110,7 @@ function FlowTaskItem({ t, f }: { t: FlowTask; f: GoalFlow }) {
         </p>
       )}
       {srcHold.held && <p className="small goal-flow-hold held">Its source {srcHold.text.replace(/^Held/, "is held")}</p>}
+      {ready && <p className={`small goal-flow-readiness${ready.needed ? " needed" : ""}`} role={ready.needed ? "status" : undefined}>{ready.text}</p>}
       <ol className="goal-flow-steps">
         {steps.map((s) => (
           <li key={s.key} className={`goal-step step-${s.phase}${s.hot ? " step-hot" : ""}`} aria-current={s.phase === "current" ? "step" : undefined}>

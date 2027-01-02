@@ -7996,6 +7996,26 @@ shared or public cache keeps them.
   retired, on another repository or linked only to another goal is
   neither shown nor counted.
 
+  Each linked task's `readiness` says where its readiness record stands
+  ([Readiness](#readiness)), as the hub itself evaluates it for the board,
+  `capacity` and `lead_actions`. `requirement` is `required` for a writer
+  that is no subtask in a project with the setting on, `off` with the
+  setting off now, and `not_applicable` for reading roles and subtasks.
+  For a required writer in the queue, `state` (`current`, `missing`,
+  `outdated`, `question`, `answered`), `needed` (a confirmation or an
+  answer comes first), `changed` (the names of what changed since it was
+  agreed, never their content) and `next` (the lead or an operator
+  confirms, or whoever was asked answers, not named) say why it waits.
+  For a running, waiting or ended task `state` is null: whether a next
+  attempt would wait is not evaluated there. `record` is the task's own
+  latest record, its number and time; `legacy` marks one confirmed before
+  the hub kept the agreed text (#561), which needs one new confirmation.
+  Each attempt's `readiness` is the record it started under, so a retry
+  shows whether it went on under the same one. `totals.readiness_needed`
+  counts the queued writers that wait. None of it says a task will start:
+  holds, nodes and shares still decide that. The record's text, the issue
+  text, digests, questions and answers are never in the flow.
+
   Lists are bounded, and each says how much it left out: 200 linked tasks
   traced (`tasks_more`), 20 attempts per task, 50 drafts, 30 revisions
   and 10 decisions per draft, and 500 graph edges (`links_more`). Current
