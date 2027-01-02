@@ -344,7 +344,7 @@ test('the board reads the integrated goal ledger: its order, evidence states and
   ledger.create({key,repo,title:key,criteria:['one','two'],priority,budget:3,next:'go'},by);
  const [t1,t2]=[task(),task()];
  finish(t1!,'secret report one');finish(t2!,'secret report two');
- ledger.update({key:'high',revision:1,link:[t1,t2],evidence:[{criterion:0,task:t1,reason:'hidden reason'},{criterion:1,task:t2,reason:'hidden reason'}]},by);
+ ledger.update({key:'high',revision:1,link:[t1,t2],evidence:[{criterion:0,task:t1,reason:'hidden reason',verdict:'accepted'},{criterion:1,task:t2,reason:'hidden reason',verdict:'accepted'}]},by);
  ledger.update({key:'high',revision:2,status:'done',next:''},by);
  ledger.update({key:'mid',revision:1,link:[t1],evidence:[{criterion:0,task:t1,reason:'hidden reason'}]},by);
  // t2 is done again with another report: high is done on evidence that no longer holds.
