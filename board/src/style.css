@@ -836,6 +836,9 @@ button.choice:disabled { opacity: 0.6; cursor: default; }
 /* A goal's flow, on its card (views/goal-flow.tsx): each task's steps, past, now and not reached; holds, evidence, limits. */
 .goal-card .goal-flow-toggle { margin-top: 6px; }
 .goal-flow { margin: 8px 0 2px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); min-width: 0; }
+/* Keep the outer card list flex rules off nested task, evidence and attempt rows. */
+.goal-flow li:not(.goal-step) { display: block; }
+.goal-flow li.goal-step { align-items: stretch; flex-wrap: nowrap; gap: 2px; }
 .goal-flow.goal-flow-bare { padding: 8px 14px; }
 .goal-flow p { margin: 4px 0; }
 .goal-flow h4 { margin: 12px 0 4px; font: 600 0.875rem/1.4 var(--sans); color: var(--strong); }
@@ -850,7 +853,7 @@ button.choice:disabled { opacity: 0.6; cursor: default; }
 .goal-flow-task { padding: 8px 0; border-top: 1px solid var(--line); min-width: 0; }
 .goal-flow-task:first-child { border-top: 0; }
 .goal-flow-task-head { overflow-wrap: anywhere; }
-.goal-flow-hold { color: var(--ink2); }
+.goal-flow-hold { color: var(--ink2); overflow-wrap: anywhere; }
 .goal-flow-hold.held { color: var(--accent); }
 .goal-flow-steps { list-style: none; margin: 6px 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 6px; }
 .goal-step { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 6px 8px; border: 1px solid var(--line); border-left-width: 3px; border-radius: 8px; font-size: 0.8125rem; overflow-wrap: anywhere; }
