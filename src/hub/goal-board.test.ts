@@ -355,15 +355,15 @@ test('the board reads the integrated goal ledger: its order, evidence states and
   const n=db.get<{attempts:number}>('task',{id},{cols:['attempts']})!.attempts+1;
   db.insert('attempt',{task:id,n,node:'p1',account:1,login:'ann',assigned_at:1,ended_at:2,outcome:'done'});
   db.update('task',{id},{state:'done',attempts:n,output});
-  return reportDigest(output);
+  return {attempt:n,sha256:reportDigest(output)};
  };
  for(const [key,priority] of [['low',-2],['high',9],['mid',3]] as const)
   ledger.create({key,repo,title:key,criteria:['one','two'],priority,budget:3,next:'go'},by);
  const [t1,t2]=[task(),task()];
- finish(t1!,'secret report one');finish(t2!,'secret report two');
- ledger.update({key:'high',revision:1,link:[t1,t2],evidence:[{criterion:0,task:t1,reason:'hidden reason',verdict:'accepted'},{criterion:1,task:t2,reason:'hidden reason',verdict:'accepted'}]},by);
+ const p1=finish(t1!,'secret report one'),p2=finish(t2!,'secret report two');
+ ledger.update({key:'high',revision:1,link:[t1,t2],evidence:[{criterion:0,task:t1,reason:'hidden reason',...p1,verdict:'accepted'},{criterion:1,task:t2,reason:'hidden reason',...p2,verdict:'accepted'}]},by);
  ledger.update({key:'high',revision:2,status:'done',next:''},by);
- ledger.update({key:'mid',revision:1,link:[t1],next_actor:'worker',evidence:[{criterion:0,task:t1,reason:'hidden reason',verdict:'partial',finding:'reads only, writes unmeasured'}]},by);
+ ledger.update({key:'mid',revision:1,link:[t1],next_actor:'worker',evidence:[{criterion:0,task:t1,reason:'hidden reason',...p1,verdict:'partial',finding:'reads only, writes unmeasured'}]},by);
  ledger.update({key:'low',revision:1,criteria:['one','two, reworded'],next:'go on',next_actor:'advisor'},by);
  // t2 is done again with another report: high is done on evidence that no longer holds.
  db.update('task',{id:t2},{state:'open'});finish(t2!,'secret report three');

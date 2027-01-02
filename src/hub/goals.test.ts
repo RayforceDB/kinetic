@@ -28,7 +28,9 @@ function world(db:Db=new Rdb()){
  const events=()=>db.find<{seq:number,type:string,subject:string,public:number,data:string}>('event',{},{order:'seq'}).filter(e=>e.type.startsWith('goal.'));
  const create=(a:Record<string,unknown>={})=>g.create({key:'speed',repo,title:'Make the join fast',criteria:['p50 under 10ms','no result changes'],budget:3,next:'Measure the join',...a},by);
  const update=(a:Record<string,unknown>)=>g.update({key:'speed',...a},by);
- return {db,s,g,clock,task,finish,events,create,update};
+ // The pins a verdict is given with: the task's attempt and its report's sha256, as task_get report_from:0 gives them now.
+ const pin=(id:number)=>{const t=db.get<{attempts:number,output:string}>('task',{id},{cols:['attempts','output']})!;return {attempt:t.attempts,sha256:reportDigest(t.output)}};
+ return {db,s,g,clock,task,finish,events,create,update,pin};
 }
 const refuses=(f:()=>unknown,text:string|RegExp)=>{expect(f).toThrow(GoalError);expect(f).toThrow(text)};
 function onDisk(check:(db:ReturnType<typeof openDatabase>,path:string)=>void){
@@ -124,7 +126,7 @@ test('evidence is a linked done task\'s report digest, with a reason; it moves p
  const r=w.finish(t,'PRIVATE report: p50 is 8ms on the benchmark.');
  refuses(()=>w.update({revision:2,evidence:[{criterion:0,task:999,reason:'x'}]}),'is not linked');
  refuses(()=>w.update({revision:2,evidence:[{criterion:5,task:t,reason:'x'}]}),'has 2 criteria');
- refuses(()=>w.update({revision:2,evidence:[{criterion:0,task:t,reason:'x',sha256:'f'.repeat(64)}]}),'read it again');
+ refuses(()=>w.update({revision:2,evidence:[{criterion:0,task:t,reason:'x',sha256:'f'.repeat(64)}]}),`reread it with task_get {id: ${t}, report_from: 0}`);
  refuses(()=>w.update({revision:2,evidence:[{criterion:0,task:t,reason:'x',nope:1}]}),'has only criterion');
  w.clock.t=3000;
  const got=w.update({revision:2,evidence:[{criterion:0,task:t,reason:'p50 is 8ms',sha256:r.sha256.toUpperCase()}]});
@@ -137,9 +139,9 @@ test('evidence is a linked done task\'s report digest, with a reason; it moves p
  w.clock.t=4000;
  expect(w.update({revision:3,title:'Make the join faster',priority:2,next:'Check results'})).toMatchObject({progress:false,goal:{updated_at:4000,progress_at:3000}});
  // The same report recorded again, with another reason and now accepted: a change, no progress.
- expect(w.update({revision:4,evidence:[{criterion:0,task:t,reason:'p50 is 8ms, confirmed',verdict:'accepted'}]})).toMatchObject({progress:false,goal:{revision:5,progress_at:3000,criteria_met:1}});
+ expect(w.update({revision:4,evidence:[{criterion:0,task:t,reason:'p50 is 8ms, confirmed',...w.pin(t),verdict:'accepted'}]})).toMatchObject({progress:false,goal:{revision:5,progress_at:3000,criteria_met:1}});
  w.finish(u,'PRIVATE report: results identical.');
- w.update({revision:5,evidence:[{criterion:1,task:u,reason:'identical',verdict:'accepted'}]});
+ w.update({revision:5,evidence:[{criterion:1,task:u,reason:'identical',...w.pin(u),verdict:'accepted'}]});
  expect(w.g.told('speed')).toMatchObject({criteria_met:2,finishable:true});
  // t is reopened and done again with another report: its evidence is stale, told, and the goal does not finish on it.
  w.db.update('task',{id:t},{state:'open'});
@@ -156,7 +158,7 @@ test('evidence is a linked done task\'s report digest, with a reason; it moves p
  refuses(()=>w.update({revision:6,status:'done',next:''}),'criterion 0 (p50 under 10ms): task');
  // Fresh evidence and done in one change: taken, progress.
  w.clock.t=5000;
- const done=w.update({revision:6,status:'done',evidence:[{criterion:0,task:t,reason:'p50 is 9ms',sha256:r2.sha256,verdict:'accepted'}]});
+ const done=w.update({revision:6,status:'done',evidence:[{criterion:0,task:t,reason:'p50 is 9ms',attempt:r2.attempt,sha256:r2.sha256,verdict:'accepted'}]});
  expect(done).toMatchObject({progress:true,goal:{status:'done',revision:7,progress_at:5000,evidence:[{attempt:2,stale:null},{stale:null}],finishable:false}});
  // No event carries a report.
  expect(JSON.stringify(w.events())).not.toContain('PRIVATE');
@@ -200,7 +202,7 @@ test('status comes with an explicit blocker or next; a done goal changes only wh
  // Cleared: planning.
  expect(w.update({revision:7,clear_evidence:[0]})).toMatchObject({progress:false,goal:{evidence:[null,null]}});
  refuses(()=>w.update({revision:8,clear_evidence:[0],evidence:[{criterion:0,task:t,reason:'r'}]}),'either cleared or given evidence');
- w.update({revision:8,evidence:[{criterion:0,task:t,reason:'r',verdict:'accepted'},{criterion:1,task:t,reason:'r',verdict:'accepted'}]});
+ w.update({revision:8,evidence:[{criterion:0,task:t,reason:'r',...w.pin(t),verdict:'accepted'},{criterion:1,task:t,reason:'r',...w.pin(t),verdict:'accepted'}]});
  w.update({revision:9,status:'done'});
  refuses(()=>w.update({revision:10,priority:3}),'is done: reopen it');
  refuses(()=>w.update({revision:10,status:'active'}),'say what comes next now');
@@ -381,9 +383,9 @@ test('progress counts a report once, ever: not again when cleared and re-added, 
  expect(step(8000,{evidence:[{criterion:0,task:u,reason:'u'}]})).toMatchObject({progress:true,goal:{progress_at:8000}});
  w.db.update('task',{id:t},{state:'open'});
  w.finish(t,'report one, again');
- expect(step(9000,{evidence:[{criterion:0,task:t,reason:'t, attempt 2',verdict:'accepted'}]})).toMatchObject({progress:true,goal:{progress_at:9000,evidence:[{attempt:2},{attempt:1}]}});
+ expect(step(9000,{evidence:[{criterion:0,task:t,reason:'t, attempt 2',...w.pin(t),verdict:'accepted'}]})).toMatchObject({progress:true,goal:{progress_at:9000,evidence:[{attempt:2},{attempt:1}]}});
  // Finishing the first time is progress, though its report counted already; after a reopen, finishing again is not.
- expect(step(10000,{status:'done',evidence:[{criterion:1,task:t,reason:'t, attempt 2',verdict:'accepted'}]})).toMatchObject({progress:true,goal:{status:'done',progress_at:10000}});
+ expect(step(10000,{status:'done',evidence:[{criterion:1,task:t,reason:'t, attempt 2',...w.pin(t),verdict:'accepted'}]})).toMatchObject({progress:true,goal:{status:'done',progress_at:10000}});
  expect(step(11000,{status:'active',next:'Once more'})).toMatchObject({progress:false,goal:{progress_at:10000}});
  expect(step(12000,{status:'done'})).toMatchObject({progress:false,goal:{status:'done',progress_at:10000,updated_at:12000}});
  // As recorded, and as a ledger folding the history from the start takes it.
@@ -463,29 +465,29 @@ test('attached is not accepted: only accepted evidence that holds meets a criter
  const r=w.finish(t,'report t'),q=w.finish(u,'report u');
  refuses(()=>w.update({revision:2,evidence:[{criterion:0,task:t,reason:'x',verdict:'yes'}]}),'verdict is accepted, partial, rejected');
  refuses(()=>w.update({revision:2,evidence:[{criterion:0,task:t,reason:'x',finding:'fine'}]}),'goes with a verdict');
- refuses(()=>w.update({revision:2,evidence:[{criterion:0,task:t,reason:'x',verdict:'partial',finding:'a\tb'}]}),'one line');
- refuses(()=>w.update({revision:2,evidence:[{criterion:0,task:t,reason:'x',verdict:'partial',finding:'f'.repeat(281)}]}),'finding is 1 to 280');
+ refuses(()=>w.update({revision:2,evidence:[{criterion:0,task:t,reason:'x',...w.pin(t),verdict:'partial',finding:'a\tb'}]}),'one line');
+ refuses(()=>w.update({revision:2,evidence:[{criterion:0,task:t,reason:'x',...w.pin(t),verdict:'partial',finding:'f'.repeat(281)}]}),'finding is 1 to 280');
  expect(w.events()).toHaveLength(2);
  // Rejected: attached, recorded, not progress.
  w.clock.t=2000;
- const rej=w.update({revision:2,evidence:[{criterion:0,task:t,reason:'PRIVATE why not',verdict:'rejected',finding:'p50 still above target'}]});
+ const rej=w.update({revision:2,evidence:[{criterion:0,task:t,reason:'PRIVATE why not',...w.pin(t),verdict:'rejected',finding:'p50 still above target'}]});
  expect(rej).toMatchObject({progress:false,goal:{progress_at:1000,criteria_met:0,unaccepted:[0],missing:[1],
   evidence:[{task:t,sha256:r.sha256,verdict:'rejected',finding:'p50 still above target',stale:null},null]}});
  // The same report, same reason and assessment: nothing written. Accepted on the same digest: progress, once.
- expect(w.update({revision:3,evidence:[{criterion:0,task:t,reason:'PRIVATE why not',verdict:'rejected',finding:'p50 still above target'}]})).toMatchObject({unchanged:true});
+ expect(w.update({revision:3,evidence:[{criterion:0,task:t,reason:'PRIVATE why not',...w.pin(t),verdict:'rejected',finding:'p50 still above target'}]})).toMatchObject({unchanged:true});
  w.clock.t=3000;
- expect(w.update({revision:3,evidence:[{criterion:0,task:t,reason:'re-read',verdict:'accepted',finding:'p50 under target'}]}))
+ expect(w.update({revision:3,evidence:[{criterion:0,task:t,reason:'re-read',...w.pin(t),verdict:'accepted',finding:'p50 under target'}]}))
   .toMatchObject({progress:true,goal:{revision:4,progress_at:3000,criteria_met:1,evidence:[{verdict:'accepted',finding:'p50 under target'},null]}});
  // Downgraded and upgraded again on that digest: planning, progress_at stays.
  w.clock.t=4000;
- expect(w.update({revision:4,evidence:[{criterion:0,task:t,reason:'re-read',verdict:'partial'}]})).toMatchObject({progress:false,goal:{progress_at:3000,criteria_met:0,unaccepted:[0]}});
- expect(w.update({revision:5,evidence:[{criterion:0,task:t,reason:'re-read',verdict:'accepted'}]})).toMatchObject({progress:false,goal:{progress_at:3000,criteria_met:1,
+ expect(w.update({revision:4,evidence:[{criterion:0,task:t,reason:'re-read',...w.pin(t),verdict:'partial'}]})).toMatchObject({progress:false,goal:{progress_at:3000,criteria_met:0,unaccepted:[0]}});
+ expect(w.update({revision:5,evidence:[{criterion:0,task:t,reason:'re-read',...w.pin(t),verdict:'accepted'}]})).toMatchObject({progress:false,goal:{progress_at:3000,criteria_met:1,
   evidence:[{verdict:'accepted',finding:null},null]}});
  // Partial for criterion 1: not finishable, and done is refused saying why.
- w.update({revision:6,evidence:[{criterion:1,task:u,reason:'some',verdict:'partial',sha256:q.sha256}]});
+ w.update({revision:6,evidence:[{criterion:1,task:u,reason:'some',attempt:q.attempt,sha256:q.sha256,verdict:'partial'}]});
  expect(w.g.told('speed')).toMatchObject({criteria_met:1,unaccepted:[1],finishable:false});
  refuses(()=>w.update({revision:7,status:'done'}),'criterion 1 (no result changes): its evidence is partial, not accepted');
- w.update({revision:7,evidence:[{criterion:1,task:u,reason:'all',verdict:'accepted'}]});
+ w.update({revision:7,evidence:[{criterion:1,task:u,reason:'all',...w.pin(u),verdict:'accepted'}]});
  expect(w.g.told('speed')).toMatchObject({criteria_met:2,finishable:true});
  // Stale never counts, accepted or not.
  w.db.update('task',{id:u},{state:'open'});
@@ -516,7 +518,7 @@ test('legacy evidence, recorded before verdicts, is unassessed: a goal done on i
  w.clock.t=5000;
  g.update({key:'speed',revision:3,status:'active',next:'Assess it'},by);
  refuses(()=>g.update({key:'speed',revision:4,status:'done',next:''},by),'criterion 0 (a): its evidence is unassessed, not accepted');
- expect(g.update({key:'speed',revision:4,evidence:[{criterion:0,task:t,reason:'old',verdict:'accepted'}]},by)).toMatchObject({progress:false,goal:{criteria_met:1,finishable:true,progress_at:1000}});
+ expect(g.update({key:'speed',revision:4,evidence:[{criterion:0,task:t,reason:'old',...w.pin(t),verdict:'accepted'}]},by)).toMatchObject({progress:false,goal:{criteria_met:1,finishable:true,progress_at:1000}});
  expect(g.update({key:'speed',revision:5,status:'done',next:''},by)).toMatchObject({progress:false,goal:{status:'done'}});
 });
 
@@ -552,7 +554,7 @@ test('criteria_revision is the revision of the last effective criteria change: 1
  w.finish(t,'report');
  // Planning, links, evidence, status, next_actor and criteria given as they stand: no bump.
  w.update({revision:1,title:'T',priority:4,budget:2,next:'n',next_actor:'lead',link:[t]});
- w.update({revision:2,evidence:[{criterion:0,task:t,reason:'r',verdict:'accepted'}]});
+ w.update({revision:2,evidence:[{criterion:0,task:t,reason:'r',...w.pin(t),verdict:'accepted'}]});
  w.update({revision:3,status:'blocked',blocker:'b'});
  expect(w.update({revision:4,criteria:['p50 under 10ms','no result changes']})).toMatchObject({unchanged:true});
  expect(w.g.told('speed')).toMatchObject({revision:4,criteria_revision:1});
@@ -596,7 +598,90 @@ test('responsibility cannot survive a changed blocker or completion; findings ar
  const w=world(),task=w.task();w.finish(task,'ok');w.create({criteria:['one'],next_actor:'worker'});
  expect(w.update({revision:1,status:'blocked',blocker:'decision'}).goal.next_actor).toBeNull();
  expect(w.update({revision:2,blocker:'another',next_actor:'person'}).goal.next_actor).toBe('person');
- const entry={criterion:0,task,reason:'ok',verdict:'accepted'};
+ const entry={criterion:0,task,reason:'ok',...w.pin(task),verdict:'accepted'};
  for(const c of ['\u0085','\u2028','\u202e','\u2066'])refuses(()=>w.update({revision:3,link:[task],evidence:[{...entry,finding:'a'+c+'b'}]}),'control characters');
  expect(w.update({revision:3,status:'done',blocker:'',link:[task],evidence:[entry]}).goal.next_actor).toBeNull();
+});
+
+test('a verdict is pinned by attempt and sha256 both, compared with the task as it is in the verdict\'s transaction; stale pins say reread, reassess, reattach',()=>{
+ const w=world();
+ w.create({criteria:['one']});
+ const t=w.task();
+ w.update({revision:1,link:[t]});
+ const p1=w.finish(t,'report');
+ const entry={criterion:0,task:t,reason:'r'};
+ const reread=`reread it with task_get {id: ${t}, report_from: 0} (plain task_get gives no digest), reassess it, and reattach the evidence with the attempt and sha256 that read gives`;
+ const n=w.events().length;
+ // Missing pins: refused, naming task_get with report_from: 0, giving no digest. A bare attachment needs neither (below).
+ refuses(()=>w.update({revision:2,evidence:[{...entry,verdict:'accepted'}]}),`a verdict needs both attempt and sha256 of the report you assessed, missing attempt and sha256: ${reread}`);
+ refuses(()=>w.update({revision:2,evidence:[{...entry,sha256:p1.sha256,verdict:'partial'}]}),`missing attempt: ${reread}`);
+ refuses(()=>w.update({revision:2,evidence:[{...entry,attempt:p1.attempt,verdict:'rejected'}]}),`missing sha256: ${reread}`);
+ expect(()=>w.update({revision:2,evidence:[{...entry,verdict:'accepted'}]})).not.toThrow(p1.sha256);
+ refuses(()=>w.update({revision:2,evidence:[{...entry,attempt:0,sha256:p1.sha256,verdict:'accepted'}]}),'attempt is a whole number');
+ refuses(()=>w.update({revision:2,evidence:[{...entry,attempt:2,sha256:p1.sha256,verdict:'accepted'}]}),`report is of attempt 1 now, not 2: ${reread}`);
+ expect(w.events()).toHaveLength(n);
+ const pinned={...entry,...p1,verdict:'rejected' as const};
+ expect(w.update({revision:2,evidence:[pinned]})).toMatchObject({goal:{revision:3,evidence:[{attempt:1,sha256:p1.sha256,verdict:'rejected'}]}});
+ // The exact call again: a replay, nothing written.
+ expect(w.update({revision:2,evidence:[pinned]})).toMatchObject({replayed:true,goal:{revision:3}});
+ expect(w.events()).toHaveLength(n+1);
+
+ // Control: changed bytes, same attempt. The attempt pin matches; the digest does not, and the verdict is refused.
+ w.db.update('task',{id:t},{output:'report, edited in place'});
+ const edited={attempt:1,sha256:reportDigest('report, edited in place')};
+ expect(w.pin(t)).toEqual(edited);
+ const bytes=()=>w.update({revision:3,evidence:[{...pinned,verdict:'accepted'}]});
+ refuses(bytes,`Task ${t}'s report is not the one with sha256 ${p1.sha256} now: ${reread}`);
+ expect(bytes).not.toThrow('is of attempt');
+ expect(bytes).not.toThrow(edited.sha256);
+ // Pinned to it as it now reads: taken. Then put back, a fresh read pinned, as the lead would.
+ expect(w.update({revision:3,evidence:[{...entry,...edited,verdict:'partial'}]})).toMatchObject({goal:{revision:4,evidence:[{attempt:1,sha256:edited.sha256,verdict:'partial'}]}});
+ w.db.update('task',{id:t},{output:'report'});
+
+ // Control: changed attempt, identical bytes. The digest pin matches; the attempt does not, and the verdict is refused.
+ w.db.update('task',{id:t},{state:'open'});
+ const p2=w.finish(t,'report');
+ expect(p2).toEqual({attempt:2,sha256:p1.sha256});
+ const redo=()=>w.update({revision:4,evidence:[{...entry,...p1,verdict:'accepted'}]});
+ refuses(redo,`Task ${t}'s report is of attempt 2 now, not 1: ${reread}`);
+ expect(redo).not.toThrow('is not the one with sha256');
+ refuses(()=>w.update({revision:4,evidence:[{...entry,sha256:p2.sha256,verdict:'accepted'}]}),`missing attempt: ${reread}`);
+ // Both off (a redo with other bytes): both said.
+ w.db.update('task',{id:t},{state:'open'});
+ const p3=w.finish(t,'report, redone');
+ refuses(()=>w.update({revision:4,evidence:[{...entry,...p2,verdict:'accepted'}]}),`report is of attempt 3 now, not 2 and is not the one with sha256 ${p2.sha256} now: ${reread}`);
+ // Nor does a stale pin slip through on a bare attachment.
+ refuses(()=>w.update({revision:4,evidence:[{...entry,attempt:p2.attempt}]}),`is of attempt 3 now, not 2: ${reread}`);
+ expect(w.events()).toHaveLength(n+2);
+ expect(w.g.told('speed')).toMatchObject({criteria_met:0,stale:[0]});
+
+ // In one transaction: a task redone inside the write that gives the verdict is what the pins are compared with.
+ expect(()=>w.s.write(()=>{
+  w.db.update('task',{id:t},{state:'open'});w.finish(t,'report, redone');
+  w.update({revision:4,evidence:[{...entry,...p3,verdict:'accepted'}]});
+ })).toThrow('is of attempt 4 now, not 3');
+ expect(w.pin(t)).toEqual(p3);
+ expect(w.events()).toHaveLength(n+2);
+ // Pinned to the report as it is: taken, and done on it.
+ expect(w.update({revision:4,status:'done',next:'',evidence:[{...entry,...p3,verdict:'accepted'}]}))
+  .toMatchObject({goal:{status:'done',evidence:[{attempt:3,sha256:p3.sha256,verdict:'accepted',stale:null}]}});
+ // Bare evidence, unpinned, is as it was: an attachment on a reopened goal.
+ w.update({revision:5,status:'active',next:'again'});
+ expect(w.update({revision:6,evidence:[{...entry,reason:'bare'}]})).toMatchObject({goal:{evidence:[{attempt:3,verdict:null}]}});
+ expect(goalLedger(w.s).get('speed')).toEqual(w.g.get('speed'));
+});
+
+test('a verdict recorded by a client from before pins replays as it was; a new one from it is refused',()=>{
+ const w=world(),t=w.task(),r=w.finish(t,'prior');
+ const entry={criterion:0,task:t,reason:'old',verdict:'accepted'};
+ w.s.write(emit=>{
+  emit('goal.created','goal:speed',{key:'speed',repo,title:'Old',criteria:['a'],priority:0,budget:2,next:'go',status:'active',blocker:'',revision:1,by},false);
+  emit('goal.updated','goal:speed',{key:'speed',base:1,revision:2,link:[t],evidence:[{criterion:0,text:'a',task:t,attempt:1,sha256:r.sha256,reason:'old',verdict:'accepted'}],progress:true,
+   asked:{set:{},links:[t],clears:[],asked:[{...entry,finding:null}]},by},false);
+ });
+ const g=goalLedger(w.s);
+ expect(g.update({key:'speed',revision:1,link:[t],evidence:[entry]},by)).toMatchObject({replayed:true,goal:{revision:2,criteria_met:1}});
+ refuses(()=>g.update({key:'speed',revision:2,evidence:[{...entry,finding:'new'}]},by),`a verdict needs both attempt and sha256 of the report you assessed, missing attempt and sha256: reread it with task_get {id: ${t}, report_from: 0}`);
+ // A bare attachment from it is as before.
+ expect(g.update({key:'speed',revision:2,evidence:[{criterion:0,task:t,reason:'again'}]},by)).toMatchObject({goal:{revision:3,evidence:[{verdict:null}]}});
 });

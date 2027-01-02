@@ -53,7 +53,7 @@ function world(db:Rdb=new Rdb(),viewers:GoalViewerAuthority=fakeViewers().author
   create({key,...o});
   const t1=task({repo:(o.repo as string)??repo}),t2=task({repo:(o.repo as string)??repo}),r1=finish(t1,'report one'),r2=finish(t2,'report two');
   svc.update(lead,{key,revision:rev(key),link:[t1,t2],evidence:[
-   {criterion:0,task:t1,reason:'private lead reason',sha256:r1.sha256,verdict:'accepted',finding:'p50 is 7 ms on the synthetic load'},
+   {criterion:0,task:t1,reason:'private lead reason',attempt:r1.attempt,sha256:r1.sha256,verdict:'accepted',finding:'p50 is 7 ms on the synthetic load'},
    {criterion:1,task:t2,reason:'another private reason'}]});
   return {t1,t2,r1,r2};
  };
@@ -130,7 +130,7 @@ test('findings: at most 280 Unicode characters, one line, no C0, C1, bidi or lin
  const w=world();
  const {t1,r1}=w.evidenced();
  const before=w.events().length;
- const assess=(finding:unknown)=>()=>w.svc.update(lead,{key:'speed',revision:w.rev(),evidence:[{criterion:0,task:t1,reason:'r',sha256:r1.sha256,verdict:'partial',finding}]});
+ const assess=(finding:unknown)=>()=>w.svc.update(lead,{key:'speed',revision:w.rev(),evidence:[{criterion:0,task:t1,reason:'r',attempt:r1.attempt,sha256:r1.sha256,verdict:'partial',finding}]});
  for(const bad of ['two\nlines','tab\there','c1 \u0085 next line','c1 \u009b csi','bidi \u202e override','isolate \u2066x\u2069','mark \u200f','arabic \u061c mark','line \u2028 sep','para \u2029 sep'])
   refused(assess(bad),'invalid','one line, no control characters');
  refused(assess('x'.repeat(FINDING_MAX+1)),'invalid',`1 to ${FINDING_MAX} characters`);
@@ -138,7 +138,7 @@ test('findings: at most 280 Unicode characters, one line, no C0, C1, bidi or lin
  // Counted as given, as the ledger counts it: 280 with padding is refused; exactly 280 is taken.
  refused(assess(' '+'y'.repeat(FINDING_MAX)),'invalid',`1 to ${FINDING_MAX} characters`);
  expect(w.events()).toHaveLength(before);
- const ok=w.svc.update(lead,{key:'speed',revision:w.rev(),evidence:[{criterion:0,task:t1,reason:'r',sha256:r1.sha256,verdict:'partial',finding:'y'.repeat(FINDING_MAX)}]});
+ const ok=w.svc.update(lead,{key:'speed',revision:w.rev(),evidence:[{criterion:0,task:t1,reason:'r',attempt:r1.attempt,sha256:r1.sha256,verdict:'partial',finding:'y'.repeat(FINDING_MAX)}]});
  expect(ok.goal.evidence[0]).toMatchObject({verdict:'partial',finding:'y'.repeat(FINDING_MAX)});
  const astral="😀".repeat(FINDING_MAX);
  expect((assess(astral)() as any).goal.evidence[0].finding).toBe(astral);
@@ -149,7 +149,7 @@ test('completion on accepted, fresh evidence only, as the ledger rules; next_act
  const w=world();
  const {t2,r2}=w.evidenced();
  refused(()=>w.svc.update(lead,{key:'speed',revision:w.rev(),status:'done'}),'invalid','unassessed, not accepted');
- w.svc.update(lead,{key:'speed',revision:w.rev(),evidence:[{criterion:1,task:t2,reason:'r',sha256:r2.sha256,verdict:'partial',finding:'reads only'}]});
+ w.svc.update(lead,{key:'speed',revision:w.rev(),evidence:[{criterion:1,task:t2,reason:'r',attempt:r2.attempt,sha256:r2.sha256,verdict:'partial',finding:'reads only'}]});
  refused(()=>w.svc.update(lead,{key:'speed',revision:w.rev(),status:'done'}),'invalid','partial, not accepted');
  w.svc.update(lead,{key:'speed',revision:w.rev(),next_actor:'advisor'});
  expect(w.svc.get(lead,'speed').next_actor).toBe('advisor');
@@ -246,7 +246,7 @@ test('independent goals: one goal\'s verdict, finding and next_actor never show 
  const w=world();
  const a=w.evidenced('alpha');
  w.create({key:'beta'});
- w.svc.update(lead,{key:'beta',revision:1,link:[a.t1],evidence:[{criterion:0,task:a.t1,reason:'same report',sha256:a.r1.sha256,verdict:'rejected',finding:'not for beta'}]});
+ w.svc.update(lead,{key:'beta',revision:1,link:[a.t1],evidence:[{criterion:0,task:a.t1,reason:'same report',attempt:a.r1.attempt,sha256:a.r1.sha256,verdict:'rejected',finding:'not for beta'}]});
  w.svc.update(lead,{key:'alpha',revision:w.rev('alpha'),next_actor:'person'});
  const got=(await w.svc.viewerGoals(person('boss'))).goals;
  const by=(k:string)=>got.find(g=>g.key===k)!;

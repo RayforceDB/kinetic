@@ -7721,16 +7721,25 @@ change the next step. For example, after a completed task on that project:
 {"key":"csv-parity","revision":1,"link":[42],"evidence":[{"criterion":0,"task":42,"reason":"All rows matched"}]}
 ```
 
-This attaches a report; it does not pass the check. After examining the
-report, the lead can record the assessment on the same evidence:
+This attaches a report; it does not pass the check. To assess it, read the
+report with `task_get` with `report_from: 0` (`{"id": 42, "report_from": 0}`):
+its answer gives the report's `attempt` and `sha256`. A plain `task_get`
+gives no digest. Record the assessment on the same evidence with both pins:
 
 ```json
-{"key":"csv-parity","revision":2,"evidence":[{"criterion":0,"task":42,"reason":"All rows matched","verdict":"accepted","finding":"All 800 rows matched, including blank fields"}],"next":"Check for completion","next_actor":"lead"}
+{"key":"csv-parity","revision":2,"evidence":[{"criterion":0,"task":42,"reason":"All rows matched","attempt":1,"sha256":"<sha256 from task_get with report_from: 0>","verdict":"accepted","finding":"All 800 rows matched, including blank fields"}],"next":"Check for completion","next_actor":"lead"}
 ```
 
-Use the actual revision returned by the hub. Include the report's sha256
-in the evidence entry to pin the report you assessed. A verdict is
-`accepted`, `partial` or `rejected`; omit it for an unassessed report.
+Use the actual revision returned by the hub. A verdict is `accepted`,
+`partial` or `rejected`, and is refused without both `attempt` and
+`sha256`. The hub compares both with the completed task as it is when the
+change is written, not with the evidence already recorded. A redo is a new
+attempt, so the previous attempt's pins are refused even when the new report
+has identical bytes; a report changed at the same attempt is refused by its
+digest. On either refusal, reread the report with `task_get` with
+`report_from: 0`, reassess it, and reattach the evidence with the new pins.
+Omit the verdict for an unassessed report; the pins are then optional, and
+checked when given.
 Only the short finding is meant for the card, not the private reason.
 Changing the next step, status or blocker clears the previous actor unless
 restated (lead, advisor, person or worker). A done goal has no next actor.

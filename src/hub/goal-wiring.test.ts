@@ -71,7 +71,7 @@ test('MCP and the board read one goal service: same goals across a restart, role
   await node.close();
   const sha=reportDigest('PRIVATE: p50 is 8ms.');
   await h.tool(lead,'goal_update',{key:'join',revision:2,next:'Check the results',next_actor:'advisor',
-   evidence:[{criterion:0,task:t.task,reason:'PRIVATE reason: 8ms',sha256:sha,verdict:'accepted',finding:'p50 measured at 8 ms'}]});
+   evidence:[{criterion:0,task:t.task,reason:'PRIVATE reason: 8ms',attempt:a.attempt,sha256:sha,verdict:'accepted',finding:'p50 measured at 8 ms'}]});
 
   // ---- MCP's role filters, as they were: the lead keeps goals, the advisor reads them, an operator's token has none.
   const names=async(tok:string)=>((await h.mcp(tok,'tools/list')).result.tools.map((x:any)=>x.name) as string[]).filter(n=>n.startsWith('goal_')).sort();

@@ -20,7 +20,8 @@ import type {Store} from './store';
 //              link: task ids newly linked. clear: criteria (indexes, after set.criteria) whose evidence the lead cleared.
 //              evidence: [{criterion, text, task, attempt, sha256, reason, verdict?, finding?}], the report's digest as it
 //              was when recorded, never the report. verdict (accepted, partial, rejected) and finding are the lead's
-//              assessment of the report against the criterion, there only when given: evidence without one (all of it
+//              assessment of the report against the criterion, there only when given (and taken only with the attempt and
+//              sha256 the lead read, both the report's now; bare evidence may leave them out): evidence without one (all of it
 //              before verdicts were recorded) is unassessed. progress: whether the change was progress (below), for the record: the fold works
 //              it out again from the history, and that is what moves progress_at.
 //
@@ -375,17 +376,19 @@ export function goalLedger(store:Store){
   const clears=[...new Set(list(a.clear_evidence,'clear_evidence').map((c,i)=>whole(c,`clear_evidence[${i}]`,0,goalLimits.criteria-1)))];
   // Preserve the serialized request shape for idempotent retries from before assessments.
   const asked=list(a.evidence,'evidence').map((v,i)=>{
-   if(!v||typeof v!=='object'||Array.isArray(v))throw new GoalError(`evidence[${i}] is {criterion, task, reason, sha256?, verdict?, finding?}`);
-   const x=v as Record<string,unknown>,extra=Object.keys(x).filter(k=>!['criterion','task','reason','sha256','verdict','finding'].includes(k));
-   if(extra.length)throw new GoalError(`evidence[${i}] has only criterion, task, reason, sha256, verdict and finding`);
+   if(!v||typeof v!=='object'||Array.isArray(v))throw new GoalError(`evidence[${i}] is {criterion, task, reason, attempt?, sha256?, verdict?, finding?}`);
+   const x=v as Record<string,unknown>,extra=Object.keys(x).filter(k=>!['criterion','task','reason','attempt','sha256','verdict','finding'].includes(k));
+   if(extra.length)throw new GoalError(`evidence[${i}] has only criterion, task, reason, attempt, sha256, verdict and finding`);
    if(x.verdict!==undefined&&!GOAL_VERDICTS.includes(x.verdict as GoalVerdict))throw new GoalError(`evidence[${i}].verdict is ${GOAL_VERDICTS.join(', ')}, or left out for unassessed`);
    const verdict=(x.verdict as GoalVerdict|undefined)??null;
    const finding=x.finding===undefined?null:findingArg(x.finding,`evidence[${i}].finding`);
    if(finding!==null&&!verdict)throw new GoalError(`evidence[${i}].finding goes with a verdict: give verdict too`);
    const sha=x.sha256===undefined?undefined:typeof x.sha256==='string'?x.sha256.toLowerCase():'';
    if(sha!==undefined&&!SHA.test(sha))throw new GoalError(`evidence[${i}].sha256 is the report's sha256, 64 hex digits`);
+   const attempt=x.attempt===undefined?undefined:whole(x.attempt,`evidence[${i}].attempt`,1,Number.MAX_SAFE_INTEGER);
+   // attempt only when given, so a retry from before it serializes as it was recorded.
    return {criterion:whole(x.criterion,`evidence[${i}].criterion`,0,goalLimits.criteria-1),task:taskArg(x.task,`evidence[${i}].task`),
-    reason:text(x.reason,`evidence[${i}].reason`,goalLimits.reason),sha256:sha,...verdict?{verdict,finding}:{}};
+    reason:text(x.reason,`evidence[${i}].reason`,goalLimits.reason),...attempt!==undefined?{attempt}:{},sha256:sha,...verdict?{verdict,finding}:{}};
   });
   if(new Set(asked.map(e=>e.criterion)).size!==asked.length)throw new GoalError('evidence names each criterion once');
   if(asked.some(e=>clears.includes(e.criterion)))throw new GoalError('A criterion is either cleared or given evidence, not both');
@@ -427,7 +430,14 @@ export function goalLedger(store:Store){
     if(t.state!=='done')throw new GoalError(`Task ${e.task} is ${t.state}: evidence is the report of a done task`);
     if(t.output==null||contentRetired(db,e.task))throw new GoalError(`Task ${e.task} has no report on this hub (none, or retired): it is no evidence`);
     const sha=reportDigest(t.output);
-    if(e.sha256!==undefined&&e.sha256!==sha)throw new GoalError(`Task ${e.task}'s report is not the one with sha256 ${e.sha256} now (it is ${sha}, attempt ${t.attempts}): read it again`);
+    // A verdict is on the report the lead read: pinned by attempt and sha256 both, each compared here with the task as it
+    // is in this transaction (never with the evidence stored), so a redo, even of identical bytes, or a report changed at
+    // the same attempt is never assessed by pins taken before. Checked after the replay above, so a call recorded before
+    // pins were required is still answered by the change it made. Neither refusal gives the digest: the lead reads it.
+    const reread=`reread it with task_get {id: ${e.task}, report_from: 0} (plain task_get gives no digest), reassess it, and reattach the evidence with the attempt and sha256 that read gives`;
+    if(e.verdict&&(e.attempt===undefined||e.sha256===undefined))throw new GoalError(`Evidence for criterion ${e.criterion}: a verdict needs both attempt and sha256 of the report you assessed, missing ${[e.attempt===undefined?'attempt':'',e.sha256===undefined?'sha256':''].filter(Boolean).join(' and ')}: ${reread}`);
+    const off=[...e.attempt!==undefined&&e.attempt!==t.attempts?[`is of attempt ${t.attempts} now, not ${e.attempt}`]:[],...e.sha256!==undefined&&e.sha256!==sha?[`is not the one with sha256 ${e.sha256} now`]:[]];
+    if(off.length)throw new GoalError(`Task ${e.task}'s report ${off.join(' and ')}: ${reread}`);
     const had=to.evidence[e.criterion];
     // The same report, reason and assessment, holding: nothing to record. A new verdict or finding on the same digest is recorded again.
     if(had&&had.task===e.task&&had.attempt===t.attempts&&had.sha256===sha&&had.reason===e.reason&&had.verdict===(e.verdict??null)&&had.finding===(e.finding??null)&&!staleness(had,true))continue;
