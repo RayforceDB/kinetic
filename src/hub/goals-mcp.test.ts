@@ -68,16 +68,28 @@ test('the lead keeps goals on real tasks; operators and the advisor cannot; noth
 
   const a=await w.run('alice',7,'PRIVATE: p50 is 8ms and every result is the same.');
   const sha=reportDigest('PRIVATE: p50 is 8ms and every result is the same.');
-  await expect(h.tool(lead,'goal_update',{key:'join-speed',revision:2,status:'done',next:''})).rejects.toThrow('every criterion needs evidence that holds now');
-  g=(await h.tool(lead,'goal_update',{key:'join-speed',revision:2,evidence:[{criterion:0,task:t.task,reason:'8ms',sha256:sha},{criterion:1,task:t.task,reason:'same results'}]}));
-  expect(g).toMatchObject({progress:true,goal:{revision:3,criteria_met:2,finishable:true,evidence:[{task:Number(t.task),attempt:a.attempt,sha256:sha,stale:null},{sha256:sha}]}});
+  await expect(h.tool(lead,'goal_update',{key:'join-speed',revision:2,status:'done',next:''})).rejects.toThrow('every criterion needs accepted evidence that holds now');
+  // Bad assessments: refused, nothing written.
+  await expect(h.tool(lead,'goal_update',{key:'join-speed',revision:2,evidence:[{criterion:0,task:t.task,reason:'8ms',verdict:'fine'}]})).rejects.toThrow('verdict is accepted, partial, rejected');
+  await expect(h.tool(lead,'goal_update',{key:'join-speed',revision:2,evidence:[{criterion:0,task:t.task,reason:'8ms',finding:'fast'}]})).rejects.toThrow('goes with a verdict');
+  await expect(h.tool(lead,'goal_update',{key:'join-speed',revision:2,evidence:[{criterion:0,task:t.task,reason:'8ms',verdict:'accepted',finding:'two\nlines'}]})).rejects.toThrow('one line');
+  // Criterion 0 accepted with a finding; criterion 1 attached, unassessed: not met.
+  g=(await h.tool(lead,'goal_update',{key:'join-speed',revision:2,next:'Check the results',next_actor:'worker',
+   evidence:[{criterion:0,task:t.task,reason:'8ms',sha256:sha,verdict:'accepted',finding:'p50 measured under 10ms'},{criterion:1,task:t.task,reason:'same results'}]}));
+  expect(g).toMatchObject({progress:true,goal:{revision:3,criteria_met:1,unaccepted:[1],finishable:false,next_actor:'worker',
+   evidence:[{task:Number(t.task),attempt:a.attempt,sha256:sha,verdict:'accepted',finding:'p50 measured under 10ms',stale:null},{sha256:sha,verdict:null,finding:null}]}});
+  await expect(h.tool(lead,'goal_update',{key:'join-speed',revision:3,status:'done',next:''})).rejects.toThrow('criterion 1 (no result changes): its evidence is unassessed, not accepted');
+  // Assessed on the same digest: recorded, no progress, nothing else reset; a new next clears next_actor.
+  g=(await h.tool(lead,'goal_update',{key:'join-speed',revision:3,next:'Finish it',evidence:[{criterion:1,task:t.task,reason:'same results',sha256:sha,verdict:'accepted'}]}));
+  expect(g).toMatchObject({progress:false,goal:{revision:4,criteria_met:2,finishable:true,next_actor:null,evidence:[{verdict:'accepted',revision:3},{verdict:'accepted',revision:4}]}});
+  expect(g.goal).not.toHaveProperty('unaccepted');
   // Still active: nothing finishes a goal but the lead.
   expect((await h.tool(lead,'goal_get',{key:'join-speed'}))).toMatchObject({status:'active',finishable:true});
-  const done=await h.tool(lead,'goal_update',{key:'join-speed',revision:3,status:'done',next:'',blocker:''});
-  expect(done).toMatchObject({progress:true,goal:{status:'done',revision:4}});
+  const done=await h.tool(lead,'goal_update',{key:'join-speed',revision:4,status:'done',next:'',blocker:''});
+  expect(done).toMatchObject({progress:true,goal:{status:'done',revision:5}});
   // The same call again: a replay, nothing written.
   const n=goalEvents(h.db).length;
-  expect(await h.tool(lead,'goal_update',{key:'join-speed',revision:3,status:'done',next:'',blocker:''})).toMatchObject({replayed:true,goal:{revision:4}});
+  expect(await h.tool(lead,'goal_update',{key:'join-speed',revision:4,status:'done',next:'',blocker:''})).toMatchObject({replayed:true,goal:{revision:5}});
   expect(goalEvents(h.db)).toHaveLength(n);
   await h.tool(lead,'goal_update',{key:'join-memory',revision:2,status:'blocked',blocker:'no profiler on the nodes'});
   const list=(await h.tool(lead,'goal_list',{})).goals;
@@ -125,7 +137,7 @@ test('on a database on disk, the hub restarts with its goals as they were, evide
   await w.h.tool(w.lead,'goal_update',{key:'cache',revision:1,link:[t.task]});
   db.checkpoint();
   await w.run('alice',7,'PRIVATE: 93%.');
-  await w.h.tool(w.lead,'goal_update',{key:'cache',revision:2,evidence:[{criterion:0,task:t.task,reason:'93%'}]});
+  await w.h.tool(w.lead,'goal_update',{key:'cache',revision:2,evidence:[{criterion:0,task:t.task,reason:'93%',verdict:'accepted'}]});
   const before=await w.h.tool(w.lead,'goal_get',{key:'cache'});
   expect(before).toMatchObject({revision:3,finishable:true,evidence:[{stale:null}]});
   await w.h.stop();db.close();
@@ -134,7 +146,7 @@ test('on a database on disk, the hub restarts with its goals as they were, evide
   w=await world(db,'2');
   const lead=w.lead;
   expect(await w.h.tool(lead,'goal_get',{key:'cache'})).toEqual(before);
-  expect(await w.h.tool(lead,'goal_update',{key:'cache',revision:2,evidence:[{criterion:0,task:t.task,reason:'93%'}]})).toMatchObject({replayed:true});
+  expect(await w.h.tool(lead,'goal_update',{key:'cache',revision:2,evidence:[{criterion:0,task:t.task,reason:'93%',verdict:'accepted'}]})).toMatchObject({replayed:true});
   // Reopened after the restart and done again: the evidence is stale, told, and the goal does not finish on it.
   await w.h.tool(lead,'task_reopen',{id:t.task});
   const now=await w.h.tool(lead,'goal_get',{key:'cache'});
@@ -162,7 +174,7 @@ test('the advisor reads goals (goal_get, goal_list) as the lead does, changes no
   const t=await w.open('Measure the join');
   await h.tool(lead,'goal_update',{key:'join-speed',revision:1,link:[t.task]});
   await w.run('alice',7,'PRIVATE: p50 is 8ms.');
-  await h.tool(lead,'goal_update',{key:'join-speed',revision:2,evidence:[{criterion:0,task:t.task,reason:'8ms'}]});
+  await h.tool(lead,'goal_update',{key:'join-speed',revision:2,evidence:[{criterion:0,task:t.task,reason:'8ms',verdict:'accepted'}]});
   const events=()=>goalEvents(h.db).length,before=events();
 
   // Invoked: the same answers as the lead's, and reading writes nothing.

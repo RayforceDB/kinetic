@@ -25,6 +25,17 @@ export function contentRetired(db:Reader,id:number):boolean{
  return db.find<{data:string}>('event',{subject:String(id),type:'task.opened'},{cols:['data']})
   .some(e=>payload(e.data).content_retired===true);
 }
+/** contentRetired for many tasks in one read: the ids among these with a marked task.opened receipt. Per task exactly as
+ * contentRetired: its receipts in the log's order, the first marked one settles it, and one that does not parse before it throws. */
+export function contentRetiredAmong(db:Reader,ids:readonly number[]):Set<number>{
+ const out=new Set<number>();
+ if(!ids.length)return out;
+ for(const e of db.find<{subject:string,data:string}>('event',{subject:oneOf([...new Set(ids)].map(String)),type:'task.opened'},{cols:['subject','data']})){
+  const id=Number(e.subject);
+  if(!out.has(id)&&payload(e.data).content_retired===true)out.add(id);
+ }
+ return out;
+}
 function payload(data:string){
  let d;
  try{d=JSON.parse(data)}catch{throw Error('Invalid task event')}

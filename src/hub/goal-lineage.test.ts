@@ -105,10 +105,11 @@ test('history: every criteria revision oldest first, reorder carries, a replace 
  expect(w.g.lineage({keys:['speed']})[0]!.evidence.map(e=>[e.current,e.stale])).toEqual([[false,null],[false,null],[false,null],[false,null]]);
 });
 
-function inTransaction(db:Rdb){
+function inTransaction(db:Rdb,disk=false){
  const w=world(db);
  w.create();
  w.create({key:'memory'});
+ if(disk)db.checkpoint(); // Partition existing events before the open writes.
  const t=w.task();
  w.update({revision:1,link:[t]});
  w.finish(t,'report');
@@ -138,4 +139,4 @@ function inTransaction(db:Rdb){
 }
 
 test('the open transaction is read, and an undone one leaves nothing: in memory',()=>{inTransaction(new Rdb())});
-test('the open transaction is read, and an undone one leaves nothing: on disk',()=>onDisk(db=>{db.checkpoint();inTransaction(db)}));
+test('the open transaction is read, and an undone one leaves nothing: on disk',()=>onDisk(db=>{inTransaction(db,true)}));

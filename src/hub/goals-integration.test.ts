@@ -85,7 +85,7 @@ test('two goals of one project across a restart on disk: progress does not mask 
   // Ten minutes later the moving goal progresses (evidence from its done task); the lead replies to the stuck goal's note,
   // which acknowledges it and resolves nothing.
   skew=2*H+10*M;
-  const moved=await h.tool(lead,'goal_update',{key:'moving',revision:2,evidence:[{criterion:0,task:t.task,reason:'8ms'}]});
+  const moved=await h.tool(lead,'goal_update',{key:'moving',revision:2,evidence:[{criterion:0,task:t.task,reason:'8ms',verdict:'accepted'}]});
   expect(moved).toMatchObject({progress:true,goal:{revision:3,criteria_met:1,finishable:true}});
   const reply=await h.tool(lead,'room_post',{room:followUpsRoom(repo),text:'Looking at the index next.',reply_to:stuckNote});
   h.hub.goalWakes!.check();

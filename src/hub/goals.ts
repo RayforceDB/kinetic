@@ -1,5 +1,6 @@
 import {keptEvents} from './kept-events';
-import {contentRetired} from './retire-content';
+import {contentRetired,contentRetiredAmong} from './retire-content';
+import {oneOf} from './rdb';
 import {reportDigest} from './context';
 import {followUpsRoom} from './room-names';
 import type {Store} from './store';
@@ -9,15 +10,18 @@ import type {Store} from './store';
 // it met. Like the experiment ledger (loops.ts) it is private events, folded here: no table to migrate, nothing public.
 // It opens, gives, dispatches and publishes nothing; what a goal's status and next say is for the lead to act on.
 //
-// goal.created subject goal:KEY, data {key, repo, title, criteria, priority, budget, next, status, revision: 1, by}
+// goal.created subject goal:KEY, data {key, repo, title, criteria, priority, budget, next, next_actor?, status, revision: 1, by}
 //              repo: as the board names a project (/p/OWNER/NAME), and short enough that the project's follow-up room
 //              (#lead/follow-ups/owner/name, room-names.ts) is at most 140 characters, as the board opens rooms.
 // goal.updated subject goal:KEY, data {key, base, revision, set?, link?, clear?, evidence?, progress, by}
 //              base: the revision the change was made on (optimistic: refused unless it is the goal's current one).
-//              set: the fields given a new value (title, criteria, priority, budget, next, blocker, status), as stored.
+//              set: the fields given a new value (title, criteria, priority, budget, next, next_actor, blocker, status), as
+//              stored. next_actor: null when it was cleared, as it is whenever next changes and next_actor is not given with it.
 //              link: task ids newly linked. clear: criteria (indexes, after set.criteria) whose evidence the lead cleared.
-//              evidence: [{criterion, text, task, attempt, sha256, reason}], the report's digest as it was when recorded,
-//              never the report. progress: whether the change was progress (below), for the record: the fold works
+//              evidence: [{criterion, text, task, attempt, sha256, reason, verdict?, finding?}], the report's digest as it
+//              was when recorded, never the report. verdict (accepted, partial, rejected) and finding are the lead's
+//              assessment of the report against the criterion, there only when given: evidence without one (all of it
+//              before verdicts were recorded) is unassessed. progress: whether the change was progress (below), for the record: the fold works
 //              it out again from the history, and that is what moves progress_at.
 //
 // Both are private (public 0). On the bus only a lead token may be given them (leadsAlone, loops.ts; bus-server.ts), and
@@ -28,7 +32,8 @@ import type {Store} from './store';
 //
 // Progress is not planning. updated_at moves with every change; progress_at only when the goal is given a report it
 // never had: a (task, attempt, sha256) recorded as evidence for the first time in the goal's whole history, whatever
-// criterion it is for. The same report recorded again, after it was cleared, after its criterion was reworded, or for
+// criterion it is for, with any verdict but rejected (a rejected report is attached, not progress; the same report
+// accepted later is, once). The same report recorded again, after it was cleared, after its criterion was reworded, or for
 // another criterion, is not progress, and neither is anything else the lead changes, but finishing the goal the first
 // time: finishing it again after it was reopened is not. Editing the title, criteria, priority, budget, next or blocker,
 // linking tasks, clearing evidence, pausing, blocking, resuming and reopening are planning: they leave progress_at.
@@ -36,29 +41,58 @@ import type {Store} from './store';
 // Evidence goes stale: a report recorded for a criterion holds while its task is done at that attempt with that report,
 // not retired. Each read tells, per criterion, whether it holds now (stale: why not, or null); nothing is dropped for
 // it, and a goal is finished only on evidence that holds, for every criterion, at the moment it is finished.
+//
+// Attached is not accepted: evidence records that a report was attached to a criterion; its verdict says whether the lead
+// accepted it as meeting the criterion (accepted), as meeting part of it (partial), or not at all (rejected), and finding
+// says why in one short line fit for the project's maintainers to read (never the private reason). A criterion is met
+// only by evidence accepted and holding now; stale evidence never counts, whatever its verdict. Finishing a goal takes
+// that for every criterion; a goal finished before verdicts were recorded stays done, as its history has it. The lead may
+// assess a report again, on the same digest (the same task, a new verdict or finding): that is planning, not progress,
+// unless the report is counted for the first time (rejected before).
+//
+// criteria_revision: the revision of the goal's last effective criteria change (1 until one), worked out by the fold from
+// the history, legacy events included; nothing else moves it (a reorder does, as the indexes change). A criterion is named
+// stably by (key, criteria_revision, index).
+//
+// next_actor says who the next step waits on (lead, advisor, person or worker), for whoever reads the goal: nothing acts
+// on it. It goes when next is replaced, unless given again with it.
 
 export class GoalError extends Error{}
 export const GOAL_TYPES=['goal.created','goal.updated'];
 export const GOAL_STATUSES=['active','blocked','paused','done'] as const;
 export type GoalStatus=typeof GOAL_STATUSES[number];
-export const goalLimits=Object.freeze({key:64,title:200,criteria:20,criterion:500,next:1000,blocker:1000,reason:1000,budget:200,priority:1000,link:50,list:500});
+/** The lead's assessment of a report against its criterion. Evidence without one is unassessed (null). */
+export const GOAL_VERDICTS=['accepted','partial','rejected'] as const;
+export type GoalVerdict=typeof GOAL_VERDICTS[number];
+/** Who a goal's next step waits on: informational, nothing dispatches on it. */
+export const GOAL_ACTORS=['lead','advisor','person','worker'] as const;
+export type GoalActor=typeof GOAL_ACTORS[number];
+export const goalLimits=Object.freeze({key:64,title:200,criteria:20,criterion:500,next:1000,blocker:1000,reason:1000,finding:280,budget:200,priority:1000,link:50,list:500});
 const KEY=/^[a-z0-9][a-z0-9._-]{0,63}$/,SHA=/^[0-9a-f]{64}$/;
 // A project as the board names one (board/src/route.ts, /p/; access.ts): a GitHub owner and repository name.
 const REPO=/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/;
 /** The longest room name the board opens (board/src/route.ts, /r/). */
 const ROOM_MAX=140;
 
-/** The report a criterion rests on: its task, attempt and the sha256 of its report, with the lead's reason. stale: why it no longer holds, or null. */
-export type GoalEvidence={criterion:string,task:number,attempt:number,sha256:string,reason:string,recorded_at:number,revision:number,stale:string|null};
+/** The report a criterion rests on: its task, attempt and the sha256 of its report, with the lead's reason (private). stale: why it no longer holds, or null.
+ * verdict: the lead's assessment, null when unassessed. finding: one short line on it, written to be shown to the project's maintainers, or null. */
+export type GoalEvidence={criterion:string,task:number,attempt:number,sha256:string,reason:string,verdict:GoalVerdict|null,finding:string|null,
+ recorded_at:number,revision:number,stale:string|null};
 export type Goal={
- key:string,repo:string,title:string,criteria:string[],priority:number,
+ key:string,repo:string,title:string,criteria:string[],
+ /** The revision at which criteria last changed in effect (1: as created). Criteria are versioned by it: (key, criteria_revision, index). */
+ criteria_revision:number,
+ priority:number,
  /** The most distinct tasks the goal may link, ever: linking is spending, so a task linked stays counted. */
  budget:number,
  /** The tasks linked, oldest first: every one on the goal's repo. */
  tasks:number[],
  /** Per criterion, in order (the same length as criteria): the report recorded for it, or null. */
  evidence:(GoalEvidence|null)[],
- status:GoalStatus,next:string,blocker:string,
+ status:GoalStatus,next:string,
+ /** Who next waits on, or null: informational only. */
+ next_actor:GoalActor|null,
+ blocker:string,
  updated_at:number,progress_at:number,revision:number,
 };
 /** A goal's private history, as the lineage projection answers it (internal: no tool or view reads it). */
@@ -72,7 +106,7 @@ export type GoalLineage=(q?:{keys?:readonly string[],tasks?:readonly number[]})=
 type By={token:string,scope:string};
 type Recorded=Omit<GoalEvidence,'stale'>;
 type State={key:string,repo:string,title:string,criteria:string[],criteria_revision:number,priority:number,budget:number,tasks:number[],evidence:(Recorded|null)[],
- status:GoalStatus,next:string,blocker:string,created_at:number,updated_at:number,progress_at:number,revision:number,last:Row|null,
+ status:GoalStatus,next:string,next_actor:GoalActor|null,blocker:string,created_at:number,updated_at:number,progress_at:number,revision:number,last:Row|null,
  /** Every report the goal was ever given as evidence (pointerKey), and whether it was ever finished: what progress counts once. */
  counted:Set<string>,finished:boolean};
 type Row={seq:number,ts:number,type:string,subject:string,data:any};
@@ -101,9 +135,24 @@ const taskArg=(v:unknown,name:string)=>whole(v,name,1,Number.MAX_SAFE_INTEGER);
 const same=(a:unknown,b:unknown)=>JSON.stringify(a)===JSON.stringify(b);
 /** A report, as progress counts it: the same task, attempt and digest are one report, whatever criterion it is for. */
 const pointerKey=(e:{task:number,attempt:number,sha256:string})=>`${e.task}/${e.attempt}/${e.sha256}`;
-/** Pure: whether a change is progress on a goal in state s: a report it never had, or its first finish. */
-function isProgress(s:{counted:ReadonlySet<string>,finished:boolean},evidence:readonly {task:number,attempt:number,sha256:string}[],status:unknown){
- return evidence.some(e=>!s.counted.has(pointerKey(e)))||(status==='done'&&!s.finished);
+type Pointer={task:number,attempt:number,sha256:string,verdict?:string|null};
+/** Whether a recorded report counts towards progress: any verdict but rejected (unassessed included, as all evidence was once). */
+const counts=(e:Pointer)=>e.verdict!=='rejected';
+/** Pure: whether a change is progress on a goal in state s: a report it never had (not rejected), or its first finish. */
+function isProgress(s:{counted:ReadonlySet<string>,finished:boolean},evidence:readonly Pointer[],status:unknown){
+ return evidence.some(e=>counts(e)&&!s.counted.has(pointerKey(e)))||(status==='done'&&!s.finished);
+}
+function actorArg(v:unknown):GoalActor|null{
+ if(v===null||v==='')return null;
+ if(!GOAL_ACTORS.includes(v as GoalActor))throw new GoalError(`next_actor is ${GOAL_ACTORS.join(', ')}, or null (or "") for none`);
+ return v as GoalActor;
+}
+/** A finding: one line, no control characters, at most goalLimits.finding: it is meant to be shown to the project's maintainers. */
+function findingArg(v:unknown,name:string):string{
+ if(typeof v!=="string"||!v.trim()||v.length>2*goalLimits.finding||[...v].length>goalLimits.finding)throw new GoalError(`${name} is 1 to ${goalLimits.finding} characters`);
+ const t=v;
+ if(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/.test(t))throw new GoalError(`${name} is one line, no control characters`);
+ return t.trim();
 }
 function repoArg(v:unknown):string{
  if(typeof v!=='string'||!REPO.test(v))throw new GoalError('repo is owner/name, the goal\'s project as GitHub and the board name it: an owner of 1 to 39 letters, digits and "-", a name of 1 to 100 letters, digits, ".", "_" and "-"');
@@ -115,14 +164,17 @@ function repoArg(v:unknown):string{
 function fresh(row:Row):State{
  const d=row.data;
  return {key:d.key,repo:d.repo,title:d.title,criteria:[...d.criteria],criteria_revision:1,priority:d.priority,budget:d.budget,tasks:[],evidence:d.criteria.map(()=>null),
-  status:d.status??'active',next:d.next??'',blocker:d.blocker??'',created_at:row.ts,updated_at:row.ts,progress_at:row.ts,revision:d.revision??1,last:row,
+  status:d.status??'active',next:d.next??'',next_actor:d.next_actor??null,blocker:d.blocker??'',created_at:row.ts,updated_at:row.ts,progress_at:row.ts,revision:d.revision??1,last:row,
   counted:new Set(),finished:false};
 }
+/** The fields set takes as they are (criteria aside, which carry their evidence). */
+const FIELDS=['title','priority','budget','next','next_actor','blocker','status'] as const;
 /** One goal.updated on a goal's state: what it set, then its links, cleared criteria and evidence, in that order. Mutates s. */
 function apply(s:State,row:Row){
  const d=row.data,set=d.set??{};
  // Worked out from the goal's history, not taken from the event: a report counts once, ever.
  const progress=isProgress(s,d.evidence??[],set.status);
+ // Worked out from the words, not the event's shape: a set.criteria equal to what stood (in order) is no change.
  if(set.criteria&&!same(set.criteria,s.criteria))s.criteria_revision=d.revision;
  if(set.criteria){
   // Evidence follows its criterion's words: one reworded or new has none.
@@ -130,12 +182,13 @@ function apply(s:State,row:Row){
   s.criteria=[...set.criteria];
   s.evidence=s.criteria.map(c=>was.get(c)??null);
  }
- for(const f of ['title','priority','budget','next','blocker','status'] as const)if(set[f]!==undefined)(s as any)[f]=set[f];
+ for(const f of FIELDS)if(set[f]!==undefined)(s as any)[f]=set[f];
  for(const t of d.link??[])if(!s.tasks.includes(t))s.tasks.push(t);
  for(const i of d.clear??[])if(i<s.evidence.length)s.evidence[i]=null;
  for(const e of d.evidence??[])if(e.criterion<s.evidence.length)
-  s.evidence[e.criterion]={criterion:e.text,task:e.task,attempt:e.attempt,sha256:e.sha256,reason:e.reason,recorded_at:row.ts,revision:d.revision};
- for(const e of d.evidence??[])s.counted.add(pointerKey(e));
+  s.evidence[e.criterion]={criterion:e.text,task:e.task,attempt:e.attempt,sha256:e.sha256,reason:e.reason,verdict:e.verdict??null,finding:e.finding??null,
+   recorded_at:row.ts,revision:d.revision};
+ for(const e of d.evidence??[])if(counts(e))s.counted.add(pointerKey(e));
  if(set.status==='done')s.finished=true;
  s.revision=d.revision;s.updated_at=row.ts;s.last=row;
  if(progress)s.progress_at=row.ts;
@@ -224,27 +277,46 @@ export function goalLedger(store:Store){
  const task=(id:number)=>db.get<TaskRow>('task',{id},{cols:['id','repo','state','attempts','output']});
  /** Why a recorded report does not hold now, or null. full: also the retirement marker (a read of the log); retiring clears the report, so the digest shows it too. */
  function staleness(e:{task:number,attempt:number,sha256:string},full:boolean):string|null{
-  const t=task(e.task);
+  return why(e,task(e.task),()=>full&&contentRetired(db,e.task),reportDigest);
+ }
+ // The checks themselves, in order, however the task, its marker and its digest are read.
+ function why(e:{task:number,attempt:number,sha256:string},t:TaskRow|null,retired:()=>boolean,digest:(output:string)=>string):string|null{
   if(!t)return `task ${e.task} is not on this hub`;
-  if(full&&contentRetired(db,e.task))return `task ${e.task}'s report was retired`;
+  if(retired())return `task ${e.task}'s report was retired`;
   if(t.state!=='done')return `task ${e.task} is ${t.state}, not done`;
   if(t.attempts!==e.attempt)return `task ${e.task}'s report is of attempt ${t.attempts} now, not ${e.attempt}`;
-  if(t.output==null||reportDigest(t.output)!==e.sha256)return `task ${e.task}'s report is not the one with sha256 ${e.sha256}`;
+  if(t.output==null||digest(t.output)!==e.sha256)return `task ${e.task}'s report is not the one with sha256 ${e.sha256}`;
   return null;
  }
+ /** staleness(e,true) for many records at once: their tasks in one read, the markers of those on this hub in one more,
+  * each task's report hashed at most once. */
+ function stalenessAll(es:readonly Recorded[]):Map<Recorded,string|null>{
+  const out=new Map<Recorded,string|null>();
+  if(!es.length)return out;
+  const ids=[...new Set(es.map(e=>e.task))];
+  const rows=new Map(db.find<TaskRow>('task',{id:oneOf(ids)},{cols:['id','repo','state','attempts','output']}).map(t=>[t.id,t]));
+  const retired=contentRetiredAmong(db,[...rows.keys()]),digests=new Map<number,string>();
+  for(const e of es){
+   const id=e.task;
+   out.set(e,why(e,rows.get(id)??null,()=>retired.has(id),output=>{let d=digests.get(id);if(d===undefined)digests.set(id,d=reportDigest(output));return d}));
+  }
+  return out;
+ }
  function view(s:State,full:boolean):Goal{
-  return {key:s.key,repo:s.repo,title:s.title,criteria:[...s.criteria],priority:s.priority,budget:s.budget,tasks:[...s.tasks],
+  return {key:s.key,repo:s.repo,title:s.title,criteria:[...s.criteria],criteria_revision:s.criteria_revision,priority:s.priority,budget:s.budget,tasks:[...s.tasks],
    evidence:s.evidence.map(e=>e&&{...e,stale:staleness(e,full)}),
-   status:s.status,next:s.next,blocker:s.blocker,updated_at:s.updated_at,progress_at:s.progress_at,revision:s.revision};
+   status:s.status,next:s.next,next_actor:s.next_actor,blocker:s.blocker,updated_at:s.updated_at,progress_at:s.progress_at,revision:s.revision};
  }
  /** The goal and where it stands, as goal_get and goal_update answer: how many criteria hold, the budget left, whether it may be finished. */
  function told(s:State){
-  const g=view(s,true),holding=g.evidence.filter(e=>e&&!e.stale).length;
+  const g=view(s,true),met=g.evidence.filter(e=>e&&!e.stale&&e.verdict==='accepted').length;
   const missing=g.criteria.flatMap((_,i)=>g.evidence[i]?[]:[i]),stale=g.criteria.flatMap((_,i)=>g.evidence[i]?.stale?[i]:[]);
-  return {...g,criteria_met:holding,budget_left:Math.max(0,g.budget-g.tasks.length),
-   // Whether goal_update status done would be taken now: fresh evidence for every criterion. Nothing finishes on its own.
-   finishable:g.status!=='done'&&holding===g.criteria.length,
-   ...missing.length?{missing}:{},...stale.length?{stale}:{}};
+  // Evidence that holds but was not accepted (unassessed, partial or rejected): attached, not met.
+  const unaccepted=g.criteria.flatMap((_,i)=>{const e=g.evidence[i];return e&&!e.stale&&e.verdict!=='accepted'?[i]:[]});
+  return {...g,criteria_met:met,budget_left:Math.max(0,g.budget-g.tasks.length),
+   // Whether goal_update status done would be taken now: accepted, fresh evidence for every criterion. Nothing finishes on its own.
+   finishable:g.status!=='done'&&met===g.criteria.length,
+   ...missing.length?{missing}:{},...stale.length?{stale}:{},...unaccepted.length?{unaccepted}:{}};
  }
  /** A goal's consistency, as stored: the status with its blocker and next. */
  function coherent(s:{status:GoalStatus,next:string,blocker:string}){
@@ -265,13 +337,14 @@ export function goalLedger(store:Store){
   const repo=repoArg(a.repo),title=text(a.title,'title',goalLimits.title),criteria=criteriaArg(a.criteria);
   const priority=a.priority===undefined?0:whole(a.priority,'priority',-goalLimits.priority,goalLimits.priority);
   const budget=whole(a.budget,'budget',1,goalLimits.budget),next=text(a.next,'next',goalLimits.next);
-  const def={key,repo,title,criteria,priority,budget,next,status:'active' as const,blocker:''};
+  const next_actor=a.next_actor===undefined?null:actorArg(a.next_actor);
+  const def={key,repo,title,criteria,priority,budget,next,...next_actor?{next_actor}:{},status:'active' as const,blocker:''};
   return store.write(emit=>{
    const had=states().get(key);
    if(had){
     // The same call again (the goal as it was created, unchanged since): writes nothing.
     const d=(had.revision===1?had.last!.data:null) as Record<string,unknown>|null;
-    if(d&&same([d.repo,d.title,d.criteria,d.priority,d.budget,d.next],[repo,title,criteria,priority,budget,next]))return {replayed:true,goal:told(had)};
+    if(d&&same([d.repo,d.title,d.criteria,d.priority,d.budget,d.next,d.next_actor??null],[repo,title,criteria,priority,budget,next,next_actor]))return {replayed:true,goal:told(had)};
     throw new GoalError(`Goal ${key} exists already (on ${had.repo}, revision ${had.revision}): goal keys are unique on this hub; change it with goal_update, or use another key`);
    }
    emit('goal.created',`goal:${key}`,{...def,revision:1,by},false);
@@ -287,6 +360,7 @@ export function goalLedger(store:Store){
   if(a.priority!==undefined)set.priority=whole(a.priority,'priority',-goalLimits.priority,goalLimits.priority);
   if(a.budget!==undefined)set.budget=whole(a.budget,'budget',1,goalLimits.budget);
   if(a.next!==undefined)set.next=text(a.next,'next',goalLimits.next,true);
+  if(a.next_actor!==undefined)set.next_actor=actorArg(a.next_actor);
   if(a.blocker!==undefined)set.blocker=text(a.blocker,'blocker',goalLimits.blocker,true);
   if(a.status!==undefined){
    if(!GOAL_STATUSES.includes(a.status as GoalStatus))throw new GoalError(`status is ${GOAL_STATUSES.join(', ')}`);
@@ -299,14 +373,19 @@ export function goalLedger(store:Store){
   };
   const links=[...new Set(list(a.link,'link').map((t,i)=>taskArg(t,`link[${i}]`)))];
   const clears=[...new Set(list(a.clear_evidence,'clear_evidence').map((c,i)=>whole(c,`clear_evidence[${i}]`,0,goalLimits.criteria-1)))];
+  // Preserve the serialized request shape for idempotent retries from before assessments.
   const asked=list(a.evidence,'evidence').map((v,i)=>{
-   if(!v||typeof v!=='object'||Array.isArray(v))throw new GoalError(`evidence[${i}] is {criterion, task, reason, sha256?}`);
-   const x=v as Record<string,unknown>,extra=Object.keys(x).filter(k=>!['criterion','task','reason','sha256'].includes(k));
-   if(extra.length)throw new GoalError(`evidence[${i}] has only criterion, task, reason and sha256`);
+   if(!v||typeof v!=='object'||Array.isArray(v))throw new GoalError(`evidence[${i}] is {criterion, task, reason, sha256?, verdict?, finding?}`);
+   const x=v as Record<string,unknown>,extra=Object.keys(x).filter(k=>!['criterion','task','reason','sha256','verdict','finding'].includes(k));
+   if(extra.length)throw new GoalError(`evidence[${i}] has only criterion, task, reason, sha256, verdict and finding`);
+   if(x.verdict!==undefined&&!GOAL_VERDICTS.includes(x.verdict as GoalVerdict))throw new GoalError(`evidence[${i}].verdict is ${GOAL_VERDICTS.join(', ')}, or left out for unassessed`);
+   const verdict=(x.verdict as GoalVerdict|undefined)??null;
+   const finding=x.finding===undefined?null:findingArg(x.finding,`evidence[${i}].finding`);
+   if(finding!==null&&!verdict)throw new GoalError(`evidence[${i}].finding goes with a verdict: give verdict too`);
    const sha=x.sha256===undefined?undefined:typeof x.sha256==='string'?x.sha256.toLowerCase():'';
    if(sha!==undefined&&!SHA.test(sha))throw new GoalError(`evidence[${i}].sha256 is the report's sha256, 64 hex digits`);
    return {criterion:whole(x.criterion,`evidence[${i}].criterion`,0,goalLimits.criteria-1),task:taskArg(x.task,`evidence[${i}].task`),
-    reason:text(x.reason,`evidence[${i}].reason`,goalLimits.reason),sha256:sha};
+    reason:text(x.reason,`evidence[${i}].reason`,goalLimits.reason),sha256:sha,...verdict?{verdict,finding}:{}};
   });
   if(new Set(asked.map(e=>e.criterion)).size!==asked.length)throw new GoalError('evidence names each criterion once');
   if(asked.some(e=>clears.includes(e.criterion)))throw new GoalError('A criterion is either cleared or given evidence, not both');
@@ -326,8 +405,11 @@ export function goalLedger(store:Store){
    // Only the fields that change are recorded.
    const changed:Record<string,unknown>={};
    for(const [f,v] of Object.entries(set))if(!same((s as any)[f],v))changed[f]=v;
+   // A new next step waits on no one in particular unless next_actor is given with it: the old one goes, recorded.
+   if(set.status==='done'&&set.next_actor)throw new GoalError('A done goal has no next_actor');
+   if((changed.next!==undefined||changed.status!==undefined||changed.blocker!==undefined)&&set.next_actor===undefined&&s.next_actor!==null)changed.next_actor=null;
    if(changed.criteria){const was=new Map(s.criteria.map((c,i)=>[c,s.evidence[i]??null]));to.criteria=[...changed.criteria as string[]];to.evidence=to.criteria.map(c=>was.get(c)??null)}
-   for(const f of ['title','priority','budget','next','blocker','status'] as const)if(changed[f]!==undefined)(to as any)[f]=changed[f];
+   for(const f of FIELDS)if(changed[f]!==undefined)(to as any)[f]=changed[f];
    for(const i of clears)if(i>=to.criteria.length)throw new GoalError(`clear_evidence: goal ${key} has ${to.criteria.length} criteria (0 to ${to.criteria.length-1})`);
    const cleared=clears.filter(i=>to.evidence[i]);
    for(const i of cleared)to.evidence[i]=null;
@@ -337,7 +419,7 @@ export function goalLedger(store:Store){
    to.tasks.push(...linked);
    if(to.tasks.length>to.budget)throw new GoalError(`Goal ${key} may link ${to.budget} tasks`+(changed.budget!==undefined&&s.tasks.length>to.budget?`, and it has linked ${s.tasks.length} already`:`: ${s.tasks.length} linked, ${linked.length} more asked`)+': raise budget to link more');
    // Evidence: a linked task, done, with its report on the hub, as it is now (and the report the lead read, where named).
-   const recorded:{criterion:number,text:string,task:number,attempt:number,sha256:string,reason:string}[]=[];
+   const recorded:{criterion:number,text:string,task:number,attempt:number,sha256:string,reason:string,verdict?:GoalVerdict,finding?:string}[]=[];
    for(const e of asked){
     if(e.criterion>=to.criteria.length)throw new GoalError(`evidence: goal ${key} has ${to.criteria.length} criteria (0 to ${to.criteria.length-1})`);
     if(!to.tasks.includes(e.task))throw new GoalError(`Task ${e.task} is not linked to goal ${key}: link it first (link [${e.task}])`);
@@ -347,17 +429,23 @@ export function goalLedger(store:Store){
     const sha=reportDigest(t.output);
     if(e.sha256!==undefined&&e.sha256!==sha)throw new GoalError(`Task ${e.task}'s report is not the one with sha256 ${e.sha256} now (it is ${sha}, attempt ${t.attempts}): read it again`);
     const had=to.evidence[e.criterion];
-    if(had&&had.task===e.task&&had.attempt===t.attempts&&had.sha256===sha&&had.reason===e.reason&&!staleness(had,true))continue;
-    recorded.push({criterion:e.criterion,text:to.criteria[e.criterion]!,task:e.task,attempt:t.attempts,sha256:sha,reason:e.reason});
-    to.evidence[e.criterion]={criterion:to.criteria[e.criterion]!,task:e.task,attempt:t.attempts,sha256:sha,reason:e.reason,recorded_at:0,revision:0};
+    // The same report, reason and assessment, holding: nothing to record. A new verdict or finding on the same digest is recorded again.
+    if(had&&had.task===e.task&&had.attempt===t.attempts&&had.sha256===sha&&had.reason===e.reason&&had.verdict===(e.verdict??null)&&had.finding===(e.finding??null)&&!staleness(had,true))continue;
+    recorded.push({criterion:e.criterion,text:to.criteria[e.criterion]!,task:e.task,attempt:t.attempts,sha256:sha,reason:e.reason,
+     ...e.verdict?{verdict:e.verdict}:{},...e.finding!=null?{finding:e.finding}:{}});
+    to.evidence[e.criterion]={criterion:to.criteria[e.criterion]!,task:e.task,attempt:t.attempts,sha256:sha,reason:e.reason,verdict:e.verdict??null,finding:e.finding??null,recorded_at:0,revision:0};
    }
    coherent(to);
    // Reopened: what came next before it was finished is not what comes next now.
    if(s.status==='done'&&to.status!=='done'&&to.status!=='blocked'&&set.next===undefined)throw new GoalError(`Goal ${key} is reopened ${to.status}: say what comes next now (next)`);
    if(to.status==='done'&&s.status!=='done'){
-    // Finished only on evidence that holds now, for every criterion.
-    const gaps=to.criteria.flatMap((c,i)=>{const e=to.evidence[i];const why=e?staleness(e,true):'no evidence';return why?[`criterion ${i} (${c.slice(0,80)}): ${why}`]:[]});
-    if(gaps.length)throw new GoalError(`Goal ${key} is not done: every criterion needs evidence that holds now. ${gaps.join('; ')}`);
+    // Finished only on evidence accepted and holding now, for every criterion.
+    const gaps=to.criteria.flatMap((c,i)=>{
+     const e=to.evidence[i];
+     const why=!e?'no evidence':staleness(e,true)??(e.verdict==='accepted'?null:`its evidence is ${e.verdict??'unassessed'}, not accepted`);
+     return why?[`criterion ${i} (${c.slice(0,80)}): ${why}`]:[];
+    });
+    if(gaps.length)throw new GoalError(`Goal ${key} is not done: every criterion needs accepted evidence that holds now. ${gaps.join('; ')}`);
    }
    // As the fold will take it (apply): a report never given to this goal, or its first finish.
    const progress=isProgress(s,recorded,changed.status);
@@ -371,7 +459,7 @@ export function goalLedger(store:Store){
  }
 
  /** A goal's history, replayed with the fold from its own rows into a state of its own: nothing kept is changed. */
- function history(key:string,rows:readonly Row[]):GoalHistory|null{
+ function history(key:string,rows:readonly Row[],current:{e:Recorded,out:{stale:string|null}}[]):GoalHistory|null{
   const into=new Map<string,State>();
   const revisions:GoalHistory['revisions']=[];
   // One record per attachment (the recorded object, which the fold carries as it is) per criteria revision, in order.
@@ -400,8 +488,11 @@ export function goalLedger(store:Store){
   const live=new Set(s.evidence.filter((e):e is Recorded=>!!e));
   return {key:s.key,repo:s.repo,status:s.status,tasks:[...s.tasks],criteria_revision:s.criteria_revision,revisions,
    evidence:records.map(({e,rev,index})=>{
-    const current=rev===s.criteria_revision&&live.has(e);
-    return {criteria_revision:rev,index,task:e.task,attempt:e.attempt,sha256:e.sha256,current,stale:current?staleness(e,true):null};
+    const now=rev===s.criteria_revision&&live.has(e);
+    // stale: for the current only, filled in by lineage for all chosen goals together.
+    const out={criteria_revision:rev,index,task:e.task,attempt:e.attempt,sha256:e.sha256,current:now,stale:null as string|null};
+    if(now)current.push({e,out});
+    return out;
    })};
  }
  const lineage:GoalLineage=(q={})=>{
@@ -412,12 +503,17 @@ export function goalLedger(store:Store){
   const chosen=(keys?[...keys].flatMap(k=>{const s=now.get(k);return s?[s]:[]}):[...now.values()])
    .filter(s=>!tasks||s.tasks.some(t=>tasks.has(t)))
    .sort(goalOrder);
-  return chosen.flatMap(s=>{
+  const current:{e:Recorded,out:{stale:string|null}}[]=[];
+  const out=chosen.flatMap(s=>{
    const subject=`goal:${s.key}`,own=extra.filter(r=>r.subject===subject);
    const rows=base.has(s.key)?byKey.get(s.key)??[]:[];
-   const h=history(s.key,own.length?[...rows,...own]:rows);
+   const h=history(s.key,own.length?[...rows,...own]:rows,current);
    return h?[h]:[];
   });
+  // Staleness as goal_get has it (retirement included), checked for every current record at once.
+  const stale=stalenessAll(current.map(c=>c.e));
+  for(const c of current)c.out.stale=stale.get(c.e)!;
+  return out;
  };
 
  return {

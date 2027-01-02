@@ -111,7 +111,7 @@ test('the budget caps distinct linked tasks, ever: over it nothing is linked, an
  expect(w.update({revision:2,budget:3,link:[c]}).goal).toMatchObject({tasks:[a,b,c],budget:3,revision:3});
  expect(w.g.told('speed')).toMatchObject({budget_left:0});
  // The ledger's Goal is the stored shape alone.
- expect(Object.keys(w.g.get('speed')!).sort()).toEqual(['blocker','budget','criteria','evidence','key','next','priority','progress_at','repo','revision','status','tasks','title','updated_at']);
+ expect(Object.keys(w.g.get('speed')!).sort()).toEqual(['blocker','budget','criteria','criteria_revision','evidence','key','next','next_actor','priority','progress_at','repo','revision','status','tasks','title','updated_at']);
 });
 
 test('evidence is a linked done task\'s report digest, with a reason; it moves progress, planning does not; a stale report is told and does not finish',()=>{
@@ -129,16 +129,17 @@ test('evidence is a linked done task\'s report digest, with a reason; it moves p
  w.clock.t=3000;
  const got=w.update({revision:2,evidence:[{criterion:0,task:t,reason:'p50 is 8ms',sha256:r.sha256.toUpperCase()}]});
  expect(got).toMatchObject({progress:true,goal:{revision:3,updated_at:3000,progress_at:3000,
-  evidence:[{criterion:'p50 under 10ms',task:t,attempt:1,sha256:r.sha256,reason:'p50 is 8ms',recorded_at:3000,revision:3,stale:null},null],criteria_met:1,missing:[1],finishable:false}});
+  evidence:[{criterion:'p50 under 10ms',task:t,attempt:1,sha256:r.sha256,reason:'p50 is 8ms',verdict:null,finding:null,recorded_at:3000,revision:3,stale:null},null],
+  criteria_met:0,missing:[1],unaccepted:[0],finishable:false}});
  // Not finished: criterion 1 has nothing.
  refuses(()=>w.update({revision:3,status:'done'}),'criterion 1 (no result changes): no evidence');
  // Planning: no progress.
  w.clock.t=4000;
  expect(w.update({revision:3,title:'Make the join faster',priority:2,next:'Check results'})).toMatchObject({progress:false,goal:{updated_at:4000,progress_at:3000}});
- // The same report recorded again, with another reason: a change, no progress.
- expect(w.update({revision:4,evidence:[{criterion:0,task:t,reason:'p50 is 8ms, confirmed'}]})).toMatchObject({progress:false,goal:{revision:5,progress_at:3000}});
+ // The same report recorded again, with another reason and now accepted: a change, no progress.
+ expect(w.update({revision:4,evidence:[{criterion:0,task:t,reason:'p50 is 8ms, confirmed',verdict:'accepted'}]})).toMatchObject({progress:false,goal:{revision:5,progress_at:3000,criteria_met:1}});
  w.finish(u,'PRIVATE report: results identical.');
- w.update({revision:5,evidence:[{criterion:1,task:u,reason:'identical'}]});
+ w.update({revision:5,evidence:[{criterion:1,task:u,reason:'identical',verdict:'accepted'}]});
  expect(w.g.told('speed')).toMatchObject({criteria_met:2,finishable:true});
  // t is reopened and done again with another report: its evidence is stale, told, and the goal does not finish on it.
  w.db.update('task',{id:t},{state:'open'});
@@ -155,7 +156,7 @@ test('evidence is a linked done task\'s report digest, with a reason; it moves p
  refuses(()=>w.update({revision:6,status:'done',next:''}),'criterion 0 (p50 under 10ms): task');
  // Fresh evidence and done in one change: taken, progress.
  w.clock.t=5000;
- const done=w.update({revision:6,status:'done',evidence:[{criterion:0,task:t,reason:'p50 is 9ms',sha256:r2.sha256}]});
+ const done=w.update({revision:6,status:'done',evidence:[{criterion:0,task:t,reason:'p50 is 9ms',sha256:r2.sha256,verdict:'accepted'}]});
  expect(done).toMatchObject({progress:true,goal:{status:'done',revision:7,progress_at:5000,evidence:[{attempt:2,stale:null},{stale:null}],finishable:false}});
  // No event carries a report.
  expect(JSON.stringify(w.events())).not.toContain('PRIVATE');
@@ -199,7 +200,7 @@ test('status comes with an explicit blocker or next; a done goal changes only wh
  // Cleared: planning.
  expect(w.update({revision:7,clear_evidence:[0]})).toMatchObject({progress:false,goal:{evidence:[null,null]}});
  refuses(()=>w.update({revision:8,clear_evidence:[0],evidence:[{criterion:0,task:t,reason:'r'}]}),'either cleared or given evidence');
- w.update({revision:8,evidence:[{criterion:0,task:t,reason:'r'},{criterion:1,task:t,reason:'r'}]});
+ w.update({revision:8,evidence:[{criterion:0,task:t,reason:'r',verdict:'accepted'},{criterion:1,task:t,reason:'r',verdict:'accepted'}]});
  w.update({revision:9,status:'done'});
  refuses(()=>w.update({revision:10,priority:3}),'is done: reopen it');
  refuses(()=>w.update({revision:10,status:'active'}),'say what comes next now');
@@ -380,9 +381,9 @@ test('progress counts a report once, ever: not again when cleared and re-added, 
  expect(step(8000,{evidence:[{criterion:0,task:u,reason:'u'}]})).toMatchObject({progress:true,goal:{progress_at:8000}});
  w.db.update('task',{id:t},{state:'open'});
  w.finish(t,'report one, again');
- expect(step(9000,{evidence:[{criterion:0,task:t,reason:'t, attempt 2'}]})).toMatchObject({progress:true,goal:{progress_at:9000,evidence:[{attempt:2},{attempt:1}]}});
+ expect(step(9000,{evidence:[{criterion:0,task:t,reason:'t, attempt 2',verdict:'accepted'}]})).toMatchObject({progress:true,goal:{progress_at:9000,evidence:[{attempt:2},{attempt:1}]}});
  // Finishing the first time is progress, though its report counted already; after a reopen, finishing again is not.
- expect(step(10000,{status:'done',evidence:[{criterion:1,task:t,reason:'t, attempt 2'}]})).toMatchObject({progress:true,goal:{status:'done',progress_at:10000}});
+ expect(step(10000,{status:'done',evidence:[{criterion:1,task:t,reason:'t, attempt 2',verdict:'accepted'}]})).toMatchObject({progress:true,goal:{status:'done',progress_at:10000}});
  expect(step(11000,{status:'active',next:'Once more'})).toMatchObject({progress:false,goal:{progress_at:10000}});
  expect(step(12000,{status:'done'})).toMatchObject({progress:false,goal:{status:'done',progress_at:10000,updated_at:12000}});
  // As recorded, and as a ledger folding the history from the start takes it.
@@ -452,4 +453,150 @@ test('a goal\'s repo is a project as the board names it, with a follow-up room t
  expect(w.events()).toHaveLength(0);
  expect(w.create({key:'long',repo:fits}).goal.repo).toBe(fits);
  expect(w.create({key:'named',repo:'Octo-Org/my.repo_x-1'}).goal.repo).toBe('Octo-Org/my.repo_x-1');
+});
+
+test('attached is not accepted: only accepted evidence that holds meets a criterion; a rejected report is no progress until assessed again',()=>{
+ const w=world();
+ w.create();
+ const t=w.task(),u=w.task();
+ w.update({revision:1,link:[t,u]});
+ const r=w.finish(t,'report t'),q=w.finish(u,'report u');
+ refuses(()=>w.update({revision:2,evidence:[{criterion:0,task:t,reason:'x',verdict:'yes'}]}),'verdict is accepted, partial, rejected');
+ refuses(()=>w.update({revision:2,evidence:[{criterion:0,task:t,reason:'x',finding:'fine'}]}),'goes with a verdict');
+ refuses(()=>w.update({revision:2,evidence:[{criterion:0,task:t,reason:'x',verdict:'partial',finding:'a\tb'}]}),'one line');
+ refuses(()=>w.update({revision:2,evidence:[{criterion:0,task:t,reason:'x',verdict:'partial',finding:'f'.repeat(281)}]}),'finding is 1 to 280');
+ expect(w.events()).toHaveLength(2);
+ // Rejected: attached, recorded, not progress.
+ w.clock.t=2000;
+ const rej=w.update({revision:2,evidence:[{criterion:0,task:t,reason:'PRIVATE why not',verdict:'rejected',finding:'p50 still above target'}]});
+ expect(rej).toMatchObject({progress:false,goal:{progress_at:1000,criteria_met:0,unaccepted:[0],missing:[1],
+  evidence:[{task:t,sha256:r.sha256,verdict:'rejected',finding:'p50 still above target',stale:null},null]}});
+ // The same report, same reason and assessment: nothing written. Accepted on the same digest: progress, once.
+ expect(w.update({revision:3,evidence:[{criterion:0,task:t,reason:'PRIVATE why not',verdict:'rejected',finding:'p50 still above target'}]})).toMatchObject({unchanged:true});
+ w.clock.t=3000;
+ expect(w.update({revision:3,evidence:[{criterion:0,task:t,reason:'re-read',verdict:'accepted',finding:'p50 under target'}]}))
+  .toMatchObject({progress:true,goal:{revision:4,progress_at:3000,criteria_met:1,evidence:[{verdict:'accepted',finding:'p50 under target'},null]}});
+ // Downgraded and upgraded again on that digest: planning, progress_at stays.
+ w.clock.t=4000;
+ expect(w.update({revision:4,evidence:[{criterion:0,task:t,reason:'re-read',verdict:'partial'}]})).toMatchObject({progress:false,goal:{progress_at:3000,criteria_met:0,unaccepted:[0]}});
+ expect(w.update({revision:5,evidence:[{criterion:0,task:t,reason:'re-read',verdict:'accepted'}]})).toMatchObject({progress:false,goal:{progress_at:3000,criteria_met:1,
+  evidence:[{verdict:'accepted',finding:null},null]}});
+ // Partial for criterion 1: not finishable, and done is refused saying why.
+ w.update({revision:6,evidence:[{criterion:1,task:u,reason:'some',verdict:'partial',sha256:q.sha256}]});
+ expect(w.g.told('speed')).toMatchObject({criteria_met:1,unaccepted:[1],finishable:false});
+ refuses(()=>w.update({revision:7,status:'done'}),'criterion 1 (no result changes): its evidence is partial, not accepted');
+ w.update({revision:7,evidence:[{criterion:1,task:u,reason:'all',verdict:'accepted'}]});
+ expect(w.g.told('speed')).toMatchObject({criteria_met:2,finishable:true});
+ // Stale never counts, accepted or not.
+ w.db.update('task',{id:u},{state:'open'});
+ expect(w.g.told('speed')).toMatchObject({criteria_met:1,stale:[1],finishable:false,evidence:[{verdict:'accepted'},{verdict:'accepted',stale:`task ${u} is open, not done`}]});
+ expect(w.g.told('speed')).not.toHaveProperty('unaccepted');
+ refuses(()=>w.update({revision:8,status:'done'}),`criterion 1 (no result changes): task ${u} is open, not done`);
+ // As recorded, and as a ledger folding the history takes it; no reason in what the board reads beyond the ledger's Goal.
+ expect(progressFlags(w)).toEqual([false,false,true,false,false,true,false]);
+ expect(goalLedger(w.s).get('speed')).toEqual(w.g.get('speed'));
+ expect(JSON.parse(w.events()[2]!.data).evidence).toEqual([{criterion:0,text:'p50 under 10ms',task:t,attempt:1,sha256:r.sha256,reason:'PRIVATE why not',verdict:'rejected',finding:'p50 still above target'}]);
+ expect(JSON.parse(w.events()[5]!.data).evidence[0]).not.toHaveProperty('finding');
+});
+
+test('legacy evidence, recorded before verdicts, is unassessed: a goal done on it stays done, finishing it again takes accepted evidence',()=>{
+ const w=world();
+ const t=w.task();
+ const r=w.finish(t,'old report');
+ // The history as an earlier hub wrote it: no verdict, no finding, no next_actor.
+ w.s.write(emit=>{
+  emit('goal.created','goal:speed',{key:'speed',repo,title:'Old',criteria:['a'],priority:0,budget:2,next:'go',status:'active',blocker:'',revision:1,by},false);
+  emit('goal.updated','goal:speed',{key:'speed',base:1,revision:2,link:[t],evidence:[{criterion:0,text:'a',task:t,attempt:1,sha256:r.sha256,reason:'old'}],progress:true,asked:{},by},false);
+  emit('goal.updated','goal:speed',{key:'speed',base:2,revision:3,set:{status:'done',next:''},progress:true,asked:{},by},false);
+ });
+ const g=goalLedger(w.s);
+ expect(g.told('speed')).toMatchObject({status:'done',revision:3,next_actor:null,criteria_met:0,unaccepted:[0],finishable:false,
+  evidence:[{task:t,verdict:null,finding:null,stale:null}]});
+ // Reopened: the same report does not finish it until accepted, and accepting it (the same digest) is no new progress.
+ w.clock.t=5000;
+ g.update({key:'speed',revision:3,status:'active',next:'Assess it'},by);
+ refuses(()=>g.update({key:'speed',revision:4,status:'done',next:''},by),'criterion 0 (a): its evidence is unassessed, not accepted');
+ expect(g.update({key:'speed',revision:4,evidence:[{criterion:0,task:t,reason:'old',verdict:'accepted'}]},by)).toMatchObject({progress:false,goal:{criteria_met:1,finishable:true,progress_at:1000}});
+ expect(g.update({key:'speed',revision:5,status:'done',next:''},by)).toMatchObject({progress:false,goal:{status:'done'}});
+});
+
+test('next_actor is informational: given on create or update, cleared when next is replaced unless given with it',()=>{
+ const w=world();
+ refuses(()=>w.create({next_actor:'robot'}),'next_actor is lead, advisor, person, worker');
+ expect(w.create({next_actor:'worker'}).goal).toMatchObject({next_actor:'worker',revision:1});
+ expect(w.create({next_actor:'worker'})).toMatchObject({replayed:true});
+ refuses(()=>w.create({next_actor:'lead'}),'exists already');
+ // The same next again: nothing changes. A new next: next_actor goes, recorded.
+ expect(w.update({revision:1,next:'Measure the join'})).toMatchObject({unchanged:true});
+ expect(w.update({revision:1,next:'Profile'}).goal).toMatchObject({next:'Profile',next_actor:null,revision:2});
+ expect(JSON.parse(w.events()[1]!.data).set).toEqual({next:'Profile',next_actor:null});
+ // Resupplied with next: kept. Changed alone: next stays.
+ expect(w.update({revision:2,next:'Ask',next_actor:'person'}).goal).toMatchObject({next:'Ask',next_actor:'person'});
+ expect(w.update({revision:3,next_actor:'advisor'}).goal).toMatchObject({next:'Ask',next_actor:'advisor'});
+ expect(w.update({revision:4,priority:2}).goal).toMatchObject({next_actor:'advisor'});
+ expect(w.update({revision:5,next_actor:''}).goal).toMatchObject({next_actor:null});
+ expect(w.update({revision:6,next_actor:null})).toMatchObject({unchanged:true});
+ // No next set and none before: nothing recorded for next_actor.
+ expect(JSON.parse(w.events().at(-1)!.data).set).toEqual({next_actor:null});
+ expect(w.update({revision:6,next:'Again'})).toMatchObject({goal:{revision:7}});
+ expect(JSON.parse(w.events().at(-1)!.data).set).toEqual({next:'Again'});
+ expect(goalLedger(w.s).get('speed')).toEqual(w.g.get('speed'));
+ // Nothing dispatched: no task opened by any of it.
+ expect(w.db.count('task',{})).toBe(0);
+});
+
+test('criteria_revision is the revision of the last effective criteria change: 1 as created, not moved by anything else, the same on replay',()=>{
+ const w=world();
+ expect(w.create().goal).toMatchObject({revision:1,criteria_revision:1});
+ const t=w.task();
+ w.finish(t,'report');
+ // Planning, links, evidence, status, next_actor and criteria given as they stand: no bump.
+ w.update({revision:1,title:'T',priority:4,budget:2,next:'n',next_actor:'lead',link:[t]});
+ w.update({revision:2,evidence:[{criterion:0,task:t,reason:'r',verdict:'accepted'}]});
+ w.update({revision:3,status:'blocked',blocker:'b'});
+ expect(w.update({revision:4,criteria:['p50 under 10ms','no result changes']})).toMatchObject({unchanged:true});
+ expect(w.g.told('speed')).toMatchObject({revision:4,criteria_revision:1});
+ // Reworded (with another field in the same change): bumped to that revision. Reordered: bumped, the indexes moved.
+ expect(w.update({revision:4,criteria:['p50 under 5ms','no result changes'],priority:5}).goal).toMatchObject({revision:5,criteria_revision:5});
+ w.update({revision:5,next_actor:'worker'});
+ expect(w.g.get('speed')).toMatchObject({revision:6,criteria_revision:5});
+ expect(w.update({revision:6,criteria:['no result changes','p50 under 5ms']}).goal).toMatchObject({revision:7,criteria_revision:7});
+ w.update({revision:7,status:'active',blocker:'',next:'go'});
+ expect(w.g.get('speed')!.criteria_revision).toBe(7);
+ expect(goalLedger(w.s).get('speed')).toEqual(w.g.get('speed'));
+ expect(w.g.list()[0]!.criteria_revision).toBe(7);
+});
+
+test('criteria_revision over a legacy history: worked out by the fold, a set.criteria equal to what stood is no change',()=>{
+ const w=world();
+ w.s.write(emit=>{
+  emit('goal.created','goal:old',{key:'old',repo,title:'Old',criteria:['a','b'],priority:0,budget:2,next:'go',status:'active',blocker:'',revision:1,by},false);
+  emit('goal.updated','goal:old',{key:'old',base:1,revision:2,set:{title:'Older'},progress:false,asked:{},by},false);
+  emit('goal.updated','goal:old',{key:'old',base:2,revision:3,set:{criteria:['a','c']},progress:false,asked:{},by},false);
+  emit('goal.updated','goal:old',{key:'old',base:3,revision:4,set:{criteria:['a','c'],next:'again'},progress:false,asked:{},by},false);
+  emit('goal.updated','goal:old',{key:'old',base:4,revision:5,set:{priority:1},progress:false,asked:{},by},false);
+ });
+ expect(goalLedger(w.s).get('old')).toMatchObject({revision:5,criteria:['a','c'],criteria_revision:3});
+ expect(w.g.get('old')).toEqual(goalLedger(w.s).get('old'));
+});
+
+test('retry of the last legacy evidence request across upgrade is a replay, not an assessment',()=>{
+ const w=world(),t=w.task(),r=w.finish(t,'prior');
+ const entry={criterion:0,task:t,reason:'old'};
+ w.s.write(emit=>{
+  emit('goal.created','goal:speed',{key:'speed',repo,title:'Old',criteria:['a'],priority:0,budget:2,next:'go',status:'active',blocker:'',revision:1,by},false);
+  emit('goal.updated','goal:speed',{key:'speed',base:1,revision:2,link:[t],evidence:[{...entry,text:'a',attempt:1,sha256:r.sha256}],progress:true,asked:{set:{},links:[t],clears:[],asked:[entry]},by},false);
+ });
+ const g=goalLedger(w.s),a={key:'speed',revision:1,link:[t],evidence:[entry]};
+ expect(g.update(a,by)).toMatchObject({replayed:true,goal:{revision:2,criteria_met:0}});
+ refuses(()=>g.update({...a,evidence:[{...entry,verdict:'accepted'}]},by),'changed since');
+});
+
+test('responsibility cannot survive a changed blocker or completion; findings are display-safe',()=>{
+ const w=world(),task=w.task();w.finish(task,'ok');w.create({criteria:['one'],next_actor:'worker'});
+ expect(w.update({revision:1,status:'blocked',blocker:'decision'}).goal.next_actor).toBeNull();
+ expect(w.update({revision:2,blocker:'another',next_actor:'person'}).goal.next_actor).toBe('person');
+ const entry={criterion:0,task,reason:'ok',verdict:'accepted'};
+ for(const c of ['\u0085','\u2028','\u202e','\u2066'])refuses(()=>w.update({revision:3,link:[task],evidence:[{...entry,finding:'a'+c+'b'}]}),'control characters');
+ expect(w.update({revision:3,status:'done',blocker:'',link:[task],evidence:[entry]}).goal.next_actor).toBeNull();
 });

@@ -7721,13 +7721,35 @@ change the next step. For example, after a completed task on that project:
 {"key":"csv-parity","revision":1,"link":[42],"evidence":[{"criterion":0,"task":42,"reason":"All rows matched"}]}
 ```
 
-Criteria are numbered from zero. The budget counts distinct linked tasks,
+This attaches a report; it does not pass the check. After examining the
+report, the lead can record the assessment on the same evidence:
+
+```json
+{"key":"csv-parity","revision":2,"evidence":[{"criterion":0,"task":42,"reason":"All rows matched","verdict":"accepted","finding":"All 800 rows matched, including blank fields"}],"next":"Check for completion","next_actor":"lead"}
+```
+
+Use the actual revision returned by the hub. Include the report's sha256
+in the evidence entry to pin the report you assessed. A verdict is
+`accepted`, `partial` or `rejected`; omit it for an unassessed report.
+Only the short finding is meant for the card, not the private reason.
+Changing the next step, status or blocker clears the previous actor unless
+restated (lead, advisor, person or worker). A done goal has no next actor.
+
+Criteria are numbered from zero. Identify one by goal key, criteria_revision
+and index: editing or reordering criteria changes criteria_revision. The budget counts distinct linked tasks,
 not attempts, tokens or elapsed time. Linking neither starts nor limits
-assignments outside this record. Finishing requires current evidence for
+assignments outside this record. Finishing requires current, explicitly accepted evidence for
 every criterion. A reopened task or changed report can invalidate evidence;
 check it even on a previously finished goal. The lead judges whether a report
 actually meets the criterion. Keep titles, blockers and next steps suitable
 for operators and project maintainers on the signed-in Goals page.
+
+Existing finished goals keep their status, but old reports have no recorded
+verdict. Reopening and finishing again requires explicit acceptance.
+The inactivity clock measures new evidence, not checks passed. A report
+(task, attempt and digest) counts once when attached without rejection,
+even if not yet assessed. Reassessing that report does not count again.
+The first completion also counts.
 
 The hub checks at startup and every five minutes. After an hour without
 progress on an active or blocked goal with no running task, it notifies the
