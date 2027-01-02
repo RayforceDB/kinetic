@@ -87,13 +87,11 @@ test('the lead keeps goals on real tasks; operators and the advisor cannot; noth
   // Still nothing opened for any goal: the two tasks are the lead's own.
   expect(tasks()).toBe(2);
 
-  // The lead's alone: no operator's token, no advisor has these tools.
-  for(const tk of [w.op,w.advisor]){
-   for(const tool of ['goal_create','goal_get','goal_list','goal_update'])
-    await expect(h.tool(tk,tool,{key:'join-speed',revision:1,repo,title:'x',criteria:['y'],budget:1,next:'z'})).rejects.toThrow('Unknown tool');
-   const names=(await h.mcp(tk,'tools/list')).result.tools.map((x:any)=>x.name) as string[];
-   expect(names.filter(x=>x.startsWith('goal_'))).toEqual([]);
-  }
+  // No operator's token has these tools; the advisor reads goals and changes none (the next test).
+  for(const tool of ['goal_create','goal_get','goal_list','goal_update'])
+   await expect(h.tool(w.op,tool,{key:'join-speed',revision:1,repo,title:'x',criteria:['y'],budget:1,next:'z'})).rejects.toThrow('Unknown tool');
+  expect(((await h.mcp(w.op,'tools/list')).result.tools.map((x:any)=>x.name) as string[]).filter(x=>x.startsWith('goal_'))).toEqual([]);
+  expect(((await h.mcp(w.advisor,'tools/list')).result.tools.map((x:any)=>x.name) as string[]).filter(x=>x.startsWith('goal_')).sort()).toEqual(['goal_get','goal_list']);
   expect(((await h.mcp(lead,'tools/list')).result.tools.map((x:any)=>x.name) as string[]).filter(x=>x.startsWith('goal_')).sort()).toEqual(['goal_create','goal_get','goal_list','goal_update']);
 
   // Private events, no word of any report; the lead's bus hears them all, no other is sent one.
@@ -145,4 +143,52 @@ test('on a database on disk, the hub restarts with its goals as they were, evide
   expect(JSON.stringify(goalEvents(db))).not.toContain('PRIVATE');
   await w.h.stop();
  }finally{db.close();rmSync(dir,{recursive:true,force:true})}
+},30000);
+
+test('the advisor reads goals (goal_get, goal_list) as the lead does, changes none, and is given nothing else of them',async()=>{
+ const w=await world(),{h,lead,advisor}=w;
+ try{
+  const names=async(t:string)=>((await h.mcp(t,'tools/list')).result.tools.map((x:any)=>x.name) as string[]).sort();
+  const mine=await names(advisor),leads=await names(lead),ops=await names(w.op);
+  // Visible: the two reads; not the two changes.
+  expect(mine.filter(x=>x.startsWith('goal_'))).toEqual(['goal_get','goal_list']);
+  // Nothing else widened: what the lead has and the advisor not, and the advisor's own, are as they were but for the reads.
+  expect(leads.filter(n=>!mine.includes(n))).toEqual(['ask','events_since','goal_create','goal_update','lead_actions','loop_get','loop_list','loop_register','loop_settle','review_claim','review_complete']);
+  expect(mine.filter(n=>!leads.includes(n))).toEqual(['advice_wanted','ask_person']);
+  expect(ops.filter(x=>x.startsWith('goal_'))).toEqual([]);
+
+  await h.tool(lead,'goal_create',{key:'join-speed',repo,title:'Make the join fast',criteria:['p50 under 10ms'],priority:2,budget:2,next:'Measure the join'});
+  await h.tool(lead,'goal_create',{key:'docs',repo:other,title:'Document the flags',criteria:['every flag documented'],budget:1,next:'List them'});
+  const t=await w.open('Measure the join');
+  await h.tool(lead,'goal_update',{key:'join-speed',revision:1,link:[t.task]});
+  await w.run('alice',7,'PRIVATE: p50 is 8ms.');
+  await h.tool(lead,'goal_update',{key:'join-speed',revision:2,evidence:[{criterion:0,task:t.task,reason:'8ms'}]});
+  const events=()=>goalEvents(h.db).length,before=events();
+
+  // Invoked: the same answers as the lead's, and reading writes nothing.
+  const got=await h.tool(advisor,'goal_get',{key:'join-speed'});
+  expect(got).toEqual(await h.tool(lead,'goal_get',{key:'join-speed'}));
+  expect(got).toMatchObject({revision:3,criteria_met:1,finishable:true,evidence:[{task:Number(t.task),stale:null}]});
+  expect(await h.tool(advisor,'goal_list',{})).toEqual(await h.tool(lead,'goal_list',{}));
+  expect((await h.tool(advisor,'goal_list',{repo})).goals.map((x:any)=>x.key)).toEqual(['join-speed']);
+  expect((await h.tool(advisor,'goal_list',{status:'done'})).goals).toEqual([]);
+  await expect(h.tool(advisor,'goal_get',{key:'nope'})).rejects.toThrow('No goal nope');
+  expect(JSON.stringify(got)).not.toContain('PRIVATE');
+  expect(events()).toBe(before);
+
+  // Denied: neither change is the advisor's, as a tool it does not have, and nothing is written.
+  await expect(h.tool(advisor,'goal_update',{key:'join-speed',revision:3,priority:9})).rejects.toThrow('Unknown tool');
+  await expect(h.tool(advisor,'goal_update',{key:'join-speed',revision:3,status:'done'})).rejects.toThrow('Unknown tool');
+  await expect(h.tool(advisor,'goal_create',{key:'mine',repo,title:'x',criteria:['y'],budget:1,next:'z'})).rejects.toThrow('Unknown tool');
+  for(const name of ['goal_create','goal_update'])expect((await h.mcp(advisor,'tools/call',{name,arguments:{key:'join-speed',revision:3}})).error.code).toBe(-32602);
+  expect(events()).toBe(before);
+  expect(await h.tool(lead,'goal_get',{key:'join-speed'})).toMatchObject({revision:3,priority:2,status:'active'});
+  // Nor the log the goal events are in; an operator still reads no goal.
+  await expect(h.tool(advisor,'events_since',{since:0})).rejects.toThrow('Unknown tool');
+  for(const tool of ['goal_get','goal_list'])await expect(h.tool(w.op,tool,{key:'join-speed'})).rejects.toThrow('Unknown tool');
+
+  // The lead's changes are as they were.
+  expect(await h.tool(lead,'goal_update',{key:'join-speed',revision:3,status:'done'})).toMatchObject({progress:true,goal:{status:'done',revision:4}});
+  expect(await h.tool(advisor,'goal_get',{key:'join-speed'})).toMatchObject({status:'done',revision:4});
+ }finally{await w.h.stop()}
 },30000);
