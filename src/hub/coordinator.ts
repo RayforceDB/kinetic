@@ -32,6 +32,7 @@ import {partner,toAnswer} from './participants';
 import {graph} from './graph';
 import {fitText,knownText,sameText,type ItemText} from './item-text';
 import {agreedText,clarified,confirm,gated,readinessOf,readText,recorded,recordOf,startable,tellUnready,unready,type Agreement,type Confirmation} from './readiness';
+import {currentName,pullWhere} from './project-identity';
 
 // The coordinator: tasks, attempts, roles and nodes as one state machine over
 // the event log. Every change is a store.write, so its events commit with it.
@@ -637,7 +638,7 @@ export function coordinator(store:Store,origin?:string){
   if(!initial)throw Error(`What task ${id} must be told does not fit in an assignment`);
 
   // The model tier and effort it runs with at least, as they are now: a change reaches the next attempt.
-  const assign:TaskAssign={task:String(id),attempt:n,role:{name:r.name,prompt:initial.prompt,kind:kindOf(t.role),...api.runNeeds(t,r)},...t.parent!==null?{parent:String(t.parent)}:{},room:roomOfTask(db,id),repo:t.repo,kind:t.kind,number:t.number,ref:t.ref,
+  const assign:TaskAssign={task:String(id),attempt:n,role:{name:r.name,prompt:initial.prompt,kind:kindOf(t.role),...api.runNeeds(t,r)},...t.parent!==null?{parent:String(t.parent)}:{},room:roomOfTask(db,id),repo:currentName(db,t.repo),kind:t.kind,number:t.number,ref:t.ref,
    ...t.base?{base:t.base}:{},title:said.title,...said.body?{body:said.body}:{},journal:[],patch:t.patch,...origin?{mcp:{url:origin+'/mcp',token}}:{}};
   // A task on a draft: a writer starts from the revision in its patch; a review gets the revision to apply.
   if(t.parent===null&&t.draft!=null&&t.draft_rev!=null&&t.draft_rev>0){
@@ -885,7 +886,7 @@ export function coordinator(store:Store,origin?:string){
   if(missing.length)out.push({name:'incomplete',text:omittedNote(missing)});
   // A published draft with a credit selection not credited yet (draft_credit_sources): its reviews check coverage of
   // those sources, which draft_credit then credits.
-  if(t.credit_selection!=null)out.push({name:'credit_sources',text:creditSourcesText(t.repo,eventsOf(db,{seq:t.credit_selection,type:'draft.credit_sources'})[0]!.data as CreditSources)});
+  if(t.credit_selection!=null)out.push({name:'credit_sources',text:creditSourcesText(db,t.repo,eventsOf(db,{seq:t.credit_selection,type:'draft.credit_sources'})[0]!.data as CreditSources)});
   if(t.instructions)out.push({name:'brief',text:t.instructions});
   // What the lead or an operator agreed for the version it starts from.
   const agreed=gated(db,t)&&startable(db,t)?recordOf(db,t.id):null;
@@ -909,7 +910,7 @@ export function coordinator(store:Store,origin?:string){
   // A draft marked as a consolidation (draft_consolidate): the pull requests it replaces and their pinned heads, which
   // its writers carry and its reviews check.
   const marked=t.parent===null&&t.kind==='issue'&&t.draft!=null?draftById(db,t.draft):null,mark=marked?pinned(db,marked):null;
-  if(mark)out.push({name:'consolidation',text:consolidationText(marked!.repo,mark)});
+  if(mark)out.push({name:'consolidation',text:consolidationText(db,marked!.repo,mark)});
   return {sections:out,plan};
  }
  // How many entries of a task's related work, which come first, are reviews that asked for changes and still stand.
@@ -1178,7 +1179,7 @@ export function coordinator(store:Store,origin?:string){
   },
   // Pull requests Kinetic opened for its tasks: the tasks whose pull_url is repo's pull request number.
   currentHead,
-  tasksForPull:(repo:string,number:number)=>db.find<Task>('task',{repo:ci(repo),parent:null,pull_url:ci(`https://github.com/${repo}/pull/${number}`)},{order:'id'}),
+  tasksForPull:(repo:string,number:number)=>db.find<Task>('task',{repo:ci(repo),parent:null,...pullWhere(db,repo,number)},{order:'id'}),
 
   // Opens a task, or returns the live one for the same item, role and ref. A
   // pull request's live task at another head is superseded by the new one.

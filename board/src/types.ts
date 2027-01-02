@@ -132,7 +132,8 @@ export type Snapshot = {
     today: { since: number; done: number } & Usage;
     /** Tasks by state: the cards themselves each view asks for (work.list). */
     counts: Counts;
-    projects: { repo: string; paused?: boolean }[];
+    /** name: what GitHub calls the project now, where that is not the name the hub keeps it by. */
+    projects: { repo: string; paused?: boolean; name?: string }[];
     rooms: RoomInfo[];
     waiting: Waiting[];
     /** The hub's clock when it made the snapshot (ms). An older hub does not say. */

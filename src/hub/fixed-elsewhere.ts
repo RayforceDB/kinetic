@@ -6,6 +6,7 @@ import {isWriter} from './rules';
 import {evidenceSaid} from './quality';
 import {scopeOf} from './scope';
 import type {Store} from './store';
+import {pullIn,pullWhere,samePull} from './project-identity';
 
 // Another of Kinetic's pull requests (open or merged) that fixes an issue: one issue, one pull request
 // (HUB.md, Publishing). Partial work (task.scope docs, tests, docs-tests or part, written when its pull
@@ -18,7 +19,7 @@ export function fixingPulls(db:Rdb,repo:string,number:number,except:number[]):Fi
  const ids=except.filter(Number.isSafeInteger);
  return db.find<{id:number,pull_url:string,merged_at:number|null,scope:string|null}>('task',{repo:ci(repo),number,kind:'issue',parent:null,
   ...ids.length?{id:noneOf(ids)}:{},pull_url:notNull,closed_at:null},{order:[['id','desc']],cols:['id','pull_url','merged_at','scope']})
-  .map(r=>({...r,moved:r.scope==='part'?movedSince(db,r):null}))
+  .map(r=>({...r,moved:r.scope==='part'?movedSince(db,{...r,repo}):null}))
   .filter(r=>r.scope===null||r.scope==='fix'||r.moved!==null).sort((a,b)=>Number(a.merged_at===null)-Number(b.merged_at===null))
   .map(r=>({task:r.id,pull_url:r.pull_url,state:r.merged_at?'merged':'open',scope:r.scope==='fix'?'fix':'legacy',...r.moved!==null?{moved:r.moved}:{}}));
 }
@@ -26,11 +27,11 @@ export function fixingPulls(db:Rdb,repo:string,number:number,except:number[]):Fi
 // the operator pinned only: once its head is another (a later push, or a merge at another head), it is a legacy
 // one again (scope legacy, moved: the pinned head). Null while it holds, and for any other record. So is one opened as a
 // fix that draft_scope settled as partial (#310): its decision was made at a head too.
-function movedSince(db:Rdb,t:{id:number,pull_url:string}):string|null{
- const settled=eventsOf(db,'draft.scope_settled').filter(e=>e.pull_url===t.pull_url).at(-1);
+function movedSince(db:Rdb,t:{id:number,repo:string,pull_url:string}):string|null{
+ const settled=eventsOf(db,'draft.scope_settled').filter(e=>samePull(db,t.repo,e.pull_url,t.pull_url)).at(-1);
  const pin=settled?.published==='fix'&&settled.scope==='partial'?settled:eventsOf(db,'task.scope_corrected',String(t.id)).at(-1);
  if(typeof pin?.head!=='string')return null;
- const pull=pullOf(t.pull_url);
+ const pull=pullIn(db,t.repo,t.pull_url);
  const now=pull&&db.get<{head:string|null}>('item',{repo:ci(pull.repo),number:pull.number},{cols:['head']})?.head;
  return now===pin.head?null:pin.head;
 }
@@ -38,10 +39,10 @@ export const describeFixing=(p:FixingPull)=>`task ${p.task}'s pull request ${p.p
 // The short form for a list of several: #N when the pull request is in the issue's repository (the full URL
 // otherwise), its task, open or merged, legacy or fix. The list is stored whole (publish.ts, skip): an
 // operator corrects records one by one from it, so none may be cut off.
-export function listFixing(repo:string,all:FixingPull[]){
+export function listFixing(db:Rdb,repo:string,all:FixingPull[]){
  const short=(p:FixingPull)=>{
-  const m=/^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)$/i.exec(p.pull_url);
-  return m&&m[1]!.toLowerCase()===repo.toLowerCase()?`#${m[2]}`:p.pull_url;
+  const pull=pullIn(db,repo,p.pull_url);
+  return pull&&pull.repo.toLowerCase()===repo.toLowerCase()?`#${pull.number}`:p.pull_url;
  };
  return all.map(p=>`${short(p)} (task ${p.task}, ${p.state}, ${p.scope}${p.moved?`, moved since part at ${p.moved.slice(0,12)}`:''})`).join('; ');
 }
@@ -69,19 +70,15 @@ export const correctableScopes=['tests','docs','docs-tests','part'] as const;
 export type CorrectableScope=typeof correctableScopes[number];
 const eventsOf=(db:Rdb,type:string,subject?:string)=>readEvents(db,subject===undefined?{type}:{type,subject})
  .map(e=>JSON.parse(e.data) as Record<string,any>);
-export const pullOf=(url:string)=>{
- const m=/^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)$/i.exec(url);
- return m?{repo:m[1]!,number:Number(m[2])}:null;
-};
 type Ask={task:number,pull_url:string,scope:CorrectableScope,head?:string,review?:number};
 export type ScopePin={head:string,review:number,mode:'open'|'merged'};
 // What was pushed to a task's pull request since it was opened: corrections by writers on it (pushed, or
 // prepared and pending) and commits of a draft published as it (pushed, or pending). last: when the latest landed.
-function correctionsOf(db:Rdb,pull_url:string){
- const pull=pullOf(pull_url);
+function correctionsOf(db:Rdb,repo:string,pull_url:string){
+ const pull=pullIn(db,repo,pull_url);
  const rows=pull===null?[]:db.find<{id:number,correction_sha:string|null,corrected_at:number|null,correction:string|null}>('task',{repo:ci(pull.repo),number:pull.number,kind:'pr'},
   {order:'id',cols:['id','correction_sha','corrected_at','correction']}).filter(r=>r.correction_sha!==null||r.corrected_at!==null||r.correction==='pushed');
- const drafts=db.find<{id:number,pending_sha:string|null}>('draft',{pull_url:ci(pull_url)},{order:'id',cols:['id','pending_sha']});
+ const drafts=db.find<{id:number,pending_sha:string|null}>('draft',pull?pullWhere(db,pull.repo,pull.number):{pull_url:ci(pull_url)},{order:'id',cols:['id','pending_sha']});
  const ids=new Set(drafts.map(d=>d.id));
  const commits=db.find<{seq:number,ts:number,data:string}>('event',{type:'draft.published'},{order:'seq',cols:['seq','ts','data']})
   .filter(e=>{const d=JSON.parse(e.data);return ids.has(d?.draft)&&d.kind==='commit'});
@@ -97,9 +94,9 @@ export function scopeCorrection(db:Rdb,a:Ask):{t:Task,pin:ScopePin|null}{
   if(!t)throw new Refused('not-found',`No task ${a.task}`);
   if(t.kind!=='issue'||t.parent!==null)throw new Refused('invalid',`Task ${t.id} is not a top-level task on an issue: only an issue's pull request has a scope`);
   if(!t.pull_url)throw new Refused('invalid',`Task ${t.id} has no pull request`);
-  if(t.pull_url.toLowerCase()!==a.pull_url.toLowerCase())throw new Refused('stale',`Task ${t.id}'s pull request is ${t.pull_url}, not ${a.pull_url}: nothing written`);
+  if(!samePull(db,t.repo,t.pull_url,a.pull_url))throw new Refused('stale',`Task ${t.id}'s pull request is ${t.pull_url}, not ${a.pull_url}: nothing written`);
   // Recorded as part at a head the pull request has moved past (movedSince): blocking again, recorded again at its new head.
-  const repin=t.scope==='part'&&(a.head!==undefined||a.review!==undefined)&&movedSince(db,{id:t.id,pull_url:t.pull_url})!==null;
+  const repin=t.scope==='part'&&(a.head!==undefined||a.review!==undefined)&&movedSince(db,{id:t.id,repo:t.repo,pull_url:t.pull_url})!==null;
   if(t.scope!=null&&!repin){
    const e=eventsOf(db,'task.scope_corrected',String(t.id)).at(-1);
    if(e){
@@ -108,8 +105,8 @@ export function scopeCorrection(db:Rdb,a:Ask):{t:Task,pin:ScopePin|null}{
    throw new Refused('invalid',`Task ${t.id}'s scope is ${t.scope}, stored when its pull request was opened: only a legacy pull request (no scope) is corrected; nothing written`);
   }
   if(t.closed_at!==null)throw new Refused('invalid',`${t.pull_url} is closed: it fixes nothing and blocks nothing; nothing written`);
-  const pull=pullOf(t.pull_url);
-  const c=correctionsOf(db,t.pull_url);
+  const pull=pullIn(db,t.repo,t.pull_url);
+  const c=correctionsOf(db,t.repo,t.pull_url);
   const pinned=a.head!==undefined||a.review!==undefined;
   if(!c.any){
    if(pinned)throw new Refused('invalid',`${t.pull_url} has no corrections pushed to it: it is corrected from what task ${t.id} wrote, without head and review; nothing written`);
@@ -196,15 +193,15 @@ export function lastReopen(db:Rdb,repo:string,number:number):{seq:number,ts:numb
 // is the one that says before what it merged. mergeTold: the webhook's own (item.closed), also of a pull request no task had yet.
 // mergeResults: the task's result.merged, but one that names another pull request. closeResults: its result.closed, the same way.
 export const mergeTold=(db:Rdb,repo:string,number:number)=>seen(db,{type:'item.closed',subject:ci(`${repo}#${number}`)}).filter(e=>e.data.kind==='pr'&&e.data.merged===true);
-type Pulled={id:number,pull_url:string|null};
+type Pulled={id:number,repo:string,pull_url:string|null};
 export const mergeResults=(db:Rdb,t:Pulled)=>resultsOf(db,t,'result.merged');
 export const closeResults=(db:Rdb,t:Pulled)=>resultsOf(db,t,'result.closed');
 function resultsOf(db:Rdb,t:Pulled,type:string):Seen[]{
- const pull=pullOf(t.pull_url??'');
+ const pull=pullIn(db,t.repo,t.pull_url);
  return seen(db,{type,subject:String(t.id)}).filter(e=>!pull||e.data.number===undefined||e.data.number===pull.number&&same(e.data.repo,pull.repo));
 }
 function mergesOf(db:Rdb,t:Pulled):Seen[]{
- const pull=pullOf(t.pull_url??'');
+ const pull=pullIn(db,t.repo,t.pull_url);
  return [...mergeResults(db,t),...pull?mergeTold(db,pull.repo,pull.number):[]].sort((a,b)=>a.seq-b.seq);
 }
 const same=(a:string|null|undefined,b:string|null|undefined)=>!!a&&!!b&&a.toLowerCase()===b.toLowerCase();
@@ -217,8 +214,8 @@ export function reopenWaiver(db:Rdb,d:{id:number,repo:string,number:number,state
  if(!w)return null;
  const r=lastReopen(db,d.repo,d.number);
  if(!r||r.closed||r.seq!==w.reopened?.seq)return null;
- const t=db.get<Pulled&{merged_at:number|null,closed_at:number|null}>('task',{id:Number(w.task)},{cols:['id','pull_url','merged_at','closed_at']});
- if(!t||!same(t.pull_url,w.pull_url)||!t.merged_at||t.closed_at!==null||!mergesOf(db,t).some(e=>e.seq===w.merged?.seq))return null;
+ const t=db.get<Pulled&{merged_at:number|null,closed_at:number|null}>('task',{id:Number(w.task)},{cols:['id','repo','pull_url','merged_at','closed_at']});
+ if(!t||!samePull(db,t.repo,t.pull_url,w.pull_url)||!t.merged_at||t.closed_at!==null||!mergesOf(db,t).some(e=>e.seq===w.merged?.seq))return null;
  return w;
 }
 /** What draftWaive checks: the draft, the task, the evidence; or Refused with why. */
@@ -227,7 +224,7 @@ export function waivable(db:Rdb,a:{task:number,pull_url:string}){
  if(!t)throw new Refused('not-found',`No task ${a.task}`);
  if(t.kind!=='issue'||t.parent!==null)throw new Refused('invalid',`Task ${t.id} is not a top-level task on an issue: only an issue's pull request fixes it; nothing written`);
  if(!t.pull_url)throw new Refused('invalid',`Task ${t.id} has no pull request; nothing written`);
- if(!same(t.pull_url,a.pull_url))throw new Refused('stale',`Task ${t.id}'s pull request is ${t.pull_url}, not ${a.pull_url}: nothing written`);
+ if(!samePull(db,t.repo,t.pull_url,a.pull_url))throw new Refused('stale',`Task ${t.id}'s pull request is ${t.pull_url}, not ${a.pull_url}: nothing written`);
  if(t.closed_at!==null)throw new Refused('invalid',`${t.pull_url} is closed: it fixes nothing and blocks nothing; nothing written`);
  if(t.scope!==null&&t.scope!=='fix')throw new Refused('invalid',`${t.pull_url} is partial work (${t.scope}): it does not block a fix; nothing written`);
  if(!t.merged_at)throw new Refused('invalid',`${t.pull_url} is open: further work on ${t.repo}#${t.number} goes to it, and an open fix is never waived; nothing written`);
@@ -265,6 +262,6 @@ export function draftWaive(store:Store,a:{task:number,pull_url:string,why:string
    text:`${t.pull_url} (task ${t.id}, merged) no longer blocks publishing the draft of ${d.repo}#${d.number}: the issue was reopened after it merged${reopened.by?` (by ${reopened.by})`:''}, `+
     `waived by ${String(a.by.login??a.by.token??'an operator')}. `+
     `It stays a fix on record and nothing changed on GitHub. The draft still needs every other check, and approvals given after the reopen; another close or reopen ends the waiver.\n\nWhy: ${a.why}`},false);
-  return {...data,remaining:fixingPulls(db,d.repo,d.number,[]).filter(p=>!same(p.pull_url,t.pull_url)).map(p=>({...p,task:String(p.task)}))};
+  return {...data,remaining:fixingPulls(db,d.repo,d.number,[]).filter(p=>!samePull(db,d.repo,p.pull_url,t.pull_url)).map(p=>({...p,task:String(p.task)}))};
  });
 }

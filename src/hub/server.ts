@@ -63,6 +63,7 @@ import {GITHUB_LATEST,nodeImagePublished,releases as makeReleases} from './relea
 // Imported, not read at run time, so the version travels with the code.
 import pkg from '../../package.json';
 import {BUS_PATH,type TaskAssign} from '../shared/bus';
+import {appByKey} from './project-identity';
 export {checkOrigin};
 
 // The public hub behind one listener: pairing, the bus, GitHub webhooks, MCP,
@@ -166,7 +167,9 @@ export function createHub(options:Options){
  seed(options.db);
  const log=options.log??(line=>console.log(JSON.stringify(line)));
  const shutdown=new AbortController();
- const app:GitHubApp|null=!options.githubApp?null:'jwt' in options.githubApp?options.githubApp:makeApp({...options.githubApp,signal:shutdown.signal,log:line=>log(line)});
+ const github0:GitHubApp|null=!options.githubApp?null:'jwt' in options.githubApp?options.githubApp:makeApp({...options.githubApp,signal:shutdown.signal,log:line=>log(line)});
+ // Everything here names a project by its key; the app asks GitHub by the current name (project-identity.ts).
+ const app=github0&&appByKey(options.db,github0);
  // Checked before anything below arms a timer: a caller this throws at gets no hub to stop.
  const operator=operatorAccess(options.verifier);
  const signIn=options.github?githubPairing(options.db,{...options.github,now}):null;
@@ -196,7 +199,7 @@ export function createHub(options:Options){
  const advisorWait=()=>store.db.exists('token',{scope:'advisor',revoked_at:null})?options.advisorWaitMs??2*3600_000:0;
  const peopleWait=()=>{const w=leadWait();return w>0?w+advisorWait():0};
  const operators=new Set([...options.operators??[]].map(o=>o.toLowerCase()));
- const acl=makeAccess(options.db,app,operators,{now,log});
+ const acl=makeAccess(options.db,github0,operators,{now,log});
  const rooms=makeRooms(store,(task,request,decision)=>coord.resumed(task,request,decision),acl,{leadFirst:()=>peopleWait(),advisorWait});
  // Which task and item rooms are active, worked out again as the hub starts (settle.ts).
  const swept=rooms.settle.sweep();

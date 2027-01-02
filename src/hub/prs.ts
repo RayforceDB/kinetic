@@ -16,6 +16,7 @@ import {ci,like,notNull,raw as rawWhere,type Where} from './rdb';
 import {draftById,draftOfPull,parseCi} from './drafts';
 import {draftScope,liveText,pullScope,replacementIssues,scopeConflict} from './scope-conflict';
 import {notRunAt,type Ci} from './pull-rounds';
+import {githubUrl,namesOf,ownerAndName,pullIn} from './project-identity';
 
 // One pull request's way to a merge, at its current head (HUB.md, Pull request status): which of
 // Kinetic's roles ran there and what they concluded (task.verdict), which are running or queued and on
@@ -209,7 +210,7 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
   const head=typeof pr.head?.sha==='string'?pr.head.sha:null,baseRef=typeof pr.base?.ref==='string'?pr.base.ref:null;
   const state:PrStatus['state']=pr.merged===true||pr.merged_at?'merged':pr.state==='closed'?'closed':'open';
   const labels=(Array.isArray(pr.labels)?pr.labels:[]).map((l:any)=>typeof l==='string'?l:l?.name).filter((n:unknown):n is string=>typeof n==='string');
-  const url=typeof pr.html_url==='string'?pr.html_url:`https://github.com/${repo}/pull/${number}`;
+  const url=typeof pr.html_url==='string'?pr.html_url:githubUrl(db,repo,`/pull/${number}`);
   // Kinetic's part: the task whose result this pull request is, and the tasks on it.
   const origin=coord.tasksForPull(repo,number)[0]??null;
   const ownBranch=typeof pr.head?.ref==='string'&&taskBranch.test(pr.head.ref);
@@ -253,7 +254,7 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
   let unknownBase:string|null=null,unverified=false,noPull=false;
   if(baseRef&&state==='open'&&baseRef!==await defaultBranch(repo)){
    if(/^[A-Za-z0-9._/-]+$/.test(baseRef)){
-    const owner=repo.split('/')[0]!;
+    const {owner}=ownerAndName(db,repo);
     const under=await get(repo,`/pulls?head=${owner}:${baseRef}&state=all&per_page=5`).catch(()=>null);
     if(!Array.isArray(under)||!under.every(u=>Number.isSafeInteger(u?.number)&&u.number>0))unverified=true;
     else{
@@ -272,11 +273,11 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
   for(const [n,why] of checked){
    const d=record(await get(repo,`/pulls/${n}`))??record(await get(repo,`/issues/${n}`));
    const merged=d?.merged===true||!!d?.merged_at||!!d?.pull_request?.merged_at;
-   depends_on.push({number:n,why,state:merged?'merged':d?.state==='closed'?'closed':d?'open':'unknown',merged,url:`https://github.com/${repo}/pull/${n}`});
+   depends_on.push({number:n,why,state:merged?'merged':d?.state==='closed'?'closed':d?'open':'unknown',merged,url:githubUrl(db,repo,`/pull/${n}`)});
   }
   // GitHub's own verdict: what its branch protection still wants (reviewDecision, mergeStateStatus),
   // when the installation's token can ask GraphQL; otherwise the pull request's mergeable_state alone.
-  const gql=state==='open'?await need().graphql(repo,verdictQuery,{owner:repo.split('/')[0],name:repo.split('/')[1],number},'mergeQueueEntry'):null;
+  const gql=state==='open'?await need().graphql(repo,verdictQuery,{...ownerAndName(db,repo),number},'mergeQueueEntry'):null;
   const g=record(record(gql?.repository)?.pullRequest);
   const reviewDecision=typeof g?.reviewDecision==='string'?g.reviewDecision:null,mergeStateStatus=typeof g?.mergeStateStatus==='string'?g.mergeStateStatus:null;
   // It is read after the pull request, which may have moved between the two: the head GraphQL answered for when it is another.
@@ -304,7 +305,7 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
   const closing=!kinetic&&pr.state==='open'&&pr.draft===false&&pr.user?.type!=='Bot'&&
    otherHead===null&&knownState(mergeStateStatus)!=='draft'&&knownState(pr.mergeable_state)!=='draft'&&
    baseRef&&baseRef===pr.base?.repo?.default_branch
-   ?replacementIssues(repo,liveText(pr)):[];
+   ?replacementIssues(namesOf(db,repo),liveText(pr)):[];
   // A Kinetic fix closes its issue; partial work (scope.ts, task.scope) leaves it open.
   if(origin?.kind==='issue'&&!scopeStored(origin).partial&&!linked.includes(origin.number))linked.unshift(origin.number);
   // What the project's rules want done at this head.
@@ -435,7 +436,7 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
   const duplicate=kinetic&&state==='open'&&!unresolved.length&&!carried.length&&against.length
    ?duplicateReview(against.map(a=>tasks.find(t=>a.task===String(t.id)))):null;
   const comparison=duplicate&&matchesReview(duplicate,head,baseRef,pr.base?.sha)
-   ?{...duplicate,merged:await mergedReplacement(need(),repo,duplicate)}:null;
+   ?{...duplicate,merged:await mergedReplacement(db,need(),repo,duplicate)}:null;
   if(draft&&rayforceRepo(repo)&&(!baseRef||baseRef==='dev')){
    if(!baseRef||otherHead)blockers.push({kind:'squash-unknown',detail:'Rayforce dev squash unknown: missing base or inconsistent head'});
    else blockers.push(...await liveSquash(db,coord,need(),draft,number,pr));
@@ -667,7 +668,6 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
  // Whether Kinetic has a part in this pull request: then its changes are worth telling.
  const involved=(repo:string,number:number)=>!!heldRow(repo,number)||db.exists('task',{repo:ci(repo),number,kind:'pr',parent:null})
   ||coord.tasksForPull(repo,number).length>0||db.exists('pr_state',{repo:repo.toLowerCase(),number});
- const pullOf=(url:unknown)=>{const m=/^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/(\d{1,9})$/.exec(String(url??''));return m?{repo:m[1]!,number:Number(m[2])}:null};
  const taskTypes=new Set(['task.opened','task.started','task.done','task.stale','task.superseded','task.cancelled','task.abandoned','task.reopened','task.waiting','task.resumed','task.released']);
  const scopeTypes=new Set(['task.context','task.scope_given','task.reopened','task.done','draft.revised','draft.published','draft.scope_settled','draft.footer']);
  store.listen((e:HubEvent)=>{
@@ -675,12 +675,12 @@ export function prStatus(store:Store,coord:Coordinator,items:ProjectItems|null,r
   if(e.type.startsWith('item.')&&e.data?.kind==='pr')at={repo:e.data.repo,number:e.data.number};
   // An outcome repaired at start from the hub's own record (outcome-repair.ts) asks GitHub nothing.
   else if(e.type.startsWith('result.')&&!e.data?.recorded)at={repo:e.data?.repo,number:e.data?.number};
-  else if(e.type==='task.published'&&e.data?.kind==='pull_request')at=pullOf(e.data.url);
+  else if(e.type==='task.published'&&e.data?.kind==='pull_request')at=pullIn(db,coord.task(Number(e.subject))?.repo??'',e.data.url);
   else if(taskTypes.has(e.type)){
    const t=coord.task(Number(e.subject));
    if(t&&t.parent===null){
     if(t.kind==='pr')at={repo:t.repo,number:t.number};
-    const own=pullOf(t.pull_url);
+    const own=pullIn(db,t.repo,t.pull_url);
     if(own&&own.number!==at?.number)soon(own.repo,own.number);
    }
   }

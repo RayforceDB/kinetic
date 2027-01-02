@@ -58,7 +58,13 @@ export function speakerOf(from: { kind: string; login?: string; task?: number; n
   return { kind: "lead", ...name };
 }
 export const avatar = (login: string) => `https://avatars.githubusercontent.com/${encodeURIComponent(login)}?s=64`;
-export const githubItem = (repo: string, kind: "pr" | "issue", n: number) => `https://github.com/${repo}/${kind === "pr" ? "pull" : "issues"}/${n}`;
+// What GitHub calls the projects it does not know by the name the hub keeps them by (the snapshot's projects).
+let called = new Map<string, string>();
+export const callProjects = (projects: readonly { repo: string; name?: string }[]) => {
+  called = new Map(projects.flatMap((p) => (p.name ? [[p.repo.toLowerCase(), p.name] as const] : [])));
+};
+export const githubRepo = (repo: string) => `https://github.com/${called.get(repo.toLowerCase()) ?? repo}`;
+export const githubItem = (repo: string, kind: "pr" | "issue", n: number) => `${githubRepo(repo)}/${kind === "pr" ? "pull" : "issues"}/${n}`;
 /** A room as people read its name: the lobby, a task's thread, an issue's or pull request's room (owner/repo#N), a project. */
 /** Where the operators, the lead and whoever fills the role of advisor talk. */
 export const CONTROL_ROOM = "#control";

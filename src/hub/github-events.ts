@@ -9,6 +9,7 @@ import {noteText,textRev} from './item-text';
 import type {Store} from './store';
 import {ci,ne,notNull,oneOf} from './rdb';
 import {isReview,type Told,type Rules,type RuleItem} from './rules';
+import {pullIn} from './project-identity';
 
 // What GitHub tells the hub: the GitHub App's webhooks, verified with the webhook
 // secret, and one reconciliation pass at start-up. Every issue, pull request,
@@ -212,9 +213,9 @@ export function githubEvents(store:Store,coord:Coordinator,app:GitHubApp|null,se
  // A pull request Kinetic just opened: its rules need not wait for GitHub's webhook (which follows, and opens nothing twice).
  store.listen(e=>{
   if(e.type!=='task.published'||e.data?.kind!=='pull_request'||!rules||!app)return;
-  const m=/^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/(\d{1,9})$/.exec(String(e.data.url??''));
-  if(!m||!rules.wants(m[1]!,['pull_request.kinetic','pull_request.opened']))return;
-  const repo=m[1]!,number=Number(m[2]);
+  const pull=pullIn(db,coord.task(Number(e.subject))?.repo??'',e.data.url);
+  if(!pull||!rules.wants(pull.repo,['pull_request.kinetic','pull_request.opened']))return;
+  const {repo,number}=pull;
   const inst=listProjects(db).find(p=>p.fullName.toLowerCase()===repo.toLowerCase())?.installationId;
   if(!inst)return;
   void (async()=>{

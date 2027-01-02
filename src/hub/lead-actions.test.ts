@@ -419,6 +419,30 @@ test('lead actions: the lead is told once when what a hold waits for closes',asy
  }finally{await h.stop()}
 });
 
+test('lead actions: a hold names an item by its project\'s key, its current name or either without the owner',async()=>{
+ const {gh,h}=await world();
+ try{
+  const now='acme/engine',issues=[2,3,4,5,6,7,8],why=['engine#2','project#3',`${now}#4`,`${repo}#5`,`https://github.com/${now}/issues/6`,`https://github.com/${repo}/issues/7`,'#8'];
+  for(const [id,full_name] of [[201,'octo/tool'],[202,'acme/lib'],[203,'octo/lib']] as const){gh.addRepo(9,{id,full_name});gh.items.get(full_name)!.push({number:9,title:'Work',labels:[],user})}
+  gh.items.get(repo)!.push(...issues.map(number=>({number,title:'Work',labels:[],user})),...[...issues,10,11].map(n=>({number:n+100,title:'Change',labels:[],user,pr:{head:'a'.repeat(40),headRef:'feature'}})));
+  await h.hub.start();
+  const lead=createToken(h.db,'lead',Date.now(),'lead');
+  for(const number of issues)await h.webhook('issues',gh.payload('opened',repo,number));
+  for(const r of ['octo/tool','acme/lib','octo/lib'])await h.webhook('issues',gh.payload('opened',r,9));
+  h.hub.store.write(emit=>emit('project.identity',repo,{key:repo,name:now},false));
+  for(const [i,n] of issues.entries())await h.tool(lead,'pr_hold',{repo,number:n+100,why:`Waits for ${why[i]}.`});
+  // Another project by its name alone: one of the current owner, else one of the key's.
+  await h.tool(lead,'pr_hold',{repo,number:110,why:'Waits for tool#9.'});
+  await h.tool(lead,'pr_hold',{repo,number:111,why:'Waits for lib#9.'});
+  await Bun.sleep(5);
+  const close=async(r:string,number:number)=>{gh.items.get(r)!.find(i=>i.number===number)!.state='closed';await h.webhook('issues',gh.payload('closed',r,number))};
+  for(const number of issues)await close(repo,number);
+  for(const r of ['octo/tool','acme/lib','octo/lib'])await close(r,9);
+  const settled=(await h.hub.actions.list()).filter(a=>a.reason==='hold-settled').map(a=>[a.number,a.evidence!.closed]).sort((a:any,b:any)=>a[0]-b[0]);
+  expect(settled).toEqual([...issues.map(n=>[n+100,[`${repo}#${n}`]]),[110,['octo/tool#9']],[111,['acme/lib#9']]] as any);
+ }finally{await h.stop()}
+});
+
 test('the items a hold names, and what a release of this hub has',()=>{
  const n=(t:string)=>itemsNamed(t,'octo/project').map(i=>`${i.repo}#${i.number}`);
  expect(n('#1, tool#2, big/tool#3 (https://github.com/big/tool/pull/4), #1 again')).toEqual(['octo/project#1','octo/tool#2','big/tool#3','big/tool#4']);

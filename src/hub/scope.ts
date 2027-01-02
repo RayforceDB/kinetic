@@ -99,16 +99,17 @@ export const neutralTitle=(title:string)=>title.replace(closing,w=>w[0]+'\u200b'
 // GitHub's closing references: #N, owner/repo#N, GH-N (any case) and links.
 export const closingRef=String.raw`(?:(?:[\w.-]+\/[\w.-]+)?#\d+|\bgh-\d+\b|https?:\/\/[^\s)>\]]+)`;
 export const closingDirective=new RegExp(String.raw`\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s*(${closingRef}(?:\s*(?:,|\band\b)?\s*${closingRef})*)`,'gi');
-// Whether a text of a pull request of repo (its title, its description, a commit message) closes repo's issue #number.
+// Whether a text of a pull request of repo (its title, its description, a commit message) closes repo's issue #number (repo: its name, or every name it has had).
 // GitHub documents a closing word for each issue: own asks for that, and without it "Fixes #5, #6" is taken to close #6 too.
-export function closesIssue(text:string|null|undefined,repo:string,number:number,own=false):boolean{
+export function closesIssue(text:string|null|undefined,repo:string|readonly string[],number:number,own=false):boolean{
  for(const n of closingNumbers(text,repo,own))if(n===number)return true;
  return false;
 }
-export function* closingNumbers(text:string|null|undefined,repo:string,own:boolean){
+export function* closingNumbers(text:string|null|undefined,repo:string|readonly string[],own:boolean){
+ const names=(typeof repo==='string'?[repo]:repo).map(n=>n.toLowerCase());
  for(const m of String(text??'').matchAll(closingDirective))for(const [ref] of [...m[1]!.matchAll(new RegExp(closingRef,'gi'))].slice(0,own?1:undefined)){
   const at=/^(?:([\w.-]+\/[\w.-]+))?#(\d+)$/.exec(ref)??/^()gh-(\d+)$/i.exec(ref)??/^https?:\/\/(?:www\.)?github\.com\/([\w.-]+\/[\w.-]+)\/issues\/(\d+)(?!\d)/i.exec(ref);
-  if(at&&(at[1]||repo).toLowerCase()===repo.toLowerCase())yield Number(at[2]);
+  if(at&&(!at[1]||names.includes(at[1].toLowerCase())))yield Number(at[2]);
  }
 }
 

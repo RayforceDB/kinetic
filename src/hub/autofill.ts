@@ -192,7 +192,7 @@ export function autofill(store:Store,coord:Pick<Coordinator,'pendWhy'|'dropPendi
        (data.number===e.number||duplicate&&data.number===duplicate.replacement))changed=true;
      });
      if(round?.from==='checks'&&(!round.head||!(await o.items!.gate(e.repo,round.head,round.base??'')).failing.length))continue;
-     const merged=duplicate&&await mergedReplacement(o.items!,e.repo,duplicate);
+     const merged=duplicate&&await mergedReplacement(store.db,o.items!,e.repo,duplicate);
      const checkSelection=(pr?:Record<string,any>)=>{
       if(!sources||!e.round)return;
       const now=selection(e.repo,e.round.pull,e.round.head??null);

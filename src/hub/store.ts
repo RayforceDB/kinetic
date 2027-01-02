@@ -1,5 +1,6 @@
 import {gt,oneOf,range,type Rdb,type Where} from './rdb';
 import {messageRow} from './messages';
+import {noteIdentity} from './project-identity';
 
 // The event log (ARCHITECTURE.md). Every state change runs in write(), which
 // records its events in the same transaction as the change (outbox pattern);
@@ -84,6 +85,8 @@ export function store(db:Rdb,now:()=>number=Date.now,log:(line:Record<string,unk
   const e={seq,ts,type,subject,data:JSON.parse(text),public:isPublic};
   // A room's message by column too (messages.ts), in the same transaction.
   if(type==='room.message')db.insert('message',messageRow(e));
+  // A project's name, read by its key in the transaction that records it too (project-identity.ts).
+  noteIdentity(db,e);
   pending.push(e);
   for(const l of [...inside])l(e);
   return e;

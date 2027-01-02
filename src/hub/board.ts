@@ -11,6 +11,7 @@ import {mainModel} from '../shared/bus';
 import type {Rules} from './rules';
 import type {Capacity} from './capacity';
 import {ci,gt,ge,ne,noneOf,notNull,oneOf,raw,likePattern,type FindOptions,type Where} from './rdb';
+import {currentName,isNamed} from './project-identity';
 
 // What the board reads over the bus (ARCHITECTURE.md, The board): one snapshot
 // for the first paint, one task at a time and a person's recent messages, each
@@ -437,7 +438,8 @@ export function board(store:Store,rooms:Rooms,access:Access,more:{rules?:Rules,c
   snapshot(who:Who){
    const day=dayStart();
    // paused: an operator turned the project off (HUB.md, Projects on and off).
-   const projects=activeProjects().map(p=>({repo:p.full_name,paused:p.paused===1}));
+   // name: what GitHub calls it, where that is not its key (project-identity.ts).
+   const projects=activeProjects().map(p=>({repo:p.full_name,paused:p.paused===1,...isNamed(db,p.full_name,p.full_name)?{}:{name:currentName(db,p.full_name)}}));
    const online=db.find<{agents:number}>('node',{online:1},{cols:['agents']});
    const agents={agents:online.reduce((s,n)=>s+n.agents,0),nodes:online.length};
    const today={done:db.count('task',{state:'done',ended_at:ge(day)})};

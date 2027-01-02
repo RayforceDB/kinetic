@@ -6,7 +6,7 @@ import { Lock, Send } from "../icon-set";
 import { call, followRoom, HubError, itemOfRoom, markRead, noThread, signInUrl, useAllRooms, useCards, useHub, usePick, type RoomThread } from "../hub";
 import { useHubQuery } from "../query";
 import { isHubNote, leadRoomFor, withMe } from "../attention";
-import { CONTROL_ROOM, ago, plannedStatus, roomTitle, speakerOf, num } from "../format";
+import { CONTROL_ROOM, ago, githubItem, plannedStatus, roomTitle, speakerOf, num } from "../format";
 import { cameBack, roomPath, taskPath, useNamed } from "../route";
 import { restore, useNarrow, useStick } from "../scroll";
 import { root } from "../scroller";
@@ -814,7 +814,7 @@ export function Room({ room }: { room: string }) {
             <h1>{item || task ? (task?.title || item?.title || roomTitle(room)) : leadOf !== null ? (leadOf === me ? "The lead" : `The lead and @${leadOf}`) : roomTitle(room)}</h1>
             {(item || task) && (
               <p>
-                {item && (item.number ? <a href={`https://github.com/${task?.repo ?? item.repo}/${kind === "pr" ? "pull" : "issues"}/${item.number}`} rel="noopener noreferrer">{(task?.repo ?? item.repo).split("/")[1]}#{item.number}<L.ArrowUpRight aria-hidden="true" /></a> : (task?.repo ?? item.repo))}
+                {item && (item.number ? <a href={githubItem(task?.repo ?? item.repo, kind === "pr" ? "pr" : "issue", item.number)} rel="noopener noreferrer">{(task?.repo ?? item.repo).split("/")[1]}#{item.number}<L.ArrowUpRight aria-hidden="true" /></a> : (task?.repo ?? item.repo))}
                 {task && !item && <Link to={taskPath(task.id)}>Task {task.id}</Link>}
                 <span>{working.length ? `${working.length} agent${working.length === 1 ? "" : "s"} at work` : live ? "an agent is at work" : info?.settled ? "settled: what you write wakes it" : "nobody works on it now"}</span>
               </p>

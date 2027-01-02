@@ -9,7 +9,7 @@ import {conditionText,conditionsOf} from './gates';
 import {graph,itemOf,itemRef,planRef,type Ref} from './graph';
 import {unresolvedRefusal,type Plan} from './plans';
 import {overlap,pathsSaid,triageOf} from './quality';
-import {ci,gt,like,lt,oneOf} from './rdb';
+import {ci,gt,like,lt,oneOf,type Rdb} from './rdb';
 import {pausedRepos} from './registry';
 import {readinessText,unready} from './readiness';
 import {countedNodes,drainsForUpdate,exclusion,priorFindings} from './review-claim';
@@ -17,6 +17,7 @@ import {isWriter} from './rules';
 import {itemRoom,leadNotesRoom} from './rooms';
 import type {HubEvent,Store} from './store';
 import type {Until} from './turns';
+import {currentName,isNamed,keyNamed,keysOf} from './project-identity';
 
 const steps={
  'lead-decides':'Inspect the last result and decide whether to retry, close or give the next step.',
@@ -42,14 +43,22 @@ const steps={
 // once (earlier: the ids of the same key's episodes before).
 const stable=new Set<string>(['hold-settled','deferred-overlap','pair-testable','brief-too-large']);
 const earlierMost=20;
-/** The items a text names: #12 (of its own project), name#12 (of the same owner), owner/name#12, or a GitHub link. */
-export function itemsNamed(text:string,repo:string):{repo:string,number:number}[]{
+/** The items a text names: #12 (of its own project), name#12 (of the same owner, or as sibling says), owner/name#12, or a GitHub link. */
+export function itemsNamed(text:string,repo:string,sibling=(name:string)=>`${repo.split('/')[0]}/${name}`):{repo:string,number:number}[]{
  const out=new Map<Ref,{repo:string,number:number}>();
  for(const m of text.matchAll(/https?:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/(?:issues|pull)\/(\d{1,9})\b|(?<![\w/.-])((?:[\w.-]+\/)?[\w.-]+)?#(\d{1,9})\b/g)){
-  const name=m[1]??m[3]??repo,full=name.includes('/')?name:`${repo.split('/')[0]}/${name}`,number=Number(m[2]??m[4]);
+  const name=m[1]??m[3]??repo,full=name.includes('/')?name:sibling(name),number=Number(m[2]??m[4]);
   out.set(itemRef(full,number),{repo:full,number});
  }
  return [...out.values()];
+}
+// The project a bare name means beside the project repo: itself by its key's name or its current one, else one of its
+// current owner that the hub knows, else one of its key's owner.
+function siblingOf(db:Rdb,repo:string,name:string):string{
+ const [own,now]=[repo,currentName(db,repo)].map(p=>`${p.split('/')[0]}/${name}`) as [string,string];
+ if(own.toLowerCase()===now.toLowerCase())return own;
+ if(own.toLowerCase()===repo.toLowerCase()||isNamed(db,repo,now))return repo;
+ return keysOf(db,now)[0]!==now||db.exists('projects',{full_name:ci(now)})?now:own;
 }
 // A node's update counts as stalled this long after its first draining ready: a node drains for at most 2 hours
 // before it hands its work back (update.ts drainMs), and the host's updater replaces it then. Heartbeats do not move it.
@@ -223,7 +232,7 @@ export function leadActions(store:Store,coord:Coordinator,work:Backlog,log:(line
     return;
    }
    const d=liveDraft(db,repo,number)??draftOfPull(db,repo,number),own=new Set([number,...d?[d.number,Number(/\/pull\/(\d+)$/.exec(d.pull_url??'')?.[1])]:[]]);
-   const named=itemsNamed(h.why,repo).filter(i=>i.repo.toLowerCase()!==repo.toLowerCase()||!own.has(i.number));
+   const named=itemsNamed(h.why,repo,name=>siblingOf(db,repo,name)).map(i=>({...i,repo:keyNamed(db,i.repo)})).filter(i=>i.repo.toLowerCase()!==repo.toLowerCase()||!own.has(i.number));
    const closed:{repo:string,number:number,seq:number}[]=[],waits:string[]=[];
    for(const i of named){
     if(!knownClosed(db,i.repo,i.number)){waits.push(`${i.repo}#${i.number}`);continue}

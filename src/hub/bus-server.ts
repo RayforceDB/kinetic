@@ -32,6 +32,7 @@ import {nodeCleaning} from './node-clean';
 import {CONTROL_ROOM,itemOf,itemRoom,mentionsIn,taskOf} from './rooms';
 import {nodes as nodeViews} from './nodes';
 import {createLive} from './live';
+import {ProjectNameError,typedIn,unclear,Unseen,type Sees} from './project-identity';
 
 // The bus (ARCHITECTURE.md, Bus): JSON-RPC 2.0 over one WebSocket per client.
 // Nodes prove their paired key, operators and the lead bring a token, anyone
@@ -464,7 +465,33 @@ export function bus(store:Store,coord:Coordinator,rooms:Rooms,options:BusOptions
   return now;
  }
 
- function call(ws:Socket,method:string,params:unknown):unknown{
+ // Which projects a peer sees: a token's every one; a person's those they maintain or had work in (access.ts, seesItem).
+ const seesProject=(p:Peer):Sees=>key=>{
+  const w=who(p);
+  return p.kind==='token'||!!options.access?.maintains(w,key)||w.kind==='person'&&w.account!==null&&
+   db.exists('attempt',{account:w.account,task:oneOf(db.find<{id:number}>('task',{repo:ci(key)},{cols:['id']}).map(t=>t.id))});
+ };
+ // A call by the projects' keys, whichever of their names it was sent with. The projects a node chose
+ // (ready) stay as it sent them.
+ function call(ws:Socket,method:string,sent:unknown):unknown{
+  const p=ws.data;
+  if(method==='auth'||p.kind==='node'&&!method.startsWith('room.'))return answer(ws,method,sent);
+  const unseen=new Unseen(),keyed=<T>(v:T):T=>{
+   try{return typedIn(db,v,seesProject(p),unseen)}
+   catch(e){throw e instanceof ProjectNameError?new Refused(e.code,e.message):e}
+  };
+  // What a board shows is refused where it is read: here such a name stays as sent.
+  const go=()=>{
+   let by=method==='watch'?read(sent,keyed):keyed(sent);
+   // How far a person read a room is kept by the room they said, one that is not there too: never under a stand-in.
+   if(method==='room.seen'&&unseen.any)by=sent;
+   return unseen.answer(()=>answer(ws,method,by));
+  };
+  const keys=p.kind==='token'||!options.access?[]:unclear(db,sent);
+  return keys.length?options.access!.prepare(who(p),keys).then(go):go();
+ }
+ const read=(sent:any,keyed:<T>(v:T)=>T)=>Array.isArray(sent?.reads)?{...sent,reads:sent.reads.map((r:unknown)=>{try{return keyed(r)}catch{return r}})}:sent;
+ function answer(ws:Socket,method:string,params:unknown):unknown{
   const p=ws.data;
   // A board that woke up asks whether the connection still is one.
   if(method==='ping')return {};

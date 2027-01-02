@@ -13,6 +13,7 @@ import {draftById,draftOfPull,draftRoom,eventsOf,latestRevision,liveDraft,parseC
 import {ci as caseless,gt,like,ne,oneOf,raw} from './rdb';
 import {plainQuestion,type PlainChoice} from './plain';
 import {picks} from './disposition';
+import {currentName,identityOf,ownerAndName,samePull} from './project-identity';
 
 // Rounds from GitHub (HUB.md, Reviews and checks on a draft's pull request): what people and the
 // pipeline say about a draft's pull request comes back into the draft as a fix round.
@@ -210,8 +211,7 @@ export function pullRounds(store:Store,coord:Coordinator,o:{app:GitHubApp|null,i
  // (only those named in only, by thread id, comment id or URL), and the bodies of people's reviews at its
  // head; none that a round still works on, and no review body a round was given before.
  async function reviewFindings(d:Draft,pull:number,head:string,only?:string[]):Promise<Findings>{
-  const [owner,name]=d.repo.split('/');
-  const data=await items().graphql(d.repo,THREADS,{owner,name,number:pull});
+  const data=await items().graphql(d.repo,THREADS,{...ownerAndName(db,d.repo),number:pull});
   const nodes=data?.repository?.pullRequest?.reviewThreads?.nodes;
   if(!Array.isArray(nodes))throw new Refused('invalid',`GitHub did not give the review threads of ${d.pull_url}`);
   const given=db.find<{findings:string,state:string}>('draft_round',{draft:d.id,kind:'review',state:ne('dropped')},{cols:['findings','state']});
@@ -221,6 +221,10 @@ export function pullRounds(store:Store,coord:Coordinator,o:{app:GitHubApp|null,i
    if(x.kind==='review')seenReviews.add(x.id);
   }
   const wanted=only?.length?new Set(only.map(s=>s.trim())):null;
+  // A comment's address names it under any name the project has had.
+  const cut=(url:string)=>{const i=url.indexOf('#');return i<0?[url,'']:[url.slice(0,i),url.slice(i)]};
+  const links=identityOf(db,d.repo)?[...wanted??[]].map(cut).filter(([,comment])=>comment):[];
+  const linked=(url:string)=>wanted!.has(url)||links.some(([at,comment])=>{const [on,own]=cut(url);return own===comment&&samePull(db,d.repo,at,on)});
   const out:Finding[]=[];
   for(const t of nodes){
    const cs=Array.isArray(t?.comments?.nodes)?t.comments.nodes:[];
@@ -229,7 +233,7 @@ export function pullRounds(store:Store,coord:Coordinator,o:{app:GitHubApp|null,i
    if(isBot(last?.author?.login,last?.author?.__typename))continue;
    const first=cs[0];
    if(!Number.isSafeInteger(first?.databaseId))continue;
-   if(wanted&&!wanted.has(t.id)&&!cs.some((c:any)=>wanted.has(String(c?.databaseId))||(typeof c?.url==='string'&&wanted.has(c.url))))continue;
+   if(wanted&&!wanted.has(t.id)&&!cs.some((c:any)=>wanted.has(String(c?.databaseId))||(typeof c?.url==='string'&&linked(c.url))))continue;
    out.push({kind:'thread',label:'',id:t.id,comment:first.databaseId,url:typeof first.url==='string'?first.url:null,path:typeof t.path==='string'?t.path:null,
     line:Number.isSafeInteger(t.line)?t.line:null,outdated:t.isOutdated===true,
     comments:cs.slice(-maxComments).map((c:any)=>({author:String(c?.author?.login??'ghost'),body:clip(String(c?.body??''),commentClip),url:typeof c?.url==='string'?c.url:null}))});
@@ -782,7 +786,7 @@ export function pullRounds(store:Store,coord:Coordinator,o:{app:GitHubApp|null,i
   if(!out.length&&fired.some(x=>x.skipped.some(s=>s.reason==='rounds'))){
    if(kind==='review')drafts.ask(draftById(db,d.id)!,`People reviewed ${d.pull_url} and a rule wants a fix round for it.`);
    else if(draftById(db,d.id)?.question===null){
-    const note=await checksUpstream(d.repo,f.pull,f.head,f.items as CheckFinding[],actions,
+    const note=await checksUpstream(currentName(db,d.repo),f.pull,f.head,f.items as CheckFinding[],actions,
      path=>items().call(d.repo,'GET',path),(query,variables)=>items().graphql(d.repo,query,variables));
     const now=draftById(db,d.id),head=headOf(d.repo,f.pull);
     if(note!==null&&now?.state==='published'&&now.pull_url===d.pull_url&&(!head||head===f.head)&&now.granted===d.granted&&!liveWriter(now))
